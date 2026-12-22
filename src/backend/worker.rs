@@ -9212,18 +9212,12 @@ impl Worker {
             } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
-                    // Keeping the edit reports the error; until then the
-                    // preview paints blocks in a plain colour.
-                    match super::picture_edit::sample(&source, width, height) {
-                        Ok(blocks) => {
-                            let _ = commands.send(Command::PictureSampled { target, blocks });
-                        }
-                        Err(error) => log::debug!("picture sample failed: {error}"),
-                    }
+                    let result = super::picture_edit::sample(&source, width, height);
+                    let _ = commands.send(Command::PictureSampled { target, result });
                 });
             }
-            Command::PictureSampled { target, blocks } => {
-                self.emit(Event::PictureSampled { target, blocks });
+            Command::PictureSampled { target, result } => {
+                self.emit(Event::PictureSampled { target, result });
             }
             Command::ApplyPictureEdit { target, origin } => {
                 let commands = self.commands.clone();

@@ -10516,7 +10516,8 @@ mod tests {
                                 && widget.sense.senses_click()
                                 && widget.interact_rect != window
                         })
-                        .map(|widget| widget.interact_rect)
+                        // Not `interact_rect`, which is cut off at the window.
+                        .map(|widget| widget.rect)
                         .collect()
                 });
                 if mac {
@@ -10585,6 +10586,7 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::Pasted(rgba),
+                hash: None,
                 width,
                 height,
                 crop: crate::model::PictureCrop::full(width, height),
@@ -10679,7 +10681,11 @@ mod tests {
         events
             .send(crate::backend::Event::PictureInspected {
                 target,
-                result: Ok((width, height)),
+                result: Ok(crate::model::InspectedPicture {
+                    width,
+                    height,
+                    hash: String::new(),
+                }),
             })
             .unwrap();
         frame(

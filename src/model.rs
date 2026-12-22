@@ -2534,6 +2534,14 @@ pub enum PictureSource {
     Pasted(Arc<Vec<u8>>),
 }
 
+/// What reading a staged file for the editor finds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectedPicture {
+    pub width: u32,
+    pub height: u32,
+    pub hash: String,
+}
+
 /// A staged picture on its way to being cropped and sent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureEdit {
@@ -2541,6 +2549,9 @@ pub struct PictureEdit {
     /// removing another attachment cannot point it at a different picture.
     pub target: crate::app::AttachmentId,
     pub source: PictureSource,
+    /// The hash of the source file's bytes as the editor opened on them. A
+    /// pasted picture has none.
+    pub hash: Option<String>,
     /// The source picture's own size, before any turn.
     pub width: u32,
     pub height: u32,
@@ -2568,6 +2579,7 @@ impl PictureEdit {
         Self {
             target,
             source,
+            hash: None,
             width: width.max(1),
             height: height.max(1),
             crop: PictureCrop::full(width, height),
@@ -2579,6 +2591,18 @@ impl PictureEdit {
         }
     }
 
+    /// The editor on a staged file, as it was just read.
+    pub fn of_file(
+        target: crate::app::AttachmentId,
+        path: PathBuf,
+        read: InspectedPicture,
+    ) -> Self {
+        Self {
+            hash: Some(read.hash),
+            ..Self::new(target, PictureSource::File(path), read.width, read.height)
+        }
+    }
+
     /// The editor reopened on a picture edited before, with its crop, turn
     /// and marks as they were left.
     pub fn reopened(target: crate::app::AttachmentId, origin: PictureOrigin) -> Self {
@@ -2586,6 +2610,7 @@ impl PictureEdit {
             crop: origin.crop,
             turns: origin.turns,
             marks: origin.marks,
+            hash: origin.hash,
             ..Self::new(target, origin.source, origin.width, origin.height)
         }
     }
@@ -2594,6 +2619,7 @@ impl PictureEdit {
     pub fn origin(&self) -> PictureOrigin {
         PictureOrigin {
             source: self.source.clone(),
+            hash: self.hash.clone(),
             width: self.width,
             height: self.height,
             crop: self.crop,
@@ -2603,8 +2629,12 @@ impl PictureEdit {
     }
 
     /// Starts a mark at `at`, in the source's own pixels. The crop tool
-    /// draws nothing.
+    /// draws nothing. Pixelating asks again for block colours that could not
+    /// be read.
     pub fn begin_mark(&mut self, brush: Brush, at: Point) {
+        if brush.tool == PictureTool::Pixelate && self.blocks == BlockColours::Failed {
+            self.blocks = BlockColours::Unread;
+        }
         self.drawing = Mark::start(brush, self.inside(at), self.width, self.height);
     }
 
@@ -2717,6 +2747,7 @@ impl PictureEdit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureOrigin {
     pub source: PictureSource,
+    pub hash: Option<String>,
     pub width: u32,
     pub height: u32,
     pub crop: PictureCrop,
@@ -2997,13 +3028,14 @@ pub enum BlockColours {
     Unread,
     Reading,
     Read(std::sync::Arc<PictureBlocks>),
+    Failed,
 }
 
 impl BlockColours {
     pub fn read(&self) -> Option<&PictureBlocks> {
         match self {
             Self::Read(blocks) => Some(blocks),
-            Self::Unread | Self::Reading => None,
+            Self::Unread | Self::Reading | Self::Failed => None,
         }
     }
 }

@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Mark, PictureBlocks, PictureCrop, PictureOrigin, PictureSource};
+use crate::model::{
+    InspectedPicture, Mark, PictureBlocks, PictureCrop, PictureOrigin, PictureSource,
+};
 
 /// Quality of an opaque picture written back. The send path passes a JPEG
 /// through untouched, so this is the only lossy step for one.
@@ -55,10 +57,15 @@ fn decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
         .map_err(|error| format!("This picture could not be read: {error}"))
 }
 
-/// A picture's size, read without keeping its pixels.
-pub fn inspect(bytes: &[u8]) -> Result<(u32, u32), String> {
+/// A picture's size and the hash of its bytes, read without keeping its
+/// pixels.
+pub fn inspect(bytes: &[u8]) -> Result<InspectedPicture, String> {
     let picture = decode(bytes)?;
-    Ok((picture.width(), picture.height()))
+    Ok(InspectedPicture {
+        width: picture.width(),
+        height: picture.height(),
+        hash: super::sticker_store::content_hash(bytes),
+    })
 }
 
 /// The colours a pixelated region of this picture is painted in, read
@@ -89,20 +96,8 @@ fn blocks(
 /// The picture with its marks drawn, then turned by whole quarter turns
 /// clockwise, then cropped. The marks are in the source's own pixels; the
 /// crop is measured in the turned picture, which is what the editor showed.
-/// `size` is the picture's when it was opened: another one saved under its
-/// name since would be marked anywhere but where it was meant.
-pub fn edit(
-    bytes: &[u8],
-    size: (u32, u32),
-    crop: PictureCrop,
-    turns: u8,
-    marks: &[Mark],
-) -> Result<Edited, String> {
-    let picture = decode(bytes)?.into_rgba8();
-    if picture.dimensions() != size {
-        return Err("This picture has changed since it was added".to_owned());
-    }
-    turned_and_cropped(marked(picture, marks)?, crop, turns)
+pub fn edit(bytes: &[u8], crop: PictureCrop, turns: u8, marks: &[Mark]) -> Result<Edited, String> {
+    turned_and_cropped(marked(decode(bytes)?.into_rgba8(), marks)?, crop, turns)
 }
 
 /// The same for a pasted picture, which has no file to read back.
@@ -124,6 +119,7 @@ pub fn edit_pasted(
 pub fn write(origin: &PictureOrigin, dir: &Path) -> Result<PathBuf, String> {
     let PictureOrigin {
         source,
+        hash,
         width,
         height,
         crop,
@@ -133,7 +129,17 @@ pub fn write(origin: &PictureOrigin, dir: &Path) -> Result<PathBuf, String> {
     let picture = match source {
         PictureSource::File(path) => std::fs::read(path)
             .map_err(|error| error.to_string())
-            .and_then(|bytes| edit(&bytes, (*width, *height), *crop, *turns, marks)),
+            .and_then(|bytes| {
+                // Another picture saved under the same name since would be
+                // pixelated somewhere else than where the name on it is.
+                if hash
+                    .as_ref()
+                    .is_some_and(|hash| *hash != super::sticker_store::content_hash(&bytes))
+                {
+                    return Err("This picture has changed since it was added".to_owned());
+                }
+                edit(&bytes, *crop, *turns, marks)
+            }),
         PictureSource::Pasted(rgba) => edit_pasted(rgba, *width, *height, *crop, *turns, marks),
     }?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
@@ -528,7 +534,8 @@ mod tests {
 
     #[test]
     fn a_picture_reports_its_size() {
-        assert_eq!(inspect(&png(800, 600)).expect("reads"), (800, 600));
+        let read = inspect(&png(800, 600)).expect("reads");
+        assert_eq!((read.width, read.height), (800, 600));
         assert!(inspect(b"not a picture").is_err());
     }
 
@@ -549,10 +556,10 @@ mod tests {
             ])
             .expect("takes the tag");
         encoder.encode_image(&stored).expect("encodes");
-        assert_eq!(inspect(&bytes), Ok((80, 160)));
+        let read = inspect(&bytes).expect("reads");
+        assert_eq!((read.width, read.height), (80, 160));
         let line = red_line([10.0, 140.0], [70.0, 140.0]);
-        let edited =
-            edit(&bytes, (80, 160), PictureCrop::full(80, 160), 0, &[line]).expect("edits");
+        let edited = edit(&bytes, PictureCrop::full(80, 160), 0, &[line]).expect("edits");
         let written = decoded(&edited);
         assert_eq!(written.dimensions(), (80, 160));
         let [r, g, b, _] = written.get_pixel(40, 140).0;
@@ -560,19 +567,38 @@ mod tests {
         assert!(written.get_pixel(40, 20).0[1] > 240, "and nowhere else");
     }
 
+    /// A screenshot tool may write the next picture, of the same size, over
+    /// the one being edited.
     #[test]
     fn a_picture_replaced_since_it_was_opened_is_not_marked() {
-        let line = red_line([1.0, 1.0], [7.0, 7.0]);
-        let error = edit(&png(80, 60), (8, 8), PictureCrop::full(8, 8), 0, &[line])
-            .expect_err("another picture");
-        assert_eq!(error, "This picture has changed since it was added");
+        let root = tempfile::tempdir().expect("makes the directory");
+        let source = root.path().join("screenshot.png");
+        std::fs::write(&source, png(80, 60)).expect("writes the source");
+        let opened = inspect(&png(80, 60)).expect("reads");
+        let mut edited = origin(
+            PictureSource::File(source.clone()),
+            80,
+            60,
+            PictureCrop::full(80, 60),
+        );
+        edited.hash = Some(opened.hash);
+        edited.marks = vec![red_line([1.0, 1.0], [7.0, 7.0])];
+        assert!(write(&edited, root.path()).is_ok());
+        let mut other = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(80, 60)
+            .write_to(&mut other, image::ImageFormat::Png)
+            .expect("encodes");
+        std::fs::write(&source, other.into_inner()).expect("replaces the source");
+        assert_eq!(
+            write(&edited, root.path()),
+            Err("This picture has changed since it was added".to_owned())
+        );
     }
 
     #[test]
     fn a_crop_keeps_only_the_region_it_names() {
         let bytes = edit(
             &png(800, 600),
-            (800, 600),
             PictureCrop {
                 x: 100,
                 y: 50,
@@ -588,7 +614,7 @@ mod tests {
 
     #[test]
     fn a_quarter_turn_clockwise_moves_the_top_left_to_the_top_right() {
-        let bytes = edit(&png(4, 2), (4, 2), PictureCrop::full(2, 4), 1, &[]).expect("edits");
+        let bytes = edit(&png(4, 2), PictureCrop::full(2, 4), 1, &[]).expect("edits");
         let picture = decoded(&bytes);
         assert_eq!(picture.dimensions(), (2, 4));
         // The red corner started top-left of a wide picture, so turning
@@ -611,7 +637,6 @@ mod tests {
         // The same region the editor showed, in the turned picture.
         let bytes = edit(
             &png(4, 2),
-            (4, 2),
             PictureCrop {
                 x: 1,
                 y: 0,
@@ -646,7 +671,7 @@ mod tests {
                 image::ExtendedColorType::Rgba8,
             )
             .expect("encodes");
-        let edited = edit(&source, (8, 8), PictureCrop::full(8, 8), 0, &[]).expect("edits");
+        let edited = edit(&source, PictureCrop::full(8, 8), 0, &[]).expect("edits");
         assert_eq!(edited.extension, "png");
         let picture = decoded(&edited);
         assert_eq!(picture.get_pixel(2, 2)[3], 0);
@@ -655,7 +680,7 @@ mod tests {
 
     #[test]
     fn an_opaque_picture_is_written_as_a_jpeg() {
-        let edited = edit(&png(8, 8), (8, 8), PictureCrop::full(8, 8), 0, &[]).expect("edits");
+        let edited = edit(&png(8, 8), PictureCrop::full(8, 8), 0, &[]).expect("edits");
         assert_eq!(edited.extension, "jpg");
     }
 
@@ -718,6 +743,7 @@ mod tests {
     fn origin(source: PictureSource, width: u32, height: u32, crop: PictureCrop) -> PictureOrigin {
         PictureOrigin {
             source,
+            hash: None,
             width,
             height,
             crop,
@@ -1082,7 +1108,7 @@ mod tests {
             width: 20,
             height: 10,
         };
-        let edited = edit(&bytes, (40, 30), crop, 1, &[]).expect("edits");
+        let edited = edit(&bytes, crop, 1, &[]).expect("edits");
         let source = image::load_from_memory(&bytes).unwrap().to_rgba8();
         let turned = image::imageops::rotate90(&source);
         let kept = image::imageops::crop_imm(&turned, 3, 4, 20, 10).to_image();

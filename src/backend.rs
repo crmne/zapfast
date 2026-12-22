@@ -940,10 +940,10 @@ pub enum Command {
         target: crate::app::AttachmentId,
         path: PathBuf,
     },
-    /// Internal: the inspected picture's size, or why it could not be read.
+    /// Internal: the inspected picture, or why it could not be read.
     PictureInspected {
         target: crate::app::AttachmentId,
-        result: Result<(u32, u32), String>,
+        result: Result<crate::model::InspectedPicture, String>,
     },
     /// Reads the colours a pixelated region of the picture being edited is
     /// painted in, so the editor shows what writing it will.
@@ -953,10 +953,10 @@ pub enum Command {
         width: u32,
         height: u32,
     },
-    /// Internal: the sampled colours.
+    /// Internal: the sampled colours, or why they could not be read.
     PictureSampled {
         target: crate::app::AttachmentId,
-        blocks: crate::model::PictureBlocks,
+        result: Result<crate::model::PictureBlocks, String>,
     },
     /// Draws the marks on a staged picture, then turns and crops it, writing
     /// the result beside the media cache so it can be sent in place of the
@@ -1582,13 +1582,13 @@ pub enum Event {
     /// A staged picture's size, so the cropper can open on it.
     PictureInspected {
         target: crate::app::AttachmentId,
-        result: Result<(u32, u32), String>,
+        result: Result<crate::model::InspectedPicture, String>,
     },
     /// The colours a pixelated region of the picture being edited is
-    /// painted in.
+    /// painted in, or why they could not be read.
     PictureSampled {
         target: crate::app::AttachmentId,
-        blocks: crate::model::PictureBlocks,
+        result: Result<crate::model::PictureBlocks, String>,
     },
     /// An edited picture, ready to replace the staged attachment, or why it
     /// could not be written.
@@ -2114,10 +2114,9 @@ impl Backend {
                 std::thread::Builder::new()
                     .name("demo-picture-sample".into())
                     .spawn(move || {
-                        if let Ok(blocks) = picture_edit::sample(&source, width, height) {
-                            let _ = events.send(Event::PictureSampled { target, blocks });
-                            waker.wake();
-                        }
+                        let result = picture_edit::sample(&source, width, height);
+                        let _ = events.send(Event::PictureSampled { target, result });
+                        waker.wake();
                     })
                     .ok();
                 return;

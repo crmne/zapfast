@@ -382,7 +382,8 @@ fn draw(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: Brush, place: Placemen
     {
         edit.begin_mark(brush, place.to_source(at));
     }
-    if response.dragged()
+    // The frame the button goes up in may carry the pointer's last move.
+    if (response.dragged() || response.drag_stopped())
         && let Some(at) = response.interact_pointer_pos()
     {
         edit.extend_mark(place.to_source(at), PEN_STEP / place.scale);
@@ -390,6 +391,37 @@ fn draw(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: Brush, place: Placemen
     if response.drag_stopped() {
         edit.finish_mark();
     }
+    // A press and its release in one frame are no drag to egui.
+    if edit.drawing.is_none()
+        && response.contains_pointer()
+        && let Some([from, to]) = ui.input(|input| pressed_and_released(&input.events))
+        && place.picture.contains(from)
+    {
+        edit.begin_mark(brush, place.to_source(from));
+        edit.extend_mark(place.to_source(to), PEN_STEP / place.scale);
+        edit.finish_mark();
+    }
+}
+
+/// Where the main button went down and up again within these events.
+fn pressed_and_released(events: &[egui::Event]) -> Option<[Pos2; 2]> {
+    let mut from = None;
+    for event in events {
+        if let egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            ..
+        } = event
+        {
+            match (pressed, from) {
+                (true, _) => from = Some(*pos),
+                (false, Some(from)) => return Some([from, *pos]),
+                (false, None) => {}
+            }
+        }
+    }
+    None
 }
 
 /// The finished marks, and the one being drawn. They are kept apart so a
@@ -1031,6 +1063,27 @@ mod tests {
         assert!(
             matches!(marks.get(1), Some(Mark::Pen { points, .. }) if points.len() == 1 && near(points[0], dot)),
             "a click leaves a dot, got {marks:?}"
+        );
+        // A quick click, and a last move that comes with the release.
+        frame(&mut app, &ctx, vec![button(at, true), button(at, false)]);
+        frame(&mut app, &ctx, Vec::new());
+        let marks = &app.picture_edit.as_ref().unwrap().marks;
+        assert!(
+            matches!(marks.as_slice(), [_, _, Mark::Pen { points, .. }] if near(points[0], dot)),
+            "a click within one frame leaves one dot, got {marks:?}"
+        );
+        app.picture_brush.tool = PictureTool::Arrow;
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut app, &ctx, vec![button(start, true)]);
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(end), button(end, false)],
+        );
+        let marks = &app.picture_edit.as_ref().unwrap().marks;
+        assert!(
+            matches!(marks.last(), Some(Mark::Arrow { from: a, to: b, .. }) if near(*a, from) && near(*b, to)),
+            "the arrow reaches where the button went up, got {marks:?}"
         );
     }
 

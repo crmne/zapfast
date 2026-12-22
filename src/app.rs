@@ -4293,7 +4293,7 @@ impl App {
         }
     }
 
-    fn apply_backend_event(&mut self, event: Event, live: bool) {
+    pub(crate) fn apply_backend_event(&mut self, event: Event, live: bool) {
         match event {
             Event::StorageStats {
                 stats,
@@ -5555,7 +5555,7 @@ impl App {
                 if self.picture_inspecting == Some(target) {
                     self.picture_inspecting = None;
                     match result {
-                        Ok((width, height)) => {
+                        Ok(read) => {
                             // The attachment may have been removed while its
                             // size was being read, so it is found by name
                             // rather than by place.
@@ -5566,23 +5566,27 @@ impl App {
                                 }
                             });
                             if let Some(path) = source {
-                                self.picture_edit = Some(crate::model::PictureEdit::new(
-                                    target,
-                                    crate::model::PictureSource::File(path),
-                                    width,
-                                    height,
-                                ));
+                                self.picture_edit =
+                                    Some(crate::model::PictureEdit::of_file(target, path, read));
                             }
                         }
                         Err(error) => self.toast_error(error),
                     }
                 }
             }
-            Event::PictureSampled { target, blocks } => {
+            Event::PictureSampled { target, result } => {
                 if let Some(edit) = &mut self.picture_edit
                     && edit.target == target
                 {
-                    edit.blocks = crate::model::BlockColours::Read(std::sync::Arc::new(blocks));
+                    // Keeping the edit reports the error. Until then the preview
+                    // paints the blocks in a plain colour.
+                    edit.blocks = match result {
+                        Ok(blocks) => crate::model::BlockColours::Read(std::sync::Arc::new(blocks)),
+                        Err(error) => {
+                            log::debug!("picture sample failed: {error}");
+                            crate::model::BlockColours::Failed
+                        }
+                    };
                 }
             }
             Event::PictureEdited { target, result } => {
@@ -15213,6 +15217,7 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::File(source),
+                hash: None,
                 width: 8,
                 height: 6,
                 crop: crate::model::PictureCrop::full(8, 6),
@@ -25055,6 +25060,7 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::File(source),
+                hash: None,
                 width: 4,
                 height: 4,
                 crop: crate::model::PictureCrop::full(4, 4),
@@ -25328,7 +25334,7 @@ mod tests {
         app.apply_backend_event(
             Event::PictureSampled {
                 target: target + 1,
-                blocks: blocks(),
+                result: Ok(blocks()),
             },
             true,
         );
@@ -25336,12 +25342,26 @@ mod tests {
             app.picture_edit.as_ref().unwrap().blocks,
             BlockColours::Reading
         );
+        app.apply_backend_event(
+            Event::PictureSampled {
+                target,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert_eq!(frame(&mut app), 0, "a failure is not asked for every frame");
+        let brush = app.picture_brush;
+        app.picture_edit
+            .as_mut()
+            .unwrap()
+            .begin_mark(brush, [1.0, 1.0]);
+        assert_eq!(frame(&mut app), 1, "the next region asks again");
         // Another account may be on screen by the time the answer comes.
         app.events_hidden = true;
         app.apply_backend_event(
             Event::PictureSampled {
                 target,
-                blocks: blocks(),
+                result: Ok(blocks()),
             },
             true,
         );
@@ -25509,7 +25529,11 @@ mod tests {
         app.apply_backend_event(
             Event::PictureInspected {
                 target,
-                result: Ok((8, 6)),
+                result: Ok(crate::model::InspectedPicture {
+                    width: 8,
+                    height: 6,
+                    hash: String::new(),
+                }),
             },
             true,
         );
@@ -25523,7 +25547,11 @@ mod tests {
         app.apply_backend_event(
             Event::PictureInspected {
                 target,
-                result: Ok((8, 6)),
+                result: Ok(crate::model::InspectedPicture {
+                    width: 8,
+                    height: 6,
+                    hash: String::new(),
+                }),
             },
             true,
         );
