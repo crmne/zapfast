@@ -27,6 +27,7 @@ pub enum Event {
 struct ObserverIvars {
     tx: Mutex<mpsc::Sender<Event>>,
     wake: Box<dyn Fn() + Send + Sync>,
+    on_sleep: Box<dyn Fn() + Send + Sync>,
 }
 
 define_class!(
@@ -40,6 +41,10 @@ define_class!(
     impl PowerObserver {
         #[unsafe(method(handleWillSleep:))]
         fn handle_will_sleep(&self, _notification: Option<&NSNotification>) {
+            // Flush pending state synchronously before returning to AppKit so
+            // macOS keeps its sleep-notification delay active until the flush
+            // finishes, without waiting on the UI event loop.
+            (self.ivars().on_sleep)();
             self.emit(Event::Suspending);
         }
 
@@ -58,10 +63,15 @@ unsafe impl Send for PowerObserver {}
 unsafe impl Sync for PowerObserver {}
 
 impl PowerObserver {
-    fn new(tx: mpsc::Sender<Event>, wake: impl Fn() + Send + Sync + 'static) -> Retained<Self> {
+    fn new(
+        tx: mpsc::Sender<Event>,
+        wake: impl Fn() + Send + Sync + 'static,
+        on_sleep: impl Fn() + Send + Sync + 'static,
+    ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(ObserverIvars {
             tx: Mutex::new(tx),
             wake: Box::new(wake),
+            on_sleep: Box::new(on_sleep),
         });
         // SAFETY: `NSObject`'s designated initializer `init` is safe to call on
         // a freshly allocated instance whose ivars have been initialized.
@@ -116,20 +126,27 @@ impl Monitor {
     /// for `NSWorkspaceWillSleepNotification` and `NSWorkspaceDidWakeNotification`.
     ///
     /// Every delivered notification enqueues an [`Event`] and invokes `wake` so
-    /// the host event loop wakes immediately (for example on lid-open).
-    pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Self {
+    /// the host event loop wakes immediately (for example on lid-open). Before
+    /// returning from `NSWorkspaceWillSleepNotification`, `on_sleep` runs
+    /// synchronously so macOS holds off sleep until pending state finishes
+    /// flushing.
+    pub fn spawn(
+        wake: impl Fn() + Send + Sync + 'static,
+        on_sleep: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         objc2::rc::autoreleasepool(|_pool| {
             let center = NSWorkspace::sharedWorkspace().notificationCenter();
-            Self::spawn_on(center, wake)
+            Self::spawn_on(center, wake, on_sleep)
         })
     }
 
     pub(crate) fn spawn_on(
         center: Retained<NSNotificationCenter>,
         wake: impl Fn() + Send + Sync + 'static,
+        on_sleep: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
-        let observer = PowerObserver::new(tx, wake);
+        let observer = PowerObserver::new(tx, wake, on_sleep);
         let observer_obj: &AnyObject = &observer;
         // SAFETY:
         // - `observer_obj` implements `handleWillSleep:` and `handleDidWake:`
@@ -179,7 +196,7 @@ mod tests {
 
     #[test]
     fn spawn_and_drop_on_workspace_notification_center() {
-        let monitor = Monitor::spawn(|| {});
+        let monitor = Monitor::spawn(|| {}, || {});
         assert!(monitor.poll().is_empty());
         drop(monitor);
     }
@@ -189,9 +206,13 @@ mod tests {
         let center = NSNotificationCenter::new();
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_cb = Arc::clone(&wakes);
-        let monitor = Monitor::spawn_on(center.clone(), move || {
-            wakes_cb.fetch_add(1, Ordering::SeqCst);
-        });
+        let monitor = Monitor::spawn_on(
+            center.clone(),
+            move || {
+                wakes_cb.fetch_add(1, Ordering::SeqCst);
+            },
+            || {},
+        );
 
         assert!(monitor.poll().is_empty());
 
@@ -207,13 +228,55 @@ mod tests {
     }
 
     #[test]
+    fn will_sleep_runs_on_sleep_synchronously_before_notification_returns() {
+        let center = NSNotificationCenter::new();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let wake_order = Arc::clone(&order);
+        let sleep_order = Arc::clone(&order);
+        let monitor = Monitor::spawn_on(
+            center.clone(),
+            move || {
+                wake_order.lock().unwrap().push("wake");
+            },
+            move || {
+                sleep_order.lock().unwrap().push("sleep");
+            },
+        );
+
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+        }
+
+        // `on_sleep` must have completed before `postNotificationName_object`
+        // returned, without polling the monitor on the UI loop.
+        assert_eq!(*order.lock().unwrap(), vec!["sleep", "wake"]);
+
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceDidWakeNotification, None);
+        }
+
+        assert_eq!(*order.lock().unwrap(), vec!["sleep", "wake", "wake"]);
+        assert_eq!(monitor.poll(), vec![Event::Suspending, Event::Resumed]);
+    }
+
+    #[test]
     fn drop_unregisters_observer_and_stops_notifications() {
         let center = NSNotificationCenter::new();
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_cb = Arc::clone(&wakes);
-        let monitor = Monitor::spawn_on(center.clone(), move || {
-            wakes_cb.fetch_add(1, Ordering::SeqCst);
-        });
+        let sleeps = Arc::new(AtomicUsize::new(0));
+        let sleeps_cb = Arc::clone(&sleeps);
+        let monitor = Monitor::spawn_on(
+            center.clone(),
+            move || {
+                wakes_cb.fetch_add(1, Ordering::SeqCst);
+            },
+            move || {
+                sleeps_cb.fetch_add(1, Ordering::SeqCst);
+            },
+        );
 
         drop(monitor);
 
@@ -224,6 +287,7 @@ mod tests {
         }
 
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(sleeps.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -231,9 +295,17 @@ mod tests {
         let center = NSNotificationCenter::new();
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_cb = Arc::clone(&wakes);
-        let monitor = Monitor::spawn_on(center.clone(), move || {
-            wakes_cb.fetch_add(1, Ordering::SeqCst);
-        });
+        let sleeps = Arc::new(AtomicUsize::new(0));
+        let sleeps_cb = Arc::clone(&sleeps);
+        let monitor = Monitor::spawn_on(
+            center.clone(),
+            move || {
+                wakes_cb.fetch_add(1, Ordering::SeqCst);
+            },
+            move || {
+                sleeps_cb.fetch_add(1, Ordering::SeqCst);
+            },
+        );
 
         let other = NSString::from_str("ZapFastUnrelatedTestNotification");
         // SAFETY: Valid notification name posted with no sender object.
@@ -243,5 +315,6 @@ mod tests {
 
         assert!(monitor.poll().is_empty());
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(sleeps.load(Ordering::SeqCst), 0);
     }
 }
