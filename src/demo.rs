@@ -1505,6 +1505,51 @@ fn interactive_sample(app: &mut App, with_image: bool) {
     app.scroll_to_bottom = true;
 }
 
+fn interactive_document_sample(app: &mut App) {
+    use crate::model::{
+        InteractiveAction, InteractiveButton, InteractiveCard, InteractiveDocument,
+    };
+    interactive_sample(app, false);
+    let id = SAMPLES[0].id;
+    let body = "Your workshop notes are ready. Keep a copy for the next session.";
+    let c = app.conversations.get_mut(id).unwrap();
+    c.messages.truncate(1);
+    c.messages[0].content = Content::Interactive {
+        text: format!("{body}\n\n• View details"),
+        card: Some(Box::new(InteractiveCard {
+            body: body.into(),
+            buttons: vec![InteractiveButton {
+                label: "View details".into(),
+                url: Some("https://example.com/workshops".into()),
+                action: InteractiveAction::Unavailable,
+            }],
+            document: Some(InteractiveDocument {
+                media: media("application/pdf", 482_113, None, None),
+                file_name: "Workshop notes.pdf".into(),
+                pages: Some(3),
+            }),
+            ..Default::default()
+        })),
+    };
+    c.messages.push(message(
+        id,
+        "interactive-document-only",
+        false,
+        crate::util::now() - 60,
+        Content::Interactive {
+            text: "Document: Workshop resources.zip".into(),
+            card: Some(Box::new(InteractiveCard {
+                document: Some(InteractiveDocument {
+                    media: media("application/zip", 21_804, None, None),
+                    file_name: "Workshop resources.zip".into(),
+                    pages: None,
+                }),
+                ..Default::default()
+            })),
+        },
+    ));
+}
+
 /// `count` archived chats with an unread message each, besides the sample's
 /// own archived chat.
 fn archived_unread_sample(app: &mut App, count: u32) {
@@ -2498,6 +2543,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "chat-header-menu" => app.open_header_menu = app.open_chat.clone(),
             "interactive-actions" => interactive_actions_sample(app),
+            "interactive-document" => interactive_document_sample(app),
             "interactive-list" => interactive_list_sample(app),
             "interactive-list-dialog" => {
                 interactive_list_sample(app);
@@ -5787,6 +5833,39 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test]
+    fn interactive_document_demo_draws_files_and_preserves_the_body() {
+        let mut app = app();
+        apply_flags(&mut app, Some("interactive-document"));
+        app.locale = crate::i18n::Locale::German;
+        let mut document = app.conversations[SAMPLES[0].id].messages[1].clone();
+        assert_eq!(
+            app.message_text(&document),
+            "Dokument: Workshop resources.zip"
+        );
+        if let Content::Interactive { text, .. } = &mut document.content {
+            *text = "Document: Invoice@12345.pdf".into();
+        }
+        app.me = Some("12345@s.whatsapp.net".into());
+        assert_eq!(app.message_text(&document), "Dokument: Invoice@12345.pdf");
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let rows = app.copy_rows.lock().unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row.body.contains("Your workshop notes are ready"))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.marker.as_deref() == Some("[document: Workshop notes.pdf]"))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.marker.as_deref() == Some("[document: Workshop resources.zip]"))
+        );
     }
 
     #[test]
@@ -10646,6 +10725,7 @@ mod tests {
             "keyring",
             "interactive",
             "interactive-actions",
+            "interactive-document",
             "interactive-media",
             "interactive-list",
             "interactive-list-dialog",

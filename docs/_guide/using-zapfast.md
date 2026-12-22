@@ -429,10 +429,11 @@ your browser's map.
 
 ## Interactive messages
 
-Business templates and button messages show their image above the formatted
-text, with options in separate rows below the timestamp. Lists open a grouped
-choice dialog, and carousels show separate image cards in a horizontal strip. You can select the message body, use **Copy text** to
-include its option labels, and find these messages through search.
+Business templates and button messages show their image or document above the
+formatted text, with options in separate rows below the timestamp. Lists open a
+grouped choice dialog, and carousels show separate image cards in a horizontal
+strip. You can select the message body, use **Copy text** to include its option
+labels, and find these messages through search.
 
 - **Web links** have an external-link icon. Click one to open it in your browser,
   or focus it with the keyboard and press Enter.
@@ -458,8 +459,10 @@ attempt.
 **Replies from your other devices** appear as ordinary replies, with a quote
 when the original message is included.
 
-Images follow the same automatic-download setting, size limit, and retry
-behavior as other photos. Click a downloaded image to open it.
+Images and documents follow the same automatic-download setting, size limit,
+and retry behavior as other photos and files. Click a downloaded image or
+document to open it. Documents, including PDFs, show their filename; supported
+files open in your default app, and other files can be shown in their folder.
 
 | Dark theme | Light theme |
 | --- | --- |
@@ -472,9 +475,10 @@ All screenshots use offline demo content.
 Previously unsupported messages are recovered automatically from the local
 archive when their original data is available and they have not been edited.
 Existing cards gain their supported actions too. You do not need to link again.
-Edited messages keep their current text, and downloaded images stay available.
+Edited messages keep their current text, and downloaded images and documents
+stay available.
 
-Embedded videos, documents, and templates containing only
+Embedded videos, carousel documents, and templates containing only
 a reference to server-side text still need another client. A **More content in
 WhatsApp Web or on your phone** note marks content ZapFast cannot display.
 Interactive messages cannot yet be forwarded from ZapFast.
