@@ -5566,6 +5566,10 @@ impl App {
                                 }
                             });
                             if let Some(path) = source {
+                                // The strip may have drawn an older picture
+                                // under this name: the marks belong on the one
+                                // that was just read.
+                                self.stale_images.push(crate::util::image_uri(&path));
                                 self.picture_edit =
                                     Some(crate::model::PictureEdit::of_file(target, path, read));
                             }
@@ -25540,6 +25544,13 @@ mod tests {
         assert!(
             app.picture_edit.is_some(),
             "the size that was asked for opened the cropper"
+        );
+        assert_eq!(
+            app.stale_images,
+            [crate::util::image_uri(std::path::Path::new(
+                "/fixture/photo.png"
+            ))],
+            "and it shows the file as it was read, not as the strip drew it"
         );
         // Cancelled, so a later answer for anything else opens nothing.
         app.picture_edit = None;
