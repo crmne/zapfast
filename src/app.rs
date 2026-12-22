@@ -6704,13 +6704,34 @@ impl App {
         if self.events_hidden || self.viewer_media_chat.as_deref() != Some(chat) {
             return;
         }
-        let before = self.viewer_media.len();
-        self.viewer_media.retain(|item| item.id != id);
+        let held_uri = self
+            .image_preview
+            .as_ref()
+            .and_then(|preview| preview.held_photo())
+            .map(str::to_owned);
+        let mut removed_any = false;
+        let mut removed_held = false;
+        self.viewer_media.retain(|item| {
+            if item.id == id {
+                removed_any = true;
+                if let (Some(held), Some(path)) = (held_uri.as_deref(), item.path.as_deref())
+                    && crate::util::image_uri(path) == held
+                {
+                    removed_held = true;
+                }
+                false
+            } else {
+                true
+            }
+        });
         self.viewer_media_state.remove(id);
-        if self.viewer_media.len() != before
-            && let Some(preview) = self.image_preview.as_mut()
-        {
-            preview.clear_prefetch();
+        if let Some(preview) = self.image_preview.as_mut() {
+            if removed_any {
+                preview.clear_prefetch();
+            }
+            if removed_held {
+                preview.clear_held_photo();
+            }
         }
     }
 
@@ -20790,8 +20811,12 @@ mod tests {
     fn forgetting_a_viewer_album_item_clears_prefetch_plan() {
         let mut app = app();
         let chat = "1@s.whatsapp.net";
+        let path_a = std::path::PathBuf::from("/tmp/a.png");
+        let path_b = std::path::PathBuf::from("/tmp/b.png");
         let path_c = std::path::PathBuf::from("/tmp/c.png");
+        let uri_a = crate::util::image_uri(&path_a);
         let mut preview = PreviewState::new(Some(path_c.clone()), chat.into(), "c".into());
+        preview.set_held_photo(uri_a.clone());
         *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Planned(Vec::new());
         app.image_preview = Some(preview);
         app.viewer_media_chat = Some(chat.into());
@@ -20801,7 +20826,7 @@ mod tests {
                 card: None,
                 timestamp: 1,
                 video: false,
-                path: Some(std::path::PathBuf::from("/tmp/a.png")),
+                path: Some(path_a),
                 thumbnail: None,
                 sender: String::new(),
                 sender_name: None,
@@ -20811,7 +20836,7 @@ mod tests {
                 card: None,
                 timestamp: 2,
                 video: false,
-                path: Some(std::path::PathBuf::from("/tmp/b.png")),
+                path: Some(path_b),
                 thumbnail: None,
                 sender: String::new(),
                 sender_name: None,
@@ -20828,6 +20853,7 @@ mod tests {
             },
         ];
 
+        // Removing an unrelated item clears the prefetch plan but keeps held_photo.
         app.forget_viewer_item(chat, "b");
 
         let preview = app.image_preview.as_ref().unwrap();
@@ -20835,7 +20861,14 @@ mod tests {
             preview.prefetch_state(),
             &crate::image_preview::PrefetchState::Unplanned
         );
+        assert_eq!(preview.held_photo(), Some(uri_a.as_str()));
         assert_eq!(app.viewer_media.len(), 2);
+
+        // Removing the item backing held_photo clears it so a deleted photo is
+        // not painted as a loading placeholder.
+        app.forget_viewer_item(chat, "a");
+        assert_eq!(app.image_preview.as_ref().unwrap().held_photo(), None);
+        assert_eq!(app.viewer_media.len(), 1);
     }
 
     #[test]

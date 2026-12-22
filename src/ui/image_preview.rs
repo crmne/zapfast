@@ -26,7 +26,7 @@ const STRIP_PAD: f32 = 4.0;
 
 /// Viewer textures use trilinear mipmaps so downscaled high-resolution photos
 /// stay sharp without shimmering when fitted to the window or zoomed out.
-const VIEWER_TEXTURE_OPTIONS: egui::TextureOptions =
+pub(crate) const VIEWER_TEXTURE_OPTIONS: egui::TextureOptions =
     egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
 
 /// The viewer's `Modal`, the layer it is drawn on.
