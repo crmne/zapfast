@@ -100,6 +100,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .anchor(Align2::CENTER_TOP, vec2(0.0, top_offset))
         .interactable(true)
         .show(ctx, |ui| {
+            if ui.is_sizing_pass() && ui.ctx().current_pass_index() == 0 {
+                ui.ctx().request_discard("quick-switcher initial layout");
+            }
             card_frame.show(ui, |ui| {
                 ui.set_width(card_width);
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -198,6 +201,12 @@ fn draw_search_bar(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width: f
         ),
     );
 
+    if app.quick_switcher.focus_input && !ui.is_sizing_pass() {
+        ui.ctx()
+            .memory_mut(|memory| memory.request_focus(search_id()));
+        app.quick_switcher.focus_input = false;
+    }
+
     let mut query = app.quick_switcher.query.clone();
     let placeholder = gettext(locale, "Jump to a chat…");
     let mut child = ui.new_child(
@@ -223,13 +232,18 @@ fn draw_search_bar(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width: f
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(placeholder.as_ref()));
 
-    if app.quick_switcher.focus_input {
-        response.request_focus();
-        app.quick_switcher.focus_input = false;
-    }
-
     if query != app.quick_switcher.query {
         app.quick_switcher.set_query(query);
+    }
+
+    if !ui.is_sizing_pass()
+        && std::mem::take(&mut app.quick_switcher.pending_confirm)
+        && let Some(cand) = app.quick_switcher.selected_candidate()
+    {
+        app.actions.push(Action::QuickSwitch {
+            account: cand.account.clone(),
+            chat: cand.chat_id.clone(),
+        });
     }
 }
 
@@ -761,6 +775,53 @@ fn paint_tag_pill(
     w
 }
 
+/// Expands byte highlight ranges onto extended grapheme cluster boundaries of
+/// `text` and merges touching or overlapping ranges so emoji skin tones, ZWJ
+/// sequences, and combining marks are never split across `emoji::append` calls.
+fn align_highlights_to_graphemes(text: &str, highlights: &[Range<usize>]) -> Vec<Range<usize>> {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if text.is_empty() || highlights.is_empty() {
+        return Vec::new();
+    }
+    let graphemes: Vec<Range<usize>> = text
+        .grapheme_indices(true)
+        .map(|(start, grapheme)| start..(start + grapheme.len()))
+        .collect();
+    if graphemes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut aligned: Vec<Range<usize>> = Vec::with_capacity(highlights.len());
+    for range in highlights {
+        if range.start >= range.end || range.end > text.len() {
+            continue;
+        }
+        let first_idx = graphemes.partition_point(|g| g.end <= range.start);
+        let end_idx = graphemes.partition_point(|g| g.start < range.end);
+        if first_idx < end_idx {
+            let start = graphemes[first_idx].start;
+            let end = graphemes[end_idx - 1].end;
+            aligned.push(start..end);
+        }
+    }
+    if aligned.len() <= 1 {
+        return aligned;
+    }
+    aligned.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut write = 0usize;
+    for read in 1..aligned.len() {
+        if aligned[read].start <= aligned[write].end {
+            aligned[write].end = aligned[write].end.max(aligned[read].end);
+        } else {
+            write += 1;
+            aligned[write] = aligned[read].clone();
+        }
+    }
+    aligned.truncate(write + 1);
+    aligned
+}
+
 /// Paints a single-line chat title with bold + accent-tinted highlight spans.
 /// Safe on all UTF-8 inputs (multi-byte, emoji, combining marks, CJK, RTL).
 #[allow(clippy::too_many_arguments)]
@@ -776,7 +837,8 @@ fn paint_highlighted_title(
     highlight_color: Color32,
 ) {
     let single = title.lines().next().unwrap_or_default();
-    if highlights.is_empty() {
+    let aligned = align_highlights_to_graphemes(single, highlights);
+    if aligned.is_empty() {
         let line = widgets::line(ui, single, normal_font, normal_color, max_width, 1);
         line.paint(ui, pos, normal_color);
         return;
@@ -793,7 +855,7 @@ fn paint_highlighted_title(
     let mut placements = Vec::new();
     let mut cursor = 0usize;
 
-    for range in highlights {
+    for range in &aligned {
         let start = range.start;
         let end = range.end;
         if start < cursor
@@ -920,5 +982,31 @@ mod tests {
             },
         );
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn highlight_ranges_preserve_skin_tone_and_zwj_emoji_clusters() {
+        let thumbs = "👍🏽 Team";
+        let thumbs_match = crate::quick_switcher::fuzzy_match(thumbs, "👍").unwrap();
+        let aligned = align_highlights_to_graphemes(thumbs, &thumbs_match.ranges);
+        assert_eq!(aligned, vec![0.."👍🏽".len()]);
+        assert_eq!(&thumbs[aligned[0].clone()], "👍🏽");
+
+        let thumbs_and_t = crate::quick_switcher::fuzzy_match(thumbs, "👍 t").unwrap();
+        let aligned_multi = align_highlights_to_graphemes(thumbs, &thumbs_and_t.ranges);
+        let slices: Vec<&str> = aligned_multi.iter().map(|r| &thumbs[r.clone()]).collect();
+        assert_eq!(slices, vec!["👍🏽", "T"]);
+
+        let family = "👨‍👩‍👧‍👦 Family";
+        let fam_first = crate::quick_switcher::fuzzy_match(family, "👨").unwrap();
+        let aligned_first = align_highlights_to_graphemes(family, &fam_first.ranges);
+        assert_eq!(aligned_first, vec![0.."👨‍👩‍👧‍👦".len()]);
+        assert_eq!(&family[aligned_first[0].clone()], "👨‍👩‍👧‍👦");
+
+        // Two code points matched inside the same ZWJ cluster merge into one span.
+        let fam_two = crate::quick_switcher::fuzzy_match(family, "👨👧").unwrap();
+        let aligned_two = align_highlights_to_graphemes(family, &fam_two.ranges);
+        assert_eq!(aligned_two, vec![0.."👨‍👩‍👧‍👦".len()]);
+        assert_eq!(&family[aligned_two[0].clone()], "👨‍👩‍👧‍👦");
     }
 }

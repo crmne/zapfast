@@ -167,14 +167,18 @@ fn nonspacing_marks() -> CodePointMapDataBorrowed<'static, GeneralCategory> {
 
 fn fold_single_char(ch: char) -> impl Iterator<Item = char> {
     // Handle full case-folding exceptions matching `util::search_key`.
+    // Lowercasing first maps both `'ß'` and uppercase `'ẞ'` (U+1E9E) to `'ß'`,
+    // which then expands to `"ss"`.
     let mut out = ['\0'; 4];
     let mut len = 0;
-    if ch == 'ß' {
-        out[0] = 's';
-        out[1] = 's';
-        len = 2;
-    } else {
-        for lower in ch.to_lowercase() {
+    for lower in ch.to_lowercase() {
+        if lower == 'ß' {
+            if len + 2 <= out.len() {
+                out[len] = 's';
+                out[len + 1] = 's';
+                len += 2;
+            }
+        } else {
             let mapped = match lower {
                 'ς' => 'σ',
                 'ı' => 'i',
@@ -920,6 +924,9 @@ fn compare_tie_breakers(a: &Candidate, b: &Candidate) -> Ordering {
 #[derive(Clone, Debug)]
 pub struct MruCycle {
     pub account: AccountId,
+    /// Chat that was open when the cycle began, so committing the first cycle
+    /// after startup still retains an initial restored `open_chat` in MRU.
+    pub started_from: Option<ChatId>,
     pub order: Vec<ChatId>,
     pub index: usize,
 }
@@ -932,6 +939,10 @@ pub struct QuickSwitcherState {
     pub selected: usize,
     pub focus_input: bool,
     pub scroll_to_selected: bool,
+    /// Set by `quick_switcher_keys` on `Enter` and resolved inside
+    /// `ui::quick_switcher::show` after the search field processes this
+    /// frame's text/paste events and re-ranks candidates.
+    pub pending_confirm: bool,
     pub dirty: bool,
     pub allow_locked: bool,
     pub candidates: Vec<Candidate>,
@@ -948,7 +959,9 @@ impl QuickSwitcherState {
         self.selected = 0;
         self.focus_input = true;
         self.scroll_to_selected = true;
+        self.pending_confirm = false;
         self.dirty = true;
+        self.results.clear();
         self.mru_cycle = None;
     }
 
@@ -959,17 +972,32 @@ impl QuickSwitcherState {
         self.selected = 0;
         self.focus_input = false;
         self.scroll_to_selected = false;
+        self.pending_confirm = false;
         self.dirty = false;
         self.candidates.clear();
         self.results.clear();
     }
 
-    /// Replaces the candidate list and re-ranks against the current query.
+    /// Replaces the candidate list and re-ranks against the current query,
+    /// preserving the currently selected `(AccountId, ChatId)` when it still
+    /// appears in the ranked results.
     pub fn set_candidates(&mut self, candidates: Vec<Candidate>, allow_locked: bool) {
+        let selected_key = self
+            .selected_candidate()
+            .map(|c| (c.account.clone(), c.chat_id.clone()));
         self.candidates = candidates;
         self.allow_locked = allow_locked;
         self.dirty = false;
         self.rerank();
+        if let Some((account, chat_id)) = selected_key
+            && let Some(new_idx) = self.results.iter().position(|item| {
+                self.candidates
+                    .get(item.candidate_index)
+                    .is_some_and(|c| c.account == account && c.chat_id == chat_id)
+            })
+        {
+            self.selected = new_idx;
+        }
     }
 
     /// Updates the query, re-ranks results, and resets selection to row 0.
@@ -1361,6 +1389,62 @@ mod tests {
         assert!(
             elapsed.as_millis() < 250,
             "ranking 2,000 chats took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn uppercase_sharp_s_matches_ss_both_ways() {
+        for (title, query) in [
+            ("STRAẞE", "strasse"),
+            ("Strasse", "STRAẞE"),
+            ("STRAẞE", "straße"),
+            ("Straße", "STRAẞE"),
+        ] {
+            let m = fuzzy_match(title, query)
+                .unwrap_or_else(|| panic!("expected {query:?} to match {title:?}"));
+            assert_valid_highlights(title, &m.ranges);
+            assert_eq!(m.ranges, vec![0..title.len()]);
+            assert_eq!(&title[m.ranges[0].clone()], title);
+        }
+    }
+
+    #[test]
+    fn set_candidates_preserves_selected_chat_and_set_query_resets_to_zero() {
+        let mut state = QuickSwitcherState::default();
+        state.open();
+
+        let mut a = cand("a@s.whatsapp.net", "Ada");
+        a.last_activity = 300;
+        let mut b = cand("b@s.whatsapp.net", "Bob");
+        b.last_activity = 200;
+        let mut c = cand("c@s.whatsapp.net", "Cara");
+        c.last_activity = 100;
+
+        state.set_candidates(vec![a.clone(), b.clone(), c.clone()], false);
+        assert_eq!(state.selected, 0);
+        state.step(1);
+        assert_eq!(
+            state.selected_candidate().map(|cand| cand.chat_id.as_str()),
+            Some("b@s.whatsapp.net")
+        );
+
+        // A new unread chat arrives and ranks at the top, shifting Bob from 1 -> 2.
+        let mut d = cand("d@s.whatsapp.net", "Dana");
+        d.unread = 2;
+        d.last_activity = 400;
+        state.set_candidates(vec![a, b, c, d], false);
+        assert_eq!(state.selected, 2);
+        assert_eq!(
+            state.selected_candidate().map(|cand| cand.chat_id.as_str()),
+            Some("b@s.whatsapp.net")
+        );
+
+        // Changing the query text resets selection back to row 0.
+        state.set_query("c".into());
+        assert_eq!(state.selected, 0);
+        assert_eq!(
+            state.selected_candidate().map(|cand| cand.chat_id.as_str()),
+            Some("c@s.whatsapp.net")
         );
     }
 }
