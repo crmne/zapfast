@@ -864,6 +864,8 @@ Under the **Favorites** chip, the list keeps the phone's order and stays in plac
 
 While you scroll through a conversation, the day of the first message on screen
 stays at the top of the transcript, and fades away a moment after you stop.
+On Windows, two-finger touchpad scrolling follows the Windows scroll-direction
+setting and responds without mouse-wheel easing.
 
 A shared contact message shows the name from its vCard. When the card names a
 WhatsApp account, **Chat** opens a private conversation with it and, if the

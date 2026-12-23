@@ -1,15 +1,976 @@
-//! Restore the Windows layout's text for Ctrl+Alt+Q.
+//! Restore Windows input that egui-winit cannot infer from winit events.
 
 use egui::{Event, Key, RawInput};
+#[cfg(windows)]
+use egui::{Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2};
+#[cfg(windows)]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
+use std::collections::{HashMap, HashSet};
+#[cfg(windows)]
+use std::panic::AssertUnwindSafe;
+#[cfg(windows)]
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+#[cfg(windows)]
+use windows_sys::Win32::UI::Controls::{POINTER_TYPE_INFO, POINTER_TYPE_INFO_0};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, ToUnicodeEx, VK_CONTROL, VK_LCONTROL,
     VK_LMENU, VK_MENU,
 };
+#[cfg(windows)]
+use windows_sys::Win32::UI::Input::Pointer::POINTER_TOUCH_INFO;
+#[cfg(windows)]
+use windows_sys::Win32::UI::InteractionContext::{
+    CreateInteractionContext, DestroyInteractionContext, HINTERACTIONCONTEXT,
+    INTERACTION_CONFIGURATION_FLAG_MANIPULATION,
+    INTERACTION_CONFIGURATION_FLAG_MANIPULATION_RAILS_X,
+    INTERACTION_CONFIGURATION_FLAG_MANIPULATION_RAILS_Y,
+    INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_INERTIA,
+    INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_X,
+    INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_Y, INTERACTION_CONTEXT_CONFIGURATION,
+    INTERACTION_CONTEXT_OUTPUT, INTERACTION_CONTEXT_PROPERTY_FILTER_POINTERS,
+    INTERACTION_CONTEXT_PROPERTY_MEASUREMENT_UNITS, INTERACTION_FLAG_CANCEL, INTERACTION_FLAG_END,
+    INTERACTION_FLAG_INERTIA, INTERACTION_ID_MANIPULATION, ProcessInertiaInteractionContext,
+    RegisterOutputCallbackInteractionContext, SetInteractionConfigurationInteractionContext,
+    SetPropertyInteractionContext, StopInteractionContext,
+};
+#[cfg(windows)]
+use windows_sys::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SUBCLASSPROC, SetWindowSubclass,
+};
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    KillTimer, SetTimer, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_TIMER,
+};
+#[cfg(windows)]
+use windows_sys::core::BOOL;
 
 #[cfg(windows)]
-pub(super) fn restore_at(input: &mut RawInput) {
+#[derive(Default)]
+pub(super) struct ScrollState {
+    direct_line_scroll: bool,
+    last_wheel_event: Option<f64>,
+    registered_window: Option<usize>,
+    native_touchpad_registered: bool,
+    native_touchpad_seen: bool,
+    native_touchpad_pointer_ids: HashSet<u64>,
+    native_touchpad_positions: HashMap<u64, Pos2>,
+    native_touchpad_scroll_active: bool,
+    suppress_touch_pointer: bool,
+    native: Box<NativeInteractionState>,
+}
+
+#[cfg(windows)]
+struct NativeInteractionState {
+    hwnd: HWND,
+    context: HINTERACTIONCONTEXT,
+    frame_touchpad_history: Option<GetPointerFrameTouchpadInfoHistory>,
+    process_pointer_frames: Option<ProcessPointerFramesInteractionContext2>,
+    report_inertia: Option<ReportWindowContentInertia>,
+    subclass_installed: bool,
+    interaction_context_ready: bool,
+    native_touchpad_seen: bool,
+    output: Arc<Mutex<NativeOutputState>>,
+}
+
+#[cfg(windows)]
+struct NativeOutputState {
+    hwnd: HWND,
+    report_inertia: Option<ReportWindowContentInertia>,
+    trackpad_active: bool,
+    momentum_active: bool,
+    inertia_timer: usize,
+    pixels_per_point: f32,
+    events: Vec<Event>,
+    repaint_context: Option<egui::Context>,
+}
+
+#[cfg(windows)]
+impl Default for NativeOutputState {
+    fn default() -> Self {
+        Self {
+            hwnd: std::ptr::null_mut(),
+            report_inertia: None,
+            trackpad_active: false,
+            momentum_active: false,
+            inertia_timer: 0,
+            pixels_per_point: 1.0,
+            events: Vec::new(),
+            repaint_context: None,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Default for NativeInteractionState {
+    fn default() -> Self {
+        Self {
+            hwnd: std::ptr::null_mut(),
+            context: std::ptr::null_mut(),
+            frame_touchpad_history: None,
+            process_pointer_frames: None,
+            report_inertia: None,
+            subclass_installed: false,
+            interaction_context_ready: false,
+            native_touchpad_seen: false,
+            output: Arc::new(Mutex::new(NativeOutputState::default())),
+        }
+    }
+}
+
+#[cfg(windows)]
+type RegisterTouchpadCapableWindow = unsafe extern "system" fn(HWND, i32) -> i32;
+#[cfg(windows)]
+type GetPointerType = unsafe extern "system" fn(u32, *mut i32) -> i32;
+#[cfg(windows)]
+type GetPointerFrameTouchpadInfoHistory =
+    unsafe extern "system" fn(u32, *mut u32, *mut u32, *mut POINTER_TOUCH_INFO) -> BOOL;
+#[cfg(windows)]
+type ProcessPointerFramesInteractionContext2 =
+    unsafe extern "system" fn(HINTERACTIONCONTEXT, u32, u32, *const POINTER_TYPE_INFO) -> i32;
+#[cfg(windows)]
+type ReportWindowContentInertia = unsafe extern "system" fn(HWND, BOOL) -> BOOL;
+
+#[cfg(windows)]
+const USER32_DLL: [u16; 11] = [
+    b'u' as u16,
+    b's' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'3' as u16,
+    b'2' as u16,
+    b'.' as u16,
+    b'd' as u16,
+    b'l' as u16,
+    b'l' as u16,
+    0,
+];
+#[cfg(windows)]
+const PT_TOUCHPAD: i32 = 5;
+#[cfg(windows)]
+const NINPUT_DLL: [u16; 11] = [
+    b'n' as u16,
+    b'i' as u16,
+    b'n' as u16,
+    b'p' as u16,
+    b'u' as u16,
+    b't' as u16,
+    b'.' as u16,
+    b'd' as u16,
+    b'l' as u16,
+    b'l' as u16,
+    0,
+];
+#[cfg(windows)]
+const TOUCHPAD_SUBCLASS_ID: usize = 0x5a_46_53;
+#[cfg(windows)]
+const TOUCHPAD_INERTIA_TIMER_ID: usize = 0x5a_46_54;
+#[cfg(windows)]
+const WM_STOPINERTIA: u32 = 0x023b;
+#[cfg(windows)]
+const WM_ENDINERTIA: u32 = 0x023c;
+
+/// Opt the native window into Windows Precision Touchpad input and feed the
+/// original WM_POINTER history to Windows Interaction Context.
+#[cfg(windows)]
+pub(super) fn register_touchpad(window: &impl HasWindowHandle, state: &mut ScrollState) {
+    let Ok(window_handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(window_handle) = window_handle.as_raw() else {
+        return;
+    };
+    let hwnd = window_handle.hwnd.get() as HWND;
+    let key = hwnd as usize;
+    if state.registered_window == Some(key) {
+        return;
+    }
+    state.native.shutdown();
+    state.registered_window = Some(key);
+    state.native_touchpad_registered = false;
+    state.native_touchpad_seen = false;
+    state.native_touchpad_pointer_ids.clear();
+    state.native_touchpad_positions.clear();
+    state.native_touchpad_scroll_active = false;
+    state.suppress_touch_pointer = false;
+    state.direct_line_scroll = false;
+    state.last_wheel_event = None;
+
+    let Some(register) = touchpad_registration() else {
+        state.native_touchpad_registered = false;
+        log::info!("Windows Precision Touchpad input is unavailable; using wheel input");
+        return;
+    };
+    state.native_touchpad_registered = unsafe { register(hwnd, 1) } != 0;
+    if state.native_touchpad_registered {
+        log::info!("registered the ZapFast window for Windows Precision Touchpad input");
+        if state.native.initialize(hwnd) {
+            log::info!("enabled Windows Interaction Context for native touchpad scrolling");
+        } else {
+            log::info!("Windows Interaction Context is unavailable; using direct touchpad deltas");
+        }
+    } else {
+        log::info!("Windows declined Precision Touchpad input; using wheel input");
+    }
+}
+
+#[cfg(windows)]
+impl NativeInteractionState {
+    fn output(&self) -> MutexGuard<'_, NativeOutputState> {
+        self.output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn with_output<R>(&self, update: impl FnOnce(&mut NativeOutputState) -> R) -> R {
+        let mut output = self.output();
+        update(&mut output)
+    }
+
+    fn set_ui_context(&self, context: &egui::Context, pixels_per_point: f32) {
+        self.with_output(|output| {
+            output.repaint_context = Some(context.clone());
+            output.pixels_per_point = pixels_per_point.max(0.01);
+        });
+    }
+
+    fn set_trackpad_active(&self, active: bool) {
+        self.with_output(|output| output.trackpad_active = active);
+    }
+
+    fn trackpad_active(&self) -> bool {
+        self.with_output(|output| output.trackpad_active)
+    }
+
+    fn momentum_active(&self) -> bool {
+        self.with_output(|output| output.momentum_active)
+    }
+
+    fn take_output_events(&self) -> Vec<Event> {
+        self.with_output(|output| std::mem::take(&mut output.events))
+    }
+
+    fn initialize(&mut self, hwnd: HWND) -> bool {
+        let Some(frame_touchpad_history) = frame_touchpad_history_lookup() else {
+            return false;
+        };
+        let Some(process_pointer_frames) = process_pointer_frames_lookup() else {
+            return false;
+        };
+        let Some(report_inertia) = report_inertia_lookup() else {
+            return false;
+        };
+
+        let mut context = std::ptr::null_mut();
+        if unsafe { CreateInteractionContext(&mut context) } < 0 || context.is_null() {
+            return false;
+        }
+        self.hwnd = hwnd;
+        self.context = context;
+        self.frame_touchpad_history = Some(frame_touchpad_history);
+        self.process_pointer_frames = Some(process_pointer_frames);
+        self.report_inertia = Some(report_inertia);
+        self.with_output(|output| {
+            output.hwnd = hwnd;
+            output.report_inertia = Some(report_inertia);
+        });
+
+        let configuration = INTERACTION_CONTEXT_CONFIGURATION {
+            interactionId: INTERACTION_ID_MANIPULATION,
+            enable: INTERACTION_CONFIGURATION_FLAG_MANIPULATION
+                | INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_X
+                | INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_Y
+                | INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_INERTIA
+                | INTERACTION_CONFIGURATION_FLAG_MANIPULATION_RAILS_X
+                | INTERACTION_CONFIGURATION_FLAG_MANIPULATION_RAILS_Y,
+        };
+        let configured = unsafe {
+            SetInteractionConfigurationInteractionContext(context, 1, &configuration) >= 0
+                && SetPropertyInteractionContext(
+                    context,
+                    INTERACTION_CONTEXT_PROPERTY_MEASUREMENT_UNITS,
+                    1, // screen units, converted to egui points below
+                ) >= 0
+                && SetPropertyInteractionContext(
+                    context,
+                    INTERACTION_CONTEXT_PROPERTY_FILTER_POINTERS,
+                    0,
+                ) >= 0
+                && RegisterOutputCallbackInteractionContext(
+                    context,
+                    Some(interaction_output_callback),
+                    Arc::as_ptr(&self.output).cast(),
+                ) >= 0
+        };
+        if !configured {
+            self.shutdown();
+            return false;
+        }
+
+        let subclass: SUBCLASSPROC = Some(touchpad_window_subclass);
+        let installed = unsafe {
+            SetWindowSubclass(
+                hwnd,
+                subclass,
+                TOUCHPAD_SUBCLASS_ID,
+                (self as *mut Self) as usize,
+            ) != 0
+        };
+        if !installed {
+            self.shutdown();
+            return false;
+        }
+        self.subclass_installed = true;
+        self.interaction_context_ready = true;
+        true
+    }
+
+    fn process_pointer_message(&mut self, wparam: WPARAM) {
+        if !self.interaction_context_ready {
+            return;
+        }
+        let pointer_id = (wparam as u32) & 0xffff;
+        if !is_touchpad_pointer(u64::from(pointer_id)) {
+            return;
+        }
+        self.native_touchpad_seen = true;
+
+        let Some(get_history) = self.frame_touchpad_history else {
+            return;
+        };
+        let Some(process_frames) = self.process_pointer_frames else {
+            return;
+        };
+
+        let mut frame_count = 0;
+        let mut pointer_count = 0;
+        if unsafe {
+            get_history(
+                pointer_id,
+                &mut frame_count,
+                &mut pointer_count,
+                std::ptr::null_mut(),
+            )
+        } == 0
+            || frame_count == 0
+            || pointer_count == 0
+        {
+            return;
+        }
+
+        let Some(info_count) = (frame_count as usize).checked_mul(pointer_count as usize) else {
+            return;
+        };
+        let mut touch_infos = vec![POINTER_TOUCH_INFO::default(); info_count];
+        let mut actual_frame_count = frame_count;
+        let mut actual_pointer_count = pointer_count;
+        if unsafe {
+            get_history(
+                pointer_id,
+                &mut actual_frame_count,
+                &mut actual_pointer_count,
+                touch_infos.as_mut_ptr(),
+            )
+        } == 0
+        {
+            return;
+        }
+        let Some(actual_info_count) =
+            (actual_frame_count as usize).checked_mul(actual_pointer_count as usize)
+        else {
+            return;
+        };
+        if actual_info_count != touch_infos.len() {
+            return;
+        }
+        let pointer_infos = touch_infos
+            .into_iter()
+            .map(|touch_info| POINTER_TYPE_INFO {
+                r#type: touch_info.pointerInfo.pointerType,
+                Anonymous: POINTER_TYPE_INFO_0 {
+                    touchInfo: touch_info,
+                },
+            })
+            .collect::<Vec<_>>();
+        let result = unsafe {
+            process_frames(
+                self.context,
+                actual_frame_count,
+                actual_pointer_count,
+                pointer_infos.as_ptr(),
+            )
+        };
+        if result < 0 {
+            log::debug!("Windows Interaction Context rejected a pointer frame: {result:#x}");
+        }
+    }
+
+    fn handle_window_message(&mut self, message: u32, wparam: WPARAM) {
+        match message {
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+                self.process_pointer_message(wparam);
+            }
+            WM_TIMER
+                if self.with_output(|output| {
+                    output.inertia_timer != 0 && wparam == output.inertia_timer
+                }) =>
+            {
+                if !self.context.is_null() {
+                    let _ = unsafe { ProcessInertiaInteractionContext(self.context) };
+                }
+            }
+            WM_STOPINERTIA | WM_ENDINERTIA => {
+                if !self.context.is_null() {
+                    let _ = unsafe { StopInteractionContext(self.context) };
+                }
+                self.with_output(|output| {
+                    if output.momentum_active {
+                        push_momentum_scroll(&mut output.events, Vec2::ZERO, TouchPhase::End);
+                        output.momentum_active = false;
+                    }
+                    output.stop_inertia_reporting();
+                    output.request_repaint();
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.with_output(NativeOutputState::stop_inertia_reporting);
+        if self.subclass_installed && !self.hwnd.is_null() {
+            unsafe {
+                let _ = RemoveWindowSubclass(
+                    self.hwnd,
+                    Some(touchpad_window_subclass),
+                    TOUCHPAD_SUBCLASS_ID,
+                );
+            }
+        }
+        self.subclass_installed = false;
+        self.interaction_context_ready = false;
+        if !self.context.is_null() {
+            unsafe {
+                let _ = DestroyInteractionContext(self.context);
+            }
+        }
+        self.context = std::ptr::null_mut();
+        self.hwnd = std::ptr::null_mut();
+        self.frame_touchpad_history = None;
+        self.process_pointer_frames = None;
+        self.report_inertia = None;
+        self.native_touchpad_seen = false;
+        self.with_output(|output| *output = NativeOutputState::default());
+    }
+}
+
+#[cfg(windows)]
+impl NativeOutputState {
+    fn on_interaction_output(&mut self, output: &INTERACTION_CONTEXT_OUTPUT) {
+        if output.interactionId != INTERACTION_ID_MANIPULATION {
+            return;
+        }
+        let flags = output.interactionFlags;
+        if flags & INTERACTION_FLAG_CANCEL != 0 {
+            if self.momentum_active {
+                push_momentum_scroll(&mut self.events, Vec2::ZERO, TouchPhase::Cancel);
+            } else if self.trackpad_active {
+                push_trackpad_scroll(&mut self.events, Vec2::ZERO, TouchPhase::Cancel);
+            }
+            self.trackpad_active = false;
+            self.momentum_active = false;
+            self.stop_inertia_reporting();
+            self.request_repaint();
+            return;
+        }
+
+        if flags & INTERACTION_FLAG_INERTIA != 0 {
+            // Keep live finger motion on the direct pointer path. Give egui a
+            // separate Momentum phase once the Windows recognizer takes over.
+            if !self.momentum_active {
+                if self.trackpad_active {
+                    push_trackpad_scroll(&mut self.events, Vec2::ZERO, TouchPhase::End);
+                    self.trackpad_active = false;
+                }
+                push_momentum_scroll(&mut self.events, Vec2::ZERO, TouchPhase::Start);
+                self.momentum_active = true;
+            }
+
+            let manipulation = unsafe { output.arguments.manipulation };
+            let points_per_pixel = 1.0 / self.pixels_per_point.max(0.01);
+            let delta = Vec2::new(
+                manipulation.delta.translationX,
+                manipulation.delta.translationY,
+            ) * points_per_pixel;
+            if delta.is_finite() && delta != Vec2::ZERO {
+                push_momentum_scroll(&mut self.events, delta, TouchPhase::Move);
+            }
+        }
+
+        if flags & INTERACTION_FLAG_END != 0
+            || (self.inertia_timer != 0 && flags & INTERACTION_FLAG_INERTIA == 0)
+        {
+            if self.momentum_active {
+                push_momentum_scroll(&mut self.events, Vec2::ZERO, TouchPhase::End);
+                self.momentum_active = false;
+            } else if self.trackpad_active {
+                push_trackpad_scroll(&mut self.events, Vec2::ZERO, TouchPhase::End);
+                self.trackpad_active = false;
+            }
+            self.stop_inertia_reporting();
+        }
+
+        // A terminal END can include one final inertia sample. Do not restart the timer after stopping it above.
+        if flags & INTERACTION_FLAG_INERTIA != 0
+            && flags & INTERACTION_FLAG_END == 0
+            && self.inertia_timer == 0
+        {
+            let timer = unsafe { SetTimer(self.hwnd, TOUCHPAD_INERTIA_TIMER_ID, 15, None) };
+            if timer != 0 {
+                self.inertia_timer = timer;
+                if let Some(report_inertia) = self.report_inertia {
+                    let _ = unsafe { report_inertia(self.hwnd, 1) };
+                }
+            }
+        }
+        self.request_repaint();
+    }
+
+    fn request_repaint(&self) {
+        if let Some(context) = &self.repaint_context {
+            context.request_repaint();
+        }
+    }
+
+    fn stop_inertia_reporting(&mut self) {
+        if self.inertia_timer == 0 {
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(self.hwnd, self.inertia_timer);
+            if let Some(report_inertia) = self.report_inertia {
+                let _ = report_inertia(self.hwnd, 0);
+            }
+        }
+        self.inertia_timer = 0;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for NativeInteractionState {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn touchpad_window_subclass(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    reference_data: usize,
+) -> LRESULT {
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if reference_data != 0 {
+            let native = unsafe { &mut *(reference_data as *mut NativeInteractionState) };
+            native.handle_window_message(message, wparam);
+        }
+    }));
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn interaction_output_callback(
+    client_data: *const std::ffi::c_void,
+    output: *const INTERACTION_CONTEXT_OUTPUT,
+) {
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if client_data.is_null() || output.is_null() {
+            return;
+        }
+        // Interaction Context calls this synchronously from inside the
+        // subclass while it is already mutably borrowing NativeInteractionState.
+        // The callback owns a separate mutex-backed output queue so it never
+        // creates a second mutable reference to that state.
+        let output_state = unsafe { &*(client_data as *const Mutex<NativeOutputState>) };
+        let mut output_state = output_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        output_state.on_interaction_output(unsafe { &*output });
+    }));
+}
+
+#[cfg(windows)]
+fn frame_touchpad_history_lookup() -> Option<GetPointerFrameTouchpadInfoHistory> {
+    static GET_HISTORY: OnceLock<Option<GetPointerFrameTouchpadInfoHistory>> = OnceLock::new();
+    *GET_HISTORY.get_or_init(|| {
+        let module = unsafe { GetModuleHandleW(USER32_DLL.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        // GetPointerFrameTouchpadInfoHistory is exported by user32 ordinal 2694.
+        let address = unsafe { GetProcAddress(module, 2694usize as *const u8) }?;
+        Some(unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetPointerFrameTouchpadInfoHistory,
+            >(address)
+        })
+    })
+}
+
+#[cfg(windows)]
+fn process_pointer_frames_lookup() -> Option<ProcessPointerFramesInteractionContext2> {
+    static PROCESS: OnceLock<Option<ProcessPointerFramesInteractionContext2>> = OnceLock::new();
+    *PROCESS.get_or_init(|| {
+        let module = unsafe { GetModuleHandleW(NINPUT_DLL.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        // Windows exports this Precision Touchpad entry point by ordinal 2507.
+        let address = unsafe { GetProcAddress(module, 2507usize as *const u8) }?;
+        Some(unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                ProcessPointerFramesInteractionContext2,
+            >(address)
+        })
+    })
+}
+
+#[cfg(windows)]
+fn report_inertia_lookup() -> Option<ReportWindowContentInertia> {
+    static REPORT: OnceLock<Option<ReportWindowContentInertia>> = OnceLock::new();
+    *REPORT.get_or_init(|| {
+        let module = unsafe { GetModuleHandleW(USER32_DLL.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        let address = unsafe { GetProcAddress(module, b"ReportWindowContentInertia\0".as_ptr()) }?;
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, ReportWindowContentInertia>(
+                address,
+            )
+        })
+    })
+}
+
+#[cfg(windows)]
+fn touchpad_registration() -> Option<RegisterTouchpadCapableWindow> {
+    static REGISTER: OnceLock<Option<RegisterTouchpadCapableWindow>> = OnceLock::new();
+    *REGISTER.get_or_init(|| {
+        // This API is not present in all Windows SDKs. Resolve its documented
+        // name at runtime so older Windows builds retain the wheel fallback.
+        let module = unsafe { GetModuleHandleW(USER32_DLL.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        let address = unsafe { GetProcAddress(module, b"RegisterTouchpadCapableWindow\0".as_ptr()) }?;
+        // GetProcAddress returns an untyped function pointer. The signature
+        // matches Microsoft's documented BOOL(HWND, BOOL) declaration.
+        Some(unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                RegisterTouchpadCapableWindow,
+            >(address)
+        })
+    })
+}
+
+#[cfg(windows)]
+fn pointer_type_lookup() -> Option<GetPointerType> {
+    static GET_POINTER_TYPE: OnceLock<Option<GetPointerType>> = OnceLock::new();
+    *GET_POINTER_TYPE.get_or_init(|| {
+        let module = unsafe { GetModuleHandleW(USER32_DLL.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        let address = unsafe { GetProcAddress(module, b"GetPointerType\0".as_ptr()) }?;
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, GetPointerType>(address)
+        })
+    })
+}
+
+#[cfg(windows)]
+fn is_touchpad_pointer(pointer_id: u64) -> bool {
+    let Some(get_pointer_type) = pointer_type_lookup() else {
+        return false;
+    };
+    let Ok(pointer_id) = u32::try_from(pointer_id) else {
+        return false;
+    };
+    let mut pointer_type = 0;
+    unsafe { get_pointer_type(pointer_id, &mut pointer_type) != 0 && pointer_type == PT_TOUCHPAD }
+}
+
+#[cfg(windows)]
+pub(super) fn restore_at(
+    input: &mut RawInput,
+    scroll_state: &mut ScrollState,
+    line_scroll_speed: f32,
+    context: &egui::Context,
+) {
     restore_at_if(input, layout_types_at);
+    scroll_state
+        .native
+        .set_ui_context(context, context.pixels_per_point());
+    scroll_state.native_touchpad_seen |= scroll_state.native.native_touchpad_seen;
+    if scroll_state.native_touchpad_registered {
+        route_touchpad_scroll(input, scroll_state);
+    }
+    if !scroll_state.native_touchpad_seen {
+        normalize_windows_line_scroll(input, scroll_state, line_scroll_speed);
+    }
+}
+
+#[cfg(windows)]
+fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
+    let mut initial_positions = state.native_touchpad_positions.clone();
+    let mut frame_positions = state.native_touchpad_positions.clone();
+    let was_active = state.native_touchpad_scroll_active;
+    let use_interaction_context = state.native.interaction_context_ready;
+    let mut saw_touchpad_start = false;
+    let mut saw_touchpad_end = false;
+    let mut cancelled = false;
+    let mut events = Vec::with_capacity(input.events.len() + 4);
+
+    for event in input.events.drain(..) {
+        if let Event::Touch { id, phase, pos, .. } = &event {
+            let pointer_id = id.0;
+            let is_touchpad = state.native_touchpad_pointer_ids.contains(&pointer_id)
+                || (matches!(phase, TouchPhase::Start | TouchPhase::Move)
+                    && is_touchpad_pointer(pointer_id));
+
+            if is_touchpad {
+                if !state.native_touchpad_seen {
+                    log::info!("received native Windows Precision Touchpad input");
+                }
+                state.native_touchpad_seen = true;
+                state.native.native_touchpad_seen = true;
+                state.suppress_touch_pointer = true;
+                match phase {
+                    TouchPhase::Start | TouchPhase::Move => {
+                        saw_touchpad_start |= *phase == TouchPhase::Start;
+                        initial_positions.entry(pointer_id).or_insert(*pos);
+                        frame_positions.insert(pointer_id, *pos);
+                        state.native_touchpad_pointer_ids.insert(pointer_id);
+                        state.native_touchpad_positions.insert(pointer_id, *pos);
+                    }
+                    TouchPhase::End | TouchPhase::Cancel => {
+                        saw_touchpad_end = true;
+                        cancelled |= *phase == TouchPhase::Cancel;
+                        if !initial_positions.contains_key(&pointer_id) {
+                            initial_positions.insert(
+                                pointer_id,
+                                state
+                                    .native_touchpad_positions
+                                    .get(&pointer_id)
+                                    .copied()
+                                    .unwrap_or(*pos),
+                            );
+                        }
+                        if *phase == TouchPhase::End {
+                            frame_positions.insert(pointer_id, *pos);
+                        } else {
+                            frame_positions.remove(&pointer_id);
+                        }
+                        state.native_touchpad_pointer_ids.remove(&pointer_id);
+                        state.native_touchpad_positions.remove(&pointer_id);
+                    }
+                }
+                continue;
+            }
+        }
+
+        if state.suppress_touch_pointer
+            && matches!(
+                &event,
+                Event::PointerMoved(_)
+                    | Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        ..
+                    }
+                    | Event::PointerGone
+            )
+        {
+            continue;
+        }
+        events.push(event);
+    }
+
+    let is_active = !state.native_touchpad_pointer_ids.is_empty();
+    if !was_active && (is_active || saw_touchpad_start) {
+        push_trackpad_scroll(&mut events, Vec2::ZERO, TouchPhase::Start);
+        state.native.set_trackpad_active(true);
+    }
+
+    if was_active || saw_touchpad_start {
+        let mut delta = Vec2::ZERO;
+        let mut shared_pointers = 0usize;
+        for (pointer_id, old_position) in initial_positions {
+            if let Some(new_position) = frame_positions.get(&pointer_id) {
+                delta += *new_position - old_position;
+                shared_pointers += 1;
+            }
+        }
+        if shared_pointers > 0 {
+            delta /= shared_pointers as f32;
+            if delta != Vec2::ZERO {
+                // Keep active panning on the direct pointer path so the
+                // interaction recognizer cannot add latency or smoothing.
+                delta = -delta;
+                push_trackpad_scroll(&mut events, delta, TouchPhase::Move);
+            }
+        }
+    }
+
+    if !use_interaction_context && (was_active || saw_touchpad_end) && !is_active {
+        push_trackpad_scroll(
+            &mut events,
+            Vec2::ZERO,
+            if cancelled {
+                TouchPhase::Cancel
+            } else {
+                TouchPhase::End
+            },
+        );
+        state.native.set_trackpad_active(false);
+    }
+
+    let momentum_active = state.native.momentum_active();
+    if (use_interaction_context && saw_touchpad_end && !is_active && !momentum_active)
+        || (momentum_active && state.native.trackpad_active())
+    {
+        if state.native.trackpad_active() {
+            push_trackpad_scroll(
+                &mut events,
+                Vec2::ZERO,
+                if cancelled {
+                    TouchPhase::Cancel
+                } else {
+                    TouchPhase::End
+                },
+            );
+            state.native.set_trackpad_active(false);
+        }
+    }
+    let native_events = state.native.take_output_events();
+    events.extend(native_events);
+    state.native_touchpad_scroll_active = is_active;
+    if !is_active {
+        state.suppress_touch_pointer = false;
+    }
+    input.events = events;
+}
+
+#[cfg(windows)]
+fn push_trackpad_scroll(events: &mut Vec<Event>, delta: Vec2, phase: TouchPhase) {
+    events.push(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta,
+        phase,
+        source: MouseWheelSource::Trackpad,
+        modifiers: Modifiers::NONE,
+    });
+}
+
+#[cfg(windows)]
+fn push_momentum_scroll(events: &mut Vec<Event>, delta: Vec2, phase: TouchPhase) {
+    events.push(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta,
+        phase,
+        source: MouseWheelSource::Momentum,
+        modifiers: Modifiers::NONE,
+    });
+}
+
+/// winit reports Windows scrolling as line deltas with an unknown source. Treat
+/// each line update as direct trackpad input: this covers Precision Touchpads
+/// whose driver rounds each update to a whole line, which egui would otherwise
+/// low-pass smooth as discrete wheel input.
+#[cfg(windows)]
+fn normalize_windows_line_scroll(
+    input: &mut RawInput,
+    scroll_state: &mut ScrollState,
+    line_scroll_speed: f32,
+) {
+    const SCROLL_ACTION_TIMEOUT: f64 = 0.150;
+
+    let time = input.time;
+    if let Some(time) = time {
+        if scroll_state
+            .last_wheel_event
+            .is_some_and(|last| SCROLL_ACTION_TIMEOUT < time - last)
+        {
+            scroll_state.direct_line_scroll = false;
+        }
+    }
+    let starts_line_scroll = !scroll_state.direct_line_scroll;
+
+    let mut events = Vec::with_capacity(input.events.len());
+    let mut sent_scroll_start = false;
+
+    for event in input.events.drain(..) {
+        match event {
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta,
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers,
+            } => {
+                if let Some(time) = time {
+                    scroll_state.last_wheel_event = Some(time);
+                }
+                if starts_line_scroll && !sent_scroll_start {
+                    events.push(Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: Vec2::ZERO,
+                        phase: TouchPhase::Start,
+                        source: MouseWheelSource::Trackpad,
+                        modifiers,
+                    });
+                    sent_scroll_start = true;
+                }
+                scroll_state.direct_line_scroll = true;
+                events.push(Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: delta * -line_scroll_speed,
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Trackpad,
+                    modifiers,
+                });
+            }
+            event @ Event::MouseWheel {
+                phase: TouchPhase::End | TouchPhase::Cancel,
+                ..
+            } => {
+                scroll_state.direct_line_scroll = false;
+                scroll_state.last_wheel_event = None;
+                events.push(event);
+            }
+            event @ Event::MouseWheel {
+                phase: TouchPhase::Start,
+                ..
+            } => {
+                scroll_state.direct_line_scroll = false;
+                scroll_state.last_wheel_event = time;
+                events.push(event);
+            }
+            event => events.push(event),
+        }
+    }
+
+    input.events = events;
 }
 
 fn restore_at_if(input: &mut RawInput, layout_types_at: impl Fn() -> bool) {
@@ -116,5 +1077,65 @@ mod tests {
             restore_at_if(&mut input, || layout_types_at);
             assert_eq!(input.events, [event]);
         }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_line_scroll_stays_direct_for_the_whole_action() {
+        let mut state = ScrollState::default();
+        let mut input = RawInput {
+            time: Some(1.0),
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -0.25),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+
+        normalize_windows_line_scroll(&mut input, &mut state, 1.0);
+
+        assert_eq!(
+            input.events,
+            [
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::Start,
+                    source: MouseWheelSource::Trackpad,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, 0.25),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Trackpad,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        );
+
+        input.time = Some(1.02);
+        input.events = vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }];
+        normalize_windows_line_scroll(&mut input, &mut state, 1.0);
+
+        assert_eq!(
+            input.events,
+            [Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 1.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Trackpad,
+                modifiers: Modifiers::NONE,
+            }]
+        );
+        assert!(state.direct_line_scroll);
     }
 }

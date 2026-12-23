@@ -12777,6 +12777,35 @@ impl App {
             // Files dropped or pasted on the lock screen go nowhere.
             self.dropping = false;
         } else {
+            #[cfg(windows)]
+            {
+                // fastframe-scroll's Windows defaults leave its touchpad
+                // glide disabled, but it still axis-locks every wheel frame.
+                // Preserve egui's original point deltas for native PTP
+                // contact and momentum so Windows' two-axis motion stays
+                // immediate; clear the helper's remembered axis afterward.
+                let native_trackpad_frame = ctx.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                source: egui::MouseWheelSource::Trackpad
+                                    | egui::MouseWheelSource::Momentum,
+                                ..
+                            }
+                        )
+                    })
+                });
+                let original_scroll =
+                    native_trackpad_frame.then(|| ctx.input(|input| input.smooth_scroll_delta));
+                self.scrolling.apply(ctx);
+                if let Some(original_scroll) = original_scroll {
+                    ctx.input_mut(|input| input.smooth_scroll_delta = original_scroll);
+                    self.scrolling.stop();
+                }
+            }
+            #[cfg(not(windows))]
             self.scrolling.apply(ctx);
             self.route_scroll(ctx);
             // A menu paste joins the frame's input as the keyboard's own
