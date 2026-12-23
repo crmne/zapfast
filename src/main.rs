@@ -500,6 +500,9 @@ fn run() -> eframe::Result<()> {
                     let links = zapfast::opener::Links::default();
                     #[cfg(all(unix, not(target_os = "macos")))]
                     cc.egui_ctx.add_plugin(links.plugin());
+                    #[cfg(target_os = "windows")]
+                    cc.egui_ctx
+                        .add_plugin(zapfast::opener::SystemLinks::default());
                     #[cfg(feature = "demo")]
                     if cli.demo_macos {
                         zapfast::theme::preview_macos(&cc.egui_ctx);
