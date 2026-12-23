@@ -768,9 +768,6 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
     ui.add_space(4.0);
 
     let needle = crate::util::search_key(app.forward_search.trim());
-    // Spread uncached titles over frames so the first keystroke stays responsive.
-    let mut started = None;
-    let mut pending = false;
     // Keep indices so only rows on screen copy the participant lists.
     let mut chats: Vec<usize> = (0..app.chats.len())
         .filter(|&index| {
@@ -778,18 +775,7 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
             if !forwardable(chat) || app.blocklist.contains(&chat.id) {
                 return false;
             }
-            if needle.is_empty() {
-                return true;
-            }
-            if let Some(title) = app.forward_titles.borrow().get(&chat.id) {
-                return forward_matches(app, chat, title, &needle);
-            }
-            let start = started.get_or_insert_with(std::time::Instant::now);
-            if start.elapsed() >= std::time::Duration::from_millis(4) {
-                pending = true;
-                return false;
-            }
-            forward_matches(app, chat, &forward_title(app, chat), &needle)
+            needle.is_empty() || forward_matches(app, chat, &forward_title(app, chat), &needle)
         })
         .collect();
     chats.sort_by_key(|&index| std::cmp::Reverse(app.chats[index].last_activity));
@@ -886,10 +872,7 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
                     app.actions.push(Action::ToggleForwardRecipient(id));
                 }
             }
-            if pending {
-                ui.ctx().request_repaint();
-                ui.spinner();
-            } else if chats.is_empty() {
+            if chats.is_empty() {
                 theme::text(
                     ui,
                     crate::i18n::gettext(app.locale, "No writable chats found"),
@@ -2451,13 +2434,7 @@ mod tests {
         for search in ["", "sim", "simo"] {
             app.forward_search = search.into();
             let mut times = Vec::new();
-            while times.len() < 30
-                || (search == "sim" && app.forward_titles.borrow().len() < app.chats.len())
-            {
-                assert!(
-                    times.len() <= app.chats.len(),
-                    "forward search stopped making progress"
-                );
+            while times.len() < 30 {
                 // The warm search phase hovers the drawn rows and keeps one of
                 // them selected every few frames, as a reader picking
                 // recipients does.
