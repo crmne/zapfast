@@ -1044,7 +1044,10 @@ zapfast 'https://chat.whatsapp.com/AbCdEf1234567890XyZ'
 ```
 
 A number on its own, a `wa.me` or `api.whatsapp.com` link, and the
-`whatsapp://send?phone=` URI all name the same chat. A `text=` template, which
+`whatsapp://send?phone=` URI all name the same chat. The `http` and `https`
+prefixes in these links are case-insensitive.
+
+A `text=` template, which
 most shared links carry, lands in the composer without being sent, so you can
 edit it or add to it before sending. The composer keeps whatever you were
 already typing, and a chat with unsent text of your own keeps it: a template

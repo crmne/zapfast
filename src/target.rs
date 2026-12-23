@@ -133,9 +133,10 @@ fn split_query(target: &str) -> (&str, &str) {
 
 /// The host and path of an `http(s)` link, the scheme off.
 fn http_host_path(target: &str) -> Option<(&str, &str)> {
-    let rest = target
-        .strip_prefix("https://")
-        .or_else(|| target.strip_prefix("http://"))?;
+    let (scheme, rest) = target.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
     Some(rest.split_once('/').unwrap_or((rest, "")))
 }
 
@@ -256,6 +257,19 @@ mod tests {
         ] {
             assert_eq!(chat_of_argument(target), CHAT, "{target}");
         }
+    }
+
+    #[test]
+    fn chat_links_ignore_scheme_case_and_preserve_template_case() {
+        let expected = parse("https://wa.me/20123456789?text=Hello%20ZapFast").unwrap();
+        for target in [
+            "HTTPS://wa.me/20123456789?text=Hello%20ZapFast",
+            "HtTp://WA.ME/20123456789?text=Hello%20ZapFast",
+            "Https://api.whatsapp.com/send?phone=20123456789&text=Hello%20ZapFast",
+        ] {
+            assert_eq!(parse(target).as_ref(), Some(&expected), "{target}");
+        }
+        assert_eq!(parse("HTTPS://example.com/20123456789"), None);
     }
 
     #[test]
