@@ -684,6 +684,13 @@ pub enum Command {
         names: Vec<(String, String)>,
         failed: bool,
     },
+    /// Internal: Muse's name from its A/B prop, for its chat while unnamed;
+    /// `None` when the prop did not come, to be asked again.
+    MuseName {
+        generation: u64,
+        id: String,
+        name: Option<String>,
+    },
     /// Internal: the one-time replay of the phone's stars, for those made
     /// before ZapFast followed them, finished.
     StarsRecovered {

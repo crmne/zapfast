@@ -880,6 +880,13 @@ first time it opens for a chat. A changed picture replaces the old one in
 place, so the cached copy stays visible until the new one arrives. Each size is
 checked at most once every 15 minutes, so reopening chats does not keep asking.
 
+A chat with an AI bot takes its name from the bot's profile. Muse has no
+profile picture to ask for, and often no name in its profile: ZapFast takes
+both from the profile WhatsApp sends for Muse on each connection, as WhatsApp
+Web does, and downloads the picture from the address given there, through your
+proxy if one is set. When that profile has not arrived yet, Muse's chat keeps
+its earlier name and picture, and they are asked for again later.
+
 The contact or group details, opened from the chat header or by right-clicking
 a chat in the list, show a chat's disappearing-messages timer, or **Off** once
 it has been turned off. Click the timer to choose **Off**, **24 hours**,
