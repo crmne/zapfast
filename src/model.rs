@@ -1692,6 +1692,65 @@ impl Content {
         }
     }
 
+    /// The name of a document that arrives without one.
+    pub const UNNAMED_DOCUMENT: &'static str = "Document";
+
+    /// Fills in what a caption edit leaves out from `old`, the message it
+    /// edits. WhatsApp sends the new caption alone, without the attachment's
+    /// name, size, type or length, so taking the edit as it came turned a
+    /// file into an unnamed "Document" of 0 bytes (#1515).
+    pub fn keep_attachment_details(&mut self, old: &Content) {
+        if std::mem::discriminant(self) != std::mem::discriminant(old) {
+            return;
+        }
+        // An edit that names its file describes it in full.
+        if let (
+            Self::Document {
+                file_name, pages, ..
+            },
+            Self::Document {
+                file_name: old_name,
+                pages: old_pages,
+                ..
+            },
+        ) = (&mut *self, old)
+            && file_name == Self::UNNAMED_DOCUMENT
+        {
+            file_name.clone_from(old_name);
+            *pages = pages.or(*old_pages);
+        }
+        if let (
+            Self::Video {
+                seconds, gif, note, ..
+            },
+            Self::Video {
+                seconds: old_seconds,
+                gif: old_gif,
+                note: old_note,
+                ..
+            },
+        ) = (&mut *self, old)
+        {
+            *seconds = seconds.or(*old_seconds);
+            *gif |= old_gif;
+            *note |= old_note;
+        }
+        if let (Some(new), Some(old)) = (self.media_mut(), old.media()) {
+            if new.mime.is_empty() {
+                new.mime.clone_from(&old.mime);
+            }
+            if new.size == 0 {
+                new.size = old.size;
+            }
+            if new.width.is_none() || new.height.is_none() {
+                (new.width, new.height) = (old.width, old.height);
+            }
+            if new.album.is_none() {
+                new.album.clone_from(&old.album);
+            }
+        }
+    }
+
     /// Carries downloaded file paths over from `old` when rederiving content
     /// from the raw protobuf: the main attachment, a motion photo's clip, an
     /// audio sticker's sound and each carousel card's image.

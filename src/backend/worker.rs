@@ -6090,6 +6090,7 @@ impl Worker {
                         let existing = self.archive.message(&chat, &target).ok().flatten();
                         if let Some(existing) = &existing {
                             content.keep_local_paths(&existing.content);
+                            content.keep_attachment_details(&existing.content);
                         }
                         if let Ok(true) = self
                             .archive
@@ -7490,12 +7491,17 @@ impl Worker {
                 if let Some(existing) = existing {
                     existed = true;
                     row.content.keep_local_paths(&existing.content);
+                    if row.edited {
+                        row.content.keep_attachment_details(&existing.content);
+                    }
                     keep_live_location_notice(&mut row.content, &existing);
                     // A repeated original must not undo a later edit or revoke.
                     if (existing.edited && !row.edited)
                         || matches!(existing.content, Content::Revoked)
                     {
-                        row.content = existing.content.clone();
+                        let original =
+                            std::mem::replace(&mut row.content, existing.content.clone());
+                        row.content.keep_attachment_details(&original);
                         row.edited = existing.edited;
                         row.quoted = existing.quoted;
                         row.mentions = existing.mentions;
@@ -14808,7 +14814,7 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
         let file_name = non_empty(&document.file_name)
             .or_else(|| non_empty(&document.title))
             .map_or_else(
-                || "Document".to_owned(),
+                || Content::UNNAMED_DOCUMENT.to_owned(),
                 |name| crate::safety::plain_file_name(&name),
             );
         return Some(Content::Document {
@@ -24367,6 +24373,128 @@ mod receipt_tests {
             worker.archive.meta("derived").unwrap().as_deref(),
             Some("4")
         );
+    }
+
+    /// Editing a file's caption sends the caption alone: the file keeps its
+    /// name, type, size and page count (#1515), whether the edit arrives live
+    /// or in history, before or after the original.
+    #[test]
+    fn a_caption_edit_keeps_the_attachments_details() {
+        let document = |name: Option<&str>, caption: &str| {
+            let mut document = wa::message::DocumentMessage::default();
+            document.caption = Some(caption.into());
+            if let Some(name) = name {
+                document.file_name = Some(name.into());
+                document.mimetype = Some("application/pdf".into());
+                document.file_length = Some(4096);
+                document.page_count = Some(3);
+            }
+            let mut proto = wa::Message::default();
+            proto.document_message = MessageField::some(document);
+            proto
+        };
+        let video = |full: bool, caption: &str| {
+            let mut video = wa::message::VideoMessage::default();
+            video.caption = Some(caption.into());
+            if full {
+                video.mimetype = Some("video/mp4".into());
+                video.file_length = Some(2048);
+                video.seconds = Some(7);
+                video.width = Some(640);
+                video.height = Some(360);
+            }
+            let mut proto = wa::Message::default();
+            proto.video_message = MessageField::some(video);
+            proto
+        };
+        let edit = |target: &str, body: wa::Message| {
+            let mut key = wa::MessageKey::default();
+            key.id = Some(target.into());
+            let mut protocol = wa::message::ProtocolMessage::default();
+            protocol.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+            protocol.key = MessageField::some(key);
+            protocol.edited_message = MessageField::some(body);
+            let mut proto = wa::Message::default();
+            proto.protocol_message = MessageField::some(protocol);
+            proto
+        };
+        let entry = |id: &str, body: wa::Message| {
+            history_entry(PEER, id, false, None, body, Vec::new(), None)
+        };
+        let check = |worker: &Worker, how: &str| {
+            let filed = worker.archive.message(PEER, "file").unwrap().unwrap();
+            assert!(filed.edited, "{how}");
+            let Content::Document {
+                media,
+                file_name,
+                caption,
+                pages,
+            } = filed.content
+            else {
+                panic!("{how}: still a document");
+            };
+            assert_eq!(caption.as_deref(), Some("Fixed"), "{how}");
+            assert_eq!(file_name, "report.pdf", "{how}");
+            assert_eq!(media.mime, "application/pdf", "{how}");
+            assert_eq!((media.size, pages), (4096, Some(3)), "{how}");
+        };
+
+        let (mut worker, _events, _inbox, _wa) = worker();
+        file_history_entries_for(
+            &mut worker,
+            PEER,
+            vec![
+                entry("file", document(Some("report.pdf"), "Fxied")),
+                entry("clip", video(true, "Fxied")),
+            ],
+        );
+        for body in [
+            edit("file", document(None, "Fixed")),
+            edit("clip", video(false, "Fixed")),
+        ] {
+            let info = MessageInfo {
+                id: "edit-event".into(),
+                source: MessageSource {
+                    chat: PEER.parse().unwrap(),
+                    sender: PEER.parse().unwrap(),
+                    ..Default::default()
+                },
+                timestamp: whatsapp_rust::wacore::time::from_secs(120).unwrap(),
+                ..Default::default()
+            };
+            worker.ingest(&Arc::new(body), &info);
+        }
+        check(&worker, "live");
+        let clip = worker.archive.message(PEER, "clip").unwrap().unwrap();
+        let Content::Video {
+            media,
+            seconds,
+            caption,
+            ..
+        } = clip.content
+        else {
+            panic!("still a video");
+        };
+        assert_eq!(caption.as_deref(), Some("Fixed"));
+        assert_eq!(
+            (media.size, media.width, media.height, seconds),
+            (2048, Some(640), Some(360), Some(7))
+        );
+
+        for edit_first in [false, true] {
+            let (mut worker, _events, _inbox, _wa) = self::worker();
+            let mut entries = vec![
+                entry("file", document(Some("report.pdf"), "Fxied")),
+                entry("edit-event", edit("file", document(None, "Fixed"))),
+            ];
+            if edit_first {
+                entries.reverse();
+            }
+            for entry in entries {
+                file_history_entries_for(&mut worker, PEER, vec![entry]);
+            }
+            check(&worker, "history");
+        }
     }
 
     #[test]
