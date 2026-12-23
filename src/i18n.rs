@@ -48,11 +48,13 @@ pub enum Locale {
     Dutch,
     #[serde(rename = "pl")]
     Polish,
+    #[serde(rename = "cs")]
+    Czech,
 }
 
 impl Locale {
     /// Every locale shown in the language picker, in a stable order.
-    pub const ALL: [Locale; 17] = [
+    pub const ALL: [Locale; 18] = [
         Self::English,
         Self::PortugueseBrazil,
         Self::PortuguesePortugal,
@@ -70,6 +72,7 @@ impl Locale {
         Self::Sundanese,
         Self::Dutch,
         Self::Polish,
+        Self::Czech,
     ];
 
     /// The language's own name, for the picker.
@@ -92,6 +95,7 @@ impl Locale {
             Self::Sundanese => "Basa Sunda",
             Self::Dutch => "Nederlands",
             Self::Polish => "Polski",
+            Self::Czech => "Čeština",
         }
     }
 
@@ -128,6 +132,7 @@ impl Locale {
             "su" => Self::Sundanese,
             "nl" => Self::Dutch,
             "pl" => Self::Polish,
+            "cs" => Self::Czech,
             "zh" => match (tag.script.as_deref(), tag.region.as_deref()) {
                 // An explicit script decides on its own: a tag that asks for
                 // Simplified and names a region where Traditional is the
@@ -166,6 +171,7 @@ impl fastframe_i18n::Locale for Locale {
             Self::Sundanese => Some(&su::Translator),
             Self::Dutch => Some(&nl::Translator),
             Self::Polish => Some(&pl::Translator),
+            Self::Czech => Some(&cs::Translator),
             Self::English => None,
         }
     }
@@ -380,6 +386,9 @@ mod tests {
         assert_eq!(Locale::from_system("jv"), Some(Locale::Javanese));
         assert_eq!(Locale::from_system("su-ID"), Some(Locale::Sundanese));
         assert_eq!(Locale::from_system("su"), Some(Locale::Sundanese));
+        assert_eq!(Locale::from_system("cs-CZ"), Some(Locale::Czech));
+        assert_eq!(Locale::from_system("cs_CZ.UTF-8"), Some(Locale::Czech));
+        assert_eq!(Locale::from_system("cs"), Some(Locale::Czech));
         assert_eq!(Locale::from_system("en-US"), Some(Locale::English));
         assert_eq!(Locale::from_system("ja-JP"), None);
         assert_eq!(Locale::default(), Locale::English);
@@ -519,6 +528,11 @@ mod tests {
                 "Pesen grup asli teu sadia",
             ),
             (
+                Locale::Czech,
+                "Odpovědět soukromě",
+                "Původní zpráva ze skupiny není k dispozici",
+            ),
+            (
                 Locale::Turkish,
                 "Özel olarak yanıtla",
                 "Orijinal grup mesajı kullanılamıyor",
@@ -603,6 +617,27 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn czech_catalog_translates_common_interface_text_and_plural_forms() {
+        assert_eq!(gettext(Locale::Czech, "Chats"), "Chaty");
+        assert_eq!(gettext(Locale::Czech, "Search"), "Hledat");
+        assert_eq!(gettext(Locale::Czech, "Settings"), "Nastavení");
+        assert_eq!(gettext(Locale::Czech, "Type a message"), "Napište zprávu");
+        assert_eq!(gettext(Locale::Czech, "Today"), "Dnes");
+        assert_eq!(
+            ngettext(Locale::Czech, "{} member", "{} members", 1),
+            "{} člen"
+        );
+        assert_eq!(
+            ngettext(Locale::Czech, "{} member", "{} members", 3),
+            "{} členové"
+        );
+        assert_eq!(
+            ngettext(Locale::Czech, "{} member", "{} members", 5),
+            "{} členů"
+        );
     }
 
     #[test]
