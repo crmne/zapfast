@@ -16,6 +16,8 @@ const PHONE_SERVER: &str = "s.whatsapp.net";
 const MIN_DIGITS: usize = 6;
 /// Most digits E.164 allows.
 const MAX_DIGITS: usize = 15;
+/// Most digits either part of a group id may have. Today's have 18.
+const MAX_GROUP_DIGITS: usize = 20;
 
 /// What a launch argument asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +85,25 @@ pub fn parse(target: &str) -> Option<Request> {
             .map(decode)
             .filter(|text| !text.trim().is_empty()),
     })
+}
+
+/// The group `target` names by its id, such as `120363000000000000@g.us`.
+///
+/// Only the id on its own counts, never one inside a link: a web page can
+/// hand over a link, and a group has no public address a page could mean.
+pub fn group(target: &str) -> Option<String> {
+    let id = target.trim();
+    let user = id.strip_suffix("@g.us")?;
+    // Older groups are named after their creator's number and a timestamp.
+    let mut parts = user.split('-');
+    let digits = |part: &str| {
+        (MIN_DIGITS..=MAX_GROUP_DIGITS).contains(&part.len())
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let valid = parts.next().is_some_and(digits)
+        && parts.next().is_none_or(digits)
+        && parts.next().is_none();
+    valid.then(|| id.to_owned())
 }
 
 /// The number `target` names, read where its own shape keeps it.
@@ -504,6 +525,35 @@ mod tests {
             "\u{2028}20123456789@s.whatsapp.net",
         ] {
             assert_eq!(Request::from_verb(verb), None, "{verb}");
+        }
+    }
+
+    #[test]
+    fn a_group_is_named_by_its_id_alone() {
+        for id in ["120363000000000000@g.us", "20123456789-1400000000@g.us"] {
+            assert_eq!(group(id).as_deref(), Some(id));
+            assert_eq!(group(&format!("  {id} ")).as_deref(), Some(id));
+            assert_eq!(parse(id), None, "a group is not a number: {id}");
+        }
+        for target in [
+            "",
+            "@g.us",
+            "120363000000000000",
+            "120363000000000000@g.us.evil",
+            "120363000000000000@s.whatsapp.net",
+            "120363000000000000@newsletter",
+            "12@g.us",
+            "123456789012345678901@g.us",
+            "20123456789-@g.us",
+            "20123456789-1400000000-1@g.us",
+            "20123456789 1400000000@g.us",
+            "120363000000000000@g.us?text=hello",
+            // A web page can hand over any of these.
+            "whatsapp://send?phone=120363000000000000@g.us",
+            "whatsapp:120363000000000000@g.us",
+            "https://wa.me/120363000000000000@g.us",
+        ] {
+            assert_eq!(group(target), None, "{target}");
         }
     }
 

@@ -227,6 +227,8 @@ pub enum Deferred {
     Message(crate::notify::NotificationTarget),
     /// A chat a link named, with the text it carried.
     Chat(crate::target::Request),
+    /// A group a launch named by its id.
+    Group(crate::model::ChatId),
     /// The code of a group invite a link named.
     Invite(String),
 }
@@ -246,9 +248,9 @@ pub struct AppLock {
     pub forgetting: Forgetting,
     /// What was asked for from outside while locked, in the order it
     /// arrived, replayed once unlocked: a clicked notification's message, a
-    /// chat a link named, or a group invite. Each names something the lock
-    /// would otherwise hide, so it waits rather than being dropped, and the
-    /// last one asked for ends up on screen.
+    /// chat a link named, a group, or a group invite. Each names something
+    /// the lock would otherwise hide, so it waits rather than being dropped,
+    /// and the last one asked for ends up on screen.
     pub deferred: Vec<Deferred>,
     /// The Settings password form, when open.
     pub form: Option<Form>,

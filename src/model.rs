@@ -3163,6 +3163,9 @@ pub enum Action {
         name: String,
         dismiss_dialog: bool,
     },
+    /// Opens a group named on the command line, when it is one of the chats
+    /// here. Never creates one.
+    OpenGroup(ChatId),
     /// Puts a template in the named chat's composer without sending it, the
     /// way a share link's `text=` asks. Carries the chat it belongs to, since
     /// a chat the app refuses to open must not put its text in another one.

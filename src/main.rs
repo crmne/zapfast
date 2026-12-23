@@ -102,7 +102,8 @@ struct Cli {
     demo_size: Option<String>,
 
     /// A number, a `wa.me` link, or a `whatsapp://` URI naming the chat to
-    /// open. Brings the running copy's window forward on that chat.
+    /// open, or the id of a group in your chats (`<digits>@g.us`). Brings the
+    /// running copy's window forward on that chat.
     #[arg(value_name = "TARGET")]
     target: Option<String>,
 
@@ -236,11 +237,16 @@ fn run() -> eframe::Result<()> {
         .target
         .as_deref()
         .and_then(zapfast::safety::group_invite_code);
+    // A group already in the chats, named by its id.
+    let group = cli.target.as_deref().and_then(zapfast::target::group);
     if let Some(argument) = cli.target.as_deref()
         && target.is_none()
         && invite.is_none()
+        && group.is_none()
     {
-        eprintln!("ZapFast cannot read a phone number or group invite link from {argument}");
+        eprintln!(
+            "ZapFast cannot read a phone number, group id or group invite link from {argument}"
+        );
         std::process::exit(2);
     }
     let waker = backend::Waker::default();
@@ -253,16 +259,17 @@ fn run() -> eframe::Result<()> {
         None
     } else {
         // A hidden start must not surface a copy that is already running.
-        let verb = match (&target, &invite) {
-            (Some(request), _) => request.verb(),
-            (None, Some(code)) => format!("invite {code}"),
-            (None, None) if cli.start_hidden => "ping".to_owned(),
-            (None, None) => "show".to_owned(),
+        let verb = match (&target, &invite, &group) {
+            (Some(request), _, _) => request.verb(),
+            (None, Some(code), _) => format!("invite {code}"),
+            (None, None, Some(id)) => format!("group {id}"),
+            (None, None, None) if cli.start_hidden => "ping".to_owned(),
+            (None, None, None) => "show".to_owned(),
         };
         match single_instance::acquire(&discovered.runtime, &waker, &verb) {
             single_instance::Outcome::Only(guard) => Some(guard),
             single_instance::Outcome::Surfaced
-                if cli.start_hidden && target.is_none() && invite.is_none() =>
+                if cli.start_hidden && target.is_none() && invite.is_none() && group.is_none() =>
             {
                 eprintln!("ZapFast is already running");
                 return Ok(());
@@ -270,7 +277,7 @@ fn run() -> eframe::Result<()> {
             single_instance::Outcome::Surfaced => {
                 eprintln!(
                     "ZapFast or FastsApp is already running; asked it to {}",
-                    if target.is_some() {
+                    if target.is_some() || group.is_some() {
                         "open the chat"
                     } else if invite.is_some() {
                         "show the group invite"
@@ -394,6 +401,10 @@ fn run() -> eframe::Result<()> {
             });
         }
     }
+    if let Some(id) = &group {
+        app.actions
+            .push(zapfast::model::Action::OpenGroup(id.clone()));
+    }
     if let Some(code) = &invite {
         app.actions.push(zapfast::model::Action::OpenUrl(format!(
             "https://chat.whatsapp.com/{code}"
@@ -429,7 +440,7 @@ fn run() -> eframe::Result<()> {
     // named would otherwise open behind a tray nobody is looking at.
     let start_hidden = start_hidden(
         cli.start_hidden,
-        target.is_some() || invite.is_some(),
+        target.is_some() || invite.is_some() || group.is_some(),
         demo,
         update_receipt.is_some(),
     );

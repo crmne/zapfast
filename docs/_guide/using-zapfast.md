@@ -1065,6 +1065,18 @@ A `https://wa.me/...` link opened in a browser still opens WhatsApp Web: the
 desktop decides what a web link means, and a browser cannot be told to hand
 one link to another app. Use the `whatsapp:` form, or `zapfast`, for that.
 
+**Development builds** also open a group you already have in your chats by its
+WhatsApp id, for launchers and shortcuts:
+
+```sh
+zapfast 120363000000000000@g.us
+```
+
+It only opens the group: an id that is not in your chats, or that belongs to a
+locked chat, opens nothing and says the group is not in your chats. The id
+works on the command line alone, never in a `whatsapp:` or web link, so a web
+page cannot use it.
+
 An unreadable argument opens nothing and says so, rather than opening a chat
 it guessed at.
 

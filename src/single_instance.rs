@@ -59,6 +59,8 @@ pub enum ControlCommand {
     Ping,
     /// Opens the chat a link named, showing the window as it does.
     OpenChat(crate::target::Request),
+    /// Opens the group with this id, when it is one of the chats here.
+    OpenGroup(String),
     /// Opens the invite dialog for the group a link named.
     OpenInvite(String),
 }
@@ -248,6 +250,9 @@ fn legacy_instance_answers_ping(user: Option<&str>) -> bool {
 fn parse(verb: &str) -> Option<ControlCommand> {
     if let Some(request) = verb.strip_prefix("open ") {
         return crate::target::Request::from_verb(request).map(ControlCommand::OpenChat);
+    }
+    if let Some(id) = verb.strip_prefix("group ") {
+        return crate::target::group(id).map(ControlCommand::OpenGroup);
     }
     if let Some(code) = verb.strip_prefix("invite ") {
         // Held to the rule a clicked link meets, not trusted as it arrives.
@@ -461,6 +466,12 @@ mod tests {
             parse("invite AbCdEf1234567890XyZ"),
             Some(ControlCommand::OpenInvite("AbCdEf1234567890XyZ".into()))
         );
+        assert_eq!(
+            parse("group 120363000000000000@g.us"),
+            Some(ControlCommand::OpenGroup("120363000000000000@g.us".into()))
+        );
+        assert_eq!(parse("group 20123456789@s.whatsapp.net"), None);
+        assert_eq!(parse("open 120363000000000000@g.us"), None);
         assert_eq!(parse("invite ../evil"), None);
         assert_eq!(parse("invite short"), None);
         // A chat this copy would not have opened is declined, not acted on.

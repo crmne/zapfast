@@ -2696,6 +2696,10 @@ impl App {
                 ControlCommand::ReloadThemes => self.actions.push(Action::ReloadThemes),
                 ControlCommand::Quit => self.actions.push(Action::Quit),
                 ControlCommand::Ping => {}
+                ControlCommand::OpenGroup(id) => {
+                    self.actions.push(Action::ShowWindow);
+                    self.actions.push(Action::OpenGroup(id));
+                }
                 ControlCommand::OpenInvite(code) => {
                     self.actions.push(Action::ShowWindow);
                     self.actions
@@ -4679,6 +4683,13 @@ impl App {
                         // Show archived messages immediately, including offline.
                         self.ensure_loaded(&open);
                     }
+                }
+                // Asked again rather than opened here, so the app lock still
+                // has its say.
+                if let Some(group) = self.group_to_open.take()
+                    && live
+                {
+                    self.actions.push(Action::OpenGroup(group));
                 }
             }
             Event::ChatMedia { chat, items, .. } => {
@@ -7172,6 +7183,24 @@ impl App {
         }
     }
 
+    /// Opens a group named from outside by its id. One that is not here, a
+    /// community's own shell and a locked chat all get the same answer, so
+    /// asking never tells that a locked chat exists.
+    fn open_group(&mut self, id: ChatId) {
+        let listed = self.chat(&id).is_some_and(|chat| {
+            !self.is_community_parent(chat) && (!chat.locked || self.locked_folder_open())
+        });
+        if listed {
+            self.open_chat(id);
+            self.dialog = None;
+        } else {
+            self.toast(crate::i18n::gettext(
+                self.locale,
+                "That group is not in your chats",
+            ));
+        }
+    }
+
     /// Opens an eligible chat, parking the previous draft and restoring this chat's composer.
     fn open_chat(&mut self, id: ChatId) {
         // Community parent containers are browsed in Communities, not opened as conversations.
@@ -8323,6 +8352,9 @@ impl App {
                             text: None,
                         }));
                 }
+                Action::OpenGroup(id) => {
+                    self.app_lock.defer(crate::app_lock::Deferred::Group(id));
+                }
                 Action::OpenUrl(url) => {
                     // Only an invite link is held: it is what a launch
                     // argument may carry. A link from a message stays
@@ -8634,6 +8666,15 @@ impl App {
                 self.open_chat(id);
                 if dismiss_dialog {
                     self.dialog = None;
+                }
+            }
+            Action::OpenGroup(id) => {
+                // A launch that starts ZapFast asks before the archive has
+                // answered with the chats.
+                if self.chats.is_empty() {
+                    self.group_to_open = Some(id);
+                } else {
+                    self.open_group(id);
                 }
             }
             Action::PrefillComposer { chat, text } => {
@@ -12073,7 +12114,7 @@ impl App {
         use crate::app_lock::Deferred;
         let account = match &request {
             Deferred::Message(target) => target.account.clone(),
-            Deferred::Chat(_) | Deferred::Invite(_) => here.clone(),
+            Deferred::Chat(_) | Deferred::Group(_) | Deferred::Invite(_) => here.clone(),
         };
         self.actions.push(Action::SwitchAccount(account));
         match request {
@@ -12100,6 +12141,10 @@ impl App {
                         text,
                     });
                 }
+            }
+            Deferred::Group(id) => {
+                self.actions.push(Action::ShowWindow);
+                self.actions.push(Action::OpenGroup(id));
             }
             Deferred::Invite(code) => {
                 self.actions
@@ -30282,6 +30327,90 @@ mod app_lock_tests {
             "the unlock shows the invite"
         );
         assert!(app.app_lock.deferred.is_empty(), "and forgets it");
+    }
+
+    const GROUP: &str = "120363000000000000@g.us";
+
+    fn group(name: &str) -> Chat {
+        Chat::new(GROUP.into(), name.into())
+    }
+
+    #[test]
+    fn a_group_named_by_its_id_opens_over_a_dialog() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(None));
+        app.chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into()), group("Club")];
+        app.dialog = Some(Dialog::Shortcuts);
+        app.control_commands = Some(Arc::new(Mutex::new(vec![ControlCommand::OpenGroup(
+            GROUP.into(),
+        )])));
+
+        app.handle_control_commands();
+        app.apply_actions(&ctx);
+
+        assert_eq!(app.open_chat.as_deref(), Some(GROUP));
+        assert!(app.dialog.is_none());
+    }
+
+    /// Unlike a number, a group id never starts a chat, and a locked group
+    /// is answered like one that is not here.
+    #[test]
+    fn a_group_that_cannot_open_creates_nothing_and_tells_nothing() {
+        let ctx = egui::Context::default();
+        let mut locked = group("Secret");
+        locked.locked = true;
+        let mut community = group("Community");
+        community.is_parent_group = true;
+        let mut answers = Vec::new();
+        for present in [None, Some(locked), Some(community)] {
+            let mut app = app_with(settings(None));
+            app.chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into())];
+            app.chats.extend(present);
+            app.open_chat = Some(CHAT.into());
+            let before = app.chats.len();
+
+            app.apply(Action::OpenGroup(GROUP.into()), &ctx);
+
+            assert_eq!(app.open_chat.as_deref(), Some(CHAT));
+            assert_eq!(app.chats.len(), before);
+            answers.push(app.toasts.last().expect("an answer").message.clone());
+        }
+        assert!(answers.iter().all(|answer| *answer == answers[0]));
+    }
+
+    /// A launch that starts ZapFast asks before its chats are read.
+    #[test]
+    fn a_group_waits_for_the_chats_to_load() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(None));
+        app.chats.clear();
+        app.apply(Action::OpenGroup(GROUP.into()), &ctx);
+        assert_eq!(app.open_chat, None);
+        assert!(app.toasts.is_empty(), "nothing is known yet");
+
+        app.apply_backend_event(Event::Chats(vec![group("Club")]), true);
+        app.apply_actions(&ctx);
+        assert_eq!(app.open_chat.as_deref(), Some(GROUP));
+
+        app.open_chat = None;
+        app.apply_backend_event(Event::Chats(vec![group("Club")]), true);
+        app.apply_actions(&ctx);
+        assert_eq!(app.open_chat, None, "it is opened once");
+    }
+
+    #[test]
+    fn a_group_waits_for_the_unlock() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.chats = vec![group("Club")];
+
+        app.apply(Action::OpenGroup(GROUP.into()), &ctx);
+        assert_eq!(app.open_chat, None, "the lock hides the group");
+        assert!(app.toasts.is_empty(), "and whether it is here");
+
+        try_password(&mut app, &ctx, PASSWORD);
+        assert_eq!(app.open_chat.as_deref(), Some(GROUP));
+        assert!(app.app_lock.deferred.is_empty());
     }
 
     /// An invite and a chat asked for while locked open in the order they
