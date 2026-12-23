@@ -4021,6 +4021,10 @@ pub enum Action {
     DeleteStatus {
         id: String,
     },
+    /// The viewer moves to the next person's posts, oldest first.
+    NextStatusSender,
+    /// The viewer moves to the previous person's posts, oldest first.
+    PreviousStatusSender,
     /// Sends a reply the person typed to the poster of a status, as a direct
     /// message that quotes the post.
     ReplyToStatus {

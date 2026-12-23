@@ -3813,6 +3813,24 @@ impl App {
         (!run.is_empty()).then_some(run)
     }
 
+    /// Moves the viewer to the next or previous person's run, at its oldest
+    /// post, as the phone's up and down do. The ends stop rather than wrap.
+    fn step_status_sender(&mut self, step: isize) {
+        let Some(sender) = self.status_viewer.clone() else {
+            return;
+        };
+        let people = crate::ui::updates::senders(&self.statuses, self.settings.keep_statuses);
+        let Some(here) = people.iter().position(|id| id == &sender) else {
+            return;
+        };
+        let Some(at) = here.checked_add_signed(step).filter(|at| *at < people.len()) else {
+            return;
+        };
+        self.status_viewer = Some(people[at].clone());
+        self.status_index = 0;
+        self.status_reply.clear();
+    }
+
     /// The id of the status the viewer shows, if any.
     fn shown_status_id(&self) -> Option<String> {
         let run = self.shown_run()?;
@@ -9884,6 +9902,8 @@ impl App {
                 self.status_index = (self.status_index + 1).min(last);
                 self.status_reply.clear();
             }
+            Action::NextStatusSender => self.step_status_sender(1),
+            Action::PreviousStatusSender => self.step_status_sender(-1),
             Action::PreviousStatus => {
                 self.status_index = self.status_index.saturating_sub(1);
                 self.status_reply.clear();
