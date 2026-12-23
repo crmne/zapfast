@@ -1421,6 +1421,7 @@ pub async fn run(
         group_info_tries: HashMap::new(),
         group_info_retry: Vec::new(),
         presence_subscribed: HashSet::new(),
+        presence_waiting: HashSet::new(),
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
@@ -1672,6 +1673,13 @@ impl Worker {
                 online,
                 succeeded,
             } => self.presence_sent(generation, online, succeeded),
+            RuntimeEvent::PresenceNotSubscribed { chat } => {
+                // Only a request already made can fail; an unlink since then
+                // forgot it.
+                if self.presence_subscribed.remove(&chat) {
+                    self.presence_waiting.insert(chat);
+                }
+            }
         }
     }
 }
@@ -1697,6 +1705,8 @@ enum RuntimeEvent {
         online: bool,
         succeeded: bool,
     },
+    /// A contact's presence could not be asked for.
+    PresenceNotSubscribed { chat: ChatId },
     PreferencesRecovered {
         generation: u64,
         locks: bool,
@@ -1706,6 +1716,19 @@ enum RuntimeEvent {
     FavoriteChatsRead { generation: u64, complete: bool },
     /// The one-time read of the phone's link preview setting finished.
     LinkPreviewsRead { generation: u64, complete: bool },
+}
+
+/// The id a contact's presence is asked for under: the privacy id when the
+/// library knows it. The privacy token sent along is filed under that id, and
+/// WhatsApp has been seen to leave a request addressed to the number unanswered.
+async fn presence_target(client: &Client, jid: Jid) -> Jid {
+    if jid.is_lid() {
+        return jid;
+    }
+    match client.get_lid_pn_entry(&jid).await {
+        Ok(Some(entry)) => format!("{}@lid", entry.lid).parse().unwrap_or(jid),
+        _ => jid,
+    }
 }
 
 /// Renames an archive whose key is gone, with its SQLite side files, and
@@ -2033,7 +2056,10 @@ struct Worker {
     group_info_tries: HashMap<String, u32>,
     /// Next retry time for failed group metadata requests.
     group_info_retry: Vec<(Instant, String)>,
+    /// Direct chats whose contact's presence was asked for.
     presence_subscribed: HashSet<String>,
+    /// Direct chats whose contact's presence is asked for once connected.
+    presence_waiting: HashSet<String>,
     /// Chosen folder for new downloads, when not the cache.
     download_folder: Option<PathBuf>,
     /// Clean each chosen root once, before this worker can start downloads there.
@@ -4927,6 +4953,9 @@ impl Worker {
                     self.presence_in_flight = false;
                     self.presence_refresh_pending = false;
                     self.announce_presence(self.online_wanted);
+                    for chat in std::mem::take(&mut self.presence_waiting) {
+                        self.subscribe_presence(chat);
+                    }
                     spawn_pin_limit_check(client.clone(), self.events.clone(), self.waker.clone());
                     spawn_calling_gate_log(client.clone());
                     let channels = self.commands.clone();
@@ -5081,8 +5110,11 @@ impl Worker {
                 });
             }
             E::Presence(presence) => {
+                // The answer names the contact as the request did, by privacy
+                // id, whose number only the library may know yet.
+                let id = self.canonical_sync_chat(&presence.from).await;
                 self.emit(Event::Presence {
-                    id: self.canonical(&presence.from),
+                    id,
                     online: presence.status != PresenceStatus::Unavailable,
                     last_seen: presence.last_seen.map(|when| when.as_secs()),
                 });
@@ -5518,6 +5550,7 @@ impl Worker {
         self.group_info_tries.clear();
         self.group_info_retry.clear();
         self.presence_subscribed.clear();
+        self.presence_waiting.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
         self.poll_sending.clear();
@@ -11562,18 +11595,38 @@ impl Worker {
             // Force group metadata when opening a group.
             self.request_group_info(&chat, false);
         }
-        if before.is_none()
-            && ChatKind::from_id(&chat) == ChatKind::Direct
-            && chat != self.me()
-            && self.presence_subscribed.insert(chat.clone())
-            && let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat))
-        {
-            tokio::spawn(async move {
-                if let Err(error) = client.presence().subscribe(jid).await {
-                    log::debug!("presence not subscribed: {error}");
-                }
-            });
+        if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Direct && chat != self.me() {
+            self.subscribe_presence(chat);
         }
+    }
+
+    /// Asks for a contact's online state and last seen, once per contact. A
+    /// request made before the connection, as for the chat reopened at
+    /// startup, or one that fails waits for the next connection. The library
+    /// renews the ones that were sent.
+    fn subscribe_presence(&mut self, chat: ChatId) {
+        let Some(jid) = Self::jid_of(&chat) else {
+            return;
+        };
+        let Some(client) = self
+            .client
+            .clone()
+            .filter(|_| matches!(self.status, LinkStatus::Connected))
+        else {
+            self.presence_waiting.insert(chat);
+            return;
+        };
+        if !self.presence_subscribed.insert(chat.clone()) {
+            return;
+        }
+        let sender = self.wa_sender.clone();
+        tokio::spawn(async move {
+            let target = presence_target(&client, jid).await;
+            if let Err(error) = client.presence().subscribe(target).await {
+                log::debug!("presence not subscribed: {error}");
+                let _ = sender.send(RuntimeEvent::PresenceNotSubscribed { chat });
+            }
+        });
     }
 
     fn download(&mut self, chat: ChatId, id: String) {
@@ -19791,6 +19844,99 @@ mod tests {
         );
     }
 
+    async fn offline_client(directory: &tempfile::TempDir) -> Arc<Client> {
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        // Build only: never run or spawn this bot, so the fixture stays offline.
+        let bot = host_owned_presence(Bot::builder().with_backend(store))
+            .build()
+            .await
+            .unwrap();
+        let client = bot.client();
+        client
+            .add_lid_pn_mapping(
+                "100000000001",
+                "4915700000001",
+                whatsapp_rust::wacore::types::lid_pn::LearningSource::Usync,
+            )
+            .await
+            .unwrap();
+        client
+    }
+
+    #[tokio::test]
+    async fn a_contacts_presence_is_asked_for_by_privacy_id_when_known() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = offline_client(&directory).await;
+        for (chat, asked) in [
+            ("4915700000001@s.whatsapp.net", "100000000001@lid"),
+            ("100000000001@lid", "100000000001@lid"),
+            // No mapping: the number is all there is.
+            (
+                "4915700000002@s.whatsapp.net",
+                "4915700000002@s.whatsapp.net",
+            ),
+        ] {
+            let target = presence_target(&client, chat.parse().unwrap()).await;
+            assert_eq!(target.to_string(), asked);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_presence_answer_by_privacy_id_reaches_the_phone_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.client = Some(offline_client(&directory).await);
+        assert!(worker.lid_to_pn.is_empty());
+        let presence = wa_events::PresenceUpdate::builder()
+            .from("100000000001@lid".parse().unwrap())
+            .status(PresenceStatus::Unavailable)
+            .maybe_last_seen(whatsapp_rust::wacore::time::from_secs(1_700_000_000))
+            .build();
+        worker
+            .handle_wa_event(Arc::new(wa_events::Event::Presence(presence)))
+            .await;
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Presence { id, online: false, last_seen: Some(1_700_000_000) }
+                if id == "4915700000001@s.whatsapp.net"
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_presence_request_that_could_not_be_sent_waits_for_the_connection() {
+        const CHAT: &str = "4915700000001@s.whatsapp.net";
+        let directory = tempfile::tempdir().unwrap();
+        let (mut worker, _events, _, mut wa_events) = receipt_tests::worker();
+        worker.client = Some(offline_client(&directory).await);
+
+        // The chat reopened at startup loads before the connection is up.
+        worker.status = LinkStatus::Connecting;
+        worker.load_chat(CHAT.into(), None);
+        assert!(worker.presence_waiting.contains(CHAT));
+        assert!(!worker.presence_subscribed.contains(CHAT));
+
+        // Connected to the worker but not on the wire: the request fails.
+        worker.status = LinkStatus::Connected;
+        worker.load_chat(CHAT.into(), None);
+        assert!(worker.presence_subscribed.contains(CHAT));
+        worker.presence_waiting.clear();
+        let event = tokio::time::timeout(Duration::from_secs(1), wa_events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            &event,
+            RuntimeEvent::PresenceNotSubscribed { chat } if chat == CHAT
+        ));
+        worker.runtime_event(event).await;
+        assert!(worker.presence_waiting.contains(CHAT));
+        assert!(!worker.presence_subscribed.contains(CHAT));
+    }
+
     #[tokio::test]
     async fn failed_presence_send_retries_when_the_window_state_repeats() {
         let (mut worker, _events, _, mut wa_events) = receipt_tests::worker();
@@ -23293,6 +23439,7 @@ mod receipt_tests {
             group_info_tries: HashMap::new(),
             group_info_retry: Vec::new(),
             presence_subscribed: HashSet::new(),
+            presence_waiting: HashSet::new(),
             download_folder: None,
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,
