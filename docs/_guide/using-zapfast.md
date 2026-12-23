@@ -740,18 +740,29 @@ posted from any of your devices appears under **My status**. A post's picture
 downloads in the background. A video downloads once you open its post and
 then plays there, with the controls a video in a chat has (pause, seek, sound
 and speed); once it ends, click it to play it again. A picture or video that
-could not be downloaded offers **Try again** while the post is live. Posts
-older than 24 hours disappear on their own, even while the page stays open.
+could not be downloaded offers **Try again** while the post is live. Links in
+a post or its caption open when clicked, as in a chat. Posts older than 24
+hours disappear on their own, even while the page stays open. When this
+computer links, the phone sends the posts still live then; posts made while
+ZapFast is closed arrive when it next connects.
 
 The **New status** button in the list's header opens the composer. Write text
-and pick one of the background colours, or add a picture with the picture
-button and an optional caption. **Post** sends it to the audience your phone's
+and pick one of the background colours, or add a picture or an MP4 video with
+the picture button and an optional caption. **Post** sends it to the audience your phone's
 status privacy setting names: all contacts, only some, or everyone but some.
 A restricted audience that resolves to nobody refuses the post rather than
 sending it wider. If your phone has not sent its status privacy setting to
-this computer yet, or it excludes someone this computer cannot match to a
-contact yet, posting says so rather than guessing who may see it. Replying to
-a status is not supported yet.
+this computer yet, posting says so rather than guessing who may see it. When
+the setting excludes someone this computer cannot match to a contact yet, the
+post goes only to the contacts it can tell apart from them, and is refused if
+that is nobody. Replying to a status is not supported yet.
+
+The eye button beside the picture button opens **Status privacy**, which
+changes that setting on WhatsApp, for your phone and every linked device:
+**My contacts**, **My contacts except…** or **Only share with…**, with your
+saved contacts to tick for the last two. **Save** sends it to WhatsApp, and
+the next post goes to the new audience. A list made on the phone (close
+friends or a custom list) shows as such; choosing here replaces it.
 
 ## Copying
 
