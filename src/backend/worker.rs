@@ -8974,12 +8974,14 @@ impl Worker {
                 attempt,
                 text,
                 background,
-            } => self.send_status_text(attempt, text, background),
+                repost,
+            } => self.send_status_text(attempt, text, background, repost),
             Command::SendStatusImage {
                 attempt,
                 path,
                 caption,
-            } => self.send_status_image(attempt, path, caption),
+                repost,
+            } => self.send_status_image(attempt, path, caption, repost),
             Command::PickStatusImage { token } => self.pick_status_image(token),
             Command::MarkStatusViewed {
                 id,

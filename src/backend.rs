@@ -666,6 +666,7 @@ pub enum Command {
         attempt: u64,
         text: String,
         background: u32,
+        repost: bool,
     },
     /// Posts a picture status, `path` pointing at the picture; `caption` rides
     /// along with it.
@@ -673,6 +674,7 @@ pub enum Command {
         attempt: u64,
         path: PathBuf,
         caption: Option<String>,
+        repost: bool,
     },
     /// Picks a picture for a status post with the desktop picker; `token`
     /// comes back with the answer, so a late pick cannot fill a newer draft.

@@ -19,6 +19,24 @@ const STATUS_LIKE: &str = "\u{2764}";
 /// A stanza the server drops silently gets no answer at all.
 const STATUS_LIKE_WAIT: i64 = 20;
 
+/// Marks a status as a repost, so the phone draws the "Reposted" line the
+/// way WhatsApp's own reshare does. The protocol carries no reference to the
+/// post it came from: this badge is all a repost can say.
+fn mark_repost(message: &mut wa::Message) {
+    let mut reshare = wa::status_attribution::StatusReshare::default();
+    reshare.source = Some(wa::status_attribution::status_reshare::Source::INTERNAL_RESHARE);
+    let mut attribution = wa::StatusAttribution::default();
+    attribution.r#type = Some(wa::status_attribution::Type::RESHARE);
+    attribution.attribution_data = Some(wa::status_attribution::AttributionData::StatusReshare(
+        Box::new(reshare),
+    ));
+    let mut context = wa::ContextInfo::default();
+    context.status_attribution_type =
+        Some(wa::context_info::StatusAttributionType::RESHARED_FROM_POST);
+    context.status_attributions = vec![attribution];
+    message.context_info = MessageField::some(context);
+}
+
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
 enum NoAudience {
@@ -669,7 +687,13 @@ impl Worker {
         }
     }
 
-    pub(super) fn send_status_text(&mut self, attempt: u64, text: String, background: u32) {
+    pub(super) fn send_status_text(
+        &mut self,
+        attempt: u64,
+        text: String,
+        background: u32,
+        repost: bool,
+    ) {
         let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
             return;
         };
@@ -678,16 +702,31 @@ impl Worker {
         let commands = self.commands.clone();
         let text_for_file = text.clone();
         tokio::spawn(async move {
-            let result = client
-                .status()
-                .send_text(
-                    &text,
-                    background,
-                    wa::message::extended_text_message::FontType::SYSTEM,
-                    &recipients,
-                    options,
-                )
-                .await;
+            let result = if repost {
+                // The words go out as his own post with the repost badge, the
+                // way WhatsApp's own reshare does.
+                let mut message = wa::Message::default();
+                message.extended_text_message = MessageField::some({
+                    let mut proto = wa::message::ExtendedTextMessage::default();
+                    proto.text = Some(text);
+                    proto.background_argb = Some(background);
+                    proto.font = Some(wa::message::extended_text_message::FontType::SYSTEM);
+                    proto
+                });
+                mark_repost(&mut message);
+                client.status().send_raw(message, &recipients, options).await
+            } else {
+                client
+                    .status()
+                    .send_text(
+                        &text,
+                        background,
+                        wa::message::extended_text_message::FontType::SYSTEM,
+                        &recipients,
+                        options,
+                    )
+                    .await
+            };
             let command = match result {
                 Ok(sent) => Command::StatusPosted {
                     session,
@@ -714,6 +753,7 @@ impl Worker {
         attempt: u64,
         path: PathBuf,
         caption: Option<String>,
+        repost: bool,
     ) {
         let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
             return;
@@ -737,11 +777,22 @@ impl Worker {
                     client.upload(jpeg, MediaType::Image, UploadOptions::default()),
                 )
                 .await?;
-                let sent = client
-                    .status()
-                    .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let sent = if repost {
+                    // The picture goes out as his own post with the repost
+                    // badge, the way WhatsApp's own reshare does.
+                    let mut picture = whatsapp_rust::media::ImageOptions::default();
+                    picture.caption = caption.clone();
+                    picture.jpeg_thumbnail = Some(thumbnail);
+                    let mut message = whatsapp_rust::media::image_message(upload, picture);
+                    mark_repost(&mut message);
+                    client.status().send_raw(message, &recipients, options).await
+                } else {
+                    client
+                        .status()
+                        .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)
+                        .await
+                }
+                .map_err(|error| error.to_string())?;
                 Ok::<_, String>((sent, width, height))
             }
             .await;
@@ -868,6 +919,28 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repost carries the badge WhatsApp draws for a reshare, since the
+    /// protocol offers nothing that points at the post it came from.
+    #[test]
+    fn a_repost_is_marked_as_one() {
+        let mut message = wa::Message::default();
+        mark_repost(&mut message);
+        let context = message.context_info.as_option().expect("a context");
+        assert_eq!(
+            context.status_attribution_type,
+            Some(wa::context_info::StatusAttributionType::RESHARED_FROM_POST)
+        );
+        let attribution = context.status_attributions.first().expect("an attribution");
+        assert_eq!(
+            attribution.r#type,
+            Some(wa::status_attribution::Type::RESHARE)
+        );
+        assert!(matches!(
+            attribution.attribution_data,
+            Some(wa::status_attribution::AttributionData::StatusReshare(_))
+        ));
+    }
 
     /// A post's picture downloads under the automatic limit and its video
     /// as one the person asked for; a text post has nothing to download.

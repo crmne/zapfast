@@ -3994,6 +3994,8 @@ pub enum Action {
     PostStatusText {
         text: String,
         background: u32,
+        /// The words are a repost of someone else's post.
+        repost: bool,
     },
     /// Picks a picture for the status composer.
     PickStatusImage,
@@ -4001,6 +4003,8 @@ pub enum Action {
     PostStatusImage {
         path: PathBuf,
         caption: Option<String>,
+        /// The picture is a repost of someone else's post.
+        repost: bool,
     },
     /// The viewer shows this status: it is marked viewed here and on
     /// WhatsApp, if the window shows it to the person.

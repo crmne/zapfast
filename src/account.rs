@@ -194,6 +194,9 @@ pub struct Account {
     /// Whether the composer for a new status is open, with its text,
     /// background, and picked picture and caption.
     pub status_composing: bool,
+    /// The composer holds a repost of someone else's post, so the post
+    /// carries the badge WhatsApp draws for a reshare.
+    pub status_repost: bool,
     pub status_text: String,
     pub status_background: u32,
     pub status_image: Option<PathBuf>,
@@ -262,6 +265,7 @@ impl Account {
         self.status_text.clear();
         self.status_image = None;
         self.status_caption.clear();
+        self.status_repost = false;
     }
 
     /// Creates isolated chat, draft and backend state for one linked account.
@@ -388,6 +392,7 @@ impl Account {
             status_index: 0,
             status_videos_asked: std::collections::HashSet::new(),
             status_composing: false,
+            status_repost: false,
             status_text: String::new(),
             status_reply: String::new(),
             status_reply_media: None,

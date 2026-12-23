@@ -3862,25 +3862,31 @@ impl App {
         let _ = sender;
         // The post's own fields come out first, so the composer can be filled
         // without holding a borrow of the list it was read from.
-        let Some((caption, path)) = self
-            .statuses
-            .iter()
-            .find(|status| status.id == id)
-            .and_then(|status| match &status.content {
-                Content::Image { caption, media, .. } => {
-                    Some((caption.clone(), media.path.clone()))
-                }
-                _ => None,
-            })
-        else {
+        let Some(status) = self.statuses.iter().find(|status| status.id == id) else {
             return;
         };
+        let (caption, path, words) = match &status.content {
+            Content::Image { caption, media, .. } => (caption.clone(), media.path.clone(), None),
+            Content::Text { text, .. } => (None, None, Some(text.clone())),
+            _ => (None, None, None),
+        };
+        if let Some(words) = words {
+            // Words carry over as they are: the post goes out as his own,
+            // marked as the repost it is.
+            self.status_image = None;
+            self.status_caption.clear();
+            self.status_text = words;
+            self.open_status_composer();
+            self.status_repost = true;
+            return;
+        }
         match path {
             Some(path) => {
                 self.status_text.clear();
                 self.status_image = Some(path);
                 self.status_caption = caption.unwrap_or_default();
                 self.open_status_composer();
+                self.status_repost = true;
             }
             None => {
                 // The picture is not on this device yet: fetch it, and the
@@ -3918,6 +3924,7 @@ impl App {
         self.status_image = Some(path);
         self.status_caption = caption.unwrap_or_default();
         self.open_status_composer();
+        self.status_repost = true;
     }
 
     /// Opens the status composer on the Updates page, ready for a post.
@@ -10092,7 +10099,11 @@ impl App {
                     self.status_posting = None;
                 }
             }
-            Action::PostStatusText { text, background } => {
+            Action::PostStatusText {
+                text,
+                background,
+                repost,
+            } => {
                 // The draft stays until the post is answered, so a failure
                 // leaves it to retry.
                 self.status_attempt += 1;
@@ -10102,6 +10113,7 @@ impl App {
                     attempt,
                     text,
                     background,
+                    repost,
                 });
             }
             Action::PickStatusImage => {
@@ -10109,7 +10121,11 @@ impl App {
                 let token = self.status_pick_token;
                 self.backend.send(Command::PickStatusImage { token });
             }
-            Action::PostStatusImage { path, caption } => {
+            Action::PostStatusImage {
+                path,
+                caption,
+                repost,
+            } => {
                 self.status_attempt += 1;
                 let attempt = self.status_attempt;
                 self.status_posting = Some((attempt, self.status_draft()));
@@ -10117,6 +10133,7 @@ impl App {
                     attempt,
                     path,
                     caption,
+                    repost,
                 });
             }
             Action::RetryStatusMedia { id } => {
@@ -35740,6 +35757,7 @@ mod name_tests {
         let post = || Action::PostStatusText {
             text: "What a day".into(),
             background,
+            repost: false,
         };
         app.apply(post(), &ctx);
         assert!(matches!(
