@@ -61,6 +61,7 @@ pub(super) struct ScrollState {
     native_touchpad_pointer_ids: HashSet<u64>,
     native_touchpad_positions: HashMap<u64, Pos2>,
     native_touchpad_scroll_active: bool,
+    pending_touchpad_scroll_ends: Vec<Event>,
     native: Box<NativeInteractionState>,
 }
 
@@ -198,6 +199,7 @@ pub(super) fn register_touchpad(window: &impl HasWindowHandle, state: &mut Scrol
     state.native_touchpad_pointer_ids.clear();
     state.native_touchpad_positions.clear();
     state.native_touchpad_scroll_active = false;
+    state.pending_touchpad_scroll_ends.clear();
     state.direct_line_scroll = false;
     state.last_wheel_event = None;
 
@@ -761,6 +763,9 @@ pub(super) fn restore_at(
     scroll_state.native_touchpad_seen |= scroll_state.native.native_touchpad_seen;
     if scroll_state.native_touchpad_registered {
         route_touchpad_scroll(input, scroll_state);
+        if !scroll_state.pending_touchpad_scroll_ends.is_empty() {
+            context.request_repaint();
+        }
     }
     if !scroll_state.native_touchpad_seen {
         normalize_windows_line_scroll(input, scroll_state, line_scroll_speed);
@@ -769,6 +774,7 @@ pub(super) fn restore_at(
 
 #[cfg(windows)]
 fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
+    let pending_ends = std::mem::take(&mut state.pending_touchpad_scroll_ends);
     let mut initial_positions = state.native_touchpad_positions.clone();
     let mut frame_positions = state.native_touchpad_positions.clone();
     let was_active = state.native_touchpad_scroll_active;
@@ -911,8 +917,78 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
     }
     let native_events = state.native.take_output_events();
     events.extend(native_events);
+    state.pending_touchpad_scroll_ends = defer_touchpad_scroll_ends(&mut events);
+    let _ = events.splice(0..0, pending_ends);
     state.native_touchpad_scroll_active = is_active;
     input.events = events;
+}
+
+/// Keep egui's wheel consumer from clearing movement that arrived before an
+/// `End` in the same frame. A contact `End` followed by momentum is a handoff,
+/// so omit that intermediate end and let the momentum end finish the action.
+#[cfg(windows)]
+fn defer_touchpad_scroll_ends(events: &mut Vec<Event>) -> Vec<Event> {
+    let handoff_ends: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            let is_contact_end = matches!(
+                event,
+                Event::MouseWheel {
+                    source: MouseWheelSource::Trackpad,
+                    phase: TouchPhase::End,
+                    ..
+                }
+            );
+            let momentum_follows = events[index + 1..].iter().any(|event| {
+                matches!(
+                    event,
+                    Event::MouseWheel {
+                        source: MouseWheelSource::Momentum,
+                        phase: TouchPhase::Start | TouchPhase::Move,
+                        ..
+                    }
+                )
+            });
+            (is_contact_end && momentum_follows).then_some(index)
+        })
+        .collect();
+    for index in handoff_ends.into_iter().rev() {
+        events.remove(index);
+    }
+
+    let mut deferred_ends = Vec::new();
+    let mut index = 0;
+    while index < events.len() {
+        let source = match &events[index] {
+            Event::MouseWheel {
+                phase: TouchPhase::End | TouchPhase::Cancel,
+                source: source @ (MouseWheelSource::Trackpad | MouseWheelSource::Momentum),
+                ..
+            } => Some(*source),
+            _ => None,
+        };
+        let has_prior_movement = source.is_some_and(|source| {
+            events[..index].iter().any(|event| {
+                matches!(
+                    event,
+                    Event::MouseWheel {
+                        delta,
+                        phase: TouchPhase::Move,
+                        source: event_source,
+                        ..
+                    } if *event_source == source && *delta != Vec2::ZERO
+                )
+            })
+        });
+        if has_prior_movement {
+            deferred_ends.push(events.remove(index));
+        } else {
+            index += 1;
+        }
+    }
+
+    deferred_ends
 }
 
 #[cfg(windows)]
@@ -1257,6 +1333,118 @@ mod tests {
         assert!(events.iter().all(|event| matches!(
             event,
             Event::MouseWheel { modifiers: event_modifiers, .. } if *event_modifiers == modifiers
+        )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn terminal_trackpad_scroll_end_follows_the_movement_frame() {
+        for source in [MouseWheelSource::Trackpad, MouseWheelSource::Momentum] {
+            let mut events = vec![
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::Start,
+                    source,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -4.0),
+                    phase: TouchPhase::Move,
+                    source,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::End,
+                    source,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+
+            let deferred = defer_touchpad_scroll_ends(&mut events);
+
+            assert_eq!(events.len(), 2, "the move stays in the current frame");
+            assert_eq!(
+                deferred.len(),
+                1,
+                "the terminal event moves to the next frame"
+            );
+            assert!(matches!(
+                &deferred[0],
+                Event::MouseWheel {
+                    phase: TouchPhase::End,
+                    source: event_source,
+                    ..
+                } if *event_source == source
+            ));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trackpad_end_is_removed_when_momentum_continues() {
+        let mut events = vec![
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -2.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Trackpad,
+                modifiers: Modifiers::NONE,
+            },
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::ZERO,
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Trackpad,
+                modifiers: Modifiers::NONE,
+            },
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::ZERO,
+                phase: TouchPhase::Start,
+                source: MouseWheelSource::Momentum,
+                modifiers: Modifiers::NONE,
+            },
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -1.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Momentum,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+
+        let deferred = defer_touchpad_scroll_ends(&mut events);
+
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            Event::MouseWheel {
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Trackpad,
+                ..
+            }
+        )));
+        assert!(deferred.is_empty());
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::MouseWheel {
+                delta,
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Trackpad,
+                ..
+            } if *delta != Vec2::ZERO
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::MouseWheel {
+                delta,
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Momentum,
+                ..
+            } if *delta != Vec2::ZERO
         )));
     }
 }

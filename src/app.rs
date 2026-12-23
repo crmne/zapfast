@@ -13305,7 +13305,6 @@ impl App {
                         moved || *delta != egui::Vec2::ZERO,
                         lifted
                             || (matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
-                                && *source != egui::MouseWheelSource::Momentum
                                 && !momentum_handoff),
                     )
                 }
@@ -17473,6 +17472,19 @@ mod tests {
         ];
 
         assert_eq!(App::scroll_event_summary(&events), (true, false));
+    }
+
+    #[test]
+    fn native_momentum_end_completes_the_scroll_gesture() {
+        let events = [egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::ZERO,
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::End,
+            source: egui::MouseWheelSource::Momentum,
+        }];
+
+        assert_eq!(App::scroll_event_summary(&events), (false, true));
     }
 
     /// The chat a link asked for can refuse to open: a locked chat outside
