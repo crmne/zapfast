@@ -815,6 +815,17 @@ impl Worker {
         if !calls::is_offer(action) {
             return;
         }
+        // An offer for a call this account started on another device is not a call to answer here:
+        // starting a group call on the phone and inviting someone must not ring the laptop (#1163).
+        // An invitation someone else started names them as its creator and still rings below.
+        if self.is_me(&self.canonical(action.call_creator())) {
+            log::info!(
+                "[CALL] ignoring an offer for a call this account started call_id={} group={}",
+                action.call_id(),
+                calls::offer_is_group(incoming)
+            );
+            return;
+        }
         // A group call this device cannot join yet rings on the phone alone. Nothing goes back to
         // WhatsApp, not even while another call is up here, since a refusal could stop the phone
         // ringing; the window only says who is calling and to answer there.
@@ -1944,6 +1955,60 @@ mod tests {
             event,
             Event::PhoneOnlyCall(update) if !update.phase.is_live()
         )));
+    }
+
+    /// An offer for a group call this account started on the phone does not ring here: starting
+    /// the call and inviting someone must not prompt the laptop to join its own call (#1163).
+    /// The creator arrives as the privacy id, resolved through the learned pair.
+    #[tokio::test]
+    async fn a_group_call_offer_this_account_started_does_not_ring_here() {
+        use crate::calls::test_offers::{CREATOR, group_offer, member};
+        let _on = calls::override_group_calls(true);
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.me_pn = Some("15550002222@s.whatsapp.net".to_owned());
+        worker
+            .lid_to_pn
+            .insert("200000000000001".to_owned(), "15550002222".to_owned());
+        assert_eq!(CREATOR, "200000000000001@lid");
+        let incoming = group_offer(vec![
+            member("200000000000001", true),
+            member("200000000000002", true),
+        ]);
+        worker.call_signaling(&incoming).await;
+        assert!(
+            worker.call.is_none(),
+            "the group call we started on the phone does not ring"
+        );
+        assert!(worker.phone_only_calls.is_empty());
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::PhoneOnlyCall(_))),
+            "no call prompt reaches the window"
+        );
+    }
+
+    /// With group calls off, our own started group call is not a phone-only prompt either: it
+    /// names us as its creator, so it is no invitation for this device to answer.
+    #[tokio::test]
+    async fn with_group_calls_off_our_own_group_call_offer_is_ignored() {
+        use crate::calls::test_offers::{CREATOR, group_offer, member};
+        let _off = calls::override_group_calls(false);
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.me_lid = Some(CREATOR.to_owned());
+        let incoming = group_offer(vec![
+            member("200000000000001", true),
+            member("200000000000002", false),
+        ]);
+        worker.call_signaling(&incoming).await;
+        assert!(worker.call.is_none());
+        assert!(worker.phone_only_calls.is_empty());
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::PhoneOnlyCall(_)))
+        );
     }
 
     /// With group calls off, a group call or a call link cannot be started here even if asked:
