@@ -1048,6 +1048,7 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
                 community: None,
                 muted: row.muted,
                 pinned: false,
+                status: super::updates::ring_for(app, &row.chat),
             },
         );
         // The account it came to, ringed in the row's own colour, where
@@ -2119,6 +2120,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     .map(|(name, color)| (name.as_str(), *color)),
                 muted,
                 pinned: chat.pinned,
+                status: super::updates::ring_for(app, &chat.id),
             },
         );
         let mut x = left;
@@ -2321,6 +2323,9 @@ struct RowHead<'a> {
     community: Option<(&'a str, egui::Color32)>,
     muted: bool,
     pinned: bool,
+    /// The poster's status, if they have one: how many posts, and whether any
+    /// is unseen. Their avatar carries the ring Updates draws.
+    status: Option<(usize, bool)>,
 }
 
 /// A message's preview on one line. Mirrored, it reads as a right-to-left
@@ -2373,6 +2378,20 @@ fn paint_row_head(
     }
     let avatar_rect = row_avatar(rect);
     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
+    // The ring Updates draws, around the chat list's avatars too: one segment
+    // per post, coloured until he has seen them and grey once he has.
+    if let Some((posts, unseen)) = head.status {
+        super::updates::ring(
+            ui,
+            palette,
+            avatar_rect.center(),
+            avatar_rect.width() / 2.0
+                + super::updates::RING_GAP
+                + super::updates::RING_WIDTH / 2.0,
+            posts,
+            unseen,
+        );
+    }
     if head.disappearing {
         widgets::paint_disappearing_badge(ui, palette, avatar_rect);
     }
