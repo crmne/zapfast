@@ -13774,12 +13774,39 @@ impl Worker {
 
 // --- free helpers ----------------------------------------------------------
 
+/// Prepares `original` for another chat. Audio and Lottie stickers keep their
+/// body, with its reply and forwarding state, inside a wrapper whatsapp-rust
+/// does not look into, so the body is prepared in there: otherwise the message
+/// a sticker replied to went along to the other chat.
 fn outgoing_forward(
     original: &wa::Message,
     expiration: Option<u32>,
     own: bool,
 ) -> (wa::Message, Option<u32>) {
-    let mut message = original.base_message().prepare_for_forward();
+    let base = original.base_message();
+    if !base.sticker_message.is_set() && sticker_of(base).is_some() {
+        let mut message = base.prepare_for_forward();
+        let mut expires = None;
+        for wrapper in [
+            message.lottie_sticker_message.as_option_mut(),
+            message.audio_sticker_message.as_option_mut(),
+        ] {
+            if let Some(body) = wrapper.and_then(|wrapper| wrapper.message.as_option_mut()) {
+                (*body, expires) = forwarded_body(body, expiration, own);
+            }
+        }
+        return (message, expires);
+    }
+    forwarded_body(base, expiration, own)
+}
+
+/// [`outgoing_forward`] for a message without a wrapper around it.
+fn forwarded_body(
+    body: &wa::Message,
+    expiration: Option<u32>,
+    own: bool,
+) -> (wa::Message, Option<u32>) {
+    let mut message = body.prepare_for_forward();
     if let Some(mut context) = context_of(&message).cloned() {
         // A forward belongs to the destination chat. The library retains the
         // source timer, including when the destination has no timer at all.
@@ -21195,6 +21222,52 @@ mod tests {
         assert_eq!(context_of(&forward).unwrap().forwarding_score, None);
         let (forward, _) = outgoing_forward(&original, None, false);
         assert!(forward.is_forwarded());
+    }
+
+    /// An audio or Lottie sticker holds its reply inside a wrapper. Forwarding
+    /// it must not carry the message it replied to, and whose, to another
+    /// chat, and it takes the destination's timer.
+    #[test]
+    fn forwarding_a_wrapped_sticker_leaves_its_quote_behind() {
+        for audio in [false, true] {
+            let mut context = wa::ContextInfo::default();
+            context.stanza_id = Some("private-id".into());
+            context.participant = Some("200@s.whatsapp.net".into());
+            context.remote_jid = Some("200@s.whatsapp.net".into());
+            context.quoted_message = MessageField::some(wa::Message::text("private words"));
+            context.expiration = Some(7_776_000);
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.direct_path = Some("/sticker".into());
+            sticker.context_info = MessageField::some(context);
+            let mut body = wa::Message::default();
+            body.sticker_message = MessageField::some(sticker);
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(body);
+            let mut original = wa::Message::default();
+            if audio {
+                original.audio_sticker_message = MessageField::some(wrapper);
+            } else {
+                original.lottie_sticker_message = MessageField::some(wrapper);
+            }
+
+            for timer in [None, Some(86_400)] {
+                let (forward, expiration) = outgoing_forward(&original, timer, false);
+                assert_eq!(expiration, timer);
+                assert_eq!(forward.audio_sticker_message.is_set(), audio);
+                assert_eq!(forward.lottie_sticker_message.is_set(), !audio);
+                let sticker = sticker_of(&forward).expect("still a sticker");
+                assert_eq!(sticker.direct_path.as_deref(), Some("/sticker"));
+                let context = sticker.context_info.as_option().expect("context");
+                assert!(!context.quoted_message.is_set());
+                assert_eq!(context.stanza_id, None);
+                assert_eq!(context.participant, None);
+                assert_eq!(context.remote_jid, None);
+                assert_eq!(context.expiration, timer);
+                assert_eq!(context.is_forwarded, Some(true));
+            }
+            let (own, _) = outgoing_forward(&original, None, true);
+            assert!(!forwarded_of(&own));
+        }
     }
 
     #[test]
