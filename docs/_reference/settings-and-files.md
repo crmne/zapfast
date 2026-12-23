@@ -248,7 +248,9 @@ Settings opens.
   setting below. When account read receipts are off, read ticks are also hidden
   on outgoing direct messages in the conversation, chat list, and Message info,
   as on the phone. Group receipts and voice-message played receipts are
-  unaffected.
+  unaffected. With account read receipts off, reading a direct message still
+  tells your own devices, so your phone stops counting it as unread; the sender
+  is not told.
 - **Show when you are typing**: send typing and recording state.
 - **Last seen**, **Online**, **Profile photo**, **About**, **Groups**, **Read
   receipts**, **Calls**: your WhatsApp account privacy, stored on WhatsApp's

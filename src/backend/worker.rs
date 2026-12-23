@@ -994,20 +994,20 @@ async fn publish_account_privacy(client: &Client, commands: &mpsc::UnboundedSend
     }
 }
 
+/// Whether a read or played receipt addressed to `to` goes out. `wanted` is the
+/// reader's own setting for this kind of receipt.
+///
 /// The library's persisted privacy value is refreshed during connection setup,
 /// which can finish after messages arrive and does not track later phone edits.
 /// Check the account before disclosing a read/play; an unavailable setting is
 /// not permission to send a receipt. Chat-state sync does not use this gate.
-async fn receipts_allowed(
+async fn receipt_allowed(
     client: &Client,
-    jid: &Jid,
+    to: &Jid,
     commands: &mpsc::UnboundedSender<Command>,
     wanted: bool,
 ) -> bool {
-    if jid.is_group() {
-        // Group read receipts follow the reader's ZapFast toggle too: before
-        // the read-self change, mark_read collected no ids when the toggle
-        // was off, so none went out. `return wanted` preserves that.
+    if to.is_group() {
         return wanted;
     }
     match client.fetch_privacy_settings().await {
@@ -1018,13 +1018,7 @@ async fn receipts_allowed(
                 .persistence_manager()
                 .get_device_snapshot()
                 .read_receipts_disabled;
-            // A broadcast-list chat never gets the private `read-self` form:
-            // whatsapp-rust sends a visible `read` for it, so account privacy
-            // must gate it strictly, regardless of the reader's ZapFast toggle.
-            if jid.is_broadcast_list() {
-                return allowed;
-            }
-            read_receipt_goes(wanted, allowed, hides)
+            receipt_goes(to, wanted, allowed, hides)
         }
         Err(error) => {
             log::debug!("receipt withheld: account privacy unavailable: {error}");
@@ -1033,36 +1027,18 @@ async fn receipts_allowed(
     }
 }
 
-/// Whether a played receipt for a direct message goes out. With read
-/// receipts on it goes to the sender. With them off WhatsApp still tells our
-/// own devices, as `played-self`, so the phone stops marking the voice message
-/// unheard (#501); whatsapp-rust sends that form when it knows they are off
-/// (`library_hides`). While it does not know yet, nothing goes, so the sender
-/// never learns of a play the account hides.
-fn played_receipt_goes(account_allows: bool, library_hides: bool) -> bool {
-    account_allows || library_hides
-}
-
-/// Whether a direct read receipt goes out. When the reader wants them sent it
-/// follows the played rule. When the reader turned them off, only the private
-/// `read-self` form may go, which the library sends exactly when the account
-/// hides read receipts: it tells the phone the chat was read and the sender
-/// learns nothing.
-fn read_receipt_goes(wanted: bool, account_allows: bool, library_hides: bool) -> bool {
-    if wanted {
-        played_receipt_goes(account_allows, library_hides)
-    } else {
-        library_hides
+/// Whether a receipt outside groups goes out. With receipts on it goes to the
+/// sender. With them off in the account, WhatsApp still tells our own devices,
+/// as `read-self` or `played-self`, so the phone stops counting the message as
+/// unread (#834) or unheard (#501). whatsapp-rust sends that form when it knows
+/// they are off (`library_hides`), and only to a person: a status or a
+/// broadcast list would get the visible one. Until it knows, nothing goes, so
+/// the sender never learns of a read or play the account hides.
+fn receipt_goes(to: &Jid, wanted: bool, account_allows: bool, library_hides: bool) -> bool {
+    if account_allows {
+        return wanted;
     }
-}
-
-/// Like `receipts_allowed`, for a played receipt: see `played_receipt_goes`.
-async fn played_receipt_allowed(
-    client: &Client,
-    jid: &Jid,
-    commands: &mpsc::UnboundedSender<Command>,
-) -> bool {
-    receipts_allowed(client, jid, commands, true).await
+    library_hides && !to.is_status_broadcast() && !to.is_broadcast_list()
 }
 
 /// A sticker file's size and modification time, with the emojis read from it.
@@ -11436,9 +11412,8 @@ impl Worker {
         let Ok(Some(row)) = self.archive.chat(&chat) else {
             return;
         };
-        // Collect before advancing the archive's read position.
-        // Collect even when read receipts are off: the private `read-self`
-        // form still has to reach the phone (see `read_receipt_goes`).
+        // Collect before advancing the archive's read position, even with read
+        // receipts off: our own devices may still be told (see `receipt_goes`).
         let ids = self
             .archive
             .unread_incoming(&chat, row.unread)
@@ -11544,42 +11519,6 @@ impl Worker {
         let commands = self.commands.clone();
         tokio::spawn(async move {
             for ((list, sender), ids) in batches {
-                let is_broadcast = list.is_some() || jid.is_broadcast_list();
-                // Decide privacy right before sending, so a concurrent
-                // account-privacy change has the smallest possible window to
-                // turn a private `read-self` into a visible `read`.
-                let (allowed, hides) = if jid.is_group() {
-                    (true, false)
-                } else {
-                    match client.fetch_privacy_settings().await {
-                        Ok(settings) => {
-                            let a = account_allows_receipts(&settings);
-                            let _ = commands.send(Command::ReceiptsPrivacy { disabled: !a });
-                            // Keep the library's persisted snapshot aligned with the
-                            // account privacy we just read, so `mark_as_read`
-                            // (which re-reads that snapshot at send time) cannot
-                            // turn a private `read-self` into a visible `read`
-                            // if the account privacy moved in the meantime.
-                            client
-                                .persistence_manager()
-                                .process_command(
-                                    whatsapp_rust::store::commands::DeviceCommand::SetReadReceiptsDisabled(!a),
-                                )
-                                .await;
-                            (a, !a)
-                        }
-                        Err(_) => continue,
-                    }
-                };
-                // When the reader turned receipts off, direct chats may still
-                // send the private `read-self` form, but broadcast destinations
-                // would send a visible `read`, so skip them.
-                if is_broadcast && !allowed {
-                    continue;
-                }
-                if !is_broadcast && !read_receipt_goes(wanted, allowed, hides) {
-                    continue;
-                }
                 let to = match list {
                     Some(list) => match list.parse::<Jid>() {
                         Ok(list) => list,
@@ -11587,6 +11526,11 @@ impl Worker {
                     },
                     None => jid.clone(),
                 };
+                // Each destination is checked right before its receipt: a
+                // list gets a visible one where the chat gets a private one.
+                if !receipt_allowed(&client, &to, &commands, wanted).await {
+                    continue;
+                }
                 let sender = sender.and_then(|sender| sender.parse::<Jid>().ok());
                 let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
                 if let Err(error) = client.mark_as_read(&to, sender.as_ref(), &ids).await {
@@ -13541,7 +13485,7 @@ impl Worker {
         let to = list.unwrap_or_else(|| jid.clone());
         let commands = self.commands.clone();
         tokio::spawn(async move {
-            if !played_receipt_allowed(&client, &jid, &commands).await {
+            if !receipt_allowed(&client, &to, &commands, true).await {
                 return;
             }
             if let Err(error) = client
@@ -17598,27 +17542,31 @@ mod tests {
     }
 
     #[test]
-    fn a_played_receipt_reaches_our_own_devices_with_read_receipts_off() {
-        // Read receipts on: the sender is told.
-        assert!(played_receipt_goes(true, false));
-        // Off, and whatsapp-rust knows: it sends played-self, to our own
-        // devices only, so the phone marks the message heard (#501).
-        assert!(played_receipt_goes(false, true));
-        // Off, but the library does not know yet: it would tell the sender.
-        assert!(!played_receipt_goes(false, false));
-    }
-
-    #[test]
-    fn a_read_receipt_the_reader_turned_off_goes_only_as_read_self() {
-        // Wanted: the played rule.
-        assert!(read_receipt_goes(true, true, false));
-        assert!(read_receipt_goes(true, false, true));
-        assert!(!read_receipt_goes(true, false, false));
-        // Not wanted: only when the library already sends the private form.
-        assert!(read_receipt_goes(false, false, true));
-        assert!(!read_receipt_goes(false, true, false));
-        assert!(read_receipt_goes(false, true, true));
-        assert!(!read_receipt_goes(false, false, false));
+    fn a_receipt_the_account_hides_reaches_only_our_own_devices() {
+        let person: Jid = "15550002222@s.whatsapp.net".parse().unwrap();
+        let list: Jid = "1700000000@broadcast".parse().unwrap();
+        for to in [&person, &list, &Jid::status_broadcast()] {
+            // Receipts on in the account: the sender is told, if wanted.
+            assert!(receipt_goes(to, true, true, false), "{to}");
+            assert!(!receipt_goes(to, false, true, false), "{to}");
+            assert!(!receipt_goes(to, false, true, true), "{to}");
+            // Off, but the library does not know yet: it would tell the sender.
+            assert!(!receipt_goes(to, true, false, false), "{to}");
+            assert!(!receipt_goes(to, false, false, false), "{to}");
+        }
+        for wanted in [true, false] {
+            // Off, and whatsapp-rust knows: a person's message gets the
+            // private form, for our own devices (#501, #834).
+            assert!(receipt_goes(&person, wanted, false, true));
+            // A list or a status has no private form.
+            assert!(!receipt_goes(&list, wanted, false, true));
+            assert!(!receipt_goes(
+                &Jid::status_broadcast(),
+                wanted,
+                false,
+                true
+            ));
+        }
     }
 
     #[test]
