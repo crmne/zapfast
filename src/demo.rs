@@ -31055,7 +31055,7 @@ mod rail_tests {
                 // avatar and title still clear the lights.
                 app.sidebar_visible = false;
                 for page in [Page::Calls, Page::Communities] {
-                    app.page = page;
+                    app.page = page.clone();
                     for _ in 0..4 {
                         frame(&mut app, &ctx, 1180.0, Vec::new());
                     }
