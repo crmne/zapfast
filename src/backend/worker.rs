@@ -8990,8 +8990,12 @@ impl Worker {
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
             Command::DeleteStatus { id } => self.delete_status(id),
-            Command::ReplyToStatus { id, sender, text } => {
-                self.reply_to_status(id, sender, text)
+            Command::ReplyToStatus {
+                id,
+                sender,
+                text,
+                media,
+            } => self.reply_to_status(id, sender, text, media),
             }
             Command::LikeStatus {
                 id,
@@ -9451,6 +9455,7 @@ impl Worker {
                     caption,
                     mentions,
                     quoting,
+                    None,
                 );
             }
             Command::SendImage {
@@ -14482,6 +14487,7 @@ impl Worker {
         caption: Option<String>,
         mentions: Vec<String>,
         quoting: Option<crate::model::ReplyTarget>,
+        status_quote: Option<(wa::ContextInfo, crate::model::Quoted)>,
     ) {
         let FileSendOptions {
             documents,
@@ -14508,12 +14514,18 @@ impl Worker {
             );
             return;
         }
-        let mut quote = match self.quote_target(&chat, quoting.as_ref()) {
-            Ok(quote) => quote,
-            Err(reason) => {
-                self.refuse(chat, quoting, unsent(paths, caption), reason);
-                return;
-            }
+        // A reply to a status carries the quote of the post it answers, which
+        // the status side builds from the post's own protobuf; every other
+        // send resolves the message it replies to in the chat.
+        let mut quote = match status_quote {
+            Some(quote) => Some(quote),
+            None => match self.quote_target(&chat, quoting.as_ref()) {
+                Ok(quote) => quote,
+                Err(reason) => {
+                    self.refuse(chat, quoting, unsent(paths, caption), reason);
+                    return;
+                }
+            },
         };
         let Some(client) = self.connected_client() else {
             self.refuse(chat, quoting, unsent(paths, caption), Refusal::Offline);

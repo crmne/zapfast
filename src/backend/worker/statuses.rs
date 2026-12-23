@@ -359,7 +359,13 @@ impl Worker {
     ///
     /// This is only ever reached from a reply the person typed and sent in
     /// the viewer: nothing here replies on its own.
-    pub(super) fn reply_to_status(&mut self, id: String, sender: ChatId, text: String) {
+    pub(super) fn reply_to_status(
+        &mut self,
+        id: String,
+        sender: ChatId,
+        text: String,
+        media: Option<PathBuf>,
+    ) {
         let Some(client) = self.connected_client() else {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
@@ -403,9 +409,6 @@ impl Worker {
             &jid,
             &original,
         );
-        let (mut message, content, thumbnail) = self.compose_text(text, Some(context), &[], None);
-        let expiration = self.apply_ephemeral(&sender, &mut message);
-        let row_id = client.generate_message_id().into_string();
         let quoted = crate::model::Quoted {
             chat: None,
             id,
@@ -418,6 +421,29 @@ impl Worker {
             labelled: Some(status.content.labelled()),
             mentions: Vec::new(),
         };
+        if let Some(path) = media {
+            // A picture or a sticker the person picked goes as the reply's
+            // own message with the post's quote on it, which is what the
+            // phone sends; the words ride along as its caption. It is the
+            // same quote the words-only reply carries, so both kinds of
+            // reply answer the post the same way.
+            self.send_files(
+                sender,
+                vec![path],
+                FileSendOptions {
+                    documents: false,
+                    view_once: false,
+                },
+                Some(text).filter(|text| !text.is_empty()),
+                Vec::new(),
+                None,
+                Some((context, quoted)),
+            );
+            return;
+        }
+        let (mut message, content, thumbnail) = self.compose_text(text, Some(context), &[], None);
+        let expiration = self.apply_ephemeral(&sender, &mut message);
+        let row_id = client.generate_message_id().into_string();
         let row = crate::model::Message {
             id: row_id.clone(),
             chat: sender.clone(),

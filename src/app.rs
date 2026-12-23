@@ -10175,22 +10175,19 @@ impl App {
                     self.status_reply.clear();
                     self.status_reply_picker = None;
                     self.picker = None;
-                    if let Some(path) = media {
+                    if media.is_some() {
                         // The words ride along as the picture's caption, so a
                         // reply with a picture stays one message in his chat.
                         self.toast(crate::i18n::gettext(self.locale, "Sending photo…"));
-                        self.backend.send(Command::SendFiles {
-                            chat: sender,
-                            paths: vec![path],
-                            documents: false,
-                            view_once: false,
-                            caption: Some(text).filter(|text| !text.is_empty()),
-                            mentions: Vec::new(),
-                            quoting: None,
-                        });
-                    } else {
-                        self.backend.send(Command::ReplyToStatus { id, sender, text });
                     }
+                    // The worker puts the post's quote on the reply whether it
+                    // goes as words or as a picture, so both answer the post.
+                    self.backend.send(Command::ReplyToStatus {
+                        id,
+                        sender,
+                        text,
+                        media,
+                    });
                 }
             }
             Action::AttachToStatus { sender } => {

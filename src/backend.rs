@@ -703,6 +703,9 @@ pub enum Command {
         id: String,
         sender: ChatId,
         text: String,
+        /// A picture or sticker the person picked to ride with the reply. It
+        /// goes as the reply's own message, with the post's quote on it.
+        media: Option<PathBuf>,
     },
     /// Likes status `id`, which WhatsApp carries as a reaction on the post.
     /// Only ever sent for a heart the person tapped.
