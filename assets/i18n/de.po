@@ -252,7 +252,7 @@ msgid "90 days"
 msgstr "90 Tage"
 
 #: src/util.rs:325
-#, fuzzy, rust-format
+#, rust-format
 msgid "{name} turned off disappearing messages"
 msgstr "{name} hat selbstlöschende Nachrichten deaktiviert"
 
@@ -433,9 +433,8 @@ msgid "{name} is recording audio…"
 msgstr "{name} nimmt eine Nachricht auf…"
 
 #: src/ui/chats.rs:1625 src/ui/conversation.rs:1028
-#, fuzzy
 msgid "recording audio…"
-msgstr "nimmt NAchricht auf…"
+msgstr "nimmt Nachricht auf…"
 
 #: src/ui/chats.rs:1639
 msgid "Draft:"
@@ -489,19 +488,17 @@ msgstr "Als ungelesen markieren"
 
 #: src/ui/chats.rs:2109 src/ui/conversation.rs:673
 msgid "Unpin"
-msgstr "nicht mehr anpinnen"
+msgstr "Nicht mehr anpinnen"
 
 #: src/ui/chats.rs:2111 src/ui/conversation.rs:675
 msgid "Pin to top"
 msgstr "Oben anpinnen"
 
 #: src/ui/chats.rs:2136 src/ui/conversation.rs:678
-#, fuzzy
 msgid "Unarchive"
 msgstr "Aus dem Archiv holen"
 
 #: src/ui/chats.rs:2138 src/ui/conversation.rs:680
-#, fuzzy
 msgid "Archive"
 msgstr "Archivieren"
 
@@ -510,12 +507,10 @@ msgid "Unmute"
 msgstr "Ton an"
 
 #: src/ui/chats.rs:2175
-#, fuzzy
 msgid "Unlock chat"
 msgstr "Chat entsperren"
 
 #: src/ui/chats.rs:2177 src/ui/dialogs.rs:458
-#, fuzzy
 msgid "Lock chat"
 msgstr "Chat sperren"
 
@@ -533,14 +528,12 @@ msgid "Default"
 msgstr "Standard verwenden"
 
 #: src/ui/chats.rs:2263
-#, fuzzy
 msgid "System sound"
 msgstr "Systemton"
 
 #: src/ui/chats.rs:2264
-#, fuzzy
 msgid "No sound"
-msgstr "kein Ton"
+msgstr "Kein Ton"
 
 #: src/ui/chats.rs:2274
 msgid "Custom"
@@ -551,12 +544,10 @@ msgid "Choose a file…"
 msgstr "Datei auswählen…"
 
 #: src/ui/chats.rs:2286
-#, fuzzy
 msgid "Notification sound"
 msgstr "Benachrichtigungston"
 
 #: src/ui/chats.rs:2313
-#, fuzzy
 msgid "8 hours"
 msgstr "8 Stunden"
 
@@ -595,7 +586,7 @@ msgstr "Mehr"
 
 #: src/ui/conversation.rs:682
 msgid "Export chat…"
-msgstr "Chat exportieren"
+msgstr "Chat exportieren…"
 
 #: src/ui/conversation.rs:685
 #, fuzzy
@@ -616,7 +607,6 @@ msgid "{names} and {last} are recording audio…"
 msgstr "{names} und {last} nehmen eine Nachricht auf…"
 
 #: src/ui/conversation.rs:1514
-#, fuzzy
 msgid "You blocked this contact"
 msgstr "Du hast diesen Kontakt blockiert"
 
@@ -650,15 +640,15 @@ msgstr "Bildunterschrift hinzufügen"
 
 #: src/ui/conversation.rs:1935
 msgid "Bold"
-msgstr "fett"
+msgstr "Fett"
 
 #: src/ui/conversation.rs:1936
 msgid "Italic"
-msgstr "kursiv"
+msgstr "Kursiv"
 
 #: src/ui/conversation.rs:1937
 msgid "Strikethrough"
-msgstr "durchgestrichen"
+msgstr "Durchgestrichen"
 
 #: src/ui/conversation.rs:1938
 msgid "Monospace"
@@ -714,12 +704,12 @@ msgid "Discard voice message"
 msgstr "Sprachnachricht verwerfen"
 
 #: src/ui/conversation.rs:2384
-#, fuzzy, rust-format
+#, rust-format
 msgid "Cancel sending {name}"
 msgstr "Senden an {name} abbrechen"
 
 #: src/ui/conversation.rs:2392
-#, fuzzy, rust-format
+#, rust-format
 msgid "Sending {name}"
 msgstr "Sende an {name}"
 
@@ -2669,27 +2659,22 @@ msgstr ""
 "ändern."
 
 #: src/app.rs:4919
-#, fuzzy
 msgid "Could not change disappearing messages."
 msgstr "Konnte selbstlöschende Nachrichten nicht ändern"
 
 #: src/app.rs:4924
-#, fuzzy
 msgid "Only admins can change disappearing messages."
 msgstr "Nur Admins können selbstlöschende Nachrichten ändern"
 
 #: src/app.rs:4961
-#, fuzzy
 msgid "Connect to WhatsApp to archive this chat"
-msgstr "Verbinde dich mit WhatsApp, um die Chat zu archivieren."
+msgstr "Verbinde dich mit WhatsApp, um den Chat zu archivieren."
 
 #: src/app.rs:4965
-#, fuzzy
 msgid "Connect to WhatsApp to unarchive this chat"
 msgstr "Verbinde dich mit WhatsApp, um diesen Chat aus dem Archiv zu holen."
 
 #: src/app.rs:4968
-#, fuzzy
 msgid "Could not read this chat. Try again"
 msgstr "Der Chat konnte nicht gelesen werden. Versuche es erneut."
 
@@ -2705,7 +2690,7 @@ msgstr ""
 
 #: src/app.rs:4980
 msgid "WhatsApp updated this chat, but ZapFast could not save the change"
-msgstr "WhatsApp hat den chat aktualisiert, ZapFast konnte die Änderung jedoch nicht speichern"
+msgstr "WhatsApp hat den Chat aktualisiert, ZapFast konnte die Änderung jedoch nicht speichern"
 
 #: src/app.rs:5068
 msgid "Connecting"
@@ -2752,12 +2737,10 @@ msgid "You have {limit} labels, the most ZapFast keeps."
 msgstr "Du hast {limit} Labels, mehr hebt ZapFast nicht auf."
 
 #: src/app.rs:9446
-#, fuzzy
 msgid "No chat open"
 msgstr "Kein Chat geöffnet"
 
 #: src/app.rs:9474
-#, fuzzy
 msgid "Loading the replied message"
 msgstr "Lade die beantwortete Nachricht"
 
@@ -2928,12 +2911,10 @@ msgid "React to message"
 msgstr "Nachrichten auswählen"
 
 #: src/ui/picker.rs:488
-#, fuzzy
 msgid "Close reactions"
 msgstr "Reaktionen schließen"
 
 #: src/ui/picker.rs:667
-#, fuzzy
 msgid "Search emoji"
 msgstr "Emojis durchsuchen"
 
@@ -2942,7 +2923,6 @@ msgid "Search GIFs via GIPHY"
 msgstr "Suche GIFs bei GIPHY"
 
 #: src/ui/picker.rs:1070
-#, fuzzy
 msgid "Searching…"
 msgstr "Suche…"
 
@@ -2952,7 +2932,7 @@ msgstr "Wiederholen"
 
 #: src/ui/picker.rs:1159
 msgid "Load more"
-msgstr "mehr laden"
+msgstr "Mehr laden"
 
 #: src/ui/picker.rs:1170
 msgid "Search for a GIF or browse trending results."
