@@ -121,7 +121,15 @@ impl ScrollRoute {
     /// `moved` is whether wheel input arrived this frame, `lifted` whether
     /// the fingers left the trackpad, and `gliding` whether fastframe-scroll's
     /// glide is still adding to the scroll.
-    fn route(&mut self, ctx: &egui::Context, moved: bool, lifted: bool, gliding: bool) {
+    fn route(
+        &mut self,
+        ctx: &egui::Context,
+        moved: bool,
+        lifted: bool,
+        moved_after_lift: bool,
+        lifted_after_move: bool,
+        gliding: bool,
+    ) {
         self.placed = std::mem::take(self.placing.get_mut().unwrap_or_else(|p| p.into_inner()));
         self.carry = None;
         let now = ctx.input(|input| input.time);
@@ -142,13 +150,14 @@ impl ScrollRoute {
             .last_input
             .is_some_and(|at| now - at < SCROLL_GESTURE_GAP);
         if moved {
-            if self.lifted || !recent {
+            if self.lifted || moved_after_lift || !recent {
                 self.owner = under;
             }
             self.last_input = Some(now);
-            self.lifted = false;
+            self.lifted = lifted_after_move;
+        } else {
+            self.lifted |= lifted;
         }
-        self.lifted |= lifted;
         let settling = ctx.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
         if !moved && !gliding && !settling && !recent {
             self.owner = None;
@@ -13277,45 +13286,61 @@ impl App {
 
     /// Keeps this frame's scrolling with the pane its gesture began over,
     /// after fastframe-scroll's axis lock and glide have had their say.
-    fn scroll_event_summary(events: &[egui::Event]) -> (bool, bool) {
-        let momentum_continues = events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::MouseWheel {
-                    phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Momentum,
-                    ..
+    fn scroll_event_summary(events: &[egui::Event]) -> (bool, bool, bool, bool) {
+        let mut moved = false;
+        let mut lifted = false;
+        let mut moved_after_lift = false;
+        let mut lift_seen = false;
+        for (index, event) in events.iter().enumerate() {
+            if let egui::Event::MouseWheel {
+                delta,
+                phase,
+                source,
+                ..
+            } = event
+            {
+                let momentum_handoff = *source == egui::MouseWheelSource::Trackpad
+                    && *phase == egui::TouchPhase::End
+                    && events[index + 1..].iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Momentum,
+                                ..
+                            }
+                        )
+                    });
+                if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+                    && !momentum_handoff
+                {
+                    lifted = true;
+                    lift_seen = true;
                 }
-            )
-        });
-
-        events
-            .iter()
-            .fold((false, false), |(moved, lifted), event| match event {
-                egui::Event::MouseWheel {
-                    delta,
-                    phase,
-                    source,
-                    ..
-                } => {
-                    let momentum_handoff = momentum_continues
-                        && *source == egui::MouseWheelSource::Trackpad
-                        && *phase == egui::TouchPhase::End;
-                    (
-                        moved || *delta != egui::Vec2::ZERO,
-                        lifted
-                            || (matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
-                                && !momentum_handoff),
-                    )
+                if *delta != egui::Vec2::ZERO {
+                    moved = true;
+                    if lift_seen {
+                        moved_after_lift = true;
+                        lift_seen = false;
+                    }
                 }
-                _ => (moved, lifted),
-            })
+            }
+        }
+        (moved, lifted, moved_after_lift, lift_seen)
     }
 
     fn route_scroll(&mut self, ctx: &egui::Context) {
-        let (moved, lifted) = ctx.input(|input| Self::scroll_event_summary(&input.events));
+        let (moved, lifted, moved_after_lift, lifted_after_move) =
+            ctx.input(|input| Self::scroll_event_summary(&input.events));
         let gliding = self.scrolling.gliding();
-        self.scroll_route.route(ctx, moved, lifted, gliding);
+        self.scroll_route.route(
+            ctx,
+            moved,
+            lifted,
+            moved_after_lift,
+            lifted_after_move,
+            gliding,
+        );
     }
 
     pub fn save_state(&mut self) {
@@ -17471,7 +17496,10 @@ mod tests {
             },
         ];
 
-        assert_eq!(App::scroll_event_summary(&events), (true, false));
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            (true, false, false, false)
+        );
     }
 
     #[test]
@@ -17484,7 +17512,67 @@ mod tests {
             source: egui::MouseWheelSource::Momentum,
         }];
 
-        assert_eq!(App::scroll_event_summary(&events), (false, true));
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            (false, true, false, true)
+        );
+    }
+
+    #[test]
+    fn new_scroll_after_pending_end_is_a_new_gesture() {
+        let events = [
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+        ];
+
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            (true, true, true, false)
+        );
+    }
+
+    #[test]
+    fn lift_after_the_last_move_is_kept_for_the_next_gesture() {
+        let events = [
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            (true, true, false, true)
+        );
     }
 
     /// The chat a link asked for can refuse to open: a locked chat outside
