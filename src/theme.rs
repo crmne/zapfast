@@ -741,11 +741,6 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
         foreground_color: true,
         ..egui::style::ScrollStyle::floating()
     };
-    #[cfg(windows)]
-    {
-        // Match Windows scroll areas: trackpad and momentum stop at the edge.
-        style.spacing.scroll.kinetic.rubber_band = false;
-    }
     style.interaction.selectable_labels = false;
     style.interaction.tooltip_delay = 0.4;
     style.animation_time = 0.12;
