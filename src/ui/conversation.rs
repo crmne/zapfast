@@ -8470,11 +8470,21 @@ fn pin_duration_label(
 /// Whether a message's content can open the status composer: its own text,
 /// or a picture it carries. A clip cannot, because a status carries pictures
 /// and text, and nothing else.
-fn shares_to_status(content: &Content) -> bool {
+/// Whether a message can open the status composer with it in, and when it
+/// cannot, whether the menu should say why rather than leave the item out.
+enum StatusShare {
+    Yes,
+    /// A clip: the composer posts text and pictures, not videos yet.
+    VideoNotYet,
+    No,
+}
+
+fn status_share(content: &Content) -> StatusShare {
     match content {
-        Content::Text { text, .. } => !text.trim().is_empty(),
-        Content::Image { .. } => true,
-        _ => false,
+        Content::Text { text, .. } if !text.trim().is_empty() => StatusShare::Yes,
+        Content::Image { .. } => StatusShare::Yes,
+        Content::Video { .. } => StatusShare::VideoNotYet,
+        _ => StatusShare::No,
     }
 }
 
@@ -8920,18 +8930,37 @@ fn context_menu(
     // for him to post as his own. Nothing is posted from the menu. Only from
     // the chat itself: a starred row's message may not be loaded, and the
     // composer needs the message at hand.
-    if matches!(origin, MenuOrigin::Chat)
-        && shares_to_status(&message.content)
-        && item(
-            ui,
-            Icon::CircleDashed,
-            &crate::i18n::gettext(view.locale, "Share to my status"),
-        )
-    {
-        actions.push(Action::ShareToStatus {
-            chat: chat.clone(),
-            message: message.id.clone(),
-        });
+    if matches!(origin, MenuOrigin::Chat) {
+        match status_share(&message.content) {
+            StatusShare::Yes => {
+                if item(
+                    ui,
+                    Icon::CircleDashed,
+                    &crate::i18n::gettext(view.locale, "Share to my status"),
+                ) {
+                    actions.push(Action::ShareToStatus {
+                        chat: chat.clone(),
+                        message: message.id.clone(),
+                    });
+                }
+            }
+            // Greyed with the reason, rather than missing: a feature he was
+            // told about should not vanish without a word.
+            StatusShare::VideoNotYet => {
+                let label = crate::i18n::gettext(
+                    view.locale,
+                    "Share to my status (not for videos yet)",
+                );
+                let _ = widgets::menu_item_enabled(
+                    ui,
+                    &view.palette,
+                    Some(Icon::CircleDashed),
+                    &label,
+                    false,
+                );
+            }
+            StatusShare::No => {}
+        }
     }
     // A photo opens the viewer on its own click; a clip plays in its bubble
     // there, so this is how the album is reached from a chat that holds no

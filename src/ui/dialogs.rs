@@ -1430,6 +1430,11 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
             let version_label = crate::i18n::gettext(app.locale, "Version {version}")
                 .replace("{version}", env!("CARGO_PKG_VERSION"));
             theme::text(ui, version_label, theme::regular(13.0), palette.secondary);
+            // Which build this is: the Windows title bar is the app's own and
+            // shows no title, so this is where the commit can be read.
+            let build_label = crate::i18n::gettext(app.locale, "Build {build}")
+                .replace("{build}", crate::util::build_stamp());
+            theme::text(ui, build_label, theme::regular(13.0), palette.dim);
         });
     });
     ui.add_space(6.0);

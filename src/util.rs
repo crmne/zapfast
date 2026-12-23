@@ -140,6 +140,16 @@ fn zoned(unix_seconds: i64) -> Option<ZonedDateTime> {
     Some(timestamp.to_zoned_datetime(zone()))
 }
 
+/// The commit this build was made from, as its first seven characters, when
+/// the build named it. The Windows workflow passes the pushed commit, so a
+/// window can say which build it is.
+pub fn build_stamp() -> &'static str {
+    match option_env!("ZAPFAST_BUILD") {
+        Some(sha) if sha.len() >= 7 => &sha[..7],
+        Some(sha) => sha,
+        None => "dev",
+    }
+}
 /// Today's local date.
 pub fn today() -> Date {
     #[cfg(test)]

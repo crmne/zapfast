@@ -1,0 +1,94 @@
+name: Idkapp Windows build
+
+# Builds this fork's Windows binaries only. Upstream's release.yml is left
+# untouched: it also builds Linux, macOS, Flatpak and the distribution
+# packages, which cost many more Actions minutes than a fork needs.
+
+on:
+  push:
+    branches: ["zim/status-save-and-keep"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: windows (${{ matrix.target }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Add the target's standard library
+        run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        # The commit, so the About window can say which build this is.
+        env:
+          ZAPFAST_BUILD: ${{ github.sha }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          name="zapfast-idkapp-${GITHUB_SHA::7}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/zapfast.exe" "dist/$name/"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md packaging/zapfast-portable.txt "dist/$name/"
+          cd dist
+          7z a "$name.zip" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish the zips
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # A pre-release, never a finished version. The tag does not start with
+      # "v", so upstream's release.yml never sees it.
+      - name: Pre-release with the zips
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: idkapp-build
+          # Pin the tag to the commit that was built, so the release's source
+          # archives carry the same code as the zips.
+          target_commitish: ${{ github.sha }}
+          name: Idkapp Windows build
+          prerelease: true
+          body: |
+            Unsigned Windows builds of the fork branch zim/status-save-and-keep
+            at ${{ github.sha }}: x86_64 and arm64 zips.
+          files: dist/*.zip
+      # The same zips on a branch, so they can be fetched with git.
+      - name: Copy the zips to the builds branch
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          rm -rf /tmp/builds && mkdir -p /tmp/builds && cd /tmp/builds
+          git init -q
+          cp "$GITHUB_WORKSPACE"/dist/*.zip .
+          printf '%s\n' "$GITHUB_SHA" > BUILD.txt
+          git add -A
+          git commit -q -m "Windows build of $GITHUB_SHA"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" HEAD:builds
