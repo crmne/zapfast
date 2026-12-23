@@ -10186,9 +10186,17 @@ impl Worker {
                     result,
                 });
             }
-            Command::AvatarFetched { id, full, path } => {
-                self.emit(Event::Avatar { id, full, path })
-            }
+            Command::AvatarFetched {
+                id,
+                full,
+                path,
+                changed,
+            } => self.emit(Event::Avatar {
+                id,
+                full,
+                path,
+                changed,
+            }),
             Command::AvatarFailed {
                 id,
                 full,
@@ -12136,11 +12144,13 @@ impl Worker {
                 id: id.clone(),
                 full: false,
                 path: None,
+                changed: false,
             });
             self.emit(Event::Avatar {
                 id,
                 full: true,
                 path: None,
+                changed: false,
             });
         } else {
             self.fetch_avatar(id.clone(), false, false);
@@ -12169,6 +12179,7 @@ impl Worker {
                 id: id.clone(),
                 full,
                 path: Some(path),
+                changed: true,
             });
         }
     }
@@ -12190,7 +12201,12 @@ impl Worker {
             let path = metadata
                 .is_some_and(|metadata| metadata.len() > 0)
                 .then_some(path);
-            self.emit(Event::Avatar { id, full, path });
+            self.emit(Event::Avatar {
+                id,
+                full,
+                path,
+                changed: false,
+            });
             return;
         }
         // An older picture shows at once, and through a lookup that fails:
@@ -12200,6 +12216,7 @@ impl Worker {
                 id: id.clone(),
                 full,
                 path: Some(path),
+                changed: false,
             });
         }
         if id.ends_with("@newsletter") {
@@ -12218,7 +12235,12 @@ impl Worker {
         };
         if candidates.is_empty() {
             let path = last_avatar(&path);
-            self.emit(Event::Avatar { id, full, path });
+            self.emit(Event::Avatar {
+                id,
+                full,
+                path,
+                changed: false,
+            });
             return;
         }
         let connected = self
@@ -12279,12 +12301,23 @@ impl Worker {
                         Ok(None)
                     };
                 };
-                download_avatar(picture.url, path).await.map(Some)
+                download_avatar(picture.url, path)
+                    .await
+                    .map(|(path, changed)| Some((path, changed)))
             }
             .await;
             match fetched {
-                Ok(path) => {
-                    let _ = commands.send(Command::AvatarFetched { id, full, path });
+                Ok(found) => {
+                    let (path, changed) = match found {
+                        Some((path, changed)) => (Some(path), changed),
+                        None => (None, false),
+                    };
+                    let _ = commands.send(Command::AvatarFetched {
+                        id,
+                        full,
+                        path,
+                        changed,
+                    });
                 }
                 Err(error) => {
                     log::debug!("no picture for {id} yet: {error}");
@@ -12331,7 +12364,12 @@ impl Worker {
                 .unwrap_or_default();
             if pending.attempts >= 3 {
                 let path = last_avatar(&self.avatar_file(&id, full));
-                self.emit(Event::Avatar { id, full, path });
+                self.emit(Event::Avatar {
+                    id,
+                    full,
+                    path,
+                    changed: false,
+                });
                 continue;
             }
             self.fetch_avatar_try(id, full, pending.force, pending.attempts);
@@ -15028,7 +15066,7 @@ fn avatar_lookup_due(age: Option<Duration>, force: bool) -> bool {
     force || age.is_none_or(|age| age >= AVATAR_FRESH)
 }
 
-async fn download_avatar(url: String, path: PathBuf) -> Result<PathBuf, String> {
+async fn download_avatar(url: String, path: PathBuf) -> Result<(PathBuf, bool), String> {
     let bytes = tokio::task::spawn_blocking(move || {
         crate::proxy::agent()
             .get(&url)
@@ -15038,15 +15076,37 @@ async fn download_avatar(url: String, path: PathBuf) -> Result<PathBuf, String> 
     })
     .await
     .map_err(|error| error.to_string())??;
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
+    let changed = store_avatar(&path, &bytes).await?;
+    Ok((path, changed))
+}
+
+/// Stores a downloaded picture, reporting whether the file changed. Matching
+/// bytes leave the file untouched and only refresh its timestamp, so a newer
+/// picture written meanwhile is not overwritten and stays marked as changed.
+async fn store_avatar(path: &std::path::Path, bytes: &[u8]) -> Result<bool, String> {
+    let changed = tokio::fs::read(path).await.ok().as_deref() != Some(bytes);
+    if changed {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        tokio::fs::write(path, bytes)
             .await
             .map_err(|error| error.to_string())?;
-    }
-    tokio::fs::write(&path, &bytes)
+    } else {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+                .map_err(|error| error.to_string())
+        })
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(path)
+        .map_err(|error| error.to_string())??;
+    }
+    Ok(changed)
 }
 
 /// Crops a picture file to a centred square and encodes it at the size
@@ -22373,6 +22433,7 @@ mod receipt_tests {
                     id,
                     full,
                     path: None,
+                    ..
                 } if id == chat => Some(full),
                 _ => None,
             })
@@ -22404,6 +22465,7 @@ mod receipt_tests {
                     id,
                     full,
                     path: Some(path),
+                    changed: true,
                 } if id == chat => Some((full, path)),
                 _ => None,
             })
@@ -27435,6 +27497,45 @@ mod receipt_tests {
         );
     }
 
+    /// A downloaded picture is written only when its bytes changed; identical
+    /// bytes keep the file and refresh only its timestamp.
+    #[tokio::test]
+    async fn avatar_downloads_store_only_changed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("avatar.jpg");
+        assert!(
+            store_avatar(&path, b"first").await.unwrap(),
+            "a missing file is new"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60 * 60))
+            .unwrap();
+        assert!(
+            !store_avatar(&path, b"first").await.unwrap(),
+            "the same bytes are unchanged"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(
+            std::fs::metadata(&path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
+                .unwrap()
+                < Duration::from_secs(60),
+            "the timestamp is refreshed"
+        );
+        assert!(
+            store_avatar(&path, b"second").await.unwrap(),
+            "different bytes changed"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    }
+
     /// A picture past its freshness shows while it is looked up again, and
     /// stays for a lookup that cannot run.
     #[test]
@@ -27453,11 +27554,15 @@ mod receipt_tests {
         let shown: Vec<_> = events
             .try_iter()
             .filter_map(|event| match event {
-                Event::Avatar { path, .. } => Some(path),
+                Event::Avatar { path, changed, .. } => Some((path, changed)),
                 _ => None,
             })
             .collect();
-        assert_eq!(shown, [Some(path.clone())]);
+        assert_eq!(
+            shown,
+            [(Some(path.clone()), false)],
+            "the cached picture is shown unchanged"
+        );
         // Offline: the lookup waits, and the picture is not taken back.
         assert!(
             worker

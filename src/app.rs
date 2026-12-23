@@ -5044,23 +5044,34 @@ impl App {
             } => {
                 self.presence.insert(id, Presence { online, last_seen });
             }
-            Event::Avatar { id, full, path } => {
-                // A changed picture arrives under the file name of the one it
-                // replaces, which egui would otherwise keep showing.
-                self.stale_images
-                    .extend(path.iter().map(|path| crate::util::image_uri(path)));
+            Event::Avatar {
+                id,
+                full,
+                path,
+                changed,
+            } => {
                 let previous = if full {
                     self.avatar_full_requests.remove(&id);
-                    self.avatars_full.insert(id, path)
+                    self.avatars_full.insert(id, path.clone())
                 } else {
                     self.avatar_requests.remove(&id);
-                    self.avatars.insert(id, path)
-                };
-                self.stale_images.extend(
-                    previous
-                        .flatten()
-                        .map(|previous| crate::util::image_uri(&previous)),
-                );
+                    self.avatars.insert(id, path.clone())
+                }
+                .flatten();
+                // A changed picture arrives under the file name of the one it
+                // replaces, which egui would otherwise keep showing. A
+                // revalidation naming the picture already shown changes
+                // nothing on disk, and forgetting it would blink to the
+                // placeholder while the file decodes again.
+                if changed || previous != path {
+                    self.stale_images
+                        .extend(path.iter().map(|path| crate::util::image_uri(path)));
+                    self.stale_images.extend(
+                        previous
+                            .iter()
+                            .map(|previous| crate::util::image_uri(previous)),
+                    );
+                }
             }
             Event::Gifs {
                 query,
@@ -26986,31 +26997,46 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let group = "fixture@g.us";
-        let path = std::path::PathBuf::from("/cache/avatars/fixture.jpg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.jpg");
+        std::fs::write(&path, b"old picture").unwrap();
         let uri = crate::util::image_uri(&path);
-        let picture = |events: &std::sync::mpsc::Sender<Event>| {
+        let picture = |events: &std::sync::mpsc::Sender<Event>, changed: bool| {
             events
                 .send(Event::Avatar {
                     id: group.into(),
                     full: false,
                     path: Some(path.clone()),
+                    changed,
                 })
                 .unwrap();
         };
-        picture(&events);
+        picture(&events, true);
         app.background_frame(&ctx);
         crate::image_cache::include(&ctx, &uri, b"old picture");
-        assert!(
-            ctx.try_load_bytes(&uri).is_ok(),
-            "the old picture is loaded"
-        );
-        picture(&events);
+        let ready = |ctx: &egui::Context| {
+            matches!(
+                ctx.try_load_bytes(&uri),
+                Ok(egui::load::BytesPoll::Ready { bytes, .. }) if bytes.as_ref() == b"old picture"
+            )
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready(&ctx) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the old picture is loaded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        picture(&events, false);
         app.background_frame(&ctx);
-        let old = matches!(
-            ctx.try_load_bytes(&uri),
-            Ok(egui::load::BytesPoll::Ready { bytes, .. }) if bytes.as_ref() == b"old picture"
+        assert!(ready(&ctx), "an unchanged picture keeps its loaded bytes");
+        picture(&events, true);
+        app.background_frame(&ctx);
+        assert!(
+            !ready(&ctx),
+            "the old picture is gone, so the new file is read"
         );
-        assert!(!old, "the old picture is gone, so the new file is read");
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
     }
 
@@ -27105,6 +27131,7 @@ mod tests {
                 id: chat.into(),
                 full: false,
                 path: Some(path.clone()),
+                changed: false,
             })
             .unwrap();
         app.handle_events();
