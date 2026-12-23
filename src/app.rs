@@ -3813,6 +3813,78 @@ impl App {
         (!run.is_empty()).then_some(run)
     }
 
+    /// Puts a message from a chat into the status composer, for the person to
+    /// post as their own status. Nothing is posted here: the composer opens
+    /// with it and he decides.
+    fn share_to_status(&mut self, chat: ChatId, id: String) {
+        let Some(content) = self
+            .conversations
+            .get(&chat)
+            .and_then(|conversation| conversation.message(&id))
+            .map(|message| message.content.clone())
+        else {
+            return;
+        };
+        match content {
+            Content::Text { text, .. } if !text.trim().is_empty() => {
+                self.status_image = None;
+                self.status_caption.clear();
+                self.status_text = text;
+                self.status_background = crate::ui::updates::BACKGROUNDS[0];
+                self.open_status_composer();
+            }
+            Content::Image { caption, media, .. } => match media.path {
+                Some(path) => {
+                    self.status_text.clear();
+                    self.status_image = Some(path);
+                    self.status_caption = caption.unwrap_or_default();
+                    self.open_status_composer();
+                }
+                None => {
+                    // The picture is not on this device yet: fetch it, and the
+                    // composer opens when it lands.
+                    self.share_after_download = Some((chat.clone(), id.clone()));
+                    self.backend.send(Command::Download {
+                        manual: true,
+                        card: None,
+                        chat,
+                        message: id,
+                    });
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// Opens the status composer on the Updates page, ready for a post.
+    fn open_status_composer(&mut self) {
+        self.status_composing = true;
+        self.status_viewer = None;
+        self.page = Page::Updates;
+    }
+
+    /// A message shared to the status composer whose picture only just
+    /// arrived: the composer opens with it, as if the file had been there.
+    fn take_shared_download(&mut self, message: &Message) {
+        let Some((chat, id)) = self.share_after_download.clone() else {
+            return;
+        };
+        if chat != message.chat || id != message.id {
+            return;
+        }
+        let Content::Image { caption, media, .. } = &message.content else {
+            return;
+        };
+        let Some(path) = media.path.clone() else {
+            return;
+        };
+        self.share_after_download = None;
+        self.status_text.clear();
+        self.status_image = Some(path);
+        self.status_caption = caption.clone().unwrap_or_default();
+        self.open_status_composer();
+    }
+
     /// Moves the viewer to the next or previous person's run, at its oldest
     /// post, as the phone's up and down do. The ends stop rather than wrap.
     fn step_status_sender(&mut self, step: isize) {
@@ -5782,6 +5854,7 @@ impl App {
             }
             Event::MessageUpdated(message) => {
                 let message = *message;
+                self.take_shared_download(&message);
                 self.update_pending_notification(&message);
                 // Changed since, by the phone say: a new text for the old one
                 // is out of date.
@@ -9964,6 +10037,7 @@ impl App {
             Action::LikeStatus { id, sender } => {
                 self.backend.send(Command::LikeStatus { id, sender });
             }
+            Action::ShareToStatus { chat, message } => self.share_to_status(chat, message),
             Action::ReplyToStatus { id, sender, text } => {
                 // A reply is the person's own words: an empty one is not sent,
                 // and the field clears only once the reply is on its way.

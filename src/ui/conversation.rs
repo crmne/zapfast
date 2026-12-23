@@ -8467,6 +8467,17 @@ fn pin_duration_label(
 /// The menu is as wide as the longest one, and which one that is depends on
 /// the language: a label left out here is cut when its translation is the
 /// longest.
+/// Whether a message's content can open the status composer: its own text,
+/// or a picture it carries. A clip cannot, because a status carries pictures
+/// and text, and nothing else.
+fn shares_to_status(content: &Content) -> bool {
+    match content {
+        Content::Text { text, .. } => !text.trim().is_empty(),
+        Content::Image { .. } => true,
+        _ => false,
+    }
+}
+
 fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
     use crate::i18n::gettext;
     [
@@ -8477,6 +8488,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Pin message"),
         gettext(locale, "Unpin message"),
         gettext(locale, "Forward"),
+        gettext(locale, "Share to my status"),
         gettext(locale, "Open in the viewer"),
         gettext(locale, "Select"),
         gettext(locale, "Copy link"),
@@ -8903,6 +8915,23 @@ fn context_menu(
         )
     {
         actions.push(forward_action(chat, &message.id));
+    }
+    // A picture or a piece of text can open the status composer with it in,
+    // for him to post as his own. Nothing is posted from the menu. Only from
+    // the chat itself: a starred row's message may not be loaded, and the
+    // composer needs the message at hand.
+    if matches!(origin, MenuOrigin::Chat)
+        && shares_to_status(&message.content)
+        && item(
+            ui,
+            Icon::CircleDashed,
+            &crate::i18n::gettext(view.locale, "Share to my status"),
+        )
+    {
+        actions.push(Action::ShareToStatus {
+            chat: chat.clone(),
+            message: message.id.clone(),
+        });
     }
     // A photo opens the viewer on its own click; a clip plays in its bubble
     // there, so this is how the album is reached from a chat that holds no

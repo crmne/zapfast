@@ -4044,6 +4044,12 @@ pub enum Action {
         video: bool,
         proxy: crate::proxy::CallProxyKey,
     },
+    /// Opens the status composer with a message from a chat already in it,
+    /// for the person to post as their own status. Nothing is posted here.
+    ShareToStatus {
+        chat: ChatId,
+        message: String,
+    },
     /// Answers the ringing incoming call.
     AnswerCall,
     /// Confirms answering this generation around the proxy.

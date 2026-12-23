@@ -202,6 +202,9 @@ pub struct Account {
     pub status_reply: String,
     /// The statuses liked from this window, so their hearts stay filled.
     pub status_likes: std::collections::HashSet<String>,
+    /// A message shared to the status composer whose picture is still
+    /// downloading: the composer opens when it lands.
+    pub share_after_download: Option<(ChatId, String)>,
     /// The post in flight, by its attempt number, with the draft it carries:
     /// kept until its answer, so a failed post leaves the draft to retry and
     /// a late answer to an older attempt changes nothing.
@@ -376,6 +379,7 @@ impl Account {
             status_text: String::new(),
             status_reply: String::new(),
             status_likes: std::collections::HashSet::new(),
+            share_after_download: None,
             status_background: crate::ui::updates::BACKGROUNDS[0],
             status_image: None,
             status_caption: String::new(),
