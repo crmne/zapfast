@@ -3987,6 +3987,7 @@ impl App {
     fn clear_status_reply(&mut self) {
         self.status_reply.clear();
         self.status_reply_media = None;
+        self.status_reply_id = None;
         self.status_reply_pick = false;
         self.status_reply_picker = None;
     }
@@ -11767,12 +11768,20 @@ impl App {
             Action::SendSticker(path) => {
                 if let Some(chat) = self.status_reply_picker.clone() {
                     // Picked from the reply bar: the sticker answers the post,
-                    // so it goes to its poster and the viewer stays open.
-                    self.backend.send(Command::SendSticker {
-                        chat,
-                        path,
-                        quoting: None,
-                    });
+                    // so it goes to its poster with the post's quote on it, and
+                    // the viewer stays open.
+                    match self.status_reply_id.take() {
+                        Some(id) => self.backend.send(Command::ReplyToStatusSticker {
+                            id,
+                            sender: chat,
+                            path,
+                        }),
+                        None => self.backend.send(Command::SendSticker {
+                            chat,
+                            path,
+                            quoting: None,
+                        }),
+                    }
                     self.picker = None;
                     self.status_reply_picker = None;
                 } else if let Some(chat) = self.open_chat.clone() {

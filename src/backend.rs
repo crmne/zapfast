@@ -707,6 +707,14 @@ pub enum Command {
         /// goes as the reply's own message, with the post's quote on it.
         media: Option<PathBuf>,
     },
+    /// Sends the sticker at `path` to the poster of status `id` as a direct
+    /// message that quotes the post, like a picture reply. Only ever sent for
+    /// a sticker the person picked in the viewer's reply bar.
+    ReplyToStatusSticker {
+        id: String,
+        sender: ChatId,
+        path: PathBuf,
+    },
     /// Likes status `id`, which WhatsApp carries as a reaction on the post.
     /// Only ever sent for a heart the person tapped.
     LikeStatus {

@@ -372,54 +372,21 @@ impl Worker {
             ));
             return;
         };
+        let (context, quoted) = match self.status_quote(&id, &sender) {
+            Ok(quote) => quote,
+            Err(message) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, message).into_owned(),
+                ));
+                return;
+            }
+        };
         let Some(jid) = Self::jid_of(&sender) else {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "This status has nobody to reply to")
                     .into_owned(),
             ));
             return;
-        };
-        let status = match self.archive.status(&id) {
-            Ok(Some(status)) => status,
-            _ => {
-                self.emit(Event::Error(
-                    crate::i18n::gettext(self.locale, "That status is no longer here")
-                        .into_owned(),
-                ));
-                return;
-            }
-        };
-        // The quote is built from the post's own protobuf, so the reply shows
-        // what it answers even though the post is not a message in the chat.
-        let original = match self.archive.status_raw(&id) {
-            Ok(Some(raw)) => wa::Message::decode_from_slice(&raw).ok(),
-            _ => None,
-        };
-        let Some(original) = original else {
-            self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "That status can no longer be quoted")
-                    .into_owned(),
-            ));
-            return;
-        };
-        let context = whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info(
-            id.clone(),
-            &jid,
-            &Jid::status_broadcast(),
-            &jid,
-            &original,
-        );
-        let quoted = crate::model::Quoted {
-            chat: None,
-            id,
-            sender: sender.clone(),
-            sender_name: status
-                .sender_name
-                .clone()
-                .or_else(|| self.name_for(&sender)),
-            summary: status.content.summary(),
-            labelled: Some(status.content.labelled()),
-            mentions: Vec::new(),
         };
         if let Some(path) = media {
             // A picture or a sticker the person picked goes as the reply's
@@ -474,6 +441,60 @@ impl Worker {
             expiration,
             None,
         ));
+    }
+
+    /// Sends the sticker at `path` to a status's poster as the reply's own
+    /// message, carrying the post's quote. Only ever sent for a sticker the
+    /// person picked in the viewer's reply bar.
+    pub(super) fn reply_to_status_sticker(&mut self, id: String, sender: ChatId, path: PathBuf) {
+        match self.status_quote(&id, &sender) {
+            Ok(quote) => self.send_sticker(sender, path, None, Some(quote)),
+            Err(message) => self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, message).into_owned(),
+            )),
+        }
+    }
+
+    /// The quote a reply carries: the post's own protobuf, addressed to the
+    /// poster, plus the row the chat shows above the reply. A post whose
+    /// protobuf is gone cannot be quoted, and says so.
+    fn status_quote(
+        &self,
+        id: &str,
+        sender: &ChatId,
+    ) -> Result<(wa::ContextInfo, crate::model::Quoted), &'static str> {
+        let jid = Self::jid_of(sender).ok_or("This status has nobody to reply to")?;
+        let status = match self.archive.status(id) {
+            Ok(Some(status)) => status,
+            _ => return Err("That status is no longer here"),
+        };
+        let original = match self.archive.status_raw(id) {
+            Ok(Some(raw)) => wa::Message::decode_from_slice(&raw).ok(),
+            _ => None,
+        };
+        let Some(original) = original else {
+            return Err("That status can no longer be quoted");
+        };
+        let context = whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info(
+            id.to_owned(),
+            &jid,
+            &Jid::status_broadcast(),
+            &jid,
+            &original,
+        );
+        let quoted = crate::model::Quoted {
+            chat: None,
+            id: id.to_owned(),
+            sender: sender.clone(),
+            sender_name: status
+                .sender_name
+                .clone()
+                .or_else(|| self.name_for(sender)),
+            summary: status.content.summary(),
+            labelled: Some(status.content.labelled()),
+            mentions: Vec::new(),
+        };
+        Ok((context, quoted))
     }
 
     /// Likes one status the person tapped the heart on. WhatsApp carries a

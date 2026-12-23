@@ -206,6 +206,8 @@ pub struct Account {
     /// A picture picked to go with that reply, waiting for the person to
     /// press send. It goes out with the words as its caption, or on its own.
     pub status_reply_media: Option<PathBuf>,
+    /// The post the reply bar answers, so a sticker picked there quotes it.
+    pub status_reply_id: Option<String>,
     /// The reply bar opened the file picker, so what comes back is a status
     /// reply rather than the composer's attachment.
     pub status_reply_pick: bool,
@@ -396,6 +398,7 @@ impl Account {
             status_text: String::new(),
             status_reply: String::new(),
             status_reply_media: None,
+            status_reply_id: None,
             status_reply_pick: false,
             status_reply_picker: None,
             status_likes: std::collections::HashSet::new(),
