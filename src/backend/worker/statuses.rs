@@ -455,11 +455,18 @@ impl Worker {
         // to the post by the identity in the key, so name the author the way
         // their post was authored: the privacy id when we know it, the plain
         // address otherwise. A mismatch is dropped without a word.
+        //
+        // The stanza itself goes to status@broadcast, never to the author's
+        // own chat: a status post is not a message in that chat, so a reaction
+        // sent there names something WhatsApp does not have and is dropped in
+        // silence. The library's status-addon path reads the author from the
+        // key's participant and fans the reaction out to their devices.
         let plain = jid.to_non_ad();
         let author = self.alt_jid(&plain).unwrap_or_else(|| plain.clone());
         let participant = author.to_non_ad_string();
         log::info!(
-            "status like: id={id} remote_jid={} from_me=false participant={participant} (plain={})",
+            "status like: to={} key.remote_jid={} from_me=false id={id} participant={participant} (plain={})",
+            Jid::status_broadcast(),
             Jid::status_broadcast(),
             plain.to_non_ad_string()
         );
@@ -474,7 +481,10 @@ impl Worker {
                 proto.participant = Some(participant);
                 proto
             };
-            let sent = match client.send_reaction_raw(author, key, STATUS_LIKE).await {
+            let sent = match client
+                .send_reaction_raw(Jid::status_broadcast(), key, STATUS_LIKE)
+                .await
+            {
                 Ok(sent) => Ok(sent.message_id.to_string()),
                 Err(error) => Err(error.to_string()),
             };
