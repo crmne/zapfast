@@ -814,7 +814,7 @@ impl eframe::App for Shell {
             _ctx,
         );
         #[cfg(windows)]
-        self.app.filter_stale_message_momentum_before_egui(_input);
+        self.app.filter_stale_message_scroll_before_egui(_input);
 
         #[cfg(feature = "demo")]
         self.demo_input(_ctx, _input);

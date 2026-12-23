@@ -1190,13 +1190,13 @@ fn route_touchpad_scroll_with(
             .unwrap_or(state.modifiers),
     );
     let (mut native_events, cancelled_momentum) = state.native.take_output_events();
-    update_momentum_modifiers(&mut native_events, state.modifiers);
     merge_native_trackpad_terminals(
         &mut touchpad_events,
         &mut native_events,
         is_active,
         state.modifiers,
     );
+    coalesce_replaced_touchpad_contacts(&mut touchpad_events);
     events.extend(touchpad_events);
     prepend_cancelled_momentum_end(&mut events, &mut native_events, cancelled_momentum);
     events.extend(native_events);
@@ -1293,8 +1293,21 @@ fn merge_native_trackpad_terminals(
     let excess = queued_terminals.drain(..excess_count).collect::<Vec<_>>();
     for event in touchpad_events.iter_mut() {
         if is_trackpad_terminal(event)
-            && let Some(terminal) = queued_terminals.first().cloned()
+            && let Some(mut terminal) = queued_terminals.first().cloned()
         {
+            if let (
+                Event::MouseWheel {
+                    modifiers: placeholder_modifiers,
+                    ..
+                },
+                Event::MouseWheel {
+                    modifiers: terminal_modifiers,
+                    ..
+                },
+            ) = (&*event, &mut terminal)
+            {
+                *terminal_modifiers = *placeholder_modifiers;
+            }
             *event = terminal;
             queued_terminals.remove(0);
         }
@@ -1331,6 +1344,34 @@ fn merge_native_trackpad_terminals(
                     modifiers,
                 },
             );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn coalesce_replaced_touchpad_contacts(events: &mut Vec<Event>) {
+    let mut index = 0;
+    while index + 1 < events.len() {
+        let contact_replaced = matches!(
+            (&events[index], &events[index + 1]),
+            (
+                Event::MouseWheel {
+                    phase: TouchPhase::End,
+                    source: MouseWheelSource::Trackpad,
+                    ..
+                },
+                Event::MouseWheel {
+                    phase: TouchPhase::Start,
+                    source: MouseWheelSource::Trackpad,
+                    ..
+                }
+            )
+        );
+        if contact_replaced {
+            events.drain(index..index + 2);
+            index = index.saturating_sub(1);
+        } else {
+            index += 1;
         }
     }
 }
@@ -1417,20 +1458,6 @@ fn prepend_cancelled_momentum_end(
         )
     }) {
         events.insert(0, native_events.remove(index));
-    }
-}
-
-#[cfg(windows)]
-fn update_momentum_modifiers(events: &mut [Event], modifiers: Modifiers) {
-    for event in events {
-        if let Event::MouseWheel {
-            source: MouseWheelSource::Momentum,
-            modifiers: event_modifiers,
-            ..
-        } = event
-        {
-            *event_modifiers = modifiers;
-        }
     }
 }
 
@@ -1799,7 +1826,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn replacement_contact_keeps_completed_move_and_its_terminal_before_start() {
+    fn replacement_contact_keeps_both_moves_in_one_scroll_action() {
         let mut state = ScrollState::default();
         state.native_touchpad_pointer_ids.insert(7);
         state
@@ -1877,16 +1904,6 @@ mod tests {
                     ..
                 },
                 Event::MouseWheel {
-                    phase: TouchPhase::End,
-                    source: MouseWheelSource::Trackpad,
-                    ..
-                },
-                Event::MouseWheel {
-                    phase: TouchPhase::Start,
-                    source: MouseWheelSource::Trackpad,
-                    ..
-                },
-                Event::MouseWheel {
                     delta: Vec2 { x: 0.0, y: -2.0 },
                     phase: TouchPhase::Move,
                     source: MouseWheelSource::Trackpad,
@@ -1894,6 +1911,25 @@ mod tests {
                 }
             ]
         ));
+        let context = egui::Context::default();
+        let (_, first_zoom) = run_scroll_frame(
+            &context,
+            RawInput {
+                time: Some(1.0),
+                events: vec![Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::Start,
+                    source: MouseWheelSource::Trackpad,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(first_zoom, 1.0);
+        let (scroll, zoom) = run_scroll_frame(&context, input);
+        assert_eq!(zoom, 1.0);
+        assert_eq!(scroll, Vec2::new(0.0, -12.0));
         assert!(matches!(
             state.pending_touchpad_scroll_ends.as_slice(),
             [Event::MouseWheel {
@@ -1902,6 +1938,43 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_terminal_inherits_current_contact_modifiers() {
+        let placeholder_modifiers = Modifiers::CTRL | Modifiers::SHIFT;
+        let mut touchpad_events = vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::ZERO,
+            phase: TouchPhase::End,
+            source: MouseWheelSource::Trackpad,
+            modifiers: placeholder_modifiers,
+        }];
+        let mut native_events = vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::ZERO,
+            phase: TouchPhase::End,
+            source: MouseWheelSource::Trackpad,
+            modifiers: Modifiers::NONE,
+        }];
+
+        merge_native_trackpad_terminals(
+            &mut touchpad_events,
+            &mut native_events,
+            false,
+            Modifiers::NONE,
+        );
+
+        assert!(matches!(
+            touchpad_events.as_slice(),
+            [Event::MouseWheel {
+                modifiers,
+                phase: TouchPhase::End,
+                ..
+            }] if *modifiers == placeholder_modifiers
+        ));
+        assert!(native_events.is_empty());
     }
 
     #[cfg(windows)]
@@ -2484,36 +2557,54 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn queued_momentum_start_uses_current_modifiers_in_pinned_egui_consumer() {
-        let ctx = egui::Context::default();
-        let modifiers = Modifiers::CTRL;
-        let mut events = vec![
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: Vec2::ZERO,
-                phase: TouchPhase::Start,
-                source: MouseWheelSource::Momentum,
-                modifiers: Modifiers::NONE,
-            },
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -2.0),
-                phase: TouchPhase::Move,
-                source: MouseWheelSource::Momentum,
-                modifiers: Modifiers::NONE,
-            },
-        ];
-        update_momentum_modifiers(&mut events, modifiers);
-
-        let (_, zoom) = run_scroll_frame(
-            &ctx,
-            RawInput {
-                events,
+    fn queued_momentum_keeps_callback_modifiers_in_pinned_egui_consumer() {
+        for (callback_modifiers, later_modifiers) in [
+            (Modifiers::NONE, Modifiers::CTRL),
+            (Modifiers::CTRL, Modifiers::NONE),
+        ] {
+            let ctx = egui::Context::default();
+            let mut state = ScrollState::default();
+            state.native.with_output(|output| {
+                output.events.extend([
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: Vec2::ZERO,
+                        phase: TouchPhase::Start,
+                        source: MouseWheelSource::Momentum,
+                        modifiers: callback_modifiers,
+                    },
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -2.0),
+                        phase: TouchPhase::Move,
+                        source: MouseWheelSource::Momentum,
+                        modifiers: callback_modifiers,
+                    },
+                ]);
+            });
+            let mut input = RawInput {
+                events: vec![Event::ModifiersChanged(later_modifiers)],
                 ..Default::default()
-            },
-        );
+            };
 
-        assert_ne!(zoom, 1.0, "Ctrl+momentum scroll zooms in egui");
+            route_touchpad_scroll(&mut input, &mut state);
+
+            assert!(input.events.iter().any(|event| matches!(
+                event,
+                Event::MouseWheel {
+                    source: MouseWheelSource::Momentum,
+                    phase: TouchPhase::Start,
+                    modifiers,
+                    ..
+                } if *modifiers == callback_modifiers
+            )));
+            let (_, zoom) = run_scroll_frame(&ctx, input);
+            assert_eq!(
+                zoom != 1.0,
+                callback_modifiers.ctrl,
+                "the momentum callback's modifier state wins over a later change"
+            );
+        }
     }
 
     #[cfg(windows)]

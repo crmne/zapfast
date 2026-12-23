@@ -156,6 +156,10 @@ impl ScrollRoute {
             self.last_input = None;
             self.lifted = false;
             self.trackpad_contact_active = false;
+            #[cfg(windows)]
+            {
+                self.native_wheel_action = NativeWheelActionState::default();
+            }
         }
         // Floating layers, such as menus and dialogs, are no pane.
         let under = ctx
@@ -252,11 +256,11 @@ struct ScrollEventSummary {
 fn apply_windows_scrolling(
     scrolling: &mut fastframe_scroll::Scrolling,
     ctx: &egui::Context,
-    stale_message_momentum: bool,
+    stale_message_scroll: bool,
     wheel_action: &mut NativeWheelActionState,
 ) {
     let original_events = ctx.input(|input| input.events.clone());
-    let events = filter_stale_native_momentum(&original_events, stale_message_momentum);
+    let events = filter_stale_native_momentum(&original_events, stale_message_scroll);
     let options = ctx.options(|options| options.input_options);
     let original_scroll = ctx.input(|input| input.smooth_scroll_delta);
     let mut original_wheel_action = *wheel_action;
@@ -264,7 +268,11 @@ fn apply_windows_scrolling(
         native_trackpad_scroll_delta(&original_events, &options, &mut original_wheel_action);
     let mut retained_wheel_action = *wheel_action;
     let native_scroll = native_trackpad_scroll_delta(&events, &options, &mut retained_wheel_action);
-    *wheel_action = original_wheel_action;
+    *wheel_action = if stale_message_scroll {
+        retained_wheel_action
+    } else {
+        original_wheel_action
+    };
     let other_scroll = original_scroll - all_native_scroll;
     if !events.iter().any(is_native_trackpad_scroll) {
         ctx.input_mut(|input| {
@@ -302,7 +310,7 @@ struct NativeWheelActionState {
 #[cfg(windows)]
 fn filter_stale_native_momentum(
     events: &[egui::Event],
-    stale_message_momentum: bool,
+    stale_message_scroll: bool,
 ) -> Vec<egui::Event> {
     let has_independent_scroll = events.iter().any(|event| match event {
         egui::Event::MouseWheel { delta, source, .. } => {
@@ -359,45 +367,80 @@ fn filter_stale_native_momentum(
             })
     });
 
-    events
-        .iter()
-        .enumerate()
-        .filter(|(index, event)| {
-            if !matches!(
-                event,
-                egui::Event::MouseWheel {
-                    source: egui::MouseWheelSource::Momentum,
-                    ..
+    let mut fresh_trackpad_contact = false;
+    let mut filtered = Vec::with_capacity(events.len() + usize::from(stale_message_scroll));
+    for (index, event) in events.iter().enumerate() {
+        if stale_message_scroll
+            && let egui::Event::MouseWheel {
+                phase,
+                source: egui::MouseWheelSource::Trackpad,
+                ..
+            } = event
+        {
+            match phase {
+                egui::TouchPhase::Start => fresh_trackpad_contact = true,
+                egui::TouchPhase::Move if !fresh_trackpad_contact => continue,
+                egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                    fresh_trackpad_contact = false;
                 }
-            ) {
-                return true;
+                _ => {}
             }
+            filtered.push(event.clone());
+            continue;
+        }
+
+        if let egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Momentum,
+            phase,
+            ..
+        } = event
+        {
             let fresh_handoff = latest_trackpad_start.zip(fresh_momentum_start).is_some_and(
                 |(trackpad_start, momentum_start)| {
-                    *index >= momentum_start
+                    index >= momentum_start
                         && momentum_start > trackpad_start
-                        && fresh_momentum_end.is_none_or(|end| *index <= end)
+                        && fresh_momentum_end.is_none_or(|end| index <= end)
                 },
             );
-            if stale_message_momentum {
-                return fresh_handoff;
+            if stale_message_scroll {
+                if fresh_handoff {
+                    filtered.push(event.clone());
+                }
+                continue;
             }
             if has_independent_scroll {
-                return matches!(
-                    event,
-                    egui::Event::MouseWheel {
-                        phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
-                        ..
-                    }
-                );
+                if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel) {
+                    filtered.push(event.clone());
+                }
+                continue;
             }
             let Some(trackpad_start) = latest_trackpad_start else {
-                return true;
+                filtered.push(event.clone());
+                continue;
             };
-            fresh_handoff && fresh_momentum_start.is_some_and(|start| start > trackpad_start)
-        })
-        .map(|(_, event)| event.clone())
-        .collect()
+            if fresh_handoff && fresh_momentum_start.is_some_and(|start| start > trackpad_start) {
+                filtered.push(event.clone());
+            }
+            continue;
+        }
+
+        filtered.push(event.clone());
+    }
+
+    if stale_message_scroll {
+        filtered.insert(
+            0,
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        );
+    }
+
+    filtered
 }
 
 #[cfg(windows)]
@@ -13098,7 +13141,7 @@ impl App {
             #[cfg(windows)]
             {
                 let current_chat = self.scroll_chat_identity();
-                let stale_message_momentum = self
+                let stale_message_scroll = self
                     .scroll_route
                     .message_chat
                     .as_ref()
@@ -13106,7 +13149,7 @@ impl App {
                 apply_windows_scrolling(
                     &mut self.scrolling,
                     ctx,
-                    stale_message_momentum,
+                    stale_message_scroll,
                     &mut self.scroll_route.native_wheel_action,
                 );
             }
@@ -13678,18 +13721,18 @@ impl App {
             .map(|chat| (self.account().id.clone(), chat))
     }
 
-    /// Remove momentum from a previous message scroll before egui derives its
-    /// zoom delta. Filtering in `frame_ui` is too late: `InputState` has
-    /// already interpreted Ctrl+wheel as zoom by then.
+    /// Remove stale native scrolling before egui derives scroll or zoom.
+    /// Filtering in `frame_ui` is too late because `InputState` has already
+    /// processed the events.
     #[cfg(windows)]
-    pub fn filter_stale_message_momentum_before_egui(&self, input: &mut egui::RawInput) {
+    pub fn filter_stale_message_scroll_before_egui(&self, input: &mut egui::RawInput) {
         let current_chat = self.scroll_chat_identity();
-        let stale_message_momentum = self
+        let stale_message_scroll = self
             .scroll_route
             .message_chat
             .as_ref()
             .is_some_and(|owner| current_chat.as_ref() != Some(owner));
-        if stale_message_momentum {
+        if stale_message_scroll {
             input.events = filter_stale_native_momentum(&input.events, true);
         }
     }
@@ -18247,9 +18290,11 @@ mod tests {
                         matches!(
                             event,
                             egui::Event::MouseWheel {
+                                delta,
+                                phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
                                 source: egui::MouseWheelSource::Momentum,
                                 ..
-                            }
+                            } if *delta != egui::Vec2::ZERO
                         )
                     });
                     input.smooth_scroll_delta()
@@ -18300,8 +18345,17 @@ mod tests {
             events: events.clone(),
             ..Default::default()
         };
-        app.filter_stale_message_momentum_before_egui(&mut input);
-        assert!(input.events.is_empty());
+        app.filter_stale_message_scroll_before_egui(&mut input);
+        assert!(matches!(
+            input.events.as_slice(),
+            [egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                modifiers: egui::Modifiers::NONE,
+                delta,
+                ..
+            }] if *delta == egui::Vec2::ZERO
+        ));
 
         let context = egui::Context::default();
         let mut zoom = 1.0;
@@ -18339,10 +18393,19 @@ mod tests {
             ],
             ..Default::default()
         };
-        app.filter_stale_message_momentum_before_egui(&mut fresh_handoff);
-        assert_eq!(fresh_handoff.events.len(), 3);
+        app.filter_stale_message_scroll_before_egui(&mut fresh_handoff);
+        assert_eq!(fresh_handoff.events.len(), 4);
         assert!(matches!(
             fresh_handoff.events.first(),
+            Some(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                modifiers: egui::Modifiers::NONE,
+                ..
+            })
+        ));
+        assert!(matches!(
+            fresh_handoff.events.get(1),
             Some(egui::Event::MouseWheel {
                 source: egui::MouseWheelSource::Trackpad,
                 phase: egui::TouchPhase::Start,
@@ -18401,7 +18464,97 @@ mod tests {
 
         let filtered = filter_stale_native_momentum(&events, true);
 
-        assert_eq!(filtered, events[2..]);
+        assert_eq!(filtered.len(), events.len() - 1);
+        assert!(matches!(
+            filtered.first(),
+            Some(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                modifiers: egui::Modifiers::NONE,
+                ..
+            })
+        ));
+        assert_eq!(&filtered[1..], &events[2..]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_active_trackpad_move_is_dropped_until_a_fresh_contact_starts() {
+        let stale_move = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -12.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+
+        let filtered = filter_stale_native_momentum(&[stale_move], true);
+
+        assert!(matches!(
+            filtered.as_slice(),
+            [egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                modifiers: egui::Modifiers::NONE,
+                delta,
+                ..
+            }] if *delta == egui::Vec2::ZERO
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_ctrl_momentum_end_resets_egui_before_independent_wheel_scroll() {
+        let context = egui::Context::default();
+        let mut ctrl_zoom = 1.0;
+        let mut first_output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -12.0),
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| ctrl_zoom = ui.input(|input| input.zoom_delta()),
+        );
+        first_output.textures_delta.clear();
+        assert_ne!(ctrl_zoom, 1.0);
+
+        let independent_wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let filtered = filter_stale_native_momentum(&[independent_wheel], true);
+        let mut zoom = 1.0;
+        let mut scroll = egui::Vec2::ZERO;
+        let mut second_output = context.run_ui(
+            egui::RawInput {
+                events: filtered,
+                ..Default::default()
+            },
+            |ui| {
+                zoom = ui.input(|input| input.zoom_delta());
+                scroll = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        second_output.textures_delta.clear();
+        assert_eq!(zoom, 1.0);
+        assert_ne!(scroll, egui::Vec2::ZERO);
     }
 
     #[cfg(windows)]
