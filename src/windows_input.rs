@@ -1702,16 +1702,25 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn queued_momentum_uses_current_modifiers_in_pinned_egui_consumer() {
+    fn queued_momentum_start_uses_current_modifiers_in_pinned_egui_consumer() {
         let ctx = egui::Context::default();
         let modifiers = Modifiers::CTRL;
-        let mut events = vec![Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: Vec2::new(0.0, -2.0),
-            phase: TouchPhase::Move,
-            source: MouseWheelSource::Momentum,
-            modifiers: Modifiers::NONE,
-        }];
+        let mut events = vec![
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::ZERO,
+                phase: TouchPhase::Start,
+                source: MouseWheelSource::Momentum,
+                modifiers: Modifiers::NONE,
+            },
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -2.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Momentum,
+                modifiers: Modifiers::NONE,
+            },
+        ];
         update_momentum_modifiers(&mut events, modifiers);
 
         let (_, zoom) = run_scroll_frame(

@@ -157,7 +157,7 @@ impl ScrollRoute {
             self.lifted |= input.lifted;
         }
         let settling = ctx.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
-        if !input.moved && !gliding && !settling && !recent {
+        if !input.moved && !input.trackpad_started && !gliding && !settling && !recent {
             self.owner = None;
         }
         let Some(owner) = self.owner else {
@@ -17698,6 +17698,76 @@ mod tests {
                         phase: egui::TouchPhase::Start,
                         source: egui::MouseWheelSource::Trackpad,
                     },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[test]
+    fn trackpad_start_keeps_its_pane_until_movement_arrives_next_frame() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.0),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.016),
+                events: vec![
                     egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0.0, -1.0),
