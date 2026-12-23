@@ -152,6 +152,11 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, timestamp);
+CREATE TABLE IF NOT EXISTS cleared_calls (
+    chat TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (chat, id)
+);
 CREATE TABLE IF NOT EXISTS motion_clips (
     chat TEXT NOT NULL,
     parent TEXT NOT NULL,
@@ -190,11 +195,6 @@ CREATE INDEX IF NOT EXISTS statuses_by_sender_time ON statuses (sender, timestam
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS hidden_call_log (
-    chat TEXT NOT NULL,
-    id TEXT NOT NULL,
-    PRIMARY KEY (chat, id)
 );
 CREATE TABLE IF NOT EXISTS chat_removals (
     chat TEXT PRIMARY KEY,
@@ -1730,6 +1730,12 @@ impl Archive {
                 read_at = COALESCE(messages.read_at, excluded.read_at),
                 history_order = COALESCE(messages.history_order, excluded.history_order),
                 broadcast_list = COALESCE(messages.broadcast_list, excluded.broadcast_list)",
+            params![lid_chat, phone_chat],
+        )?;
+        // Keep the old key too: the phone can replay a call under either id.
+        transaction.execute(
+            "INSERT OR IGNORE INTO cleared_calls (chat, id)
+             SELECT ?2, id FROM cleared_calls WHERE chat = ?1",
             params![lid_chat, phone_chat],
         )?;
         Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
@@ -3648,7 +3654,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM hidden_call_log; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }

@@ -1081,6 +1081,10 @@ impl Worker {
     /// message). The entry is local: an id of ZapFast's own, never sent, never
     /// unread.
     pub(super) fn file_call_entry(&mut self, entry: CallEntry) {
+        self.file_call_entry_with_source(entry, false);
+    }
+
+    fn file_call_entry_with_source(&mut self, entry: CallEntry, backfill: bool) {
         if entry.chat.is_empty() || entry.call_id.is_empty() || entry.timestamp <= 0 {
             return;
         }
@@ -1091,10 +1095,13 @@ impl Worker {
             return;
         }
         let id = format!("{}{}", crate::model::CALL_ENTRY_PREFIX, entry.call_id);
-        match self
-            .archive
-            .call_entry_near(&entry.chat, entry.timestamp, entry.from_me, &id)
-        {
+        match self.archive.call_entry_near(
+            &entry.chat,
+            entry.timestamp,
+            entry.from_me,
+            &id,
+            backfill,
+        ) {
             Ok(true) => return,
             Ok(false) => {}
             Err(error) => {
@@ -1136,7 +1143,10 @@ impl Worker {
             forwarded: false,
             thumbnail: None,
         };
-        if let Err(error) = self.archive.insert_message(&message, None) {
+        if let Err(error) = self
+            .archive
+            .insert_with_call_log_state(&message, None, backfill)
+        {
             log::warn!("[CALL] a call entry could not be filed: {error}");
             return;
         }
@@ -1197,25 +1207,19 @@ impl Worker {
         {
             return;
         }
-        let twins =
-            match self
-                .archive
-                .local_call_twins(&message.chat, message.timestamp, message.from_me)
-            {
-                Ok(twins) => twins,
-                Err(error) => {
-                    log::warn!("[CALL] the chat's call entries could not be read: {error}");
-                    return;
-                }
-            };
-        for id in twins {
-            if let Err(error) = self
-                .archive
-                .carry_call_log_removal(&message.chat, &id, &message.id)
-            {
-                log::warn!("[CALL] failed to keep the call hidden: {error}");
-                continue;
+        let twins = match self.archive.local_call_twins(
+            &message.chat,
+            message.timestamp,
+            message.from_me,
+            &message.id,
+        ) {
+            Ok(twins) => twins,
+            Err(error) => {
+                log::warn!("[CALL] the chat's call entries could not be read: {error}");
+                return;
             }
+        };
+        for id in twins {
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
                     chat: message.chat.clone(),
@@ -1307,6 +1311,7 @@ impl Worker {
         creator: Option<&Jid>,
         from_me: Option<bool>,
         record: &wa::CallLogRecord,
+        backfill: bool,
     ) {
         use wa::call_log_record::CallResult;
         let Some(from_me) = from_me else {
@@ -1354,7 +1359,7 @@ impl Worker {
                 account_was_on_call(status),
             )
         });
-        self.file_call_entry(CallEntry {
+        let entry = CallEntry {
             chat,
             caller,
             call_id: call_id.to_owned(),
@@ -1365,12 +1370,18 @@ impl Worker {
             duration: record.duration.unwrap_or(0).max(0) as u64,
             group: group.is_some(),
             participants: participants.flatten(),
-        });
+        };
+        self.file_call_entry_with_source(entry, backfill);
     }
 
     pub(super) fn clear_call_log(&mut self, through: i64) {
-        match self.archive.clear_call_log_through(through) {
-            Ok(()) => self.emit_call_log(),
+        match self.archive.clear_call_log(through) {
+            // The transaction marks every stored call. No separate read can
+            // fail between persistence and telling the UI what just happened.
+            Ok(()) => self.emit(Event::CallLog {
+                entries: Vec::new(),
+                session: self.account_session,
+            }),
             Err(error) => {
                 log::warn!("[CALL] the call log could not be cleared: {error}");
                 self.emit(Event::CallLogClearFailed);
@@ -1379,8 +1390,11 @@ impl Worker {
     }
 
     pub(super) fn remove_call_log_entry(&mut self, chat: &str, message: &str) {
-        match self.archive.hide_call_log_entry(chat, message) {
-            Ok(()) => self.emit_call_log(),
+        match self.archive.remove_call_log_entry(chat, message) {
+            Ok(entries) => self.emit(Event::CallLog {
+                entries,
+                session: self.account_session,
+            }),
             Err(error) => {
                 log::warn!("[CALL] the call could not be removed from the list: {error}");
                 self.emit(Event::CallLogRemoveFailed);
@@ -1391,7 +1405,10 @@ impl Worker {
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
-            Ok(entries) => self.emit(Event::CallLog(entries)),
+            Ok(entries) => self.emit(Event::CallLog {
+                entries,
+                session: self.account_session,
+            }),
             Err(error) => log::warn!("[CALL] the call log could not be read: {error}"),
         }
     }
@@ -2005,7 +2022,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(event, Event::CallLog(_)))
+                .any(|event| matches!(event, Event::CallLog { .. }))
         );
         assert!(
             !events
@@ -2061,16 +2078,30 @@ mod tests {
         let message = format!("{}first-call", crate::model::CALL_ENTRY_PREFIX);
         let _ = events.try_iter().count();
 
+        let session = worker.account_session;
         worker
             .handle_command(Command::RemoveCallLogEntry {
                 chat: chat.into(),
                 message: message.clone(),
+                session: session + 1,
+            })
+            .await;
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 2);
+        assert!(events.try_iter().next().is_none());
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: chat.into(),
+                message: message.clone(),
+                session,
             })
             .await;
 
         let events = events.try_iter().collect::<Vec<_>>();
-        assert!(matches!(events.as_slice(), [Event::CallLog(entries)]
-            if entries.len() == 1 && entries[0].timestamp == 400));
+        assert!(
+            matches!(events.as_slice(), [Event::CallLog { entries, session: event_session }]
+            if *event_session == session && entries.len() == 1 && entries[0].timestamp == 400)
+        );
         assert!(worker.archive.message(chat, &message).unwrap().is_some());
     }
 
@@ -2081,9 +2112,9 @@ mod tests {
         worker.file_call_entry(CallEntry {
             chat: chat.into(),
             caller: None,
-            call_id: "clear-history-fixture".into(),
+            call_id: "old-call".into(),
             from_me: false,
-            timestamp: 100,
+            timestamp: 90,
             video: false,
             status: calls::CallOutcome::Missed,
             duration: 0,
@@ -2096,12 +2127,109 @@ mod tests {
         let _ = events.try_iter().count();
 
         worker
-            .handle_command(Command::ClearCallLog { through: 100 })
+            .handle_command(Command::ClearCallLog {
+                through: 100,
+                session: 0,
+            })
             .await;
 
         let events = events.try_iter().collect::<Vec<_>>();
-        assert!(matches!(events.as_slice(), [Event::CallLog(entries)] if entries.is_empty()));
+        assert!(
+            matches!(events.as_slice(), [Event::CallLog { entries, session: 0 }] if entries.is_empty())
+        );
         assert!(worker.archive.message(chat, &id).unwrap().is_some());
+
+        worker.file_call_entry(CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "different-call".into(),
+            from_me: false,
+            timestamp: 101,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let calls = worker.archive.call_log(10).unwrap();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the nearby cleared call cannot suppress the new one"
+        );
+
+        // The phone later sends the *old* call. Its archived copy stays
+        // hidden, and retirement must not delete the distinct newer call.
+        let mut phone = worker.archive.message(chat, &id).unwrap().unwrap();
+        phone.chat = chat.into();
+        phone.id = "old-call".into();
+        worker
+            .archive
+            .insert_with_call_log_state(&phone, None, true)
+            .unwrap();
+        worker.retire_local_call_twins(&phone);
+        let log = worker.archive.call_log(10).unwrap();
+        let new_id = format!("{}different-call", crate::model::CALL_ENTRY_PREFIX);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].id, new_id);
+        assert!(worker.archive.message(chat, &new_id).unwrap().is_some());
+        assert!(worker.archive.message(chat, "old-call").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn queued_clear_does_not_apply_to_a_successor_phone_link() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        worker.account_session = 1;
+        worker
+            .handle_command(Command::ClearCallLog {
+                through: 100,
+                session: 0,
+            })
+            .await;
+        let entry = CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "fresh-link-history".into(),
+            from_me: false,
+            timestamp: 90,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry_with_source(entry, true);
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_call_from_phone_history_is_not_a_twin_of_a_cleared_call() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        let entry = |id: &str, timestamp| CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: id.into(),
+            from_me: false,
+            timestamp,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry(entry("old-call", 90));
+        worker.clear_call_log(100);
+
+        // The phone history may be the desktop's first copy of a newer call.
+        worker.file_call_entry_with_source(entry("same-second", 100), true);
+        let log = worker.archive.call_log(10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0].id,
+            format!("{}same-second", crate::model::CALL_ENTRY_PREFIX)
+        );
     }
 
     #[test]
@@ -2319,7 +2447,7 @@ mod tests {
             person("4917000000001:9@s.whatsapp.net", CallResult::CONNECTED),
             person("4917000000002@s.whatsapp.net", CallResult::REJECTED),
         ];
-        worker.call_log_entry("CALLGROUP1", None, Some(true), &record);
+        worker.call_log_entry("CALLGROUP1", None, Some(true), &record, false);
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0].chat, group);
@@ -2374,12 +2502,14 @@ mod tests {
             None,
             Some(true),
             &record(&["4917000000001:9@s.whatsapp.net", peer]),
+            false,
         );
         worker.call_log_entry(
             "CALLOWN2",
             None,
             Some(true),
             &record(&["200000000000009@lid", me]),
+            false,
         );
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1, "{filed:?}");

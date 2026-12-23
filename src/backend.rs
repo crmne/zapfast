@@ -592,11 +592,13 @@ pub enum Command {
     /// Clears this account’s Calls page on this computer, not its chat entries.
     ClearCallLog {
         through: i64,
+        session: u64,
     },
     /// Hide one call from this account's local Calls list.
     RemoveCallLogEntry {
         chat: ChatId,
         message: String,
+        session: u64,
     },
     /// Reads the account's status updates for the Updates page.
     LoadStatuses,
@@ -1745,7 +1747,10 @@ pub enum Event {
     /// The devices the call screen can offer.
     CallDevices(Box<crate::calls::DeviceList>),
     /// The account's call entries, newest first, for the Calls page.
-    CallLog(Vec<Message>),
+    CallLog {
+        entries: Vec<Message>,
+        session: u64,
+    },
     CallLogClearFailed,
     CallLogRemoveFailed,
     /// The account's status updates, newest first, for the Updates page.
