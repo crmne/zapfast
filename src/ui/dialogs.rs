@@ -573,8 +573,32 @@ fn new_chat(app: &mut App, ui: &mut egui::Ui) {
                     palette.secondary,
                 );
             }
+            // Rows a list's height or more away from view only take their
+            // room: drawing hundreds of unseen contacts each frame stalled
+            // the dialog. Those near it stay, for Tab to reach the next.
+            let near = ui.clip_rect().expand2(vec2(0.0, list_height));
             for (index, id) in contacts.into_iter().enumerate() {
                 let selected = index == 0 && !needle.is_empty();
+                let row = Rect::from_min_size(
+                    ui.cursor().min,
+                    vec2(ui.available_width(), theme::ROW_HEIGHT),
+                );
+                if !selected && !near.intersects(row) {
+                    // A skipped row still lets go of the scroll it was given
+                    // as the first match, as a drawn one does, so the same
+                    // search again brings it back into view.
+                    let revealed = super::chats::revealed_row_id();
+                    if ui
+                        .ctx()
+                        .data(|data| data.get_temp::<String>(revealed))
+                        .as_deref()
+                        == Some(id.as_str())
+                    {
+                        ui.ctx().data_mut(|data| data.remove::<String>(revealed));
+                    }
+                    ui.allocate_space(row.size());
+                    continue;
+                }
                 ui.push_id(&id, |ui| super::chats::contact_row(app, ui, &id, selected));
             }
         });
@@ -2481,6 +2505,44 @@ mod tests {
                 app.forward_titles.borrow().len()
             );
         }
+    }
+
+    /// New chat's people come filtered by the search key worked out once per
+    /// name, and sorted by it: case and accents neither hide nor reorder.
+    #[test]
+    fn new_chat_choices_match_and_sort_by_their_search_key() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        for (number, name) in [
+            ("491500000001", "Zoe"),
+            ("491500000002", "émile"),
+            ("491500000003", "Ada"),
+            ("491500000004", "Eva"),
+        ] {
+            let id = format!("{number}@s.whatsapp.net");
+            app.contacts.insert(
+                id.clone(),
+                crate::model::Contact {
+                    id,
+                    full_name: Some(name.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let names = |needle: &str| -> Vec<String> {
+            super::contact_choices(&app, &crate::util::search_key(needle))
+                .into_iter()
+                .filter_map(|id| app.contacts[&id].full_name.clone())
+                .collect()
+        };
+        assert_eq!(names(""), ["Ada", "émile", "Eva", "Zoe"]);
+        assert_eq!(names("E"), ["émile", "Eva", "Zoe"]);
+        assert_eq!(names("EMI"), ["émile"]);
+        assert_eq!(names("4915000000"), ["Ada", "émile", "Eva", "Zoe"]);
     }
 
     #[test]

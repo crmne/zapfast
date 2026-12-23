@@ -1745,7 +1745,7 @@ pub(super) fn self_row(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// The contact whose row New chat last scrolled into view as its first match.
-pub(super) fn revealed_row_id() -> egui::Id {
+pub(crate) fn revealed_row_id() -> egui::Id {
     egui::Id::unique("person-row-revealed")
 }
 
@@ -1800,6 +1800,15 @@ fn person_row(
         vec2(ui.available_width(), theme::ROW_HEIGHT),
         Sense::click(),
     );
+    // Read as the name and number painted on it: the row draws its text
+    // itself, which a screen reader would not otherwise hear.
+    response.widget_info(|| {
+        let label = match detail {
+            Some(detail) => format!("{name}, {detail}"),
+            None => name.to_owned(),
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+    });
     theme::reveal_focus(&response);
     // The highlighted row is scrolled into view once each time it changes, so
     // Enter never opens a chat the list has scrolled past. Scrolling again
