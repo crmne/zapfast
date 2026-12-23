@@ -15,6 +15,10 @@ use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
 /// What a status like sends: the heart WhatsApp's own like sends.
 const STATUS_LIKE: &str = "\u{2764}";
 
+/// How long a like waits for WhatsApp's answer before it counts as unheard.
+/// A stanza the server drops silently gets no answer at all.
+const STATUS_LIKE_WAIT: i64 = 20;
+
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
 enum NoAudience {
@@ -446,11 +450,19 @@ impl Worker {
         };
         let session = self.account_session;
         let commands = self.commands.clone();
-        // The author's plain address, without a device suffix: the post may
-        // have arrived under a privacy id, and a reaction that names its
-        // author in another form is one WhatsApp drops without a word.
-        let author = jid.to_non_ad();
+        // The post may have arrived under a privacy id while the chat is a
+        // phone number, or the other way round. WhatsApp matches the reaction
+        // to the post by the identity in the key, so name the author the way
+        // their post was authored: the privacy id when we know it, the plain
+        // address otherwise. A mismatch is dropped without a word.
+        let plain = jid.to_non_ad();
+        let author = self.alt_jid(&plain).unwrap_or_else(|| plain.clone());
         let participant = author.to_non_ad_string();
+        log::info!(
+            "status like: id={id} remote_jid={} from_me=false participant={participant} (plain={})",
+            Jid::status_broadcast(),
+            plain.to_non_ad_string()
+        );
         tokio::spawn(async move {
             let key = {
                 let mut proto = wa::MessageKey::default();
@@ -468,6 +480,28 @@ impl Worker {
             };
             let _ = commands.send(Command::StatusLikeSent { session, id, sent });
         });
+    }
+
+    /// Reports a like WhatsApp never answered: a stanza the server drops
+    /// silently gets no ack at all, so the heart would stay empty with no
+    /// word about why. Silence is reported as a failure.
+    pub(super) fn expire_status_likes(&mut self) {
+        let now = crate::util::now();
+        let stale: Vec<String> = self
+            .status_like_acks
+            .iter()
+            .filter(|(_, (_, at))| now - *at >= STATUS_LIKE_WAIT)
+            .map(|(stanza, _)| stanza.clone())
+            .collect();
+        for stanza in stale {
+            if self.status_like_acks.remove(&stanza).is_some() {
+                log::warn!("status like: no answer for stanza {stanza}");
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "WhatsApp did not answer the like")
+                        .into_owned(),
+                ));
+            }
+        }
     }
 
     /// Records a like the server took, or says why it did not.
