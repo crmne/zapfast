@@ -346,13 +346,11 @@ impl Worker {
                 }
             }
         }
-        self.sticker_raws.clear();
+        self.sticker_sounds.clear();
         match self.archive.recent_stickers(80, true) {
             Ok(rows) => {
                 for sticker in rows {
-                    if let Some(raw) = &sticker.raw {
-                        self.sticker_raws.insert(sticker.path.clone(), raw.clone());
-                    }
+                    self.keep_sticker_sound(&sticker);
                     let hash = archived_hash(&sticker);
                     // Audio and Lottie stickers were once known by their file
                     // here, and removed from Recent under it.
@@ -391,17 +389,16 @@ impl Worker {
             // ponytail: a fixed 4x headroom for duplicates and exclusions; page
             // the query if an archive ever repeats more than that.
             match self.archive.recent_stickers(RECEIVED_SHELF * 4, false) {
-                Ok(rows) => rows
-                    .into_iter()
-                    .filter(|sticker| seen.insert(archived_hash(sticker)))
-                    .map(|sticker| {
-                        if let Some(raw) = sticker.raw {
-                            self.sticker_raws.insert(sticker.path.clone(), raw);
-                        }
-                        sticker.path
-                    })
-                    .take(RECEIVED_SHELF)
-                    .collect(),
+                Ok(rows) => {
+                    for sticker in &rows {
+                        self.keep_sticker_sound(sticker);
+                    }
+                    rows.into_iter()
+                        .filter(|sticker| seen.insert(archived_hash(sticker)))
+                        .map(|sticker| sticker.path)
+                        .take(RECEIVED_SHELF)
+                        .collect()
+                }
                 Err(error) => {
                     log::warn!("could not list received stickers: {error}");
                     Vec::new()
@@ -423,6 +420,28 @@ impl Worker {
             received,
             emojis,
         });
+    }
+
+    /// Remembers an archived audio sticker's sound under its picture's hash.
+    /// Rows come newest first, so the newest sound of a picture is kept, and
+    /// a copy sent without sound never hides it.
+    fn keep_sticker_sound(&mut self, sticker: &crate::archive::ArchivedSticker) {
+        let Some(message) = sticker
+            .raw
+            .as_deref()
+            .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
+        else {
+            return;
+        };
+        let base = message.base_message();
+        if let (Some(audio), Some(hash)) = (
+            sticker_audio_of(base),
+            sticker_of(base).and_then(|sticker| sticker_hash(sticker.file_sha256.as_deref(), None)),
+        ) {
+            self.sticker_sounds
+                .entry(hash)
+                .or_insert_with(|| audio.clone());
+        }
     }
 
     /// The emojis each sticker file is tagged with, read from its metadata
@@ -2153,9 +2172,30 @@ mod tests {
             .archive
             .insert_message(&message, Some(&raw.encode_to_vec()))
             .expect("inserted");
+        // A plain copy of the same picture, sent since, does not hide it.
+        let plain_path = root.path().join("plain.webp");
+        std::fs::write(&plain_path, b"loud").expect("writes");
+        let mut plain = crate::archive::tests::message("a@s.whatsapp.net", "plain", 200, true);
+        plain.content = message.content.clone();
+        if let Content::Sticker { media, .. } = &mut plain.content {
+            media.path = Some(plain_path.clone());
+        }
+        let mut plain_sticker = wa::message::StickerMessage::default();
+        plain_sticker.file_sha256 = Some(Sha256::digest(b"loud").to_vec());
+        let mut plain_raw = wa::Message::default();
+        plain_raw.sticker_message = MessageField::some(plain_sticker);
+        worker
+            .archive
+            .insert_message(&plain, Some(&plain_raw.encode_to_vec()))
+            .expect("inserted");
         worker.emit_stickers();
         let sound = worker.sticker_sound(&path).expect("sound");
         assert_eq!(sound.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+        assert!(worker.sticker_sound(&plain_path).is_some());
+        // Nor does the phone's copy of the picture under another path.
+        let phone = root.path().join("phone.webp");
+        std::fs::write(&phone, b"loud").expect("writes");
+        assert!(worker.sticker_sound(&phone).is_some());
         std::fs::write(&path, b"quiet").expect("writes");
         assert!(worker.sticker_sound(&path).is_none());
     }
