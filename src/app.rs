@@ -128,6 +128,7 @@ impl ScrollRoute {
         lifted: bool,
         moved_after_lift: bool,
         lifted_after_move: bool,
+        momentum_moved: bool,
         gliding: bool,
     ) {
         self.placed = std::mem::take(self.placing.get_mut().unwrap_or_else(|p| p.into_inner()));
@@ -150,7 +151,7 @@ impl ScrollRoute {
             .last_input
             .is_some_and(|at| now - at < SCROLL_GESTURE_GAP);
         if moved {
-            if self.lifted || moved_after_lift || !recent {
+            if !momentum_moved && (self.lifted || moved_after_lift || !recent) {
                 self.owner = under;
             }
             self.last_input = Some(now);
@@ -13286,11 +13287,12 @@ impl App {
 
     /// Keeps this frame's scrolling with the pane its gesture began over,
     /// after fastframe-scroll's axis lock and glide have had their say.
-    fn scroll_event_summary(events: &[egui::Event]) -> (bool, bool, bool, bool) {
+    fn scroll_event_summary(events: &[egui::Event]) -> (bool, bool, bool, bool, bool) {
         let mut moved = false;
         let mut lifted = false;
         let mut moved_after_lift = false;
         let mut lift_seen = false;
+        let mut momentum_moved = false;
         for (index, event) in events.iter().enumerate() {
             if let egui::Event::MouseWheel {
                 delta,
@@ -13319,6 +13321,7 @@ impl App {
                 }
                 if *delta != egui::Vec2::ZERO {
                     moved = true;
+                    momentum_moved |= *source == egui::MouseWheelSource::Momentum;
                     if lift_seen {
                         moved_after_lift = true;
                         lift_seen = false;
@@ -13326,11 +13329,11 @@ impl App {
                 }
             }
         }
-        (moved, lifted, moved_after_lift, lift_seen)
+        (moved, lifted, moved_after_lift, lift_seen, momentum_moved)
     }
 
     fn route_scroll(&mut self, ctx: &egui::Context) {
-        let (moved, lifted, moved_after_lift, lifted_after_move) =
+        let (moved, lifted, moved_after_lift, lifted_after_move, momentum_moved) =
             ctx.input(|input| Self::scroll_event_summary(&input.events));
         let gliding = self.scrolling.gliding();
         self.scroll_route.route(
@@ -13339,6 +13342,7 @@ impl App {
             lifted,
             moved_after_lift,
             lifted_after_move,
+            momentum_moved,
             gliding,
         );
     }
@@ -17498,7 +17502,7 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (true, false, false, false)
+            (true, false, false, false, true)
         );
     }
 
@@ -17514,7 +17518,7 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (false, true, false, true)
+            (false, true, false, true, false)
         );
     }
 
@@ -17546,7 +17550,7 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (true, true, true, false)
+            (true, true, true, false, false)
         );
     }
 
@@ -17571,8 +17575,24 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (true, true, false, true)
+            (true, true, false, true, true)
         );
+    }
+
+    #[test]
+    fn momentum_keeps_its_owner_when_reported_after_trackpad_lift() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.0),
+            lifted: true,
+            ..Default::default()
+        };
+
+        route.route(&context, true, false, false, false, true, false);
+
+        assert_eq!(route.owner, Some(ScrollPane::Messages));
+        assert!(!route.lifted, "momentum continues the contact gesture");
     }
 
     /// The chat a link asked for can refuse to open: a locked chat outside

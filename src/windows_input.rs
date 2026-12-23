@@ -54,7 +54,9 @@ use windows_sys::core::BOOL;
 #[derive(Default)]
 pub(super) struct ScrollState {
     direct_line_scroll: bool,
+    direct_line_scroll_open: bool,
     last_wheel_event: Option<f64>,
+    modifiers: Modifiers,
     registered_window: Option<usize>,
     native_touchpad_registered: bool,
     native_touchpad_seen: bool,
@@ -85,6 +87,7 @@ struct NativeOutputState {
     trackpad_active: bool,
     momentum_active: bool,
     inertia_timer: usize,
+    inertia_timer_failed: bool,
     pixels_per_point: f32,
     modifiers: Modifiers,
     events: Vec<Event>,
@@ -100,6 +103,7 @@ impl Default for NativeOutputState {
             trackpad_active: false,
             momentum_active: false,
             inertia_timer: 0,
+            inertia_timer_failed: false,
             pixels_per_point: 1.0,
             modifiers: Modifiers::NONE,
             events: Vec::new(),
@@ -201,6 +205,7 @@ pub(super) fn register_touchpad(window: &impl HasWindowHandle, state: &mut Scrol
     state.native_touchpad_scroll_active = false;
     state.pending_touchpad_scroll_ends.clear();
     state.direct_line_scroll = false;
+    state.direct_line_scroll_open = false;
     state.last_wheel_event = None;
 
     let Some(register) = touchpad_registration() else {
@@ -243,7 +248,12 @@ impl NativeInteractionState {
     }
 
     fn set_trackpad_active(&self, active: bool) {
-        self.with_output(|output| output.trackpad_active = active);
+        self.with_output(|output| {
+            output.trackpad_active = active;
+            if active {
+                output.inertia_timer_failed = false;
+            }
+        });
     }
 
     fn trackpad_active(&self) -> bool {
@@ -507,7 +517,7 @@ impl NativeOutputState {
             return;
         }
 
-        if flags & INTERACTION_FLAG_INERTIA != 0 {
+        if flags & INTERACTION_FLAG_INERTIA != 0 && !self.inertia_timer_failed {
             // Keep live finger motion on the direct pointer path. Give egui a
             // separate Momentum phase once the Windows recognizer takes over.
             if !self.momentum_active {
@@ -567,16 +577,34 @@ impl NativeOutputState {
         if flags & INTERACTION_FLAG_INERTIA != 0
             && flags & INTERACTION_FLAG_END == 0
             && self.inertia_timer == 0
+            && !self.inertia_timer_failed
         {
             let timer = unsafe { SetTimer(self.hwnd, TOUCHPAD_INERTIA_TIMER_ID, 15, None) };
-            if timer != 0 {
-                self.inertia_timer = timer;
-                if let Some(report_inertia) = self.report_inertia {
-                    let _ = unsafe { report_inertia(self.hwnd, 1) };
-                }
-            }
+            self.on_inertia_timer_started(timer);
         }
         self.request_repaint();
+    }
+
+    fn on_inertia_timer_started(&mut self, timer: usize) {
+        if timer == 0 {
+            self.inertia_timer_failed = true;
+            if self.momentum_active {
+                push_momentum_scroll(
+                    &mut self.events,
+                    Vec2::ZERO,
+                    TouchPhase::End,
+                    self.modifiers,
+                );
+                self.momentum_active = false;
+            }
+            return;
+        }
+
+        self.inertia_timer = timer;
+        self.inertia_timer_failed = false;
+        if let Some(report_inertia) = self.report_inertia {
+            let _ = unsafe { report_inertia(self.hwnd, 1) };
+        }
     }
 
     fn request_repaint(&self) {
@@ -587,6 +615,7 @@ impl NativeOutputState {
 
     fn stop_inertia_reporting(&mut self) {
         if self.inertia_timer == 0 {
+            self.inertia_timer_failed = false;
             return;
         }
         unsafe {
@@ -596,6 +625,7 @@ impl NativeOutputState {
             }
         }
         self.inertia_timer = 0;
+        self.inertia_timer_failed = false;
     }
 }
 
@@ -757,24 +787,42 @@ pub(super) fn restore_at(
     context: &egui::Context,
 ) {
     restore_at_if(input, layout_types_at);
+    update_modifiers(input, scroll_state);
+    let pending_ends = std::mem::take(&mut scroll_state.pending_touchpad_scroll_ends);
     scroll_state
         .native
-        .set_ui_context(context, context.pixels_per_point(), input.modifiers);
+        .set_ui_context(context, context.pixels_per_point(), scroll_state.modifiers);
     scroll_state.native_touchpad_seen |= scroll_state.native.native_touchpad_seen;
     if scroll_state.native_touchpad_registered {
         route_touchpad_scroll(input, scroll_state);
-        if !scroll_state.pending_touchpad_scroll_ends.is_empty() {
-            context.request_repaint();
-        }
     }
     if !scroll_state.native_touchpad_seen {
         normalize_windows_line_scroll(input, scroll_state, line_scroll_speed);
+    }
+    if !pending_ends.is_empty() {
+        let _ = input.events.splice(0..0, pending_ends);
+    }
+    if !scroll_state.pending_touchpad_scroll_ends.is_empty() {
+        context.request_repaint();
+    }
+}
+
+#[cfg(windows)]
+fn update_modifiers(input: &RawInput, state: &mut ScrollState) {
+    for event in &input.events {
+        match event {
+            Event::ModifiersChanged(modifiers)
+            | Event::Key { modifiers, .. }
+            | Event::PointerButton { modifiers, .. }
+            | Event::MouseWheel { modifiers, .. } => state.modifiers = *modifiers,
+            Event::WindowFocused(false) => state.modifiers = Modifiers::NONE,
+            _ => {}
+        }
     }
 }
 
 #[cfg(windows)]
 fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
-    let pending_ends = std::mem::take(&mut state.pending_touchpad_scroll_ends);
     let mut initial_positions = state.native_touchpad_positions.clone();
     let mut frame_positions = state.native_touchpad_positions.clone();
     let was_active = state.native_touchpad_scroll_active;
@@ -859,7 +907,7 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
 
     let is_active = !state.native_touchpad_pointer_ids.is_empty();
     if !was_active && (is_active || saw_touchpad_start) {
-        push_trackpad_scroll(&mut events, Vec2::ZERO, TouchPhase::Start, input.modifiers);
+        push_trackpad_scroll(&mut events, Vec2::ZERO, TouchPhase::Start, state.modifiers);
         state.native.set_trackpad_active(true);
     }
 
@@ -878,7 +926,7 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
                 // Keep active panning on the direct pointer path so the
                 // interaction recognizer cannot add latency or smoothing.
                 delta = -delta;
-                push_trackpad_scroll(&mut events, delta, TouchPhase::Move, input.modifiers);
+                push_trackpad_scroll(&mut events, delta, TouchPhase::Move, state.modifiers);
             }
         }
     }
@@ -892,7 +940,7 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
             } else {
                 TouchPhase::End
             },
-            input.modifiers,
+            state.modifiers,
         );
         state.native.set_trackpad_active(false);
     }
@@ -910,15 +958,16 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
                 } else {
                     TouchPhase::End
                 },
-                input.modifiers,
+                state.modifiers,
             );
             state.native.set_trackpad_active(false);
         }
     }
     let native_events = state.native.take_output_events();
     events.extend(native_events);
-    state.pending_touchpad_scroll_ends = defer_touchpad_scroll_ends(&mut events);
-    let _ = events.splice(0..0, pending_ends);
+    state
+        .pending_touchpad_scroll_ends
+        .extend(defer_touchpad_scroll_ends(&mut events));
     state.native_touchpad_scroll_active = is_active;
     input.events = events;
 }
@@ -1036,18 +1085,27 @@ fn normalize_windows_line_scroll(
     const SCROLL_ACTION_TIMEOUT: f64 = 0.150;
 
     let time = input.time;
-    if let Some(time) = time {
-        if scroll_state
+    let timed_out = time.is_some_and(|time| {
+        scroll_state
             .last_wheel_event
             .is_some_and(|last| SCROLL_ACTION_TIMEOUT < time - last)
-        {
-            scroll_state.direct_line_scroll = false;
-        }
+    });
+    if timed_out {
+        scroll_state.direct_line_scroll = false;
+        scroll_state.last_wheel_event = None;
     }
-    let starts_line_scroll = !scroll_state.direct_line_scroll;
 
     let mut events = Vec::with_capacity(input.events.len());
-    let mut sent_scroll_start = false;
+    if timed_out && scroll_state.direct_line_scroll_open {
+        events.push(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::ZERO,
+            phase: TouchPhase::End,
+            source: MouseWheelSource::Trackpad,
+            modifiers: scroll_state.modifiers,
+        });
+        scroll_state.direct_line_scroll_open = false;
+    }
 
     for event in input.events.drain(..) {
         match event {
@@ -1077,7 +1135,7 @@ fn normalize_windows_line_scroll(
                 if let Some(time) = time {
                     scroll_state.last_wheel_event = Some(time);
                 }
-                if starts_line_scroll && !sent_scroll_start {
+                if !scroll_state.direct_line_scroll_open {
                     events.push(Event::MouseWheel {
                         unit: MouseWheelUnit::Point,
                         delta: Vec2::ZERO,
@@ -1085,7 +1143,7 @@ fn normalize_windows_line_scroll(
                         source: MouseWheelSource::Trackpad,
                         modifiers,
                     });
-                    sent_scroll_start = true;
+                    scroll_state.direct_line_scroll_open = true;
                 }
                 scroll_state.direct_line_scroll = true;
                 events.push(Event::MouseWheel {
@@ -1101,6 +1159,7 @@ fn normalize_windows_line_scroll(
                 ..
             } => {
                 scroll_state.direct_line_scroll = false;
+                scroll_state.direct_line_scroll_open = false;
                 scroll_state.last_wheel_event = None;
                 events.push(event);
             }
@@ -1116,6 +1175,9 @@ fn normalize_windows_line_scroll(
         }
     }
 
+    scroll_state
+        .pending_touchpad_scroll_ends
+        .extend(defer_touchpad_scroll_ends(&mut events));
     input.events = events;
 }
 
@@ -1168,6 +1230,18 @@ fn layout_types_at() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    fn run_scroll_frame(ctx: &egui::Context, input: RawInput) -> (Vec2, f32) {
+        let mut result = None;
+        let output = ctx.run_ui(input, |ui| {
+            if result.is_none() {
+                result = Some(ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta())));
+            }
+        });
+        output.drop_without_applying_deltas();
+        result.unwrap_or_default()
+    }
     use egui::Modifiers;
 
     #[test]
@@ -1283,6 +1357,7 @@ mod tests {
             }]
         );
         assert!(state.direct_line_scroll);
+        assert!(state.direct_line_scroll_open);
     }
 
     #[cfg(windows)]
@@ -1314,6 +1389,194 @@ mod tests {
             }]
         );
         assert!(!state.direct_line_scroll);
+        assert!(!state.direct_line_scroll_open);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn timed_out_line_scroll_ends_before_discrete_wheel_resumes() {
+        let mut state = ScrollState {
+            direct_line_scroll: true,
+            direct_line_scroll_open: true,
+            last_wheel_event: Some(1.0),
+            ..Default::default()
+        };
+        let mut input = RawInput {
+            time: Some(1.2),
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -1.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+
+        normalize_windows_line_scroll(&mut input, &mut state, 1.0);
+
+        assert_eq!(
+            input.events,
+            [
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::End,
+                    source: MouseWheelSource::Trackpad,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -1.0),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        );
+        assert!(!state.direct_line_scroll);
+        assert!(!state.direct_line_scroll_open);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn line_timeout_end_precedes_a_new_fractional_action_in_the_same_frame() {
+        let mut state = ScrollState {
+            direct_line_scroll: true,
+            direct_line_scroll_open: true,
+            last_wheel_event: Some(1.0),
+            ..Default::default()
+        };
+        let mut input = RawInput {
+            time: Some(1.2),
+            events: vec![
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -0.25),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -1.0),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+
+        normalize_windows_line_scroll(&mut input, &mut state, 1.0);
+
+        assert!(matches!(
+            input.events.as_slice(),
+            [
+                Event::MouseWheel {
+                    phase: TouchPhase::End,
+                    source: MouseWheelSource::Trackpad,
+                    ..
+                },
+                Event::MouseWheel {
+                    phase: TouchPhase::Start,
+                    source: MouseWheelSource::Trackpad,
+                    ..
+                },
+                Event::MouseWheel {
+                    delta,
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Trackpad,
+                    ..
+                },
+                Event::MouseWheel {
+                    delta: whole_line_delta,
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Trackpad,
+                    ..
+                },
+            ] if *delta == Vec2::new(0.0, -0.25)
+                && *whole_line_delta == Vec2::new(0.0, -1.0)
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn line_timeout_end_clears_old_modifiers_in_pinned_egui_consumer() {
+        let ctx = egui::Context::default();
+        let mut state = ScrollState::default();
+        let mut first = RawInput {
+            time: Some(1.0),
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -0.25),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+
+        update_modifiers(&first, &mut state);
+        normalize_windows_line_scroll(&mut first, &mut state, 1.0);
+        let (_, first_zoom) = run_scroll_frame(&ctx, first);
+        assert_ne!(first_zoom, 1.0, "Ctrl+scroll zooms during the first action");
+
+        let mut second = RawInput {
+            time: Some(1.2),
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -1.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        update_modifiers(&second, &mut state);
+        normalize_windows_line_scroll(&mut second, &mut state, 1.0);
+        let (scroll, zoom) = run_scroll_frame(&ctx, second);
+
+        assert_eq!(zoom, 1.0, "the next unmodified wheel event does not zoom");
+        assert!(scroll.y < 0.0, "the next wheel event still scrolls");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn line_timeout_preserves_fractional_delta_in_the_same_egui_frame() {
+        let ctx = egui::Context::default();
+        let mut state = ScrollState {
+            direct_line_scroll: true,
+            direct_line_scroll_open: true,
+            last_wheel_event: Some(1.0),
+            ..Default::default()
+        };
+        let mut input = RawInput {
+            time: Some(1.2),
+            events: vec![
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -0.25),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -1.0),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+
+        normalize_windows_line_scroll(&mut input, &mut state, 1.0);
+        let (scroll, zoom) = run_scroll_frame(&ctx, input);
+
+        assert_eq!(zoom, 1.0);
+        assert_eq!(scroll, Vec2::new(0.0, -1.25));
     }
 
     #[cfg(windows)]
@@ -1334,6 +1597,28 @@ mod tests {
             event,
             Event::MouseWheel { modifiers: event_modifiers, .. } if *event_modifiers == modifiers
         )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_inertia_timer_ends_the_momentum_action() {
+        let mut output = NativeOutputState {
+            momentum_active: true,
+            ..Default::default()
+        };
+
+        output.on_inertia_timer_started(0);
+
+        assert!(!output.momentum_active);
+        assert!(output.inertia_timer_failed);
+        assert!(matches!(
+            output.events.as_slice(),
+            [Event::MouseWheel {
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Momentum,
+                ..
+            }]
+        ));
     }
 
     #[cfg(windows)]
