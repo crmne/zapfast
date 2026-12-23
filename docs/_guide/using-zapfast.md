@@ -717,6 +717,11 @@ calls the chip shows, and ZapFast remembers the chip for each number. The chat
 you had open stays beside the list; clicking a row opens that
 person's chat there instead, at the call, with the voice and video buttons in
 its header. With no chat open, the pane beside the list offers **Start call**.
+To remove just one, right-click its row and choose **Delete from call history**.
+If the row groups several calls, choose **Delete one call** and pick the
+individual call. Confirm to remove it from this computer's Calls list only.
+Older versions of ZapFast that don't support individual call removal may still show
+the archived calls.
 The **New call** button in the list's header (or **Start call**) opens a list
 of the people you call most often and all your contacts, searchable by name or
 number, each with a voice and a video button. Click **Chats** in the rail,

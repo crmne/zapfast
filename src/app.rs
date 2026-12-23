@@ -4371,9 +4371,18 @@ impl App {
                 remote,
                 from,
             } => self.handle_call_video(local, remote, from),
-            Event::CallLog(entries) => {
+            Event::CallLog { entries, session } => {
                 self.call_log = entries;
                 self.call_log_loaded = true;
+                self.call_log_session = Some(session);
+            }
+            Event::CallLogRemoveFailed => {
+                if !self.events_hidden {
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "Couldn't remove the call.",
+                    ));
+                }
             }
             Event::Statuses(statuses) => {
                 // The viewer stays on the post it shows, even when the list
@@ -5900,6 +5909,18 @@ impl App {
                 self.drafts.clear();
                 self.draft_mentions.clear();
                 self.attachment_drafts.clear();
+                // A confirmation only applies to the phone link that supplied its Calls list.
+                self.call_log.clear();
+                self.call_log_loaded = false;
+                self.call_log_session = None;
+                self.picked_call = None;
+                if matches!(
+                    &self.dialog,
+                    Some(Dialog::ConfirmRemoveCallLogEntry { account: id, .. })
+                        if id == &account
+                ) {
+                    self.dialog = None;
+                }
                 // So do the status feed, its viewer and the composer's draft.
                 self.statuses.clear();
                 self.statuses_loaded = false;
@@ -10314,6 +10335,24 @@ impl App {
                 self.show_archived = false;
                 self.unread_kept.clear();
                 self.remember_list_filter();
+            }
+            Action::RemoveCallLogEntry {
+                account,
+                chat,
+                message,
+            } => {
+                if self.account().id == account
+                    && matches!(&self.dialog, Some(Dialog::ConfirmRemoveCallLogEntry {
+                        account: asked_account, chat: asked_chat, message: asked_message,
+                    }) if asked_account == &account && asked_chat == &chat && asked_message == &message)
+                    && let Some(session) = self.call_log_session
+                {
+                    self.backend.send(Command::RemoveCallLogEntry {
+                        chat,
+                        message,
+                        session,
+                    });
+                }
             }
             Action::SetCallFilter(filter) => {
                 self.call_filter = filter;
@@ -14995,6 +15034,52 @@ mod tests {
         assert_eq!(
             app.open_chat, None,
             "the first account's chat is not restored"
+        );
+    }
+
+    #[test]
+    fn removing_one_call_requires_the_confirmed_call_and_current_phone_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let account = AccountId::parse("2").unwrap();
+        app.apply(Action::SwitchAccount(account.clone()), &ctx);
+        app.apply_backend_event(
+            Event::CallLog {
+                entries: Vec::new(),
+                session: 7,
+            },
+            false,
+        );
+        let chat = "15550003333@s.whatsapp.net";
+        let removal = |message: &str| Action::RemoveCallLogEntry {
+            account: account.clone(),
+            chat: chat.into(),
+            message: message.into(),
+        };
+
+        app.apply(removal("selected"), &ctx);
+        app.apply(
+            Action::ShowDialog(Dialog::ConfirmRemoveCallLogEntry {
+                account: account.clone(),
+                chat: chat.into(),
+                message: "selected".into(),
+            }),
+            &ctx,
+        );
+        app.apply(removal("different"), &ctx);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::RemoveCallLogEntry { .. }))
+        );
+
+        app.apply(removal("selected"), &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::RemoveCallLogEntry { chat: sent_chat, message, session: 7 }
+                    if sent_chat == chat && message == "selected"
+            ))
         );
     }
 

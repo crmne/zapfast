@@ -1197,17 +1197,18 @@ impl Worker {
         {
             return;
         }
-        let twins =
-            match self
-                .archive
-                .local_call_twins(&message.chat, message.timestamp, message.from_me)
-            {
-                Ok(twins) => twins,
-                Err(error) => {
-                    log::warn!("[CALL] the chat's call entries could not be read: {error}");
-                    return;
-                }
-            };
+        let twins = match self.archive.local_call_twins(
+            &message.chat,
+            message.timestamp,
+            message.from_me,
+            &message.id,
+        ) {
+            Ok(twins) => twins,
+            Err(error) => {
+                log::warn!("[CALL] the chat's call entries could not be read: {error}");
+                return;
+            }
+        };
         for id in twins {
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
@@ -1361,10 +1362,26 @@ impl Worker {
         });
     }
 
+    pub(super) fn remove_call_log_entry(&mut self, chat: &str, message: &str) {
+        match self.archive.remove_call_log_entry(chat, message) {
+            Ok(entries) => self.emit(Event::CallLog {
+                entries,
+                session: self.account_session,
+            }),
+            Err(error) => {
+                log::warn!("[CALL] the call could not be removed from the list: {error}");
+                self.emit(Event::CallLogRemoveFailed);
+            }
+        }
+    }
+
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
-            Ok(entries) => self.emit(Event::CallLog(entries)),
+            Ok(entries) => self.emit(Event::CallLog {
+                entries,
+                session: self.account_session,
+            }),
             Err(error) => log::warn!("[CALL] the call log could not be read: {error}"),
         }
     }
@@ -1978,7 +1995,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(event, Event::CallLog(_)))
+                .any(|event| matches!(event, Event::CallLog { .. }))
         );
         assert!(
             !events
@@ -2010,6 +2027,55 @@ mod tests {
         assert!(!callable_chat("12345-67890@g.us"));
         assert!(!callable_chat("1234567890@broadcast"));
         assert!(!callable_chat("1234567890@newsletter"));
+    }
+
+    #[tokio::test]
+    async fn remove_individual_call_updates_the_list_without_changing_the_chat() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        for (call_id, timestamp) in [("first-call", 100), ("second-call", 400)] {
+            worker.file_call_entry(CallEntry {
+                chat: chat.into(),
+                caller: None,
+                call_id: call_id.into(),
+                from_me: false,
+                timestamp,
+                video: false,
+                status: calls::CallOutcome::Missed,
+                duration: 0,
+                group: false,
+                participants: None,
+            });
+        }
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 2);
+        let message = format!("{}first-call", crate::model::CALL_ENTRY_PREFIX);
+        let _ = events.try_iter().count();
+
+        let session = worker.account_session;
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: chat.into(),
+                message: message.clone(),
+                session: session + 1,
+            })
+            .await;
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 2);
+        assert!(events.try_iter().next().is_none());
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: chat.into(),
+                message: message.clone(),
+                session,
+            })
+            .await;
+
+        let events = events.try_iter().collect::<Vec<_>>();
+        assert!(
+            matches!(events.as_slice(), [Event::CallLog { entries, session: event_session }]
+            if *event_session == session && entries.len() == 1 && entries[0].timestamp == 400)
+        );
+        assert!(worker.archive.message(chat, &message).unwrap().is_some());
     }
 
     #[test]

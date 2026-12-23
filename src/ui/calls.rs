@@ -160,12 +160,22 @@ pub fn rows(calls: &[Message]) -> Vec<Vec<&Message>> {
 fn visible_calls(app: &App) -> Vec<Message> {
     app.call_log
         .iter()
-        .filter(|message| {
-            app.chat(&message.chat)
-                .is_none_or(|chat| !chat.locked || app.locked_folder_open())
-        })
+        .filter(|message| call_is_visible(app, message))
         .cloned()
         .collect()
+}
+
+fn call_is_visible(app: &App, message: &Message) -> bool {
+    app.chat(&message.chat)
+        .is_none_or(|chat| !chat.locked || app.locked_folder_open())
+}
+
+pub(super) fn has_visible_calls(app: &App) -> bool {
+    app.call_log_loaded
+        && app
+            .call_log
+            .iter()
+            .any(|message| call_is_visible(app, message))
 }
 
 /// The name a row of the history goes by: its chat's, or "Call link" for
@@ -368,6 +378,19 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
             message: message.id.clone(),
         });
     }
+    fastframe_ui::Menu::new()
+        .id(response.id.with("call-history-menu"))
+        .show_context(&response, |menu| {
+            if let Some(call) = removal_choice(menu, locale, row) {
+                actions.push(Action::ShowDialog(
+                    crate::model::Dialog::ConfirmRemoveCallLogEntry {
+                        account: app.account().id.clone(),
+                        chat: call.chat.clone(),
+                        message: call.id.clone(),
+                    },
+                ));
+            }
+        });
     // A person's call is called back, and a group's call in its group while
     // group calls are on; a call among several people with no group behind
     // it has no way back from here.
@@ -475,6 +498,46 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, row: &[Message], actions: &mut 
         &kind,
         detail.as_deref(),
     );
+}
+
+/// Pick exactly one entry even when the list has folded several calls together.
+fn removal_choice<'a>(
+    menu: &mut fastframe_ui::MenuUi<'_>,
+    locale: Locale,
+    row: &'a [Message],
+) -> Option<&'a Message> {
+    if let [call] = row {
+        return super::menu::item(
+            menu,
+            Some(Icon::Trash),
+            &gettext(locale, "Delete from call history"),
+        )
+        .then_some(call);
+    }
+    super::menu::submenu(
+        menu,
+        Icon::Trash,
+        &gettext(locale, "Delete one call"),
+        |menu| {
+            for (index, call) in row.iter().enumerate() {
+                let Some(entry) = Entry::of(call) else {
+                    continue;
+                };
+                let time = crate::util::moment_stamp(locale, call.timestamp);
+                let description = summary(&entry, locale);
+                // The number also separates calls of the same type in the same minute.
+                let label = gettext(locale, "{number}. {time} · {call}")
+                    .replace("{number}", &(index + 1).to_string())
+                    .replace("{time}", &time)
+                    .replace("{call}", &description);
+                if super::menu::item(menu, None, &label) {
+                    return Some(call);
+                }
+            }
+            None
+        },
+    )
+    .flatten()
 }
 
 /// What a call was and how it went, on one line: "Video call · 12 min 34 s", with how many
@@ -874,6 +937,33 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         vec![egui::Event::PointerMoved(at), press(true), press(false)]
+    }
+
+    #[test]
+    fn right_clicking_a_calls_row_opens_its_menu_without_calling_or_opening_a_chat() {
+        let (_directory, mut app, ctx) = calls_app();
+        frame(&mut app, &ctx, vec![]);
+        let id = row_id(ADA, "1");
+        let row = ctx.read_response(id).unwrap().rect;
+        let pos = row.left_center() + vec2(40.0, 0.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pos), press(true)],
+        );
+        frame(&mut app, &ctx, vec![press(false)]);
+        frame(&mut app, &ctx, vec![]);
+        assert!(egui::Popup::is_id_open(&ctx, id.with("call-history-menu")));
+        assert!(
+            app.actions.is_empty(),
+            "opening the menu is not a call or a deletion"
+        );
     }
 
     #[test]
