@@ -29,7 +29,7 @@ idle RAM, against 1.13 GB for WhatsApp Web.
 [See the measurements](https://zapfast.rocks/benchmarks/).
 
 The interface is available in English, Chinese (Simplified and Traditional),
-Czech, Dutch, French, German, Indonesian, Italian, Javanese, Polish,
+Arabic, Czech, Dutch, French, German, Indonesian, Italian, Javanese, Polish,
 Portuguese (Brazil and Portugal), Russian, Spanish, Sundanese, Turkish, and
 Ukrainian.
 
