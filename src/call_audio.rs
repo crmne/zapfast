@@ -532,6 +532,28 @@ fn open_sink(device: Option<&str>, far_end: &FarEnd) -> Result<Sink, String> {
     Ok(Sink::real(output))
 }
 
+/// Queues one converted frame on `player` and says how many buffers that took.
+///
+/// Playing each frame the moment it lands leaves no room for the next to be a little late, and
+/// every time it is, the voice cuts to silence and back mid-waveform, which is heard as a click.
+/// So when nothing is queued (the stream is starting, or the device ran dry) a short cushion of
+/// silence goes ahead of the frame, which fades in to hide the restart.
+fn queue_frame(player: &rodio::Player, layout: Layout, mut samples: Vec<f32>) -> u64 {
+    let channels = NonZero::new(layout.channels).unwrap_or(NonZero::<u16>::MIN);
+    let rate =
+        NonZero::new(layout.rate).unwrap_or(NonZero::new(48_000).expect("48 kHz is not zero"));
+    let mut queued = 1;
+    if player.empty() {
+        let frames = layout.rate as usize * CUSHION_MS / 1000;
+        let cushion = vec![0.0; frames * usize::from(channels.get())];
+        player.append(SamplesBuffer::new(channels, rate, cushion));
+        fade_in(&mut samples, usize::from(channels.get()), layout.rate);
+        queued += 1;
+    }
+    player.append(SamplesBuffer::new(channels, rate, samples));
+    queued
+}
+
 impl Sink {
     fn real(output: crate::audio::MixOutput) -> Self {
         let (rate, channels) = output.format();
@@ -571,24 +593,7 @@ impl Sink {
                 appended,
                 ..
             } => {
-                let channels = NonZero::new(layout.channels).unwrap_or(NonZero::<u16>::MIN);
-                let rate = NonZero::new(layout.rate)
-                    .unwrap_or(NonZero::new(48_000).expect("48 kHz is not zero"));
-                let mut samples = samples;
-                if player.empty() {
-                    // Nothing is queued: the stream is starting, or the peer's audio arrived late
-                    // and the device ran dry. Playing each frame the moment it lands leaves no room
-                    // for the next to be a little late, and every time it is the voice cuts to
-                    // silence and back mid-waveform, which is heard as a click. A short cushion of
-                    // silence ahead of it absorbs that jitter, and fading in hides the restart.
-                    let frames = layout.rate as usize * CUSHION_MS / 1000;
-                    let cushion = vec![0.0; frames * usize::from(channels.get())];
-                    *appended += 1;
-                    player.append(SamplesBuffer::new(channels, rate, cushion));
-                    fade_in(&mut samples, usize::from(channels.get()), layout.rate);
-                }
-                *appended += 1;
-                player.append(SamplesBuffer::new(channels, rate, samples));
+                *appended += queue_frame(player, *layout, samples);
                 player.play();
             }
             #[cfg(test)]
@@ -1898,6 +1903,39 @@ mod tests {
                 worst <= limit,
                 "{rate} Hz: a step of {worst} against {limit}"
             );
+        }
+    }
+
+    /// The cushion goes ahead of the voice only when nothing is queued: at the start and after the
+    /// speaker ran dry, never between frames that arrive in time.
+    #[test]
+    fn a_speaker_that_ran_dry_gets_a_cushion_and_a_fed_one_does_not() {
+        let layout = Layout {
+            rate: 48_000,
+            channels: 1,
+        };
+        let (mixer, mut device) = rodio::mixer::mixer(
+            NonZero::new(layout.channels).unwrap(),
+            NonZero::new(layout.rate).unwrap(),
+        );
+        let player = rodio::Player::connect_new(&mixer);
+        let frame = vec![1.0_f32; FRAME_SAMPLES * 3];
+        let cushion = 48_000 * CUSHION_MS / 1000;
+        let ramp = 48_000 * FADE_IN_MS / 1000;
+        for start in ["the stream starts", "the speaker ran dry"] {
+            assert!(player.empty());
+            assert_eq!(queue_frame(&player, layout, frame.clone()), 2, "{start}");
+            assert_eq!(queue_frame(&player, layout, frame.clone()), 1, "{start}");
+            let mut heard = Vec::new();
+            while !player.empty() {
+                heard.push(device.next().expect("the player keeps the mixer going"));
+            }
+            let voice = heard.iter().position(|sample| *sample > 0.0).unwrap();
+            assert!(voice > cushion, "{start}: {voice} silent samples");
+            // The ramp's first sample is silent too, so the voice is one short of both frames.
+            let voice = &heard[voice..voice + 2 * frame.len() - 1];
+            assert!(voice[0] < 0.01, "{start}: starts at {}", voice[0]);
+            assert!(voice[ramp..].iter().all(|sample| *sample == 1.0), "{start}");
         }
     }
 
