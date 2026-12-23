@@ -2325,7 +2325,7 @@ struct RowHead<'a> {
     pinned: bool,
     /// The poster's status, if they have one: how many posts, and whether any
     /// is unseen. Their avatar carries the ring Updates draws.
-    status: Option<(usize, bool)>,
+    status: Option<Vec<bool>>,
 }
 
 /// A message's preview on one line. Mirrored, it reads as a right-to-left
@@ -2380,7 +2380,7 @@ fn paint_row_head(
     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
     // The ring Updates draws, around the chat list's avatars too: one segment
     // per post, coloured until he has seen them and grey once he has.
-    if let Some((posts, unseen)) = head.status {
+    if let Some(unseen) = &head.status {
         super::updates::ring(
             ui,
             palette,
@@ -2388,7 +2388,6 @@ fn paint_row_head(
             avatar_rect.width() / 2.0
                 + super::updates::RING_GAP
                 + super::updates::RING_WIDTH / 2.0,
-            posts,
             unseen,
         );
     }
