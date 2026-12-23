@@ -368,10 +368,11 @@ const NAME_GLASS_SINGLE: f32 = 7.0;
 const NAME_GLASS_LINES: f32 = 32.0;
 /// How wide the round glass under each of a vibrant header's buttons is.
 const BUTTON_GLASS: f32 = 36.0;
-/// How wide `buttons` of the chat header are together.
+/// How wide `buttons` of the chat header are together, with the glass that
+/// reaches past the end of a vibrant header's name.
 fn controls_width(buttons: f32, vibrant: bool) -> f32 {
     if vibrant {
-        buttons * 36.0 + (buttons - 0.5) * BUTTON_GAP + (BUTTON_GLASS - 30.0)
+        buttons * 36.0 + (buttons - 0.5) * BUTTON_GAP + (BUTTON_GLASS - 30.0) + NAME_GLASS_PADDING.x
     } else {
         // Each button and the spacing beside it.
         buttons * 44.0

@@ -13668,6 +13668,58 @@ mod tests {
         assert!(badge.bottom() <= row.top() + layout::LINE_TOP);
     }
 
+    /// On the Messages theme, a name cut short beside the header's buttons
+    /// ends its glass before the first button's starts (#1465).
+    #[test]
+    fn a_long_name_on_glass_stays_clear_of_the_header_buttons() {
+        fn glass(shape: &egui::Shape, row: egui::Rect, found: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(rect)
+                    if rect.stroke.width == 1.0
+                        && rect.rect.center().y > row.top()
+                        && rect.rect.center().y < row.bottom()
+                        && rect.rect.left() > row.left() =>
+                {
+                    found.push(rect.rect);
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| glass(shape, row, found));
+                }
+                _ => {}
+            }
+        }
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        // A community's group has the most buttons.
+        apply_flags(&mut app, Some("community-badges,messages"));
+        let open = app.open_chat.clone().expect("an open chat");
+        app.chats
+            .iter_mut()
+            .find(|chat| chat.id == open)
+            .expect("the open chat")
+            .name = "A name far too long for its header ".repeat(6);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        }
+        let row = ctx
+            .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::header_row_id()))
+            .expect("the header's row");
+        let mut found = Vec::new();
+        for clipped in &shapes {
+            glass(&clipped.shape, row, &mut found);
+        }
+        found.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert_eq!(found.len(), 6, "the name and five buttons: {found:?}");
+        let (name, button) = (found[0], found[1]);
+        assert!(name.width() > 200.0, "the name fills its room: {name:?}");
+        assert!(
+            name.right() + 4.0 < button.left(),
+            "the name's glass {name:?} runs into the button's {button:?}"
+        );
+    }
+
     /// The group dialog offers the pencil and the photo menu only when we may
     /// change the group's info, and not while a change is on its way.
     #[test]
