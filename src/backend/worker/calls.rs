@@ -1095,10 +1095,13 @@ impl Worker {
             return;
         }
         let id = format!("{}{}", crate::model::CALL_ENTRY_PREFIX, entry.call_id);
-        match self
-            .archive
-            .call_entry_near(&entry.chat, entry.timestamp, entry.from_me, &id)
-        {
+        match self.archive.call_entry_near(
+            &entry.chat,
+            entry.timestamp,
+            entry.from_me,
+            &id,
+            backfill,
+        ) {
             Ok(true) => return,
             Ok(false) => {}
             Err(error) => {
@@ -1148,6 +1151,12 @@ impl Worker {
         if let Err(error) = stored {
             log::warn!("[CALL] a call entry could not be filed: {error}");
             return;
+        }
+        if let Err(error) = self
+            .archive
+            .inherit_cleared_call(&message.chat, &message.id)
+        {
+            log::warn!("[CALL] the call's cleared status could not be preserved: {error}");
         }
         if link {
             // No chat shows it: the Calls page is where it goes.
@@ -1206,6 +1215,13 @@ impl Worker {
         {
             return;
         }
+        if let Err(error) = self
+            .archive
+            .inherit_cleared_call(&message.chat, &message.id)
+        {
+            log::warn!("[CALL] the call's cleared status could not be preserved: {error}");
+            return;
+        }
         let twins =
             match self
                 .archive
@@ -1218,15 +1234,6 @@ impl Worker {
                 }
             };
         for id in twins {
-            if let Err(error) = self
-                .archive
-                .carry_cleared_call(&message.chat, &id, &message.id)
-            {
-                log::warn!(
-                    "[CALL] a duplicate call entry's visibility could not be copied: {error}"
-                );
-                continue;
-            }
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
                     chat: message.chat.clone(),
@@ -2072,6 +2079,33 @@ mod tests {
         let events = events.try_iter().collect::<Vec<_>>();
         assert!(matches!(events.as_slice(), [Event::CallLog(entries)] if entries.is_empty()));
         assert!(worker.archive.message(chat, &id).unwrap().is_some());
+
+        worker.file_call_entry(CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "different-call".into(),
+            from_me: false,
+            timestamp: 301,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let mut calls = worker.archive.call_log(10).unwrap();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the nearby cleared call cannot suppress the new one"
+        );
+
+        let mut phone = calls.pop().unwrap();
+        phone.id = "different-call".into();
+        worker.archive.insert_message(&phone, None).unwrap();
+        worker.retire_local_call_twins(&phone);
+        let log = worker.archive.call_log(10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].id, "different-call");
     }
 
     #[test]

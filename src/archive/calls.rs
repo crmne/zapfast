@@ -4,13 +4,23 @@
 //! and the calls it took part in, under ids that start with
 //! [`crate::model::CALL_ENTRY_PREFIX`]).
 
-use super::{Archive, Result, params};
-use crate::model::{CALL_ENTRY_WINDOW, Content, Message};
+use super::{Archive, Batch, Result, params};
+use crate::model::{CALL_ENTRY_PREFIX, CALL_ENTRY_WINDOW, Content, Message};
 
 /// How many entries the Calls page lists.
 pub const CALL_LOG_LIMIT: usize = 500;
 
 const CALL_LOG_CLEARED_THROUGH: &str = "call_log_cleared_through";
+
+/// Only a shared call id proves that two entries are the same call. Nearby
+/// calls are useful for display deduplication, not for deciding what to hide.
+fn paired_call_key(id: &str) -> String {
+    if let Some(call_id) = id.strip_prefix(CALL_ENTRY_PREFIX) {
+        call_id.to_owned()
+    } else {
+        format!("{CALL_ENTRY_PREFIX}{id}")
+    }
+}
 
 impl Archive {
     /// Whether the chat already has an entry for a call placed by the same
@@ -22,13 +32,25 @@ impl Archive {
         timestamp: i64,
         from_me: bool,
         except: &str,
+        include_cleared: bool,
     ) -> Result<bool> {
         self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages
-             WHERE chat = ?1 AND from_me = ?2 AND id <> ?3
-             AND json_extract(content, '$.kind') = 'call'
-             AND timestamp BETWEEN ?4 - ?5 AND ?4 + ?5)",
-            params![chat, from_me, except, timestamp, CALL_ENTRY_WINDOW],
+            "SELECT EXISTS(SELECT 1 FROM messages AS m
+             WHERE m.chat = ?1 AND m.from_me = ?2 AND m.id <> ?3
+             AND json_extract(m.content, '$.kind') = 'call'
+             AND m.timestamp BETWEEN ?4 - ?5 AND ?4 + ?5
+             AND (?6 OR m.id = ?7 OR NOT EXISTS (
+                 SELECT 1 FROM cleared_calls AS c WHERE c.chat = m.chat AND c.id = m.id
+             )))",
+            params![
+                chat,
+                from_me,
+                except,
+                timestamp,
+                CALL_ENTRY_WINDOW,
+                include_cleared,
+                paired_call_key(except)
+            ],
             |row| row.get(0),
         )
     }
@@ -82,7 +104,7 @@ impl Archive {
     /// Snapshot all stored call keys, including calls whose phone timestamp is
     /// ahead of this desktop. The clock is only a hint for later history imports.
     pub fn clear_call_log(&self, timestamp: i64) -> Result<()> {
-        let transaction = self.connection.unchecked_transaction()?;
+        let transaction = Batch::begin(&self.connection)?;
         transaction.execute(
             "INSERT OR IGNORE INTO cleared_calls (chat, id)
              SELECT chat, id FROM messages WHERE json_extract(content, '$.kind') = 'call'",
@@ -112,33 +134,24 @@ impl Archive {
         {
             return self.insert_message(message, raw);
         }
-        let transaction = self.connection.unchecked_transaction()?;
-        let known_twin = if message.id.starts_with(crate::model::CALL_ENTRY_PREFIX) {
-            false
-        } else {
-            !self
-                .local_call_twins(&message.chat, message.timestamp, message.from_me)?
-                .is_empty()
-        };
-        if !known_twin {
-            transaction.execute(
-                "INSERT OR IGNORE INTO cleared_calls (chat, id)
-                 SELECT ?1, ?2 WHERE NOT EXISTS (
-                     SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2
-                 )",
-                params![message.chat, message.id],
-            )?;
-        }
+        let transaction = Batch::begin(&self.connection)?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO cleared_calls (chat, id)
+             SELECT ?1, ?2 WHERE NOT EXISTS (
+                 SELECT 1 FROM messages WHERE chat = ?1 AND id IN (?2, ?3)
+             )",
+            params![message.chat, message.id, paired_call_key(&message.id)],
+        )?;
         self.insert_message(message, raw)?;
         transaction.commit()
     }
 
-    /// The phone may replace a locally filed call with its own message.
-    pub(crate) fn carry_cleared_call(&self, chat: &str, from: &str, to: &str) -> Result<()> {
+    /// The phone may file a second entry for the same call under its bare call id.
+    pub(crate) fn inherit_cleared_call(&self, chat: &str, id: &str) -> Result<()> {
         self.connection.execute(
             "INSERT OR IGNORE INTO cleared_calls (chat, id)
-             SELECT chat, ?3 FROM cleared_calls WHERE chat = ?1 AND id = ?2",
-            params![chat, from, to],
+             SELECT chat, ?2 FROM cleared_calls WHERE chat = ?1 AND id = ?3",
+            params![chat, id, paired_call_key(id)],
         )?;
         Ok(())
     }
@@ -167,7 +180,7 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CALL_ENTRY_PREFIX, CallStatus, Content, Delivery};
+    use crate::model::{CallStatus, Content, Delivery};
 
     fn entry(chat: &str, id: &str, from_me: bool, timestamp: i64) -> Message {
         Message {
@@ -206,18 +219,26 @@ mod tests {
             .insert_message(&entry(chat, "PHONE-CALL-LOG", false, 1_000), None)
             .unwrap();
         let ours = format!("{CALL_ENTRY_PREFIX}call-1");
-        assert!(archive.call_entry_near(chat, 1_090, false, &ours).unwrap());
         assert!(
-            !archive.call_entry_near(chat, 1_090, true, &ours).unwrap(),
+            archive
+                .call_entry_near(chat, 1_090, false, &ours, false)
+                .unwrap()
+        );
+        assert!(
+            !archive
+                .call_entry_near(chat, 1_090, true, &ours, false)
+                .unwrap(),
             "a call the other way is another call"
         );
         assert!(
-            !archive.call_entry_near(chat, 2_000, false, &ours).unwrap(),
+            !archive
+                .call_entry_near(chat, 2_000, false, &ours, false)
+                .unwrap(),
             "a call minutes later is another call"
         );
         assert!(
             !archive
-                .call_entry_near(chat, 1_000, false, "PHONE-CALL-LOG")
+                .call_entry_near(chat, 1_000, false, "PHONE-CALL-LOG", false)
                 .unwrap(),
             "an entry is not near itself"
         );
@@ -324,22 +345,61 @@ mod tests {
     }
 
     #[test]
-    fn a_replacement_phone_message_inherits_a_cleared_calls_visibility() {
+    fn a_cleared_call_is_inherited_only_by_its_matching_call_id() {
         let archive = Archive::in_memory().unwrap();
         let chat = "15550001111@s.whatsapp.net";
         archive.ensure_chat(chat, "Ada").unwrap();
-        let id = format!("{CALL_ENTRY_PREFIX}cleared");
+        let id = format!("{CALL_ENTRY_PREFIX}same-call");
         archive
             .insert_message(&entry(chat, &id, false, 300), None)
             .unwrap();
         archive.clear_call_log(100).unwrap();
+
+        // A nearby cleared call is not a duplicate of a new live one.
+        assert!(
+            !archive
+                .call_entry_near(chat, 301, false, "new-call", false)
+                .unwrap()
+        );
+        assert!(
+            archive
+                .call_entry_near(chat, 301, false, "new-call", true)
+                .unwrap()
+        );
         archive
-            .insert_call_history_message(&entry(chat, "phone", false, 301), None)
+            .insert_message(&entry(chat, "new-call", false, 301), None)
             .unwrap();
-        archive.carry_cleared_call(chat, &id, "phone").unwrap();
+        archive
+            .insert_message(&entry(chat, "same-call", false, 301), None)
+            .unwrap();
+        archive.inherit_cleared_call(chat, "new-call").unwrap();
+        archive.inherit_cleared_call(chat, "same-call").unwrap();
         archive.delete_message(chat, &id).unwrap();
-        assert!(archive.call_log(10).unwrap().is_empty());
-        assert!(archive.message(chat, "phone").unwrap().is_some());
+
+        assert_eq!(archive.call_log(10).unwrap()[0].id, "new-call");
+        assert_eq!(archive.call_log(10).unwrap().len(), 1);
+        assert!(archive.message(chat, "same-call").unwrap().is_some());
+    }
+
+    #[test]
+    fn backfilled_calls_survive_the_outer_history_batch_in_their_chats() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        archive.clear_call_log(100).unwrap();
+
+        archive.begin_batch().unwrap();
+        archive
+            .insert_call_history_message(&entry(chat, "old-history", false, 90), None)
+            .unwrap();
+        archive
+            .insert_call_history_message(&entry(chat, "new-history", false, 101), None)
+            .unwrap();
+        archive.end_batch().unwrap();
+
+        assert!(archive.message(chat, "old-history").unwrap().is_some());
+        assert_eq!(archive.call_log(10).unwrap()[0].id, "new-history");
+        assert_eq!(archive.call_log(10).unwrap().len(), 1);
     }
 
     #[test]
