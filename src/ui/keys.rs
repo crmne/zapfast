@@ -1064,6 +1064,16 @@ fn video_keys(app: &mut App, ctx: &egui::Context) {
         if input.consume_key(Modifiers::NONE, Key::M) {
             actions.push(Action::ToggleVideoSound);
         }
+        if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            actions.push(Action::SetVideoVolume(
+                (app.video.volume() + 0.1).clamp(0.0, 1.0),
+            ));
+        }
+        if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            actions.push(Action::SetVideoVolume(
+                (app.video.volume() - 0.1).clamp(0.0, 1.0),
+            ));
+        }
         if input.consume_key(Modifiers::NONE, Key::S) {
             actions.push(Action::CycleVideoSpeed);
         }
