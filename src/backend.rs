@@ -691,6 +691,17 @@ pub enum Command {
     FetchStatusMedia {
         id: String,
     },
+    /// Deletes one of our own status posts for everyone who could see it.
+    DeleteStatus {
+        id: String,
+    },
+    /// Internal: our post `id` was deleted for everyone, or `error` says why
+    /// it was not.
+    StatusDeleted {
+        session: u64,
+        id: String,
+        error: Option<String>,
+    },
     /// Internal: a status we posted went out, under `session`.
     StatusPosted {
         session: u64,

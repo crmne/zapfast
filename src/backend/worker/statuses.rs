@@ -285,6 +285,57 @@ impl Worker {
         self.download_status_media(&id, &sender, media);
     }
 
+    /// Deletes one of our own posts for everyone who could see it, with the
+    /// audience it went to: WhatsApp's own delete is a revoke of the post's
+    /// message id.
+    pub(super) fn delete_status(&mut self, id: String) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let (recipients, privacy) = match self.status_recipients(&client) {
+            Ok(target) => target,
+            Err(error) => {
+                self.emit(Event::Error(error));
+                return;
+            }
+        };
+        let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result = match whatsapp_rust::MessageId::new(&id) {
+                Ok(target) => client
+                    .status()
+                    .revoke(target, &recipients, options)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = commands.send(Command::StatusDeleted {
+                session,
+                id,
+                error: result.err(),
+            });
+        });
+    }
+
+    /// Files a deletion WhatsApp accepted, or says why it did not.
+    pub(super) fn status_deleted(&mut self, id: String, error: Option<String>) {
+        match error {
+            Some(error) => self.emit(Event::Error(error)),
+            None => {
+                let _ = self.archive.mark_status_deleted(&id, crate::util::now());
+                self.emit(Event::Info(
+                    crate::i18n::gettext(self.locale, "Your status was deleted").into_owned(),
+                ));
+                self.emit_statuses();
+            }
+        }
+    }
+
     /// Files a downloaded status picture or video, or records that it failed.
     pub(super) fn status_downloaded(&mut self, id: String, result: Result<PathBuf, String>) {
         self.status_downloads.remove(&id);

@@ -8958,6 +8958,14 @@ impl Worker {
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
+            Command::DeleteStatus { id } => self.delete_status(id),
+            Command::StatusDeleted { session, id, error } => {
+                // A deletion that finished after a logout belongs to the
+                // account that went away.
+                if session == self.account_session {
+                    self.status_deleted(id, error);
+                }
+            }
             Command::StatusPosted {
                 session,
                 attempt,

@@ -3674,6 +3674,8 @@ pub enum Dialog {
         messages: Vec<String>,
         for_everyone: bool,
     },
+    /// Confirms deleting one of our own status posts, which cannot be undone.
+    ConfirmDeleteStatus(String),
     /// Chooses a destination for an archived message.
     Forward {
         chat: ChatId,
@@ -4013,6 +4015,10 @@ pub enum Action {
     /// The viewer shows a video status that has not downloaded yet: it is
     /// asked for once.
     FetchStatusVideo {
+        id: String,
+    },
+    /// Deletes one of our own status posts for everyone who could see it.
+    DeleteStatus {
         id: String,
     },
     /// Places a call the reader agreed may skip the proxy.

@@ -9930,6 +9930,9 @@ impl App {
                     self.backend.send(Command::FetchStatusMedia { id });
                 }
             }
+            Action::DeleteStatus { id } => {
+                self.backend.send(Command::DeleteStatus { id });
+            }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a
                 // hidden account, a hidden or unfocused window, or behind the
