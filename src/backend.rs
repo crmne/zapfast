@@ -1801,6 +1801,11 @@ pub enum Event {
     /// WhatsApp refused or replaced this account's connection. Shown like an
     /// error, and taken back once the account is connected again.
     ConnectionError(String),
+    /// The phone left the reader's request for older messages unanswered.
+    /// Shown like an error, and taken back by `PhoneAnswered`.
+    PhoneSilent(String),
+    /// The phone answered, or is no longer linked, after a `PhoneSilent`.
+    PhoneAnswered,
     /// A change to a group's name or photo went to WhatsApp (`saving`), or
     /// WhatsApp answered it.
     GroupSaving {

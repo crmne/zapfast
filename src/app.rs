@@ -5732,6 +5732,11 @@ impl App {
                 }
             }
             Event::ConnectionError(message) => self.toast_connection_error(message),
+            Event::PhoneSilent(message) => {
+                self.phone_silent = Some(message.clone());
+                self.toast_error(message);
+            }
+            Event::PhoneAnswered => self.clear_phone_silence(),
             Event::Error(message) => {
                 self.sticker_import_pending = false;
                 // The worker sends the English catalog key. `gettext` only
@@ -11764,6 +11769,26 @@ impl App {
         }
     }
 
+    /// Takes back the warning that this account's phone does not answer.
+    /// Another account whose phone is still silent shares the toast and
+    /// keeps it.
+    fn clear_phone_silence(&mut self) {
+        let Some(message) = self.phone_silent.take() else {
+            return;
+        };
+        let said = self.toast_said(&message);
+        self.announcer
+            .retract(crate::announcer::Category::Error, &said);
+        if self
+            .accounts
+            .iter()
+            .all(|account| account.phone_silent.as_ref() != Some(&message))
+        {
+            self.toasts
+                .retain(|toast| toast.kind != ToastKind::Error || toast.message != message);
+        }
+    }
+
     /// Starts the quote a starred row asked for, once the message it points at
     /// is in the open chat. The composer drops a quote whose message has not
     /// loaded, so waiting for it here keeps Reply working from the list.
@@ -14461,6 +14486,52 @@ mod tests {
             .map(|toast| toast.message.as_str())
             .collect();
         assert_eq!(errors, ["Could not send"], "other errors wait to be read");
+    }
+
+    /// Every account shares the one phone-silence toast. One phone answering
+    /// leaves it up while another account's phone is still silent.
+    #[test]
+    fn the_phone_silence_toast_waits_for_every_account() {
+        const SILENT: &str = "Phone silent";
+        let directory = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(directory.path());
+        let (mut app, first) = App::headless(dirs.clone(), Settings::default());
+        let (second_account, second) = Account::detached(
+            &dirs,
+            AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap();
+        app.accounts.push(second_account);
+        app.active = 0;
+        let warned = |app: &App| {
+            app.toasts
+                .iter()
+                .any(|toast| toast.kind == ToastKind::Error && toast.message == SILENT)
+        };
+
+        first.send(Event::Error("Could not save".into())).unwrap();
+        first.send(Event::PhoneSilent(SILENT.into())).unwrap();
+        second.send(Event::PhoneSilent(SILENT.into())).unwrap();
+        app.handle_events();
+        assert!(warned(&app));
+
+        first.send(Event::PhoneAnswered).unwrap();
+        app.handle_events();
+        assert!(warned(&app), "the second phone is still silent");
+        // Only the second account's warning is still waiting to be spoken.
+        app.announcer.show(&egui::Context::default(), true);
+        assert_eq!(app.announcer.spoken()[0].matches(SILENT).count(), 1);
+
+        second.send(Event::PhoneAnswered).unwrap();
+        app.handle_events();
+        assert!(!warned(&app));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message == "Could not save"),
+            "other errors wait to be read"
+        );
     }
 
     #[test]
