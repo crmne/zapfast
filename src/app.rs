@@ -4648,6 +4648,7 @@ impl App {
                     }
                 }
                 self.chats = chats;
+                self.chats_loaded = true;
                 self.forward_titles.borrow_mut().clear();
                 if live {
                     self.info_members = None;
@@ -4685,7 +4686,8 @@ impl App {
                     }
                 }
                 // Asked again rather than opened here, so the app lock still
-                // has its say.
+                // has its say. Dropped once the reader is in another account:
+                // they have moved on.
                 if let Some(group) = self.group_to_open.take()
                     && live
                 {
@@ -7192,6 +7194,8 @@ impl App {
         });
         if listed {
             self.open_chat(id);
+            // A number still being looked up would open over the group.
+            self.cancel_contact_dialog_request();
             self.dialog = None;
         } else {
             self.toast(crate::i18n::gettext(
@@ -7203,6 +7207,8 @@ impl App {
 
     /// Opens an eligible chat, parking the previous draft and restoring this chat's composer.
     fn open_chat(&mut self, id: ChatId) {
+        // A group still waiting for the chats was asked for before this one.
+        self.group_to_open = None;
         // Community parent containers are browsed in Communities, not opened as conversations.
         if self
             .chat(&id)
@@ -8671,10 +8677,10 @@ impl App {
             Action::OpenGroup(id) => {
                 // A launch that starts ZapFast asks before the archive has
                 // answered with the chats.
-                if self.chats.is_empty() {
-                    self.group_to_open = Some(id);
-                } else {
+                if self.chats_loaded {
                     self.open_group(id);
+                } else {
+                    self.group_to_open = Some(id);
                 }
             }
             Action::PrefillComposer { chat, text } => {
@@ -30340,6 +30346,7 @@ mod app_lock_tests {
         let ctx = egui::Context::default();
         let mut app = app_with(settings(None));
         app.chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into()), group("Club")];
+        app.chats_loaded = true;
         app.dialog = Some(Dialog::Shortcuts);
         app.control_commands = Some(Arc::new(Mutex::new(vec![ControlCommand::OpenGroup(
             GROUP.into(),
@@ -30366,6 +30373,7 @@ mod app_lock_tests {
             let mut app = app_with(settings(None));
             app.chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into())];
             app.chats.extend(present);
+            app.chats_loaded = true;
             app.open_chat = Some(CHAT.into());
             let before = app.chats.len();
 
@@ -30399,10 +30407,67 @@ mod app_lock_tests {
     }
 
     #[test]
+    fn a_chat_opened_meanwhile_replaces_a_waiting_group() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(None));
+        app.chats.clear();
+        app.apply(Action::OpenGroup(GROUP.into()), &ctx);
+        app.apply(
+            Action::StartChat {
+                id: CHAT.into(),
+                name: "+1 555 000 0000".into(),
+                dismiss_dialog: true,
+            },
+            &ctx,
+        );
+
+        let chats = vec![Chat::new(CHAT.into(), "Ada Lovelace".into()), group("Club")];
+        app.apply_backend_event(Event::Chats(chats), true);
+        app.apply_actions(&ctx);
+
+        assert_eq!(app.open_chat.as_deref(), Some(CHAT));
+    }
+
+    #[test]
+    fn opening_a_group_cancels_a_number_being_looked_up() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(None));
+        app.chats = vec![group("Club")];
+        app.chats_loaded = true;
+        app.dialog = Some(Dialog::NewContact);
+        app.new_contact_dialog_request = Some(7);
+        app.new_contact_request = Some(7);
+        app.new_contact_pending = true;
+
+        app.apply(Action::OpenGroup(GROUP.into()), &ctx);
+
+        assert_eq!(app.open_chat.as_deref(), Some(GROUP));
+        assert!(app.new_contact_request.is_none());
+        assert!(!app.new_contact_pending);
+    }
+
+    /// An archive without chats is an answer too.
+    #[test]
+    fn a_group_is_refused_when_there_are_no_chats() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(None));
+        app.chats.clear();
+        app.apply(Action::OpenGroup(GROUP.into()), &ctx);
+
+        app.apply_backend_event(Event::Chats(Vec::new()), true);
+        app.apply_actions(&ctx);
+
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.group_to_open, None);
+        assert!(app.chats.is_empty());
+    }
+
+    #[test]
     fn a_group_waits_for_the_unlock() {
         let ctx = egui::Context::default();
         let mut app = app_with(settings(Some(PASSWORD)));
         app.chats = vec![group("Club")];
+        app.chats_loaded = true;
 
         app.apply(Action::OpenGroup(GROUP.into()), &ctx);
         assert_eq!(app.open_chat, None, "the lock hides the group");

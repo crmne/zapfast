@@ -43,6 +43,9 @@ pub struct Account {
     /// account shares one toast, taken back once none has it up.
     pub phone_silent: Option<String>,
     pub chats: Vec<Chat>,
+    /// Whether the archive has answered with the chats, of which there may
+    /// be none.
+    pub(crate) chats_loaded: bool,
     pub contacts: HashMap<String, Contact>,
     pub conversations: HashMap<ChatId, Conversation>,
     pub open_chat: Option<ChatId>,
@@ -267,6 +270,7 @@ impl Account {
             conversations: HashMap::new(),
             open_chat,
             group_to_open: None,
+            chats_loaded: false,
             prefetch_sent: None,
             scroll_chat_into_view: None,
             drafts: HashMap::new(),

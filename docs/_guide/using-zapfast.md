@@ -1073,9 +1073,9 @@ zapfast 120363000000000000@g.us
 ```
 
 It only opens the group: an id that is not in your chats, or that belongs to a
-locked chat, opens nothing and says the group is not in your chats. The id
-works on the command line alone, never in a `whatsapp:` or web link, so a web
-page cannot use it.
+locked chat, opens nothing and says the group is not in your chats. A locked
+group does open while the locked folder is open. The id works on the command
+line alone, never in a `whatsapp:` or web link, so a web page cannot use it.
 
 An unreadable argument opens nothing and says so, rather than opening a chat
 it guessed at.
