@@ -3807,9 +3807,8 @@ impl Worker {
 
     async fn start_bot(&mut self) {
         let path = self.dirs.session_db();
-        if matches!(path.try_exists(), Ok(false))
-            && let Err(error) = self.archive.reset_call_log_state()
-        {
+        let fresh_link = matches!(path.try_exists(), Ok(false));
+        if let Err(error) = self.archive.reconcile_call_log_state(fresh_link) {
             log::warn!("[CALL] could not reset the Calls view for a fresh link: {error}");
             self.set_status(LinkStatus::Failed(
                 crate::i18n::gettext(self.locale, "Could not reset the Calls list.").into_owned(),

@@ -1197,18 +1197,17 @@ impl Worker {
         {
             return;
         }
-        let twins = match self.archive.local_call_twins(
-            &message.chat,
-            message.timestamp,
-            message.from_me,
-            &message.id,
-        ) {
-            Ok(twins) => twins,
-            Err(error) => {
-                log::warn!("[CALL] the chat's call entries could not be read: {error}");
-                return;
-            }
-        };
+        let twins =
+            match self
+                .archive
+                .local_call_twins(&message.chat, message.timestamp, message.from_me)
+            {
+                Ok(twins) => twins,
+                Err(error) => {
+                    log::warn!("[CALL] the chat's call entries could not be read: {error}");
+                    return;
+                }
+            };
         for id in twins {
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
@@ -1363,11 +1362,17 @@ impl Worker {
     }
 
     pub(super) fn remove_call_log_entry(&mut self, chat: &str, message: &str) {
-        match self.archive.remove_call_log_entry(chat, message) {
-            Ok(entries) => self.emit(Event::CallLog {
+        let chat = if chat == crate::model::CALL_LINK_CHAT {
+            chat.to_owned()
+        } else {
+            self.canonical_str(chat)
+        };
+        match self.archive.remove_call_log_entry(&chat, message) {
+            Ok(Some(entries)) => self.emit(Event::CallLog {
                 entries,
                 session: self.account_session,
             }),
+            Ok(None) => self.emit(Event::CallLogRemoveFailed),
             Err(error) => {
                 log::warn!("[CALL] the call could not be removed from the list: {error}");
                 self.emit(Event::CallLogRemoveFailed);
@@ -2076,6 +2081,43 @@ mod tests {
             if *event_session == session && entries.len() == 1 && entries[0].timestamp == 400)
         );
         assert!(worker.archive.message(chat, &message).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_call_can_be_removed_after_the_contact_id_changes() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let lid = "167650256810092";
+        let phone = "4917663430455";
+        let old_chat = format!("{lid}@lid");
+        let new_chat = format!("{phone}@s.whatsapp.net");
+        worker.file_call_entry(CallEntry {
+            chat: old_chat.clone(),
+            caller: None,
+            call_id: "translated-call".into(),
+            from_me: false,
+            timestamp: 100,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let id = worker.archive.call_log(10).unwrap().remove(0).id;
+        worker.learn_lid(lid, phone);
+        assert!(worker.archive.message(&old_chat, &id).unwrap().is_none());
+        assert!(worker.archive.message(&new_chat, &id).unwrap().is_some());
+        let _ = events.try_iter().count();
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: old_chat,
+                message: id.clone(),
+                session: worker.account_session,
+            })
+            .await;
+        assert!(matches!(events.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::CallLog { entries, .. }] if entries.is_empty()));
+        assert!(worker.archive.message(&new_chat, &id).unwrap().is_some());
     }
 
     #[test]
