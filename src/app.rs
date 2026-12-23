@@ -128,6 +128,7 @@ impl ScrollRoute {
     /// `moved` is whether wheel input arrived this frame, `lifted` whether
     /// the fingers left the trackpad, and `gliding` whether fastframe-scroll's
     /// glide is still adding to the scroll.
+    #[cfg(test)]
     fn route(&mut self, ctx: &egui::Context, input: ScrollEventSummary, gliding: bool) {
         self.route_for_chat(ctx, input, gliding, None);
     }
