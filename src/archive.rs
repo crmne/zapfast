@@ -548,6 +548,27 @@ fn search_words(needle: &str) -> Option<String> {
     })
 }
 
+/// The whole of `needle` as one phrase, folded as the searched text is, its
+/// words one space apart, or `None` for a single word.
+fn search_phrase(needle: &str) -> Option<String> {
+    let key = crate::util::search_key(needle);
+    let words: Vec<&str> = key.split_whitespace().collect();
+    (words.len() > 1).then(|| words.join(" "))
+}
+
+/// The order of a search's rows: the messages that hold the whole `phrase`,
+/// bound as `parameter`, then the others, newest first in each group. Words
+/// match inside longer ones too, "te amo" in "gente, vamos", and enough newer
+/// matches like that would push the message meant past the limit.
+fn search_order(phrase: Option<&str>, parameter: &str) -> String {
+    let newest = "timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC";
+    match phrase {
+        Some(_) => format!("holds_words({SEARCHED_TEXT}, {parameter}) DESC, {newest}"),
+        // One chat's search can walk its index and stop at the limit.
+        None => newest.to_owned(),
+    }
+}
+
 /// A message from a row of [`SEARCH_COLUMNS`].
 fn searched_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     let content: String = row.get(6)?;
@@ -2157,7 +2178,8 @@ impl Archive {
     /// inclusive, `until` exclusive). Same fields as the global search.
     ///
     /// An empty needle matches everything in the range, so the day filter
-    /// works on its own. Newest first, the order the pane lists them in.
+    /// works on its own. Messages with the whole phrase come first, then the
+    /// others, newest first in each group, the order the pane lists them in.
     pub fn search_chat_messages(
         &self,
         chat: &str,
@@ -2166,6 +2188,8 @@ impl Archive {
         until: Option<i64>,
         limit: usize,
     ) -> Result<Vec<Message>> {
+        let phrase = search_phrase(needle);
+        let order = search_order(phrase.as_deref(), "?6");
         // Concrete bounds rather than `?2 IS NULL OR ...`, so SQLite walks the
         // `(chat, timestamp)` index over just the range.
         let sql = format!(
@@ -2175,18 +2199,21 @@ impl Archive {
              AND json_valid(content)
              AND json_extract(content, '$.kind') != 'disappearing_timer'
              AND (?4 IS NULL OR holds_words({SEARCHED_TEXT}, ?4))
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             ORDER BY {order}
              LIMIT ?5"
         );
         let mut statement = self.connection.prepare(&sql)?;
+        // The phrase comes last, and is bound only when the order names it.
+        let bound = statement.parameter_count();
         let rows = statement.query_map(
-            params![
+            &params![
                 chat,
                 from.unwrap_or(i64::MIN),
                 until.unwrap_or(i64::MAX),
                 search_words(needle),
-                limit as i64
-            ],
+                limit as i64,
+                phrase
+            ][..bound],
             searched_message,
         )?;
         rows.collect()
@@ -2250,18 +2277,21 @@ impl Archive {
 
     /// Searches visible message text, filenames, polls, contacts, and places
     /// for every word of `needle`, in any order, ignoring case and accents as
-    /// the chat list's search does.
+    /// the chat list's search does. Same order as [`Self::search_chat_messages`].
     pub fn search_messages(&self, needle: &str, limit: usize) -> Result<Vec<Message>> {
+        let phrase = search_phrase(needle);
+        let order = search_order(phrase.as_deref(), "?3");
         let sql = format!(
             "SELECT {SEARCH_COLUMNS}
              FROM messages
              WHERE json_valid(content) AND holds_words({SEARCHED_TEXT}, ?1)
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             ORDER BY {order}
              LIMIT ?2"
         );
         let mut statement = self.connection.prepare(&sql)?;
+        let bound = statement.parameter_count();
         let rows = statement.query_map(
-            params![search_words(needle), limit as i64],
+            &params![search_words(needle), limit as i64, phrase][..bound],
             searched_message,
         )?;
         rows.collect()
@@ -4748,6 +4778,49 @@ pub(crate) mod tests {
                 .expect("search")
                 .is_empty()
         );
+    }
+
+    /// Short words sit inside many longer ones, so newer messages that only
+    /// hold the pieces must not push the phrase typed past the limit.
+    #[test]
+    fn the_phrase_typed_comes_before_newer_messages_with_its_words() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").expect("chat");
+        let insert = |id: &str, timestamp: i64, text: &str| {
+            let mut row = message(chat, id, timestamp, false);
+            row.content = Content::text(text);
+            archive.insert_message(&row, None).expect("insert");
+        };
+        insert("older", 1, "Eu te amo");
+        insert("newer", 2, "TE AMO!");
+        for minute in 0..60 {
+            insert(&format!("m{minute}"), 10 + minute, "Gente, vamos almoçar?");
+        }
+        let expected: Vec<String> = ["newer", "older"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain((12..60).rev().map(|minute| format!("m{minute}")))
+            .collect();
+        let ids =
+            |hits: Vec<Message>| -> Vec<String> { hits.into_iter().map(|hit| hit.id).collect() };
+        for typed in ["te amo", "  Té   AMO "] {
+            assert_eq!(
+                ids(archive.search_messages(typed, 50).expect("search")),
+                expected,
+                "global search for {typed:?}"
+            );
+            assert_eq!(
+                ids(archive
+                    .search_chat_messages(chat, typed, None, None, 50)
+                    .expect("search")),
+                expected,
+                "chat search for {typed:?}"
+            );
+        }
+        // The other order is no phrase of theirs: newest first throughout.
+        let hits = ids(archive.search_messages("amo te", 50).expect("search"));
+        assert_eq!(hits[0], "m59");
     }
 
     #[test]

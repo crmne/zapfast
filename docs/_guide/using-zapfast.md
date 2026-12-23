@@ -842,6 +842,8 @@ the name, in order, so `will shak` finds William Shakespeare. Case and accents
 do not matter, in names or in messages: `angela` finds Ângela, `aydin` finds
 Aydın, and `voce` finds a message saying "Você". A message matches when it
 has every word you type, in any order: `marco boleto` finds "Boleto de março".
+Short words also match inside longer ones, so messages with your words exactly
+as typed come first, then the others, newest first in each group.
 Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
 Click a message result to jump to it, or a contact to start a chat. Use
 `Alt+↑/↓`, or `Ctrl+Shift+[` and `Ctrl+Shift+]` as in WhatsApp, to switch chats
@@ -950,7 +952,7 @@ Messages older than the archiving, duplicate deliveries, and history replay
 leave archived chats in place.
 
 The search icon in a chat's header (`Ctrl+F`) opens a pane listing that
-chat's matches, newest first, by the same rules as the search bar. Its
+chat's matches, by the same rules and in the same order as the search bar. Its
 calendar narrows them to one day.
 
 Click the chat header, or choose **Info** in its menu, to open the info panel
