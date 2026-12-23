@@ -4383,6 +4383,14 @@ impl App {
                     ));
                 }
             }
+            Event::CallLogRemoveFailed => {
+                if !self.events_hidden {
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "Couldn't remove the call.",
+                    ));
+                }
+            }
             Event::Statuses(statuses) => {
                 // The viewer stays on the post it shows, even when the list
                 // around it changed. The viewer marks what it shows as it
@@ -10330,6 +10338,20 @@ impl App {
                     self.backend.send(Command::ClearCallLog {
                         through: crate::util::now(),
                     });
+                }
+            }
+            Action::RemoveCallLogEntry {
+                account,
+                chat,
+                message,
+            } => {
+                if self.account().id == account
+                    && matches!(&self.dialog, Some(Dialog::ConfirmRemoveCallLogEntry {
+                        account: asked_account, chat: asked_chat, message: asked_message,
+                    }) if asked_account == &account && asked_chat == &chat && asked_message == &message)
+                {
+                    self.backend
+                        .send(Command::RemoveCallLogEntry { chat, message });
                 }
             }
             Action::SetCallFilter(filter) => {

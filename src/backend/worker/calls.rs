@@ -1209,6 +1209,13 @@ impl Worker {
                 }
             };
         for id in twins {
+            if let Err(error) = self
+                .archive
+                .carry_call_log_removal(&message.chat, &id, &message.id)
+            {
+                log::warn!("[CALL] failed to keep the call hidden: {error}");
+                continue;
+            }
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
                     chat: message.chat.clone(),
@@ -1367,6 +1374,16 @@ impl Worker {
             Err(error) => {
                 log::warn!("[CALL] the call log could not be cleared: {error}");
                 self.emit(Event::CallLogClearFailed);
+            }
+        }
+    }
+
+    pub(super) fn remove_call_log_entry(&mut self, chat: &str, message: &str) {
+        match self.archive.hide_call_log_entry(chat, message) {
+            Ok(()) => self.emit_call_log(),
+            Err(error) => {
+                log::warn!("[CALL] the call could not be removed from the list: {error}");
+                self.emit(Event::CallLogRemoveFailed);
             }
         }
     }
@@ -2020,6 +2037,41 @@ mod tests {
         assert!(!callable_chat("12345-67890@g.us"));
         assert!(!callable_chat("1234567890@broadcast"));
         assert!(!callable_chat("1234567890@newsletter"));
+    }
+
+    #[tokio::test]
+    async fn remove_individual_call_updates_the_list_without_changing_the_chat() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        for (call_id, timestamp) in [("first-call", 100), ("second-call", 400)] {
+            worker.file_call_entry(CallEntry {
+                chat: chat.into(),
+                caller: None,
+                call_id: call_id.into(),
+                from_me: false,
+                timestamp,
+                video: false,
+                status: calls::CallOutcome::Missed,
+                duration: 0,
+                group: false,
+                participants: None,
+            });
+        }
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 2);
+        let message = format!("{}first-call", crate::model::CALL_ENTRY_PREFIX);
+        let _ = events.try_iter().count();
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: chat.into(),
+                message: message.clone(),
+            })
+            .await;
+
+        let events = events.try_iter().collect::<Vec<_>>();
+        assert!(matches!(events.as_slice(), [Event::CallLog(entries)]
+            if entries.len() == 1 && entries[0].timestamp == 400));
+        assert!(worker.archive.message(chat, &message).unwrap().is_some());
     }
 
     #[tokio::test]

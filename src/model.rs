@@ -2732,6 +2732,11 @@ pub enum Dialog {
     /// Confirms emptying one account's media cache.
     ConfirmClearMediaCache(AccountId),
     ConfirmClearCallLog(AccountId),
+    ConfirmRemoveCallLogEntry {
+        account: AccountId,
+        chat: ChatId,
+        message: String,
+    },
     /// Phone number used for pairing-code linking.
     PairWithPhone,
     /// Contacts and the self-chat shortcut.
@@ -3520,6 +3525,11 @@ pub enum Action {
     /// Picks the chip the Calls page's history shows.
     SetCallFilter(CallFilter),
     ClearCallLog(AccountId),
+    RemoveCallLogEntry {
+        account: AccountId,
+        chat: ChatId,
+        message: String,
+    },
     /// Picks the label the chat list shows; `None` shows every chat.
     SelectLabel(Option<String>),
     /// Refreshes WhatsApp Communities and their linked subgroups from the server.

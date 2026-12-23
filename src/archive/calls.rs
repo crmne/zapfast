@@ -91,13 +91,38 @@ impl Archive {
         self.set_meta(CALL_LOG_CLEARED_THROUGH, &timestamp.to_string())
     }
 
+    /// Removes one entry from the Calls list without touching its chat.
+    pub fn hide_call_log_entry(&self, chat: &str, id: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO hidden_call_log (chat, id)
+             SELECT chat, id FROM messages WHERE chat = ?1 AND id = ?2
+             AND json_extract(content, '$.kind') = 'call'",
+            params![chat, id],
+        )?;
+        Ok(())
+    }
+
+    /// The phone's chat message can replace ZapFast's entry for the same
+    /// call. Carry the local decision over when that happens.
+    pub fn carry_call_log_removal(&self, chat: &str, from: &str, to: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO hidden_call_log (chat, id)
+             SELECT chat, ?3 FROM hidden_call_log WHERE chat = ?1 AND id = ?2",
+            params![chat, from, to],
+        )?;
+        Ok(())
+    }
+
     /// The account's visible call entries, newest first.
     pub fn call_log(&self, limit: usize) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(
-            "SELECT chat, id FROM messages
-             WHERE json_extract(content, '$.kind') = 'call'
-             AND (?2 IS NULL OR timestamp > ?2)
-             ORDER BY timestamp DESC, rowid DESC LIMIT ?1",
+            "SELECT m.chat, m.id FROM messages m
+             WHERE json_extract(m.content, '$.kind') = 'call'
+             AND (?2 IS NULL OR m.timestamp > ?2)
+             AND NOT EXISTS (
+                 SELECT 1 FROM hidden_call_log h WHERE h.chat = m.chat AND h.id = m.id
+             )
+             ORDER BY m.timestamp DESC, m.rowid DESC LIMIT ?1",
         )?;
         let keys: Vec<(String, String)> = statement
             .query_map(
@@ -214,6 +239,57 @@ mod tests {
         assert!(archive.message(chat, "old").unwrap().is_some());
         assert!(archive.message(chat, "backfill").unwrap().is_some());
         assert!(archive.message(chat, "ordinary").unwrap().is_some());
+    }
+
+    #[test]
+    fn removing_one_call_hides_only_that_entry_even_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("archive.db");
+        let open = || Archive::prepare(super::super::Connection::open(&db).unwrap()).unwrap();
+        let first = "15550001111@s.whatsapp.net";
+        let other = "15550002222@s.whatsapp.net";
+        let archive = open();
+        for chat in [first, other] {
+            archive.ensure_chat(chat, "Example").unwrap();
+            archive
+                .insert_message(&entry(chat, "same-id", false, 100), None)
+                .unwrap();
+        }
+        archive
+            .insert_message(&entry(first, "nearby", false, 101), None)
+            .unwrap();
+        archive.hide_call_log_entry(first, "same-id").unwrap();
+        assert_eq!(archive.call_log(10).unwrap().len(), 2);
+        drop(archive);
+
+        let archive = open();
+        archive
+            .insert_message(&entry(first, "same-id", false, 100), None)
+            .unwrap();
+        assert!(archive.message(first, "same-id").unwrap().is_some());
+        let log = archive.call_log(10).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].id, "nearby");
+        assert_eq!(log[1].chat, other);
+    }
+
+    #[test]
+    fn removing_a_local_call_follows_its_synced_replacement() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Example").unwrap();
+        archive
+            .insert_message(&entry(chat, "local", false, 100), None)
+            .unwrap();
+        archive.hide_call_log_entry(chat, "local").unwrap();
+        archive
+            .insert_message(&entry(chat, "phone", false, 100), None)
+            .unwrap();
+        archive
+            .carry_call_log_removal(chat, "local", "phone")
+            .unwrap();
+        assert!(archive.call_log(10).unwrap().is_empty());
+        assert!(archive.message(chat, "phone").unwrap().is_some());
     }
 
     #[test]

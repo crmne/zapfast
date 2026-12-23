@@ -8174,6 +8174,9 @@ impl Worker {
             }
             Command::LoadCallLog => self.emit_call_log(),
             Command::ClearCallLog { through } => self.clear_call_log(through),
+            Command::RemoveCallLogEntry { chat, message } => {
+                self.remove_call_log_entry(&chat, &message)
+            }
             Command::LoadStatuses => self.emit_statuses(),
             Command::SendStatusText {
                 attempt,

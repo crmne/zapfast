@@ -35,7 +35,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::About => 380.0,
                 Dialog::ConfirmUnlink => 380.0,
                 Dialog::ConfirmRemoveAccount(_) => 380.0,
-                Dialog::ConfirmClearMediaCache(_) | Dialog::ConfirmClearCallLog(_) => 380.0,
+                Dialog::ConfirmClearMediaCache(_)
+                | Dialog::ConfirmClearCallLog(_)
+                | Dialog::ConfirmRemoveCallLogEntry { .. } => 380.0,
                 Dialog::ConfirmLeaveGroup(_) => 380.0,
                 Dialog::PairWithPhone => 380.0,
                 Dialog::NewContact => 380.0,
@@ -99,6 +101,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmRemoveAccount(id) => confirm_remove(app, ui, id),
                 Dialog::ConfirmClearMediaCache(id) => confirm_clear_media(app, ui, id),
                 Dialog::ConfirmClearCallLog(id) => confirm_clear_call_log(app, ui, id),
+                Dialog::ConfirmRemoveCallLogEntry {
+                    account,
+                    chat,
+                    message,
+                } => confirm_remove_call_log_entry(app, ui, account, chat, message),
                 Dialog::ConfirmLeaveGroup(id) => confirm_leave_group(app, ui, &id),
                 Dialog::PairWithPhone => pair_with_phone(app, ui),
                 Dialog::NewContact => new_contact(app, ui),
@@ -1627,6 +1634,31 @@ fn confirm_unlink(app: &mut App, ui: &mut egui::Ui) {
         )],
         &crate::i18n::gettext(locale, "Unlink"),
         [Action::Unlink],
+    );
+}
+
+fn confirm_remove_call_log_entry(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    account: crate::model::AccountId,
+    chat: crate::model::ChatId,
+    message: String,
+) {
+    let locale = app.locale;
+    confirm_destructive(
+        app,
+        ui,
+        &crate::i18n::gettext(locale, "Delete this call from history?"),
+        &[&crate::i18n::gettext(
+            locale,
+            "This removes only this call from the Calls list on this computer. The entry in the chat and the history on your phone stay.",
+        )],
+        &crate::i18n::gettext(locale, "Delete"),
+        [Action::RemoveCallLogEntry {
+            account,
+            chat,
+            message,
+        }],
     );
 }
 

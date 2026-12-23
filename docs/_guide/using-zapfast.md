@@ -721,6 +721,9 @@ To clear the list, select **Clear call history** (the trash icon) in the Calls
 header and confirm. This clears the list for the current account on this
 computer, including calls outside the current search or filter. It leaves call
 entries in chats and the history on your phone alone. New calls still appear.
+To remove just one, right-click its row and choose **Delete from call history**.
+If the row groups several calls, choose **Delete one call** and pick the
+individual call. Confirm to remove it from this computer's Calls list only.
 The **New call** button in the list's header (or **Start call**) opens a list
 of the people you call most often and all your contacts, searchable by name or
 number, each with a voice and a video button. Click **Chats** in the rail,
