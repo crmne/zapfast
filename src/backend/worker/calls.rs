@@ -27,6 +27,9 @@ pub(super) struct CallRuntime {
     pub(super) frames: Option<async_channel::Receiver<VideoTick>>,
     /// Whether the media-plane watcher was started for this call's handle.
     watching: bool,
+    /// Whether the system's dialog for what to share is open, so a second press does not open
+    /// another.
+    picking_screen: bool,
     /// The snapshot the UI was last handed, so the periodic check publishes only real changes.
     last: CallUpdate,
 }
@@ -54,6 +57,7 @@ impl CallRuntime {
             events,
             frames,
             watching: false,
+            picking_screen: false,
             last,
         }
     }
@@ -70,6 +74,7 @@ impl CallRuntime {
             events,
             frames,
             watching: false,
+            picking_screen: false,
             last,
         }
     }
@@ -571,6 +576,16 @@ impl Worker {
     }
 
     pub(super) async fn set_call_camera(&mut self, on: bool) {
+        // The screen has the picture while it is shared, and the camera button is off then; a
+        // press queued before the window knew of the share must not take the capture over.
+        if self
+            .call
+            .as_ref()
+            .is_some_and(|runtime| runtime.call.sharing_screen())
+        {
+            log::info!("[CALL] camera press ignored while the screen is shared");
+            return;
+        }
         let outcome = match self.call.as_mut() {
             Some(runtime) => {
                 if on && !runtime.call.is_video() {
@@ -609,6 +624,89 @@ impl Worker {
             Err(error) => {
                 log::error!("[CALL] the camera could not be toggled: {error}");
                 self.emit(Event::Error(error.to_string()));
+            }
+        }
+    }
+
+    /// Starts or stops sharing our screen. Starting opens the system's own dialog for what to
+    /// share, on a task of its own: the dialog stays open for as long as the person takes, and the
+    /// worker has messages and the call itself to serve meanwhile. Its answer comes back as
+    /// [`Command::CallScreenPicked`].
+    pub(super) async fn set_call_screen_share(&mut self, on: bool) {
+        let Some(runtime) = self.call.as_mut() else {
+            return;
+        };
+        if !on {
+            // The capture ends here even without a connection; the peer is told when there is one.
+            let client = self.client.clone();
+            match runtime.call.stop_screen_share(client.as_deref()).await {
+                Ok(update) => self.emit_call(update),
+                Err(error) => {
+                    log::error!("[CALL] the screen share could not be stopped: {error}");
+                    self.emit(Event::Error(error.to_string()));
+                }
+            }
+            return;
+        }
+        if runtime.picking_screen || !runtime.call.phase().is_connected() {
+            return;
+        }
+        runtime.picking_screen = true;
+        let generation = runtime.call.generation();
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let picked = crate::screen::pick().await;
+            let _ = commands.send(Command::CallScreenPicked { generation, picked });
+        });
+    }
+
+    /// The system's dialog closed: share what it chose, if the call it was opened for is still
+    /// the one up. A dialog dismissed without choosing changes nothing and says nothing.
+    pub(super) async fn call_screen_picked(
+        &mut self,
+        generation: u64,
+        picked: Result<crate::screen::Selection, crate::screen::PickError>,
+    ) {
+        let Some(runtime) = self.call.as_mut() else {
+            return;
+        };
+        if runtime.call.generation() != generation {
+            // The call this was for ended: dropping the choice lets the system's session go.
+            return;
+        }
+        runtime.picking_screen = false;
+        let selection = match picked {
+            Ok(selection) => selection,
+            Err(crate::screen::PickError::Cancelled) => return,
+            Err(crate::screen::PickError::Failed(reason)) => {
+                log::warn!("[CALL] the screen could not be chosen: {reason}");
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "The screen could not be shared: {error}")
+                        .replace("{error}", &reason),
+                ));
+                return;
+            }
+        };
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !runtime.call.phase().is_live() {
+            return;
+        }
+        match runtime.call.start_screen_share(&client, selection).await {
+            Ok(frames) => {
+                if frames.is_some() {
+                    runtime.frames = frames;
+                }
+                let update = runtime.call.update();
+                self.emit_call(update);
+            }
+            Err(error) => {
+                log::error!("[CALL] the screen could not be shared: {error}");
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "The screen could not be shared: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
             }
         }
     }
@@ -731,7 +829,15 @@ impl Worker {
                     handle.request_peer_keyframe(KeyframeUrgency::Coalesced);
                 }
             }
-            VideoTick::Local(image) => {
+            VideoTick::Local(image, screen) => {
+                // A frame still queued from the source the call just left is not this one.
+                let sharing = self
+                    .call
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.call.sharing_screen());
+                if screen != sharing {
+                    return;
+                }
                 self.emit(Event::CallVideo {
                     local: Some(image),
                     remote: None,
@@ -1016,6 +1122,18 @@ impl Worker {
                 && let Err(error) = runtime.call.set_camera(false).await
             {
                 log::warn!("[CALL] the peer was not told the camera stopped: {error}");
+            }
+            // The desktop's own stop control ends a share without a word to us.
+            let client = self.client.clone();
+            if runtime.call.screen_stalled() {
+                // This tells the peer too; what it cannot tell waits for the next check rather
+                // than a second wait now.
+                if let Err(error) = runtime.call.stop_screen_share(client.as_deref()).await {
+                    log::warn!("[CALL] the screen share ended badly: {error}");
+                }
+            } else {
+                // What an ended share left untold, told again while the call lasts.
+                runtime.call.retry_screen_stop(client.as_deref()).await;
             }
         }
         if !lost.is_empty() {

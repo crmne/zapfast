@@ -21,25 +21,26 @@ use anyhow::{Context, Result, anyhow};
 use egui::ColorImage;
 
 use crate::model::CallDirection;
-use crate::video_rate::{Cadence, Change as RateChange, FrameClock, RateControl, RateShare};
+use crate::video_rate::{
+    Cadence, Change as RateChange, FrameClock, Picture, RateControl, RateShare,
+};
 use whatsapp_rust::prelude::{Client, Jid};
 use whatsapp_rust::types::call::{CallAction, IncomingCall};
-use whatsapp_rust::types::group_call::{GroupCallParticipant, GroupCallUpdate};
+use whatsapp_rust::types::group_call::{GroupCallParticipant, GroupCallUpdate, ScreenShareState};
 use whatsapp_rust::voip::{
     CallEvent, CallHandle, TimedVideoFrame, VideoFrame, VideoSink, VideoSource,
 };
 
-/// The pixel budget one camera session encodes within: a landscape frame at most 1280 by 720, a
-/// portrait one at most 720 by 1280. It is the largest step of [`crate::video_rate::TIERS`]; a path
-/// that carries less is sent one of the smaller ones.
+/// The largest step of [`crate::video_rate::TIERS`]: the budget a camera session encodes within, a
+/// landscape frame at most 1280 by 720, a portrait one at most 720 by 1280. A path that carries
+/// less is sent one of the smaller ones. A shared screen has steps of its own
+/// ([`crate::video_rate::SCREEN_TIERS`]).
 ///
 /// Following the camera's own aspect is what keeps a portrait camera portrait on the peer's screen
 /// and in the corner preview. Stretching it into one fixed landscape frame would either pad it into
 /// a letterbox or squash it, and neither is what the camera saw. The budget is 720p because that is
 /// what the peer's screen is: a smaller frame is scaled up twice (once by this side's bitrate and
 /// again by the phone) and reads as the soft, blocky picture a 640 by 360 call is.
-const CAPTURE_LONG_SIDE: usize = TOP_TIER.long_side;
-const CAPTURE_SHORT_SIDE: usize = TOP_TIER.short_side;
 const TOP_TIER: crate::video_rate::Tier =
     crate::video_rate::TIERS[crate::video_rate::TIERS.len() - 1];
 /// The largest the corner preview may be, in the same orientation as the capture. The preview is a
@@ -172,12 +173,17 @@ pub struct CallUpdate {
     pub started: Option<Instant>,
     pub muted: bool,
     pub camera_on: bool,
+    /// Whether our screen is being shared in the call.
+    pub sharing_screen: bool,
     /// Whether the person silenced the speaker here; the peer is not told.
     pub speaker_muted: bool,
     /// Whether the peer's picture has started arriving.
     pub remote_video: bool,
     /// Whether the peer asked to turn a voice call into a video call and waits for an answer.
     pub video_requested: bool,
+    /// Whether the peer of a one-to-one call says they are sharing their screen, so their
+    /// picture is a screen and the window shows all of it.
+    pub peer_screen: bool,
     /// How the call ended, once it has. Worded by the call screen, stored by the call history.
     pub outcome: Option<CallOutcome>,
     /// Set when the engine says the peer's audio is missing, so a silent call says why instead of
@@ -218,6 +224,9 @@ pub struct Participant {
     /// Whether their camera's picture is arriving: set by their first frame, cleared when they
     /// say their video stopped or leave the call.
     pub video: bool,
+    /// Whether they say they are sharing their screen, so their picture is a screen and their
+    /// tile shows all of it rather than a crop.
+    pub screen: bool,
 }
 
 impl GroupCall {
@@ -240,9 +249,11 @@ impl CallUpdate {
             started: None,
             muted: false,
             camera_on: false,
+            sharing_screen: false,
             speaker_muted: false,
             remote_video: false,
             video_requested: false,
+            peer_screen: false,
             outcome: None,
             peer_audio: None,
             lost_devices: Vec::new(),
@@ -538,8 +549,9 @@ fn require_video(requested: bool, pipeline: bool) -> Result<()> {
 /// One frame on its way to the UI.
 #[derive(Clone, Debug)]
 pub enum VideoTick {
-    /// Our own camera, for the corner preview.
-    Local(Arc<ColorImage>),
+    /// Our own picture for the corner preview, and whether it is a shared screen rather than the
+    /// camera, so a frame left over from the other source is never shown as this one.
+    Local(Arc<ColorImage>, bool),
     /// The peer's picture, on a one-to-one call.
     Remote(Arc<ColorImage>),
     /// One member's picture on a group call, by the sender the media named, so the call screen
@@ -582,6 +594,8 @@ struct RemoteStream {
 /// A device change starts a fresh thread rather than telling this one to switch: a running encoder
 /// carries state the new device's stream cannot inherit.
 struct CameraCapture {
+    /// What this capture reads: a camera or a shared screen.
+    picture: Picture,
     /// Cleared when the camera is no longer wanted, and read by the capture loop between frames.
     running: Arc<AtomicBool>,
     /// Set when the engine needs a keyframe; the next frame is encoded as one.
@@ -589,6 +603,23 @@ struct CameraCapture {
     /// Set by the capture thread as it leaves, so `stop` can wait for the device to be released
     /// before another camera opens it, without waiting forever on a driver that hangs.
     finished: std::sync::mpsc::Receiver<()>,
+}
+
+/// What a call's video is taken from.
+pub enum Capture {
+    /// A camera by its system id; `None` is the first one the machine reports.
+    Camera(Option<String>),
+    /// A screen or window the person chose in the system's own dialog ([`crate::screen::pick`]).
+    Screen(crate::screen::Selection),
+}
+
+impl Capture {
+    fn picture(&self) -> Picture {
+        match self {
+            Self::Camera(_) => Picture::Camera,
+            Self::Screen(_) => Picture::Screen,
+        }
+    }
 }
 
 /// How long a camera is given to open and build its encoder before the video direction gives up.
@@ -608,13 +639,14 @@ impl CameraCapture {
     /// The frames go into the call's own `line`, which outlives this camera, so the engine keeps
     /// reading from the same place when the camera is switched or turned off and on.
     fn start(
-        device: Option<String>,
+        what: Capture,
         line: FrameLine,
         ticks: async_channel::Sender<VideoTick>,
         rate: Arc<RateShare>,
         diag: Arc<crate::call_diag::CallVideo>,
     ) -> Result<Self> {
         let (id, carried_us) = line.next_camera();
+        let picture = what.picture();
         let running = Arc::new(AtomicBool::new(true));
         let keyframe = Arc::new(AtomicBool::new(false));
         let (ready, came_up) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -635,11 +667,12 @@ impl CameraCapture {
                     id,
                     carried_us,
                 };
-                capture(device, ticks, controls, ready);
+                capture(what, ticks, controls, ready);
                 let _ = done.send(());
             })
             .context("camera thread could not be started")?;
         let capture = Self {
+            picture,
             running,
             keyframe,
             finished,
@@ -760,6 +793,45 @@ impl FrameLine {
     }
 }
 
+/// The signaling that says a screen share began or ended: the library's own `<screen_share>` action,
+/// which is what it parses from a peer, wrapped for `peer`.
+fn screen_share_stanza(
+    call_id: &str,
+    peer: &Jid,
+    creator: &Jid,
+    request_id: &str,
+    state: ScreenShareState,
+    share_id: Option<u32>,
+) -> Result<whatsapp_rust::wacore_binary::Node> {
+    whatsapp_rust::wacore::stanza::group_call::build_screen_share(
+        call_id, peer, creator, request_id, state, share_id,
+    )
+    .map_err(|error| anyhow!("the screen share stanza could not be built: {error}"))
+}
+
+/// What the library says when asked to resume a video direction it counts as sending.
+const ALREADY_SENDING: &str = "own video direction is already sending";
+
+/// What this side knows of its own screen share.
+#[derive(Default)]
+struct OwnScreen {
+    /// Whether the call is sharing our screen: asked for, and not stopped by us. The capture may
+    /// have ended on its own (the desktop's stop control), which [`Call::screen_stalled`] sees.
+    on: bool,
+    /// Whether the camera was sending when the share began, so ending it returns to the camera.
+    camera_before: bool,
+    /// The share's number in the stanza that announces it; each share of a call takes the next.
+    id: u32,
+    /// Whether the share ended without the peer being told yet.
+    stop_unsent: bool,
+    /// Whether the share's video direction ended without the peer being told yet, which leaves
+    /// the last picture of the screen on their side until they are.
+    video_stop_unsent: bool,
+}
+
+/// The longest a screen share's signaling is waited for. The capture never waits on it.
+const SIGNAL_WAIT: Duration = Duration::from_secs(5);
+
 /// The `VideoSource` the engine pulls access units from.
 struct LocalVideoSource {
     timed: async_channel::Receiver<TimedVideoFrame>,
@@ -824,16 +896,28 @@ impl VideoPipeline {
         device: Option<String>,
         call_id: &str,
     ) -> Result<(Self, async_channel::Receiver<VideoTick>)> {
+        Self::start_with(Capture::Camera(device), call_id).await
+    }
+
+    /// Starts the video direction from `what`: a camera, or a screen already chosen.
+    pub async fn start_with(
+        what: Capture,
+        call_id: &str,
+    ) -> Result<(Self, async_channel::Receiver<VideoTick>)> {
         let diag = Arc::new(crate::call_diag::CallVideo::new(call_id));
-        tokio::task::spawn_blocking(move || Self::start_blocking(device, diag))
+        tokio::task::spawn_blocking(move || Self::start_blocking(what, diag))
             .await
             .map_err(|error| anyhow!("the camera thread failed: {error}"))?
     }
 
     fn start_blocking(
-        device: Option<String>,
+        what: Capture,
         diag: Arc<crate::call_diag::CallVideo>,
     ) -> Result<(Self, async_channel::Receiver<VideoTick>)> {
+        let (device, screen) = match &what {
+            Capture::Camera(device) => (device.clone(), false),
+            Capture::Screen(_) => (None, true),
+        };
         // Room for a picture from each of several group members between two drains.
         let (ticks, tick_rx) = async_channel::bounded::<VideoTick>(8);
         let (remote_tx, remote_rx) = async_channel::bounded::<VideoFrame>(8);
@@ -843,17 +927,21 @@ impl VideoPipeline {
         let line = FrameLine::new();
         // A machine without a camera, or one whose camera is busy, still takes part in a video
         // call: it sees the other side, its own camera reads as off, and the camera button says
-        // why when pressed.
+        // why when pressed. A screen that cannot be captured is not a video call at all: the
+        // share fails and says why.
         let camera = match CameraCapture::start(
-            device.clone(),
+            what,
             line.clone(),
             ticks.clone(),
             Arc::clone(&rate_share),
             Arc::clone(&diag),
         ) {
             Ok(camera) => Some(camera),
+            Err(error) if screen => {
+                return Err(anyhow!("the screen could not be captured: {error}"));
+            }
             Err(error) => {
-                log::warn!("[CALL] the video call goes on without our camera: {error}");
+                log::warn!("[CALL] the video call goes on without our picture: {error}");
                 None
             }
         };
@@ -952,8 +1040,15 @@ impl VideoPipeline {
     /// Starts capturing from `device` again, reusing the frame channel the UI already drains.
     /// Waits for the camera, so it runs on a blocking thread.
     pub async fn resume_camera(&mut self, device: Option<String>) -> Result<()> {
-        let previous = self.camera.take();
         self.device = device.clone();
+        self.resume(Capture::Camera(device)).await
+    }
+
+    /// Starts capturing from `what`, in place of whatever captured before, on the same frame line
+    /// the engine already reads, so a camera can give way to a screen and back without the call
+    /// noticing. Waits for the first picture, so it runs on a blocking thread.
+    pub async fn resume(&mut self, what: Capture) -> Result<()> {
+        let previous = self.camera.take();
         let line = self.line.clone();
         let ticks = self.ticks.clone();
         let rate = Arc::clone(&self.rate_share);
@@ -962,7 +1057,7 @@ impl VideoPipeline {
         // races it for the device.
         let camera = tokio::task::spawn_blocking(move || {
             drop(previous);
-            CameraCapture::start(device, line, ticks, rate, diag)
+            CameraCapture::start(what, line, ticks, rate, diag)
         })
         .await
         .map_err(|error| anyhow!("the camera thread failed: {error}"))??;
@@ -973,6 +1068,20 @@ impl VideoPipeline {
     /// Whether the camera is capturing right now. A capture thread that ended (an unplugged
     /// camera, one another program took) reads as off, so the frame channel and the controls agree.
     pub fn camera_running(&self) -> bool {
+        self.camera
+            .as_ref()
+            .is_some_and(|capture| capture.picture == Picture::Camera && capture.running())
+    }
+
+    /// Whether a screen is being captured right now.
+    pub fn screen_running(&self) -> bool {
+        self.camera
+            .as_ref()
+            .is_some_and(|capture| capture.picture == Picture::Screen && capture.running())
+    }
+
+    /// Whether a capture of either kind is running.
+    pub fn capture_running(&self) -> bool {
         self.camera.as_ref().is_some_and(CameraCapture::running)
     }
 
@@ -999,23 +1108,40 @@ impl VideoPipeline {
 /// bounded channel with `try_send`, so a stalled consumer drops a frame instead of stalling the
 /// camera.
 fn capture(
-    device: Option<String>,
+    what: Capture,
     ticks: async_channel::Sender<VideoTick>,
     controls: CaptureControls<'_>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
-    // The camera's own shape decides the frame the encoder runs at, within the budget either way
+    // The picture's own shape decides the frame the encoder runs at, within the budget either way
     // round, so a portrait camera is encoded portrait.
-    let budget = (CAPTURE_LONG_SIDE, CAPTURE_SHORT_SIDE);
-    let mut source = match crate::camera::Source::open(device.as_deref(), budget, VIDEO_FPS) {
+    let picture = what.picture();
+    let top = picture.top();
+    let budget = (top.long_side, top.short_side);
+    let opened: Result<Box<dyn crate::camera::Input>, String> = match what {
+        Capture::Camera(device) => {
+            crate::camera::Source::open(device.as_deref(), budget, VIDEO_FPS)
+                .map(|source| Box::new(source) as Box<dyn crate::camera::Input>)
+        }
+        Capture::Screen(selection) => {
+            crate::screen::Source::open(selection, budget, crate::screen::FPS)
+                .map(|source| Box::new(source) as Box<dyn crate::camera::Input>)
+        }
+    };
+    let mut source = match opened {
         Ok(source) => source,
         Err(error) => {
-            log::error!("[CALL] camera capture could not start: {error}");
+            log::error!("[CALL] {picture:?} capture could not start: {error}");
             let _ = ready.send(Err(error));
             return;
         }
     };
-    let plan = SendPlan::new(source.size(), f64::from(source.fps()), controls.rate.load());
+    let plan = SendPlan::new(
+        picture,
+        source.size(),
+        f64::from(source.fps()),
+        controls.rate.load(),
+    );
     let encoder = match CameraEncoder::new(&plan) {
         Ok(encoder) => encoder,
         Err(error) => {
@@ -1028,7 +1154,7 @@ fn capture(
     };
     // The camera and the encoder are both up: only now is a video call worth signaling.
     let _ = ready.send(Ok(()));
-    capture_frames(&mut source, controls, &ticks, plan, encoder);
+    capture_frames(&mut *source, controls, &ticks, plan, encoder);
     source.stop();
 }
 
@@ -1053,6 +1179,8 @@ struct CaptureControls<'a> {
 /// How the camera's frames are being sent right now: at what size, how many of them, and how fast.
 #[derive(Debug)]
 struct SendPlan {
+    /// What is being sent, which decides the size and rate of each step.
+    picture: Picture,
     /// The camera's own picture, within the capture budget.
     full: (usize, usize),
     /// The camera's frame rate as last measured (or as the driver granted it, to begin with).
@@ -1065,16 +1193,27 @@ struct SendPlan {
 }
 
 impl SendPlan {
-    fn new(full: (usize, usize), camera_fps: f64, setting: crate::video_rate::Setting) -> Self {
-        let tier = setting.tier();
+    fn new(
+        picture: Picture,
+        full: (usize, usize),
+        camera_fps: f64,
+        setting: crate::video_rate::Setting,
+    ) -> Self {
+        let tier = picture.tier(setting);
         let rounded = camera_fps.round().clamp(1.0, f64::from(u32::MAX)) as u32;
         Self {
+            picture,
             full,
             camera_fps,
             setting,
             size: crate::camera::fit_even(full, (tier.long_side, tier.short_side)),
             every: crate::video_rate::decimation(rounded, tier.fps),
         }
+    }
+
+    /// The step the rate control has chosen, as this kind of picture sends it.
+    fn tier(&self) -> crate::video_rate::Tier {
+        self.picture.tier(self.setting)
     }
 
     /// Frames a second actually sent.
@@ -1116,7 +1255,7 @@ impl CameraEncoder {
     /// is applied once the encoder is running and can then move anywhere under the ceiling.
     fn new(plan: &SendPlan) -> std::result::Result<Self, openh264::Error> {
         Ok(Self {
-            encoder: video_encoder(plan.sent_fps(), plan.setting.tier().max_bitrate)?,
+            encoder: video_encoder(plan.sent_fps(), plan.tier().max_bitrate)?,
             applied: None,
             wanted: plan.setting.bitrate,
             refused: false,
@@ -1212,7 +1351,7 @@ fn set_encoder_bitrate(encoder: &mut openh264::encoder::Encoder, bitrate: u32) -
 /// The frames in between are let go without being converted. The picture size, the frame rate and
 /// the bitrate follow the call's rate control, read between frames.
 fn capture_frames(
-    source: &mut crate::camera::Source,
+    source: &mut dyn crate::camera::Input,
     controls: CaptureControls<'_>,
     ticks: &async_channel::Sender<VideoTick>,
     mut plan: SendPlan,
@@ -1244,7 +1383,7 @@ fn capture_frames(
         }
         let wanted = controls.rate.load();
         if wanted.tier != plan.setting.tier {
-            let next = SendPlan::new(plan.full, plan.camera_fps, wanted);
+            let next = SendPlan::new(plan.picture, plan.full, plan.camera_fps, wanted);
             match CameraEncoder::new(&next) {
                 Ok(fresh) => {
                     encoder = fresh;
@@ -1282,7 +1421,7 @@ fn capture_frames(
         // fraction, so the frames sent stay close to the step's rate. The encoder is rebuilt even
         // when the fraction stays: its keyframe period and rate budget are counted in frames.
         if let Some(measured) = cadence.observe(captured) {
-            let next = SendPlan::new(plan.full, measured, plan.setting);
+            let next = SendPlan::new(plan.picture, plan.full, measured, plan.setting);
             match CameraEncoder::new(&next) {
                 Ok(mut fresh) => {
                     // Keep the FEC-adjusted rate; the plan's is the whole wire rate.
@@ -1370,7 +1509,10 @@ fn capture_frames(
             // Our own frames arrive upright from the camera: there is no rotation to undo.
             0,
         );
-        let _ = ticks.try_send(VideoTick::Local(Arc::new(image)));
+        let _ = ticks.try_send(VideoTick::Local(
+            Arc::new(image),
+            plan.picture == Picture::Screen,
+        ));
     }
 }
 
@@ -1759,6 +1901,11 @@ pub struct Call {
     /// The peer's request to turn this voice call into a video call, which turning the camera on
     /// answers.
     peer_video_request: Option<whatsapp_rust::voip::VideoUpgradeToken>,
+    /// Whether the peer of a one-to-one call announced a screen share and has not stopped it.
+    /// Their screen arrives as their ordinary video, so this only says how to show it.
+    peer_screen: bool,
+    /// Our own screen share.
+    own_screen: OwnScreen,
     /// When the call was placed or began to ring, Unix seconds: the time its
     /// entry in the chat carries.
     began: i64,
@@ -1785,6 +1932,8 @@ struct GroupRoster {
     participants: Vec<GroupCallParticipant>,
     /// The members whose pictures are arriving, by their roster JID.
     video: Vec<Jid>,
+    /// The members who announced a screen share and have not stopped it, by their roster JID.
+    screen: Vec<Jid>,
     /// Whether we joined through a call link.
     link: bool,
     /// Us (our privacy id and phone number), on a call we started: the roster lists our own entry
@@ -1881,6 +2030,12 @@ impl GroupRoster {
                 .iter()
                 .any(|person| &person.jid.to_non_ad() == jid && person.is_connected())
         });
+        // Nor does one who left share a screen.
+        self.screen.retain(|jid| {
+            participants
+                .iter()
+                .any(|person| &person.jid.to_non_ad() == jid && person.is_connected())
+        });
         true
     }
 
@@ -1905,14 +2060,31 @@ impl GroupRoster {
         Some((id, first))
     }
 
-    /// Notes that `source` stopped sending video. Returns whether that changed anything.
+    /// Notes that `source` stopped sending video. Returns whether that changed anything. A member
+    /// who stops their video has stopped sharing their screen with it.
     fn video_stopped(&mut self, source: &Jid) -> bool {
         let Some(jid) = self.member(source).map(|person| person.jid.to_non_ad()) else {
             return false;
         };
-        let before = self.video.len();
+        let before = (self.video.len(), self.screen.len());
         self.video.retain(|known| known != &jid);
-        self.video.len() != before
+        self.screen.retain(|known| known != &jid);
+        (self.video.len(), self.screen.len()) != before
+    }
+
+    /// Notes that `source` started or stopped sharing their screen. Returns whether that changed
+    /// anything: a member the roster does not name has no tile to show it on.
+    fn screen_shared(&mut self, source: &Jid, sharing: bool) -> bool {
+        let Some(jid) = self.member(source).map(|person| person.jid.to_non_ad()) else {
+            return false;
+        };
+        let was = self.screen.contains(&jid);
+        match (sharing, was) {
+            (true, false) => self.screen.push(jid),
+            (false, true) => self.screen.retain(|known| known != &jid),
+            _ => return false,
+        }
+        true
     }
 
     fn view(&self) -> GroupCall {
@@ -1926,6 +2098,7 @@ impl GroupRoster {
                     id: participant_id(person),
                     joined: person.is_connected(),
                     video: self.video.contains(&person.jid.to_non_ad()),
+                    screen: self.screen.contains(&person.jid.to_non_ad()),
                 })
                 .collect(),
         }
@@ -2064,6 +2237,8 @@ impl Call {
                     .as_ref()
                     .is_some_and(VideoPipeline::camera_running),
                 peer_video_request: None,
+                peer_screen: false,
+                own_screen: OwnScreen::default(),
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
@@ -2113,6 +2288,8 @@ impl Call {
             lost_devices: Vec::new(),
             camera_wanted: false,
             peer_video_request: None,
+            peer_screen: false,
+            own_screen: OwnScreen::default(),
             began: crate::util::now(),
             rang: std::time::Instant::now(),
             group,
@@ -2204,6 +2381,8 @@ impl Call {
                     .as_ref()
                     .is_some_and(VideoPipeline::camera_running),
                 peer_video_request: None,
+                peer_screen: false,
+                own_screen: OwnScreen::default(),
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
@@ -2326,6 +2505,8 @@ impl Call {
                     .as_ref()
                     .is_some_and(VideoPipeline::camera_running),
                 peer_video_request: None,
+                peer_screen: false,
+                own_screen: OwnScreen::default(),
                 began: crate::util::now(),
                 rang: std::time::Instant::now(),
                 video_pipe,
@@ -2452,6 +2633,8 @@ impl Call {
             lost_devices: Vec::new(),
             camera_wanted: false,
             peer_video_request: None,
+            peer_screen: false,
+            own_screen: OwnScreen::default(),
             began: crate::util::now(),
             rang: std::time::Instant::now(),
             group: None,
@@ -2512,9 +2695,15 @@ impl Call {
                 .video_pipe
                 .as_ref()
                 .is_some_and(VideoPipeline::camera_running),
+            sharing_screen: self.own_screen.on
+                && self
+                    .video_pipe
+                    .as_ref()
+                    .is_some_and(VideoPipeline::screen_running),
             speaker_muted: self.speaker.as_ref().is_some_and(AudioOutput::is_muted),
             remote_video: self.remote_video,
             video_requested: self.peer_video_request.is_some(),
+            peer_screen: self.peer_screen,
             outcome: self.outcome,
             peer_audio: self.peer_audio,
             lost_devices: self.lost_devices.clone(),
@@ -2638,7 +2827,7 @@ impl Call {
                 if let Err(error) = self.set_camera(false).await {
                     log::warn!("[CALL] the peer was not told the camera is gone: {error}");
                 }
-            } else {
+            } else if !self.own_screen.on {
                 self.camera_wanted = false;
             }
         }
@@ -2651,11 +2840,23 @@ impl Call {
     /// a switched-off one is instead of being left frozen.
     pub fn camera_stalled(&self) -> bool {
         self.camera_wanted
+            && !self.own_screen.on
             && self.handle.is_some()
             && self
                 .video_pipe
                 .as_ref()
-                .is_some_and(|pipe| !pipe.camera_running())
+                .is_some_and(|pipe| !pipe.capture_running())
+    }
+
+    /// Whether our screen share stopped on its own: the desktop's own stop control ended the
+    /// capture, or the window shared was closed, while the call still counts it as shared.
+    pub fn screen_stalled(&self) -> bool {
+        self.own_screen.on
+            && self.handle.is_some()
+            && self
+                .video_pipe
+                .as_ref()
+                .is_some_and(|pipe| !pipe.capture_running())
     }
 
     /// Starts a ringing call's selections from the devices picked in Settings, so answering opens
@@ -3086,6 +3287,31 @@ impl Call {
                     }
                 }
                 None
+            }
+            // The peer or a member began or ended a screen share. Their screen is their ordinary
+            // video, so this only changes how it is shown: whole, never cropped to a tile.
+            CallEvent::ScreenShareChanged {
+                participant,
+                screen_share,
+            } => {
+                let sharing = screen_share.state == ScreenShareState::Started;
+                let changed = match self.group.as_mut() {
+                    Some(roster) => roster.screen_shared(participant, sharing),
+                    None => {
+                        let changed = self.peer_screen != sharing;
+                        self.peer_screen = sharing;
+                        changed
+                    }
+                };
+                if !changed {
+                    return None;
+                }
+                log::info!(
+                    "[CALL] a screen share {} call_id={}",
+                    if sharing { "began" } else { "ended" },
+                    self.call_id
+                );
+                Some(self.update())
             }
             // The peer's reports on what it received, which is what the camera's rate follows.
             CallEvent::RtcpReceived {
@@ -3529,6 +3755,8 @@ impl Call {
                 return Err(anyhow!("the camera could not be enabled: {error}"));
             }
             self.camera_wanted = true;
+            // The camera is the picture now: a stop left over from a screen share must not end it.
+            self.own_screen.video_stop_unsent = false;
         } else {
             // The local capture is what must not outlive the press, so it is stopped whatever the
             // engine says. A failure to tell the peer is still surfaced, but it cannot be allowed
@@ -3569,15 +3797,34 @@ impl Call {
         &mut self,
         camera: Option<String>,
     ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
+        self.upgrade_with(Capture::Camera(camera)).await
+    }
+
+    /// [`Call::upgrade_to_video`] with the picture to send: a camera, or a screen already chosen.
+    async fn upgrade_with(
+        &mut self,
+        what: Capture,
+    ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
         let Some(handle) = self.handle.clone() else {
             return Err(anyhow!("the call is not up"));
         };
         self.note_transition("video requested");
         if self.video_pipe.is_none() {
             let request = self.peer_video_request.take();
-            let (pipe, frames) = VideoPipeline::start(camera.clone(), &self.call_id).await?;
+            let camera = match &what {
+                Capture::Camera(device) => device.clone(),
+                Capture::Screen(_) => self.camera.clone(),
+            };
+            let (pipe, frames) = match VideoPipeline::start_with(what, &self.call_id).await {
+                Ok(started) => started,
+                Err(error) => {
+                    // Nothing was answered: the peer's request is still there for the camera.
+                    self.peer_video_request = request;
+                    return Err(error);
+                }
+            };
             self.media_stream_changed();
-            self.camera_wanted = pipe.camera_running();
+            self.camera_wanted = pipe.capture_running();
             self.video_pipe = Some(pipe);
             self.camera = camera.clone();
             self.video = true;
@@ -3600,6 +3847,215 @@ impl Call {
         }
         self.set_camera(true).await?;
         Ok(None)
+    }
+
+    /// Starts sharing the screen `selection` names in this one-to-one call, in place of the camera
+    /// if it was sending, and tells the peer so it shows the picture as a screen.
+    ///
+    /// The screen goes down the same frame line the camera used, so the engine keeps its video
+    /// direction when the camera gives way. A voice call gains video with the screen as its
+    /// picture. Returns the frames the window should start draining, for a call that had no
+    /// video pipeline yet.
+    pub async fn start_screen_share(
+        &mut self,
+        client: &Client,
+        selection: crate::screen::Selection,
+    ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
+        let Some(handle) = self.handle.clone() else {
+            return Err(anyhow!("the call is not up"));
+        };
+        if self.is_group() {
+            return Err(anyhow!(
+                "sharing the screen is not available in a group call yet"
+            ));
+        }
+        if self.own_screen.on {
+            return Ok(None);
+        }
+        self.note_transition("screen share requested");
+        let camera_before = self.camera_wanted;
+        let frames = if self.video_pipe.is_none() {
+            self.upgrade_with(Capture::Screen(selection)).await?
+        } else {
+            let Some(pipe) = self.video_pipe.as_mut() else {
+                return Err(anyhow!("this call has no video"));
+            };
+            if let Err(error) = pipe.resume(Capture::Screen(selection)).await {
+                // The camera that was sending was let go to open the screen: give it back.
+                if camera_before {
+                    let device = self.camera.clone();
+                    if let Err(again) = pipe.resume_camera(device).await {
+                        log::warn!("[CALL] the camera did not come back: {again}");
+                    }
+                }
+                return Err(error);
+            }
+            if !camera_before {
+                // No camera was feeding the engine, so it holds no source for the screen's frames:
+                // it is handed one now. Its video direction may still read as sending, from a
+                // video call begun without a camera (the source then was an empty one), and a
+                // sending direction cannot be resumed, so it is stopped first and resumed with
+                // the screen behind it.
+                let (source, sink) = (pipe.source(), pipe.sink());
+                let mut resumed = handle.resume_video(source, sink).await;
+                if matches!(
+                    resumed,
+                    Err(whatsapp_rust::CallError::Media(reason)) if reason == ALREADY_SENDING
+                ) {
+                    log::info!("[CALL] the video direction had no picture; restarting it");
+                    resumed = match handle.stop_video().await {
+                        Ok(()) => {
+                            let (source, sink) = (pipe.source(), pipe.sink());
+                            handle.resume_video(source, sink).await
+                        }
+                        Err(error) => Err(error),
+                    };
+                }
+                if let Err(error) = resumed {
+                    pipe.pause_camera();
+                    self.camera_wanted = false;
+                    self.media_stream_changed();
+                    return Err(anyhow!("the screen could not be sent: {error}"));
+                }
+            }
+            self.media_stream_changed();
+            None
+        };
+        self.camera_wanted = true;
+        self.own_screen.on = true;
+        self.own_screen.stop_unsent = false;
+        self.own_screen.video_stop_unsent = false;
+        self.own_screen.camera_before = camera_before;
+        self.own_screen.id = self.own_screen.id.wrapping_add(1).max(1);
+        // Bounded, as the worker serving Stop and Hang Up waits on it.
+        if let Err(error) = tokio::time::timeout(
+            SIGNAL_WAIT,
+            self.announce_screen_share(client, ScreenShareState::Started),
+        )
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("it took too long")))
+        {
+            // The picture is going out all the same; the peer shows it as video.
+            log::warn!("[CALL] the peer was not told of the screen share: {error}");
+        }
+        log::info!("[CALL] screen share started call_id={}", self.call_id);
+        self.note_transition("screen share settled");
+        Ok(frames)
+    }
+
+    /// Ends our screen share. The capture is let go first, whatever the network does: the camera
+    /// comes back on the same frame line if it was sending before the share, else (or if it
+    /// cannot reopen) the video direction stops. Only then is the peer told, each message for at
+    /// most `SIGNAL_WAIT`, and without a connection at all the share still ends here. What the
+    /// peer was not told is sent again by [`Call::retry_screen_stop`], so their side does not keep
+    /// the last picture of the screen, nor go on saying we share.
+    pub async fn stop_screen_share(&mut self, client: Option<&Client>) -> Result<CallUpdate> {
+        if !self.own_screen.on {
+            return Ok(self.update());
+        }
+        self.own_screen.on = false;
+        let camera = std::mem::take(&mut self.own_screen.camera_before);
+        let mut restored = Ok(());
+        if camera {
+            // Another capture takes the frame line, and the screen's is let go before the camera
+            // opens; the engine's video direction never stopped.
+            let device = self.camera.clone();
+            if let Some(pipe) = self.video_pipe.as_mut() {
+                restored = pipe.resume_camera(device).await;
+            }
+        }
+        let back = camera && restored.is_ok();
+        if !back {
+            if let Some(pipe) = self.video_pipe.as_mut() {
+                pipe.pause_camera();
+            }
+            self.own_screen.video_stop_unsent = true;
+        }
+        self.camera_wanted = self
+            .video_pipe
+            .as_ref()
+            .is_some_and(VideoPipeline::capture_running);
+        self.media_stream_changed();
+        log::info!("[CALL] screen share stopped call_id={}", self.call_id);
+        self.own_screen.stop_unsent = true;
+        self.retry_screen_stop(client).await;
+        restored.map(|()| self.update())
+    }
+
+    /// Tells the peer what an ended screen share left untold: that our video stopped, and that
+    /// the share ended. Each waits at most `SIGNAL_WAIT`; what still fails is tried at the worker's
+    /// next check. Without a connection, the video direction is still stopped here.
+    pub async fn retry_screen_stop(&mut self, client: Option<&Client>) {
+        if self.own_screen.on {
+            return;
+        }
+        if self.own_screen.video_stop_unsent {
+            match self.handle.clone() {
+                Some(handle) => {
+                    match tokio::time::timeout(SIGNAL_WAIT, handle.stop_video()).await {
+                        Ok(Ok(())) => self.own_screen.video_stop_unsent = false,
+                        Ok(Err(error)) => {
+                            log::warn!("[CALL] the peer was not told our video stopped: {error}");
+                        }
+                        Err(_) => {
+                            log::warn!("[CALL] telling the peer our video stopped took too long")
+                        }
+                    }
+                }
+                None => self.own_screen.video_stop_unsent = false,
+            }
+        }
+        let Some(client) = client else {
+            return;
+        };
+        if !self.own_screen.stop_unsent {
+            return;
+        }
+        match tokio::time::timeout(
+            SIGNAL_WAIT,
+            self.announce_screen_share(client, ScreenShareState::Stopped),
+        )
+        .await
+        {
+            Ok(Ok(())) => self.own_screen.stop_unsent = false,
+            Ok(Err(error)) => {
+                log::warn!("[CALL] the peer was not told the screen share ended: {error}");
+            }
+            Err(_) => log::warn!("[CALL] telling the peer the screen share ended took too long"),
+        }
+    }
+
+    /// Whether our screen is the call's picture by intent: the share was started and not stopped
+    /// here, even if its capture has just ended on its own.
+    pub fn sharing_screen(&self) -> bool {
+        self.own_screen.on
+    }
+
+    /// Says to the peer of a one-to-one call that our screen share began or ended, in the stanza
+    /// the library builds and parses for it, addressed to the device that answered like the rest
+    /// of the call's signaling.
+    async fn announce_screen_share(
+        &mut self,
+        client: &Client,
+        state: ScreenShareState,
+    ) -> Result<()> {
+        let Some(handle) = self.handle.as_ref() else {
+            return Err(anyhow!("the call is not up"));
+        };
+        let share_id = (state == ScreenShareState::Started).then_some(self.own_screen.id);
+        let request_id = client.generate_message_id().to_string();
+        let stanza = screen_share_stanza(
+            handle.call_id(),
+            &handle.peer_jid(),
+            handle.call_creator(),
+            &request_id,
+            state,
+            share_id,
+        )?;
+        client
+            .send_node(stanza)
+            .await
+            .map_err(|error| anyhow!("the screen share stanza was not sent: {error}"))
     }
 
     /// Gives back everything an upgrade that the peer refused had built.
@@ -3719,12 +4175,15 @@ impl Call {
     /// if it were live. The state that says otherwise is the peer's own `<video state=N>` signaling.
     /// Returns whether this was a change, so only a change is published.
     pub fn remote_video_stopped(&mut self) -> bool {
-        if !self.remote_video {
-            return false;
-        }
+        // Their screen was their video: nothing is left to share, even when no picture of it
+        // had arrived yet.
+        let changed = self.remote_video || self.peer_screen;
         self.remote_video = false;
-        log::info!("[CALL] remote video stopped call_id={}", self.call_id);
-        true
+        self.peer_screen = false;
+        if changed {
+            log::info!("[CALL] remote video stopped call_id={}", self.call_id);
+        }
+        changed
     }
 }
 
@@ -3895,6 +4354,7 @@ mod tests {
             ticks,
             remote_tx,
             camera: Some(CameraCapture {
+                picture: Picture::Camera,
                 running: Arc::new(AtomicBool::new(true)),
                 keyframe: Arc::new(AtomicBool::new(false)),
                 finished,
@@ -4231,7 +4691,10 @@ mod tests {
             .await
             .expect("the camera delivers within five seconds")
             .expect("the preview channel is open");
-        assert!(matches!(frame, VideoTick::Local(_)), "our own preview");
+        assert!(
+            matches!(frame, VideoTick::Local(_, false)),
+            "our own preview"
+        );
         pipe.pause_camera();
         assert!(!pipe.camera_running(), "a pause reads as off at once");
         pipe.resume_camera(Some(device))
@@ -4265,9 +4728,11 @@ mod tests {
             started: None,
             muted: false,
             camera_on,
+            sharing_screen: false,
             speaker_muted: false,
             remote_video: false,
             video_requested: false,
+            peer_screen: false,
             outcome: None,
             peer_audio: None,
             lost_devices: Vec::new(),
@@ -4635,6 +5100,7 @@ mod tests {
     fn the_camera_encoder_changes_its_rate_without_a_keyframe() {
         let (width, height) = (320, 240);
         let plan = SendPlan::new(
+            Picture::Camera,
             (width, height),
             20.0,
             crate::video_rate::Setting {
@@ -4688,11 +5154,12 @@ mod tests {
     #[test]
     fn a_1080p50_capture_card_is_sent_in_even_steps_of_its_own_cadence() {
         use crate::video_rate::{Setting, TIERS};
-        let full = crate::camera::fit_even((1920, 1080), (CAPTURE_LONG_SIDE, CAPTURE_SHORT_SIDE));
+        let full = crate::camera::fit_even((1920, 1080), (TOP_TIER.long_side, TOP_TIER.short_side));
         assert_eq!(full, (1280, 720));
         let plans: Vec<SendPlan> = (0..TIERS.len())
             .map(|tier| {
                 SendPlan::new(
+                    Picture::Camera,
                     full,
                     50.0,
                     Setting {
@@ -4711,6 +5178,7 @@ mod tests {
         assert_eq!(plans[2].frame_len(), 1280 * 720 * 3 / 2);
         // A portrait camera keeps its shape at every step.
         let upright = SendPlan::new(
+            Picture::Camera,
             (720, 1280),
             30.0,
             Setting {
@@ -4992,6 +5460,8 @@ mod tests {
             lost_devices: Vec::new(),
             camera_wanted: false,
             peer_video_request: None,
+            peer_screen: false,
+            own_screen: OwnScreen::default(),
             began: crate::util::now(),
             rang: std::time::Instant::now(),
             group: None,
@@ -5057,11 +5527,13 @@ mod tests {
                     id: "200000000000001@lid".to_owned(),
                     joined: true,
                     video: false,
+                    screen: false,
                 },
                 Participant {
                     id: "200000000000002@lid".to_owned(),
                     joined: false,
                     video: false,
+                    screen: false,
                 },
             ]
         );
@@ -5131,6 +5603,302 @@ mod tests {
             sending(&call),
             [false, false],
             "someone who left and came back has not sent a picture yet"
+        );
+    }
+
+    /// A peer's screen share in a one-to-one call: the screen is told once, it follows the
+    /// peer's own word and goes with their picture.
+    #[test]
+    fn a_peers_screen_share_is_shown_until_it_stops() {
+        use whatsapp_rust::types::group_call::ScreenShare;
+        use whatsapp_rust::voip::VideoState;
+        let share = |state| CallEvent::ScreenShareChanged {
+            participant: creator(),
+            screen_share: ScreenShare::new(state, Some(7)),
+        };
+        let mut call = dialing();
+        call.video = true;
+        call.saw_remote_video();
+        assert!(!call.update().peer_screen);
+
+        let update = call.media(&share(ScreenShareState::Started));
+        assert!(
+            update.is_some_and(|update| update.peer_screen),
+            "the screen is told"
+        );
+        assert!(
+            call.media(&share(ScreenShareState::Started)).is_none(),
+            "only a change is published"
+        );
+        let update = call.media(&share(ScreenShareState::Stopped));
+        assert!(update.is_some_and(|update| !update.peer_screen));
+        assert!(call.media(&share(ScreenShareState::Stopped)).is_none());
+
+        // A peer who stops their video has stopped sharing too.
+        call.media(&share(ScreenShareState::Started));
+        let stopped = CallEvent::PeerVideoStateChanged {
+            source: creator(),
+            call_creator: creator(),
+            state: VideoState::Stopped,
+            orientation: None,
+            upgrade_token: None,
+        };
+        let update = call.media(&stopped).expect("their picture stopped");
+        assert!(!update.peer_screen && !update.remote_video);
+    }
+
+    /// What a share sends the peer is the library's own `<screen_share>` action, which its parser
+    /// reads back whole: the call, its creator, the state and our number for the share. A stop
+    /// carries no number. The whole stanza goes to the device that answered.
+    #[test]
+    fn the_screen_share_stanza_is_what_the_library_parses() {
+        use whatsapp_rust::wacore::stanza::group_call::parse_screen_share;
+        let peer: Jid = "15551234567:7@s.whatsapp.net".parse().unwrap();
+        let creator = creator();
+        let started = screen_share_stanza(
+            "CALL1",
+            &peer,
+            &creator,
+            "REQ-1",
+            ScreenShareState::Started,
+            Some(3),
+        )
+        .unwrap();
+        assert_eq!(started.tag.as_ref(), "call");
+        let action = started
+            .get_optional_child("screen_share")
+            .expect("the action");
+        let parsed = parse_screen_share(&action.as_node_ref()).unwrap();
+        assert_eq!(parsed.state, ScreenShareState::Started);
+        assert_eq!(parsed.screen_share_id, Some(3));
+
+        let stopped = screen_share_stanza(
+            "CALL1",
+            &peer,
+            &creator,
+            "REQ-2",
+            ScreenShareState::Stopped,
+            None,
+        )
+        .unwrap();
+        let action = stopped
+            .get_optional_child("screen_share")
+            .expect("the action");
+        let parsed = parse_screen_share(&action.as_node_ref()).unwrap();
+        assert_eq!(parsed.state, ScreenShareState::Stopped);
+        assert_eq!(parsed.screen_share_id, None);
+
+        // Without a call or a request id there is nothing to send.
+        assert!(
+            screen_share_stanza("", &peer, &creator, "REQ", ScreenShareState::Started, None)
+                .is_err()
+        );
+        assert!(
+            screen_share_stanza(
+                "CALL1",
+                &peer,
+                &creator,
+                "",
+                ScreenShareState::Started,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    /// A shared screen is sent larger and slower than a camera, in step with the rate control: the
+    /// same bitrate ceilings, a 1080p screen at the top, never more than 15 frames a second, and a
+    /// picture that keeps the screen's own shape, portrait or landscape.
+    #[test]
+    fn a_shared_screen_is_sent_at_its_own_steps() {
+        use crate::video_rate::{SCREEN_TIERS, Setting, TIERS};
+        for (screen, camera) in SCREEN_TIERS.iter().zip(TIERS.iter()) {
+            assert_eq!(screen.max_bitrate, camera.max_bitrate);
+            assert!(screen.fps <= 15);
+            assert!(screen.long_side >= camera.long_side);
+        }
+        let screen = (2560, 1440);
+        let sizes: Vec<(usize, usize)> = (0..TIERS.len())
+            .map(|tier| {
+                SendPlan::new(
+                    Picture::Screen,
+                    crate::camera::fit_even(screen, (1920, 1080)),
+                    f64::from(crate::screen::FPS),
+                    Setting {
+                        bitrate: TIERS[tier].max_bitrate,
+                        tier,
+                    },
+                )
+                .size
+            })
+            .collect();
+        assert_eq!(sizes, [(1280, 720), (1600, 900), (1920, 1080)]);
+        let plan = SendPlan::new(
+            Picture::Screen,
+            (1920, 1080),
+            f64::from(crate::screen::FPS),
+            Setting {
+                bitrate: TIERS[2].max_bitrate,
+                tier: 2,
+            },
+        );
+        assert_eq!(plan.every, 1, "every picture the screen hands over is sent");
+        assert!((plan.sent_fps() - 15.0).abs() < 0.01);
+        let portrait = SendPlan::new(
+            Picture::Screen,
+            crate::camera::fit_even((1080, 1920), (1920, 1080)),
+            15.0,
+            Setting {
+                bitrate: TIERS[0].max_bitrate,
+                tier: 0,
+            },
+        );
+        assert_eq!(
+            portrait.size,
+            (720, 1280),
+            "a rotated monitor stays rotated"
+        );
+    }
+
+    /// Our own share is not there until it is started, and the call that never began one has
+    /// nothing to stop or to see end by itself.
+    #[test]
+    fn a_call_that_never_shared_has_no_screen_to_stop() {
+        let call = dialing();
+        assert!(!call.update().sharing_screen);
+        assert!(!call.screen_stalled());
+    }
+
+    /// Stopping a share lets the screen go at once, with no connection to tell the peer, and
+    /// keeps the stop to send them later; a second press changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_a_share_lets_the_screen_go_without_a_connection() {
+        let mut call = dialing();
+        call.video = true;
+        let mut pipe = pipeline_with_a_running_camera();
+        if let Some(capture) = pipe.camera.as_mut() {
+            capture.picture = Picture::Screen;
+        }
+        let running = Arc::clone(&pipe.camera.as_ref().unwrap().running);
+        call.video_pipe = Some(pipe);
+        call.camera_wanted = true;
+        call.own_screen.on = true;
+        assert!(call.update().sharing_screen);
+
+        let update = call.stop_screen_share(None).await.expect("stopped here");
+        assert!(!update.sharing_screen && !update.camera_on);
+        assert!(!running.load(Ordering::Relaxed), "the screen capture ended");
+        assert!(!call.camera_wanted);
+        assert!(
+            call.own_screen.stop_unsent,
+            "the peer is told once there is a way to"
+        );
+        assert!(!call.screen_stalled());
+
+        let again = call.stop_screen_share(None).await.expect("nothing to stop");
+        assert!(!again.sharing_screen);
+        assert!(!call.sharing_screen());
+    }
+
+    /// A peer who stops their video before any picture of it arrived has stopped sharing their
+    /// screen too: the call does not go on saying they share.
+    #[test]
+    fn a_peer_stopping_before_any_picture_stops_sharing() {
+        use whatsapp_rust::types::group_call::ScreenShare;
+        let mut call = dialing();
+        call.video = true;
+        call.media(&CallEvent::ScreenShareChanged {
+            participant: creator(),
+            screen_share: ScreenShare::new(ScreenShareState::Started, Some(1)),
+        });
+        assert!(call.update().peer_screen && !call.update().remote_video);
+        assert!(call.remote_video_stopped(), "the share counts as a change");
+        assert!(!call.update().peer_screen);
+        assert!(!call.remote_video_stopped(), "nothing more to stop");
+    }
+
+    /// A member's screen share in a group call: their tile shows the whole screen while it lasts,
+    /// and it ends with their share, their video, or their leaving. Someone the roster does not
+    /// name has no tile to show it on.
+    #[test]
+    fn a_members_screen_share_comes_and_goes() {
+        use whatsapp_rust::types::group_call::ScreenShare;
+        use whatsapp_rust::voip::VideoState;
+        let incoming = group_offer(vec![
+            member("200000000000001", true),
+            member("200000000000002", true),
+        ]);
+        let mut call = Call::ringing(GROUP.to_owned(), Box::new(incoming), true);
+        call.phase = CallPhase::Active;
+        let sender: Jid = "200000000000002:4@lid".parse().unwrap();
+        let share = |who: &Jid, state| CallEvent::ScreenShareChanged {
+            participant: who.clone(),
+            screen_share: ScreenShare::new(state, Some(3)),
+        };
+        let sharing = |call: &Call| -> Vec<bool> {
+            call.update()
+                .group
+                .unwrap()
+                .participants
+                .iter()
+                .map(|person| person.screen)
+                .collect()
+        };
+
+        assert!(
+            call.media(&share(&sender, ScreenShareState::Started))
+                .is_some()
+        );
+        assert_eq!(sharing(&call), [false, true]);
+        assert!(
+            call.media(&share(&sender, ScreenShareState::Started))
+                .is_none(),
+            "only a change is published"
+        );
+        let stranger: Jid = "200000000000077@lid".parse().unwrap();
+        assert!(
+            call.media(&share(&stranger, ScreenShareState::Started))
+                .is_none()
+        );
+        assert!(!call.update().peer_screen, "a group has no one-to-one peer");
+
+        assert!(
+            call.media(&share(&sender, ScreenShareState::Stopped))
+                .is_some()
+        );
+        assert_eq!(sharing(&call), [false, false]);
+
+        call.media(&share(&sender, ScreenShareState::Started));
+        call.group_picture(&sender);
+        let stopped = CallEvent::PeerVideoStateChanged {
+            source: sender.clone(),
+            call_creator: test_offers::CREATOR.parse().unwrap(),
+            state: VideoState::Stopped,
+            orientation: None,
+            upgrade_token: None,
+        };
+        assert!(call.media(&stopped).is_some());
+        assert_eq!(
+            sharing(&call),
+            [false, false],
+            "their video ended their share"
+        );
+
+        call.media(&share(&sender, ScreenShareState::Started));
+        let left = roster(2, vec![member("200000000000001", true)]);
+        call.media(&CallEvent::GroupUpdated(Box::new(left)));
+        let back = roster(
+            3,
+            vec![
+                member("200000000000001", true),
+                member("200000000000002", true),
+            ],
+        );
+        call.media(&CallEvent::GroupUpdated(Box::new(back)));
+        assert_eq!(
+            sharing(&call),
+            [false, false],
+            "someone who left and came back is not still sharing"
         );
     }
 

@@ -644,6 +644,29 @@ so and the same button answers. A computer without a camera, or with one another
 program is using, still takes part in a video call: you see the other side, and
 your camera stays off.
 
+When the other side shares their screen, the call says so and shows all of it,
+never cropped; in a group call that person's tile shows their whole screen.
+
+**Share your screen** (the monitor button on a one-to-one call): the system's
+own picker asks which screen or window to share, and nothing is captured until
+you choose (on macOS 12.3 to 13, which have no picker, the button shares the
+main display). The picture goes out larger and slower than a camera's, up to 1080p
+at 15 frames a second, and the system shows its own sharing indicator while it
+lasts. Press the button again, or use the system's own stop control, to end it;
+your camera returns if it was on. Each system shares through its own means:
+
+- **Linux:** the desktop's screen sharing portal (`xdg-desktop-portal` with the
+  backend for your desktop) and PipeWire.
+- **Windows:** the Windows capture picker, Windows 10 version 1903 or later.
+  Windows draws a border around what is shared.
+- **macOS:** on macOS 14 and later, the system's sharing picker. macOS 12.3 to
+  13 have none, so pressing the button shares the whole main display, every
+  window on it. The first time, macOS asks you to allow ZapFast
+  to record the screen (System Settings, Privacy & Security, Screen
+  Recording). macOS before 12.3 cannot share the screen.
+
+Sharing your screen in a group call is not available yet.
+
 Your picture follows the connection. A call starts at a moderate quality and
 rises to 720p at 25 frames a second while the other side reports a clean
 connection; when it reports loss, or receives much less than ZapFast sends, or

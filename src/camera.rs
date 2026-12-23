@@ -59,6 +59,58 @@ pub fn cameras() -> Vec<(String, String)> {
     cameras
 }
 
+/// Where a call's pictures come from: a camera, or a shared screen ([`crate::screen::Source`]).
+/// Both deliver YUV 4:2:0 at a size the encoder asks for, one frame at a time, on the thread that
+/// opened them.
+pub trait Input {
+    /// The largest size frames are delivered at, both sides even.
+    fn size(&self) -> (usize, usize);
+    /// The rate a call plans for.
+    fn fps(&self) -> u32;
+    /// Waits for the next frame and writes it into `out` at `size`.
+    fn read(&mut self, out: &mut [u8], size: (usize, usize)) -> Read;
+    /// Waits for the next frame and lets it go unconverted.
+    fn skip(&mut self) -> Read;
+    /// Stops delivering and lets the device go.
+    fn stop(&mut self);
+}
+
+impl Input for Source {
+    fn size(&self) -> (usize, usize) {
+        Source::size(self)
+    }
+    fn fps(&self) -> u32 {
+        Source::fps(self)
+    }
+    fn read(&mut self, out: &mut [u8], size: (usize, usize)) -> Read {
+        Source::read(self, out, size)
+    }
+    fn skip(&mut self) -> Read {
+        Source::skip(self)
+    }
+    fn stop(&mut self) {
+        Source::stop(self);
+    }
+}
+
+impl Input for crate::screen::Source {
+    fn size(&self) -> (usize, usize) {
+        crate::screen::Source::size(self)
+    }
+    fn fps(&self) -> u32 {
+        crate::screen::Source::fps(self)
+    }
+    fn read(&mut self, out: &mut [u8], size: (usize, usize)) -> Read {
+        crate::screen::Source::read(self, out, size)
+    }
+    fn skip(&mut self) -> Read {
+        crate::screen::Source::skip(self)
+    }
+    fn stop(&mut self) {
+        crate::screen::Source::stop(self);
+    }
+}
+
 /// One open camera, delivering YUV 4:2:0 frames of [`Source::size`].
 pub struct Source {
     camera: backend::Camera,

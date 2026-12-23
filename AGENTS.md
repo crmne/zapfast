@@ -357,6 +357,41 @@ protocol. These notes are for coding agents and new contributors.
   and the phone's own message, filed later, retires it
   (`retire_local_call_twins`); local entries are never sent, read-receipted, reacted to or forwarded. The
   Calls page reads `archive::call_log` per account.
+- Sharing your own screen works in one-to-one calls on all three systems
+  (not in groups yet; `screen::SUPPORTED` gates the button). The person picks
+  in the system's own picker, and nothing is captured without one, except on
+  macOS 12.3 to 13, which have no picker and share the main display (a
+  Windows picker that cannot be shown fails the share rather than choosing). `src/screen.rs` is the shared part: the
+  newest picture (`Shared`), pacing and YUV conversion (`Source`); each system
+  is a `Capture` in `src/screen/`: `linux.rs` asks the ScreenCast portal
+  (ashpd) and reads PipeWire frames from the node it names (no modifier is
+  offered, so the compositor shares memory, never a GPU buffer); `windows.rs`
+  shows `GraphicsCapturePicker` over our window and copies Windows Graphics
+  Capture's Direct3D 11 frames through a staging texture; `macos.rs` shows
+  ScreenCaptureKit's `SCContentSharingPicker` on macOS 14+, shares the main
+  display on 12.3 to 13, and reads `SCStream`'s `32BGRA` buffers, scaled by
+  the system. ScreenCaptureKit is weak-linked in `build.rs`, since ZapFast
+  still starts on macOS 11; `macos.rs` checks for its classes first. The pick
+  runs on a task of its own and returns as `Command::CallScreenPicked`, bound
+  to the call's generation. `screen::Source` and the camera both implement
+  `camera::Input`, so the capture thread and encoder in `calls.rs` do not care
+  which feeds them; it is paced at `screen::FPS` and repeats the newest picture
+  while the screen is still, since a compositor sends only changes and a peer
+  asking for a keyframe would get nothing. A share takes over the call's one
+  `FrameLine` from the camera (the engine keeps its video direction), and its
+  steps are `video_rate::SCREEN_TIERS` (same bitrates as the camera's, 720p to
+  1080p at 15 fps). The peer is told with the library's own `<screen_share>`
+  stanza (`build_screen_share`, sent with `Client::send_node`, addressed like
+  `<mute_v2>`): the library has no 1:1 sender, and whether phones take it from a
+  linked device is unconfirmed. Stopping lets the capture go before any
+  signaling (returning the camera if it was sending) and needs no connection;
+  the stop stanza waits at most `SIGNAL_WAIT` and is retried by the worker's
+  device check until sent (`Call::retry_screen_stop`). A screen that cannot be
+  captured fails the share instead of leaving a receive-only video call.
+  `screen::Shared` never drops the newest picture (a system sends only
+  changes), and `Frame::to_i420` area-averages and letterboxes, never stretches.
+  The desktop's own stop control ends the capture, which the worker's device
+  check turns into a stopped share (`Call::screen_stalled`).
 - Status updates (the Updates page, `src/ui/updates.rs`; the worker's
   `backend/worker/statuses.rs`) are filed in the archive's `statuses` table
   for their 24 hours, with each post's raw protobuf so its media can be
