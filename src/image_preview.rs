@@ -577,6 +577,8 @@ mod tests {
         moving.extend_from_slice(b"ICCP\x00\x01\0\0");
         moving.extend(std::iter::repeat_n(0u8, 256));
         moving.extend_from_slice(b"ANIM");
+        let riff_size = (moving.len() - 8) as u32;
+        moving[4..8].copy_from_slice(&riff_size.to_le_bytes());
         std::fs::write(&path, &moving).expect("writes");
         assert!(StickerPreview::new(path).animated());
     }

@@ -22,12 +22,11 @@
 //!
 //! Routing is decided by the bytes' own format, never by the URI extension or
 //! the MIME, so a bomb cannot be smuggled past the limit by mislabelling it:
-//! only genuine GIF and WebP content, and content the `image` crate does not
-//! recognise at all (SVG), is deferred to egui_extras' own GifLoader,
-//! WebPLoader and SvgLoader, which keep rendering those unchanged.
-//! Those three stay as exposed to a pixel bomb of their own kind as before;
-//! ZapFast draws animated GIF/WebP through [`crate::animation`] (already
-//! bounded), so in practice only still JPEG/PNG reach this path.
+//! only genuine GIF, animated WebP, and content the `image` crate does not
+//! recognise at all (SVG), are deferred to egui_extras' own GifLoader,
+//! WebPLoader and SvgLoader, which keep rendering those unchanged. Still WebP
+//! images are decoded, colour-managed, and bounded right here alongside JPEG
+//! and PNG.
 //!
 //! Decoding within a bound is not the whole of it. The GPU takes no texture
 //! with a side past the limit the backend reports, and egui_glow asserts on a
@@ -473,16 +472,11 @@ fn decode_bounded(
 }
 
 /// Decodes a still raster image, rejecting one that would allocate past the
-/// bound before reserving the buffer, and scaling down one with a side past
-/// `texture_side`, as the GPU takes no texture larger than that. Mirrors
-/// [`crate::animation`]'s poster decode: bound the reader (which rejects an
-/// oversized header before pixels), then reserve the decoded size against the
-/// allowance.
-///
-/// With `cover`, a larger picture is scaled down to the smallest size that
-/// still covers that box, keeping its own size as the source size: decoded
-/// into `scratch`, which it leaves for the next picture, and scaled straight
-/// into the result.
+/// bound before reserving the buffer, applying EXIF orientation and ICC/CICP
+/// colour management, and scaling down once in linear light when `cover` or
+/// `texture_side` is smaller than the picture. Mirrors [`crate::animation`]'s
+/// poster decode: bound the reader (which rejects an oversized header before
+/// pixels), then reserve the decoded size against the allowance.
 fn decode_into(
     bytes: &[u8],
     bound: Bound,
@@ -496,11 +490,15 @@ fn decode_into(
     reader.limits(limits(bound));
     let mut decoder = reader.into_decoder().map_err(|err| err.to_string())?;
     let orientation = decoder.orientation().map_err(|err| err.to_string())?;
+    let icc = decoder.icc_profile().ok().flatten();
+    let cicp = crate::photo_color::extract_png_cicp(bytes);
     let mut limits = limits(bound);
     limits
         .reserve(decoder.total_bytes())
         .map_err(|err| err.to_string())?;
     decoder.set_limits(limits).map_err(|err| err.to_string())?;
+
+    let (width, height) = decoder.dimensions();
     let channels = match decoder.color_type() {
         image::ColorType::L8 => Some(1),
         image::ColorType::La8 => Some(2),
@@ -508,93 +506,64 @@ fn decode_into(
         image::ColorType::Rgba8 => Some(4),
         _ => None,
     };
-    if let (Some(cover), Some(channels)) = (cover, channels) {
-        let (width, height) = decoder.dimensions();
+    if let Some(channels) = channels {
         let total = usize::try_from(decoder.total_bytes()).map_err(|err| err.to_string())?;
         scratch.clear();
         scratch.resize(total, 0);
         decoder
             .read_image(&mut scratch[..total])
             .map_err(|err| err.to_string())?;
-        let decoded = scaled(
+        return Ok(scaled(
             &scratch[..total],
             [width, height],
             channels,
             cover,
+            texture_side,
             orientation,
-        );
-        return Ok(fitted(decoded, texture_side));
+            icc.as_deref(),
+            cicp,
+        ));
     }
-    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|err| err.to_string())?;
-    image.apply_orientation(orientation);
-    let source = egui::vec2(image.width() as f32, image.height() as f32);
-    // Only pictures of more than 8 bits a channel get here to be scaled.
-    if let Some([width, height]) = cover {
-        let scale = (width as f32 / source.x).max(height as f32 / source.y);
-        if scale < 1.0 {
-            image = image.resize_exact(
-                ((source.x * scale).round() as u32).max(1),
-                ((source.y * scale).round() as u32).max(1),
-                image::imageops::FilterType::Triangle,
-            );
-        }
-    }
-    let size = [image.width() as usize, image.height() as usize];
-    // `into_rgba8` reuses an RGBA buffer instead of copying it.
-    let buffer = image.into_rgba8();
-    let decoded = ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice())
-        .with_source_size(source);
-    Ok(fitted(decoded, texture_side))
+
+    let image = image::DynamicImage::from_decoder(decoder).map_err(|err| err.to_string())?;
+    let (shown_width, shown_height, out_width, out_height) = target_dimensions(
+        [image.width(), image.height()],
+        cover,
+        texture_side,
+        orientation,
+    );
+    let decoded = crate::photo_color::process_dynamic_image(
+        &image,
+        [out_width, out_height],
+        icc.as_deref(),
+        cicp,
+        egui::vec2(shown_width as f32, shown_height as f32),
+    );
+    Ok(orient_color_image(decoded, orientation))
 }
 
-/// `decoded`, turned and scaled to its box already, scaled down further if a
-/// side is still past `texture_side`: turned first, so a picture stored on
-/// its side is fitted as it shows, and a box can still ask for more than the
-/// GPU takes.
-fn fitted(decoded: ColorImage, texture_side: u32) -> ColorImage {
-    if exceeds(&decoded, texture_side) {
-        fit(&decoded, texture_side)
-    } else {
-        decoded
+/// Computes aspect-preserving dimensions that fit inside `side x side`,
+/// matching `image::DynamicImage::resize` and clamping strictly to `1..=side`.
+fn fit_dimensions(width: u32, height: u32, side: u32) -> (u32, u32) {
+    let side = side.max(1);
+    if width == 0 || height == 0 {
+        return (1, 1);
     }
+    let ratio = (f64::from(side) / f64::from(width)).min(f64::from(side) / f64::from(height));
+    let out_w = ((f64::from(width) * ratio).round() as u32).clamp(1, side);
+    let out_h = ((f64::from(height) * ratio).round() as u32).clamp(1, side);
+    (out_w, out_h)
 }
 
-/// `image` scaled down to `side` on a side, keeping its proportions and the
-/// size it reports, which the viewer counts actual size and zoom from: the
-/// texture is smaller, the picture it shows is not.
-///
-/// Its pixels are premultiplied, as egui keeps them, and are resampled that
-/// way: a transparent pixel then adds nothing to its neighbours' colours, only
-/// to their coverage.
-fn fit(image: &ColorImage, side: u32) -> ColorImage {
-    let bytes: Vec<u8> = image
-        .pixels()
-        .iter()
-        .flat_map(|pixel| pixel.to_array())
-        .collect();
-    let picture = image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, bytes)
-        .expect("an image holds four bytes per pixel");
-    let scaled = image::DynamicImage::ImageRgba8(picture)
-        .resize(side, side, image::imageops::FilterType::Triangle)
-        .into_rgba8();
-    ColorImage::from_rgba_premultiplied(
-        [scaled.width() as usize, scaled.height() as usize],
-        scaled.as_raw(),
-    )
-    .with_source_size(image.source_size())
-}
-
-/// Scales decoded 8-bit pixels down to the smallest size that covers
-/// `cover` once oriented (never up), averaging each output pixel's area of
-/// the source with its alpha weighted, then orients the result. The source
-/// size is the oriented picture's own.
-fn scaled(
-    pixels: &[u8],
+/// Computes `(shown_width, shown_height, out_width, out_height)` before EXIF
+/// orientation, combining `cover` and `texture_side` so wide panoramas resample
+/// once instead of twice.
+fn target_dimensions(
     [width, height]: [u32; 2],
-    channels: usize,
-    [cover_width, cover_height]: [u32; 2],
+    cover: Option<[u32; 2]>,
+    texture_side: u32,
     orientation: image::metadata::Orientation,
-) -> ColorImage {
+) -> (u32, u32, u32, u32) {
     use image::metadata::Orientation;
     let turned = matches!(
         orientation,
@@ -608,78 +577,111 @@ fn scaled(
     } else {
         (width, height)
     };
-    let scale = (cover_width as f32 / shown_width as f32)
-        .max(cover_height as f32 / shown_height as f32)
-        .min(1.0);
-    let out_width = ((width as f32 * scale).round() as usize).clamp(1, width as usize);
-    let out_height = ((height as f32 * scale).round() as usize).clamp(1, height as usize);
-    let (width, height) = (width as usize, height as usize);
-    let span = |index: usize, out: usize, source: usize| {
-        let start = index * source / out;
-        let end = ((index + 1) * source / out).max(start + 1);
-        start..end
+    let (mut out_width, mut out_height) = if let Some([cover_width, cover_height]) = cover {
+        let scale = (cover_width as f32 / shown_width as f32)
+            .max(cover_height as f32 / shown_height as f32)
+            .min(1.0);
+        (
+            ((width as f32 * scale).round() as u32).clamp(1, width.max(1)),
+            ((height as f32 * scale).round() as u32).clamp(1, height.max(1)),
+        )
+    } else {
+        (width, height)
     };
-    let columns: Vec<_> = (0..out_width).map(|x| span(x, out_width, width)).collect();
-    let mut rgba = vec![0_u8; out_width * out_height * 4];
-    for out_y in 0..out_height {
-        let rows = span(out_y, out_height, height);
-        for (out_x, columns) in columns.iter().enumerate() {
-            let mut sum = [0_u64; 4];
-            let mut count = 0_u64;
-            for y in rows.clone() {
-                let row =
-                    &pixels[(y * width + columns.start) * channels..][..columns.len() * channels];
-                for pixel in row.chunks_exact(channels) {
-                    let (r, g, b, a) = match *pixel {
-                        [l] => (l, l, l, 255),
-                        [l, a] => (l, l, l, a),
-                        [r, g, b] => (r, g, b, 255),
-                        [r, g, b, a] => (r, g, b, a),
-                        _ => unreachable!("1 to 4 channels"),
-                    };
-                    let a64 = u64::from(a);
-                    sum[0] += u64::from(r) * a64;
-                    sum[1] += u64::from(g) * a64;
-                    sum[2] += u64::from(b) * a64;
-                    sum[3] += a64;
-                    count += 1;
-                }
-            }
-            let out = &mut rgba[(out_y * out_width + out_x) * 4..][..4];
-            // A wholly transparent area keeps no colour.
-            for (out, colour) in out[..3].iter_mut().zip(&sum[..3]) {
-                if let Some(value) = (colour + sum[3] / 2).checked_div(sum[3]) {
-                    *out = value as u8;
-                }
-            }
-            out[3] = ((sum[3] + count / 2) / count) as u8;
+    if out_width > texture_side || out_height > texture_side {
+        (out_width, out_height) = fit_dimensions(out_width, out_height, texture_side);
+    }
+    (shown_width, shown_height, out_width, out_height)
+}
+
+/// Applies an EXIF [`image::metadata::Orientation`] to `image`, preserving its
+/// `source_size`.
+fn orient_color_image(image: ColorImage, orientation: image::metadata::Orientation) -> ColorImage {
+    use image::metadata::Orientation;
+    if orientation == Orientation::NoTransforms {
+        return image;
+    }
+    let w = image.width();
+    let h = image.height();
+    let src = image.pixels();
+    let source_size = image.source_size();
+    let (dw, dh) = match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (h, w),
+        _ => (w, h),
+    };
+    let mut dst = vec![egui::Color32::TRANSPARENT; dw * dh];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = match orientation {
+                Orientation::NoTransforms => (x, y),
+                Orientation::FlipHorizontal => (w - 1 - x, y),
+                Orientation::Rotate180 => (w - 1 - x, h - 1 - y),
+                Orientation::FlipVertical => (x, h - 1 - y),
+                Orientation::Rotate90FlipH => (y, x),
+                Orientation::Rotate90 => (h - 1 - y, x),
+                Orientation::Rotate270FlipH => (h - 1 - y, w - 1 - x),
+                Orientation::Rotate270 => (y, w - 1 - x),
+            };
+            dst[dy * dw + dx] = src[y * w + x];
         }
     }
-    let mut image = image::DynamicImage::ImageRgba8(
-        image::RgbaImage::from_raw(out_width as u32, out_height as u32, rgba)
-            .expect("a buffer of the image's size"),
+    ColorImage::new([dw, dh], dst).with_source_size(source_size)
+}
+
+/// `image` scaled down to `side` on a side in linear light, keeping its
+/// proportions and the size it reports, which the viewer counts actual size and
+/// zoom from: the texture is smaller, the picture it shows is not.
+///
+/// Pixels are premultiplied and resampled in linear light so transparent edges
+/// keep their colour and bright details never darken in gamma space.
+fn fit(image: &ColorImage, side: u32) -> ColorImage {
+    let (out_w, out_h) = fit_dimensions(image.width() as u32, image.height() as u32, side);
+    crate::photo_color::resize_color_image_linear(image, out_w, out_h)
+}
+
+/// Color-manages decoded 8-bit pixels in their source ICC/CICP space, scales
+/// them down once in linear light to satisfy `cover` and `texture_side` (never
+/// up), and orients the result. The source size is the oriented picture's own.
+#[allow(clippy::too_many_arguments)]
+fn scaled(
+    pixels: &[u8],
+    dims: [u32; 2],
+    channels: usize,
+    cover: Option<[u32; 2]>,
+    texture_side: u32,
+    orientation: image::metadata::Orientation,
+    icc: Option<&[u8]>,
+    cicp: Option<moxcms::CicpProfile>,
+) -> ColorImage {
+    let (shown_width, shown_height, out_width, out_height) =
+        target_dimensions(dims, cover, texture_side, orientation);
+    let decoded = crate::photo_color::process_srgb_bytes(
+        pixels,
+        dims,
+        channels,
+        [out_width, out_height],
+        icc,
+        cicp,
+        egui::vec2(shown_width as f32, shown_height as f32),
     );
-    image.apply_orientation(orientation);
-    let size = [image.width() as usize, image.height() as usize];
-    let buffer = image.into_rgba8();
-    ColorImage::from_rgba_unmultiplied(size, buffer.as_flat_samples().as_slice())
-        .with_source_size(egui::vec2(shown_width as f32, shown_height as f32))
+    orient_color_image(decoded, orientation)
 }
 
 /// Whether to leave these bytes to egui_extras' own loaders, decided by the
 /// content's signature alone so a mislabelled extension or MIME cannot route a
-/// bomb around the limit. Every raster the `image` crate recognises is bounded
-/// here, except genuine GIF and WebP, which go to the animated loaders.
-/// Anything it does not recognise (SVG, which only egui_extras' SVG loader
-/// reads, and only under a `.svg` name) is deferred too: the unbounded
-/// `ImageCrateLoader` guesses formats the same way, so it cannot decode those
-/// either. Sniffing the text for `<svg` instead would let a PNG carrying that
-/// text in a chunk slip past to `ImageCrateLoader`.
+/// bomb around the limit. Every still raster the `image` crate recognises
+/// (including still WebP) is bounded and colour-managed here; only genuine GIF,
+/// animated WebP, and unrecognised formats (SVG) are deferred.
 fn deferred(bytes: &[u8]) -> bool {
-    !matches!(
-        image::guess_format(bytes),
-        Ok(format) if !matches!(format, ImageFormat::Gif | ImageFormat::WebP)
-    )
+    match image::guess_format(bytes) {
+        Ok(ImageFormat::Gif) => true,
+        Ok(ImageFormat::WebP) => crate::animation::webp_moves(bytes),
+        Ok(_) => false,
+        Err(_) => true,
+    }
 }
 
 impl ImageLoader for BoundedImageLoader {
@@ -871,15 +873,13 @@ mod tests {
         bytes
     }
 
-    /// The same as an animated WebP of one frame, the form a `.webp` file has.
+    /// A genuine two-frame animated WebP (`VP8X` + `ANIM` chunks).
     fn animated_webp(width: u32, height: u32) -> Vec<u8> {
         let mut encoder = webp_animation::Encoder::new((width, height)).unwrap();
-        encoder
-            .add_frame(
-                &image::RgbaImage::from_raw(width, height, frame(width, height)).unwrap(),
-                0,
-            )
-            .unwrap();
+        let frame_a = image::RgbaImage::from_pixel(width, height, image::Rgba([80, 120, 180, 255]));
+        let frame_b = image::RgbaImage::from_pixel(width, height, image::Rgba([180, 120, 80, 255]));
+        encoder.add_frame(&frame_a, 0).unwrap();
+        encoder.add_frame(&frame_b, 100).unwrap();
         encoder.finalize(200).unwrap().to_vec()
     }
 
@@ -1230,11 +1230,17 @@ mod tests {
         }
         assert!(deferred(&gif), "a real GIF is deferred to the GIF loader");
 
-        let mut webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
-        webp.extend_from_slice(&[0_u8; 16]);
+        let mut still_webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
+        still_webp.extend_from_slice(&[0_u8; 16]);
+        let riff_size = (still_webp.len() - 8) as u32;
+        still_webp[4..8].copy_from_slice(&riff_size.to_le_bytes());
         assert!(
-            deferred(&webp),
-            "a real WebP is deferred to the WebP loader"
+            !deferred(&still_webp),
+            "a still WebP is bounded and colour-managed here"
+        );
+        assert!(
+            deferred(&animated_webp(8, 8)),
+            "an animated WebP is deferred to the animated WebP loader"
         );
 
         assert!(
@@ -1330,46 +1336,213 @@ mod tests {
         );
     }
 
-    /// Scaling averages each output pixel's area, weighting colour by alpha
-    /// so a transparent neighbour does not darken it, and a turned picture
+    /// Scaling resamples in linear light with premultiplied alpha so a
+    /// transparent neighbour never darkens colour, mid-tone averaging follows
+    /// physical luminance (~159 instead of gamma 150), and a turned picture
     /// covers its box and reports its size as shown.
     #[test]
     fn scaling_averages_by_area_and_follows_orientation() {
         use image::metadata::Orientation;
-        // 4 x 2 RGBA: a red pair, a transparent pair, then two grey columns.
-        let pixels: Vec<u8> = [
+        // Transparent edge beside opaque red stays red under half alpha.
+        let red_edge: Vec<u8> = [
             [255, 0, 0, 255],
             [0, 0, 0, 0],
-            [100, 100, 100, 255],
-            [200, 200, 200, 255],
+            [255, 0, 0, 255],
+            [0, 0, 0, 0],
         ]
-        .iter()
-        .cycle()
-        .take(8)
+        .into_iter()
         .flatten()
-        .copied()
         .collect();
-        let image = scaled(&pixels, [4, 2], 4, [2, 1], Orientation::NoTransforms);
-        assert_eq!(image.resolution(), [2, 1]);
+        let edge_image = scaled(
+            &red_edge,
+            [2, 2],
+            4,
+            Some([1, 1]),
+            LARGE,
+            Orientation::NoTransforms,
+            None,
+            None,
+        );
+        assert_eq!(edge_image.resolution(), [1, 1]);
         assert_eq!(
-            image.pixels()[0],
+            edge_image.pixels()[0],
             egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128),
             "red stays red beside transparency"
         );
-        assert_eq!(image.pixels()[1], egui::Color32::from_gray(150));
+
+        // In linear light, averaging sRGB 100 (~0.1274) and sRGB 200 (~0.5776)
+        // yields linear ~0.3525 -> sRGB ~159 (not gamma-space 150).
+        let greys: Vec<u8> = [
+            [100, 100, 100, 255],
+            [200, 200, 200, 255],
+            [100, 100, 100, 255],
+            [200, 200, 200, 255],
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let grey_image = scaled(
+            &greys,
+            [2, 2],
+            4,
+            Some([1, 1]),
+            LARGE,
+            Orientation::NoTransforms,
+            None,
+            None,
+        );
+        assert_eq!(grey_image.resolution(), [1, 1]);
+        let g = grey_image.pixels()[0].r();
+        assert!(
+            (i16::from(g) - 159).abs() <= 1,
+            "linear-light average of 100 and 200 is ~159, got {g}"
+        );
 
         let turned = scaled(
             &vec![9; 400 * 200 * 3],
             [400, 200],
             3,
-            [50, 50],
+            Some([50, 50]),
+            LARGE,
             Orientation::Rotate90,
+            None,
+            None,
         );
         assert_eq!(turned.source_size(), egui::vec2(200.0, 400.0));
         assert_eq!(
             turned.resolution(),
             [50, 100],
             "the shown width covers the box"
+        );
+    }
+
+    #[test]
+    fn orient_color_image_matches_dynamic_image_across_all_eight_orientations() {
+        use image::metadata::Orientation;
+        // Asymmetric 3x2 image with 6 distinct opaque pixels.
+        let raw: Vec<u8> = [
+            [10, 20, 30, 255],
+            [40, 50, 60, 255],
+            [70, 80, 90, 255],
+            [110, 120, 130, 255],
+            [140, 150, 160, 255],
+            [170, 180, 190, 255],
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let source_size = egui::vec2(30.0, 20.0);
+        for orientation in [
+            Orientation::NoTransforms,
+            Orientation::FlipHorizontal,
+            Orientation::Rotate180,
+            Orientation::FlipVertical,
+            Orientation::Rotate90FlipH,
+            Orientation::Rotate90,
+            Orientation::Rotate270FlipH,
+            Orientation::Rotate270,
+        ] {
+            let mut expected = image::DynamicImage::ImageRgba8(
+                image::RgbaImage::from_raw(3, 2, raw.clone()).unwrap(),
+            );
+            expected.apply_orientation(orientation);
+            let expected_rgba = expected.into_rgba8();
+            let expected_img = ColorImage::from_rgba_unmultiplied(
+                [
+                    expected_rgba.width() as usize,
+                    expected_rgba.height() as usize,
+                ],
+                expected_rgba.as_raw(),
+            )
+            .with_source_size(source_size);
+
+            let input =
+                ColorImage::from_rgba_unmultiplied([3, 2], &raw).with_source_size(source_size);
+            let actual = orient_color_image(input, orientation);
+            assert_eq!(
+                actual.resolution(),
+                expected_img.resolution(),
+                "{orientation:?}"
+            );
+            assert_eq!(actual.source_size(), source_size, "{orientation:?}");
+            assert_eq!(actual.pixels(), expected_img.pixels(), "{orientation:?}");
+        }
+    }
+
+    #[test]
+    fn still_and_animated_webp_routing_uses_webp_moves() {
+        // A 1-frame WebP from webp_animation::Encoder is emitted as a static WebP
+        // and stays bounded here; a 2-frame WebP carries ANIM/VP8X and is deferred.
+        let mut still_encoder = webp_animation::Encoder::new((16, 16)).unwrap();
+        let single_frame = image::RgbaImage::from_pixel(16, 16, image::Rgba([80, 120, 180, 255]));
+        still_encoder.add_frame(&single_frame, 0).unwrap();
+        let still_webp = still_encoder.finalize(200).unwrap().to_vec();
+        assert!(!deferred(&still_webp));
+        let decoded = decode_bounded(&still_webp, PHOTO, None, LARGE)
+            .expect("static WebP decodes through bounded_image");
+        assert_eq!(decoded.resolution(), [16, 16]);
+
+        let anim = animated_webp(16, 16);
+        assert!(deferred(&anim));
+
+        // Truncated VP8X / ANIM headers stay bounded instead of deferring to egui_extras.
+        assert!(!deferred(b"RIFF\x0d\0\0\0WEBPVP8X\x0a\0\0\0\x02"));
+        assert!(!deferred(b"RIFF\x08\0\0\0WEBPANIM"));
+    }
+
+    #[test]
+    fn decode_bounded_applies_png_cicp_and_linear_downscale() {
+        // 2x2 black/white checkerboard PNG scaled to 1x1 averages in linear light (~188).
+        let mut checker = image::RgbImage::new(2, 2);
+        for y in 0..2 {
+            for x in 0..2 {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                checker.put_pixel(x, y, image::Rgb([v, v, v]));
+            }
+        }
+        let mut png = Vec::new();
+        checker
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let scaled_img = decode_bounded(&png, PHOTO, Some([1, 1]), LARGE).unwrap();
+        assert_eq!(scaled_img.resolution(), [1, 1]);
+        let px = scaled_img.pixels()[0];
+        assert!(
+            (186..=189).contains(&px.r()),
+            "expected linear checkerboard average ~188, got {px:?}"
+        );
+
+        // PNG with BT.2020 PQ cICP chunk decodes through the HDR SDR tone-mapping path.
+        let mut pq_png = Vec::new();
+        image::RgbImage::from_pixel(2, 2, image::Rgb([148, 148, 148]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut pq_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let mut chunk = Vec::with_capacity(16);
+        chunk.extend_from_slice(&4_u32.to_be_bytes());
+        chunk.extend_from_slice(b"cICP");
+        chunk.extend_from_slice(&[9, 16, 0, 1]);
+        let mut crc = u32::MAX;
+        for byte in &chunk[4..12] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ ((crc & 1).wrapping_neg() & 0xedb8_8320);
+            }
+        }
+        chunk.extend_from_slice(&(!crc).to_be_bytes());
+        let mut tagged = Vec::with_capacity(pq_png.len() + chunk.len());
+        tagged.extend_from_slice(&pq_png[..33]);
+        tagged.extend_from_slice(&chunk);
+        tagged.extend_from_slice(&pq_png[33..]);
+
+        let decoded = decode_bounded(&tagged, PHOTO, None, LARGE).unwrap();
+        assert_eq!(decoded.resolution(), [2, 2]);
+        assert!(
+            decoded.pixels()[0].r() >= 200,
+            "PQ SDR white should tone-map bright, got {:?}",
+            decoded.pixels()[0]
         );
     }
 

@@ -9154,6 +9154,7 @@ dependencies = [
  "linuxvideo",
  "log",
  "mime_guess2",
+ "moxcms",
  "mp4",
  "nokhwa",
  "objc2 0.6.5",
