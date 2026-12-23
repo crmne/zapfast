@@ -805,17 +805,17 @@ impl eframe::App for Shell {
         }
     }
 
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, _input: &mut egui::RawInput) {
         #[cfg(windows)]
         windows_input::restore_at(
-            input,
+            _input,
             &mut self.scroll_state,
-            ctx.options(|options| options.input_options.line_scroll_speed),
-            ctx,
+            _ctx.options(|options| options.input_options.line_scroll_speed),
+            _ctx,
         );
 
         #[cfg(feature = "demo")]
-        self.demo_input(ctx, input);
+        self.demo_input(_ctx, _input);
     }
 
     /// Does not persist egui interaction state across windows. The zoom and
