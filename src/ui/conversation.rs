@@ -14444,6 +14444,44 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
                     messages: selected.to_vec(),
                 }));
             }
+            // One selected message, text or a picture, can open the status
+            // composer with it in, exactly as the message's own menu does.
+            // The bar is where he looked for it, so it belongs here too.
+            let share = if selected.len() == 1 {
+                app.conversations
+                    .get(chat)
+                    .and_then(|conversation| conversation.message(&selected[0]))
+                    .map(|message| (message.id.clone(), status_share(&message.content)))
+            } else {
+                None
+            };
+            match share {
+                Some((id, StatusShare::Yes)) => {
+                    if theme::pill_button(
+                        ui,
+                        &palette,
+                        &crate::i18n::gettext(locale, "Share to my status"),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::ShareToStatus {
+                            chat: chat.to_owned(),
+                            message: id,
+                        });
+                    }
+                }
+                Some((_, StatusShare::VideoNotYet)) => {
+                    let label = crate::i18n::gettext(
+                        locale,
+                        "Share to my status (not for videos yet)",
+                    );
+                    let _ = ui.add_enabled_ui(false, |ui| {
+                        theme::pill_button(ui, &palette, &label, false)
+                    });
+                }
+                Some((_, StatusShare::No)) | None => {}
+            }
             let delete = ui
                 .add_enabled_ui(!selected.is_empty(), |ui| {
                     theme::pill_button(
