@@ -32,8 +32,9 @@ impl Archive {
         timestamp: i64,
         from_me: bool,
         except: &str,
-        include_cleared: bool,
+        backfill: bool,
     ) -> Result<bool> {
+        let include_cleared = self.is_backfill_before_clear(timestamp, backfill)?;
         self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages AS m
              WHERE m.chat = ?1 AND m.from_me = ?2 AND m.id <> ?3
@@ -71,6 +72,7 @@ impl Archive {
              AND json_extract(m.content, '$.kind') = 'call'
              AND (m.id = ?7 OR (
                  m.timestamp BETWEEN ?4 - ?5 AND ?4 + ?5
+                 AND (?8 IS NULL OR (m.timestamp < ?8) = (?4 < ?8))
                  AND NOT EXISTS (
                      SELECT 1 FROM cleared_calls AS c
                      WHERE c.chat = m.chat AND c.id IN (m.id, ?6)
@@ -85,7 +87,8 @@ impl Archive {
                 timestamp,
                 CALL_ENTRY_WINDOW,
                 replacement,
-                paired_call_key(replacement)
+                paired_call_key(replacement),
+                self.call_log_cleared_through()?
             ],
             |row| row.get(0),
         )?;
@@ -109,6 +112,25 @@ impl Archive {
         Ok(self
             .meta(CALL_LOG_CLEARED_THROUGH)?
             .and_then(|value| value.parse().ok()))
+    }
+
+    fn is_backfill_before_clear(&self, timestamp: i64, backfill: bool) -> Result<bool> {
+        Ok(backfill
+            && self
+                .call_log_cleared_through()?
+                .is_some_and(|cleared| timestamp < cleared))
+    }
+
+    /// An absent device store means this is a fresh phone link. A previous
+    /// logout's archive wipe may have failed; never inherit its Calls choices.
+    pub(crate) fn reset_call_log_state(&self) -> Result<()> {
+        let transaction = Batch::begin(&self.connection)?;
+        transaction.execute("DELETE FROM cleared_calls", [])?;
+        transaction.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            [CALL_LOG_CLEARED_THROUGH],
+        )?;
+        transaction.commit()
     }
 
     /// Snapshot all stored call keys, including calls whose phone timestamp is
@@ -143,11 +165,7 @@ impl Archive {
         }
         let transaction = Batch::begin(&self.connection)?;
         let paired = paired_call_key(&message.id);
-        if backfill
-            && self
-                .call_log_cleared_through()?
-                .is_some_and(|cleared| message.timestamp < cleared)
-        {
+        if self.is_backfill_before_clear(message.timestamp, backfill)? {
             transaction.execute(
                 "INSERT OR IGNORE INTO cleared_calls (chat, id)
                  SELECT ?1, ?2 WHERE NOT EXISTS (
@@ -371,8 +389,8 @@ mod tests {
                 .unwrap()
         );
         assert!(
-            archive
-                .call_entry_near(chat, 301, false, "new-call", true)
+            !archive
+                .call_entry_near(chat, 101, false, "new-history", true)
                 .unwrap()
         );
         archive
@@ -416,6 +434,25 @@ mod tests {
         assert!(archive.message(chat, "same-call").unwrap().is_none());
         assert!(archive.message(chat, &local).unwrap().is_some());
         assert!(archive.call_log(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_fresh_link_does_not_inherit_a_previous_clear() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        archive
+            .insert_message(&entry(chat, "prior", false, 90), None)
+            .unwrap();
+        archive.clear_call_log(100).unwrap();
+        assert!(archive.call_log(10).unwrap().is_empty());
+
+        archive.reset_call_log_state().unwrap();
+        archive
+            .insert_with_call_log_state(&entry(chat, "fresh-history", true, 95), None, true)
+            .unwrap();
+        assert_eq!(archive.call_log(10).unwrap()[0].id, "fresh-history");
+        assert_eq!(archive.call_log_cleared_through().unwrap(), None);
     }
 
     #[test]
