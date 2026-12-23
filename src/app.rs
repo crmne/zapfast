@@ -3962,9 +3962,17 @@ impl App {
         let Some(at) = here.checked_add_signed(step).filter(|at| *at < people.len()) else {
             return;
         };
+        self.status_index = self.first_unseen(&people[at]);
         self.status_viewer = Some(people[at].clone());
-        self.status_index = 0;
         self.clear_status_reply();
+    }
+
+    /// The first post in `sender`'s run he has not seen, or the first post
+    /// when he has seen them all: an entry point into someone's day starts
+    /// where he left off, not at the start.
+    fn first_unseen(&self, sender: &str) -> usize {
+        let run = crate::ui::updates::run(&self.statuses, sender, self.settings.keep_statuses);
+        run.iter().position(|status| !status.viewed).unwrap_or(0)
     }
 
     /// Empties the reply the viewer was writing, and the picture picked for
@@ -10049,8 +10057,11 @@ impl App {
             }
             Action::OpenStatusSender(sender) => {
                 self.status_composing = false;
+                // Opening someone lands on their first post he has not seen,
+                // so a person with one new post opens on that one and not on
+                // the start of their day.
+                self.status_index = self.first_unseen(&sender);
                 self.status_viewer = Some(sender);
-                self.status_index = 0;
             }
             Action::CloseStatusViewer => {
                 self.status_viewer = None;
