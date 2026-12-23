@@ -4782,6 +4782,7 @@ impl Worker {
                 Some(&sync.call_creator_jid),
                 Some(sync.from_me),
                 &sync.record,
+                false,
             ),
             E::CallLogHistory(history) => {
                 if let Some(call_id) = history.record.call_id.clone() {
@@ -4790,6 +4791,7 @@ impl Worker {
                         history.call_creator_jid.as_ref(),
                         history.from_me,
                         &history.record,
+                        true,
                     );
                 }
             }
@@ -7488,7 +7490,7 @@ impl Worker {
                 }
                 if let Err(error) = self
                     .archive
-                    .insert_message(&row, (!keep_raw).then_some(raw.as_slice()))
+                    .insert_call_history_message(&row, (!keep_raw).then_some(raw.as_slice()))
                 {
                     failed += 1;
                     log::warn!("could not store a history message: {error}");

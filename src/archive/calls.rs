@@ -5,7 +5,7 @@
 //! [`crate::model::CALL_ENTRY_PREFIX`]).
 
 use super::{Archive, Result, params};
-use crate::model::{CALL_ENTRY_WINDOW, Message};
+use crate::model::{CALL_ENTRY_WINDOW, Content, Message};
 
 /// How many entries the Calls page lists.
 pub const CALL_LOG_LIMIT: usize = 500;
@@ -79,31 +79,80 @@ impl Archive {
             .and_then(|value| value.parse().ok()))
     }
 
-    /// Clears only the Calls page. Keeping a cutoff also keeps old calls from
-    /// reappearing when the phone sends more history. The chat entries stay.
-    pub fn clear_call_log_through(&self, timestamp: i64) -> Result<()> {
+    /// Snapshot all stored call keys, including calls whose phone timestamp is
+    /// ahead of this desktop. The clock is only a hint for later history imports.
+    pub fn clear_call_log(&self, timestamp: i64) -> Result<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO cleared_calls (chat, id)
+             SELECT chat, id FROM messages WHERE json_extract(content, '$.kind') = 'call'",
+            [],
+        )?;
         if self
             .call_log_cleared_through()?
-            .is_some_and(|cleared| cleared >= timestamp)
+            .is_none_or(|cleared| cleared < timestamp)
         {
-            return Ok(());
+            self.set_meta(CALL_LOG_CLEARED_THROUGH, &timestamp.to_string())?;
         }
-        self.set_meta(CALL_LOG_CLEARED_THROUGH, &timestamp.to_string())
+        transaction.commit()
+    }
+
+    /// Backfill must not restore older calls, but a new live call is not
+    /// history even when its phone clock is behind. Never reclassify an
+    /// already-stored call just because it later appears in a history chunk.
+    pub(crate) fn insert_call_history_message(
+        &self,
+        message: &Message,
+        raw: Option<&[u8]>,
+    ) -> Result<()> {
+        if !matches!(message.content, Content::Call { .. })
+            || self
+                .call_log_cleared_through()?
+                .is_none_or(|cleared| message.timestamp >= cleared)
+        {
+            return self.insert_message(message, raw);
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let known_twin = if message.id.starts_with(crate::model::CALL_ENTRY_PREFIX) {
+            false
+        } else {
+            !self
+                .local_call_twins(&message.chat, message.timestamp, message.from_me)?
+                .is_empty()
+        };
+        if !known_twin {
+            transaction.execute(
+                "INSERT OR IGNORE INTO cleared_calls (chat, id)
+                 SELECT ?1, ?2 WHERE NOT EXISTS (
+                     SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2
+                 )",
+                params![message.chat, message.id],
+            )?;
+        }
+        self.insert_message(message, raw)?;
+        transaction.commit()
+    }
+
+    /// The phone may replace a locally filed call with its own message.
+    pub(crate) fn carry_cleared_call(&self, chat: &str, from: &str, to: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO cleared_calls (chat, id)
+             SELECT chat, ?3 FROM cleared_calls WHERE chat = ?1 AND id = ?2",
+            params![chat, from, to],
+        )?;
+        Ok(())
     }
 
     /// The account's visible call entries, newest first.
     pub fn call_log(&self, limit: usize) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(
-            "SELECT chat, id FROM messages
-             WHERE json_extract(content, '$.kind') = 'call'
-             AND (?2 IS NULL OR timestamp > ?2)
-             ORDER BY timestamp DESC, rowid DESC LIMIT ?1",
+            "SELECT m.chat, m.id FROM messages AS m
+             WHERE json_extract(m.content, '$.kind') = 'call'
+             AND NOT EXISTS (SELECT 1 FROM cleared_calls AS c WHERE c.chat = m.chat AND c.id = m.id)
+             ORDER BY m.timestamp DESC, m.rowid DESC LIMIT ?1",
         )?;
         let keys: Vec<(String, String)> = statement
-            .query_map(
-                params![limit as i64, self.call_log_cleared_through()?],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?
+            .query_map([limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_>>()?;
         let mut entries = Vec::with_capacity(keys.len());
         for (chat, id) in keys {
@@ -189,15 +238,15 @@ mod tests {
                 .unwrap();
             assert_eq!(account.call_log(10).unwrap().len(), 1);
         }
-        archive.clear_call_log_through(100).unwrap();
-        archive.clear_call_log_through(75).unwrap();
+        archive.clear_call_log(100).unwrap();
+        archive.clear_call_log(75).unwrap();
         assert!(archive.call_log(10).unwrap().is_empty());
         assert_eq!(other.call_log(10).unwrap().len(), 1);
         drop(archive);
 
         let archive = open();
         archive
-            .insert_message(&entry(chat, "backfill", true, 90), None)
+            .insert_call_history_message(&entry(chat, "backfill", true, 90), None)
             .unwrap();
         archive
             .insert_message(&entry(chat, "new", true, 101), None)
@@ -214,6 +263,83 @@ mod tests {
         assert!(archive.message(chat, "old").unwrap().is_some());
         assert!(archive.message(chat, "backfill").unwrap().is_some());
         assert!(archive.message(chat, "ordinary").unwrap().is_some());
+    }
+
+    #[test]
+    fn clear_hides_existing_calls_even_when_their_phone_clock_is_ahead() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        for (id, time) in [("old", 50), ("same-second-old", 100), ("ahead", 300)] {
+            archive
+                .insert_message(&entry(chat, id, false, time), None)
+                .unwrap();
+        }
+        archive.clear_call_log(100).unwrap();
+        assert!(archive.call_log(10).unwrap().is_empty());
+
+        // A replay of a known call remains hidden even if its timestamp changes.
+        archive
+            .insert_call_history_message(&entry(chat, "ahead", false, 301), None)
+            .unwrap();
+        for (id, time) in [("same-second-new", 100), ("behind-new", 75)] {
+            archive
+                .insert_message(&entry(chat, id, false, time), None)
+                .unwrap();
+            archive
+                .insert_call_history_message(&entry(chat, id, false, time), None)
+                .unwrap();
+        }
+        let calls = archive.call_log(10).unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call.id.as_str())
+                .collect::<Vec<_>>(),
+            ["same-second-new", "behind-new"]
+        );
+        assert!(archive.message(chat, "ahead").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_failed_clear_rolls_back_the_call_snapshot() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        archive
+            .insert_message(&entry(chat, "old", false, 100), None)
+            .unwrap();
+        archive
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER block_watermark BEFORE INSERT ON meta
+             WHEN NEW.key = 'call_log_cleared_through'
+             BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+            )
+            .unwrap();
+
+        assert!(archive.clear_call_log(100).is_err());
+        assert_eq!(archive.call_log(10).unwrap()[0].id, "old");
+        assert_eq!(archive.call_log_cleared_through().unwrap(), None);
+    }
+
+    #[test]
+    fn a_replacement_phone_message_inherits_a_cleared_calls_visibility() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        let id = format!("{CALL_ENTRY_PREFIX}cleared");
+        archive
+            .insert_message(&entry(chat, &id, false, 300), None)
+            .unwrap();
+        archive.clear_call_log(100).unwrap();
+        archive
+            .insert_call_history_message(&entry(chat, "phone", false, 301), None)
+            .unwrap();
+        archive.carry_cleared_call(chat, &id, "phone").unwrap();
+        archive.delete_message(chat, &id).unwrap();
+        assert!(archive.call_log(10).unwrap().is_empty());
+        assert!(archive.message(chat, "phone").unwrap().is_some());
     }
 
     #[test]

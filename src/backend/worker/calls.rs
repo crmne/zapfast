@@ -1081,6 +1081,10 @@ impl Worker {
     /// message). The entry is local: an id of ZapFast's own, never sent, never
     /// unread.
     pub(super) fn file_call_entry(&mut self, entry: CallEntry) {
+        self.file_call_entry_with_source(entry, false);
+    }
+
+    fn file_call_entry_with_source(&mut self, entry: CallEntry, backfill: bool) {
         if entry.chat.is_empty() || entry.call_id.is_empty() || entry.timestamp <= 0 {
             return;
         }
@@ -1136,7 +1140,12 @@ impl Worker {
             forwarded: false,
             thumbnail: None,
         };
-        if let Err(error) = self.archive.insert_message(&message, None) {
+        let stored = if backfill {
+            self.archive.insert_call_history_message(&message, None)
+        } else {
+            self.archive.insert_message(&message, None)
+        };
+        if let Err(error) = stored {
             log::warn!("[CALL] a call entry could not be filed: {error}");
             return;
         }
@@ -1209,6 +1218,15 @@ impl Worker {
                 }
             };
         for id in twins {
+            if let Err(error) = self
+                .archive
+                .carry_cleared_call(&message.chat, &id, &message.id)
+            {
+                log::warn!(
+                    "[CALL] a duplicate call entry's visibility could not be copied: {error}"
+                );
+                continue;
+            }
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
                     chat: message.chat.clone(),
@@ -1300,6 +1318,7 @@ impl Worker {
         creator: Option<&Jid>,
         from_me: Option<bool>,
         record: &wa::CallLogRecord,
+        backfill: bool,
     ) {
         use wa::call_log_record::CallResult;
         let Some(from_me) = from_me else {
@@ -1347,7 +1366,7 @@ impl Worker {
                 account_was_on_call(status),
             )
         });
-        self.file_call_entry(CallEntry {
+        let entry = CallEntry {
             chat,
             caller,
             call_id: call_id.to_owned(),
@@ -1358,12 +1377,15 @@ impl Worker {
             duration: record.duration.unwrap_or(0).max(0) as u64,
             group: group.is_some(),
             participants: participants.flatten(),
-        });
+        };
+        self.file_call_entry_with_source(entry, backfill);
     }
 
     pub(super) fn clear_call_log(&mut self, through: i64) {
-        match self.archive.clear_call_log_through(through) {
-            Ok(()) => self.emit_call_log(),
+        match self.archive.clear_call_log(through) {
+            // The transaction marks every stored call. No separate read can
+            // fail between persistence and telling the UI what just happened.
+            Ok(()) => self.emit(Event::CallLog(Vec::new())),
             Err(error) => {
                 log::warn!("[CALL] the call log could not be cleared: {error}");
                 self.emit(Event::CallLogClearFailed);
@@ -2031,7 +2053,7 @@ mod tests {
             caller: None,
             call_id: "clear-history-fixture".into(),
             from_me: false,
-            timestamp: 100,
+            timestamp: 300,
             video: false,
             status: calls::CallOutcome::Missed,
             duration: 0,
@@ -2267,7 +2289,7 @@ mod tests {
             person("4917000000001:9@s.whatsapp.net", CallResult::CONNECTED),
             person("4917000000002@s.whatsapp.net", CallResult::REJECTED),
         ];
-        worker.call_log_entry("CALLGROUP1", None, Some(true), &record);
+        worker.call_log_entry("CALLGROUP1", None, Some(true), &record, false);
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0].chat, group);
@@ -2322,12 +2344,14 @@ mod tests {
             None,
             Some(true),
             &record(&["4917000000001:9@s.whatsapp.net", peer]),
+            false,
         );
         worker.call_log_entry(
             "CALLOWN2",
             None,
             Some(true),
             &record(&["200000000000009@lid", me]),
+            false,
         );
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1, "{filed:?}");
