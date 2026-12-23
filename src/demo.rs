@@ -19247,6 +19247,50 @@ mod tests {
         }
     }
 
+    /// #425: holding a finger on a message opens its menu, which is where a
+    /// touchscreen, with no pointer to hover, finds the reactions. The menu
+    /// stays when the finger lifts.
+    #[test]
+    fn holding_a_finger_on_a_message_opens_its_menu() {
+        for part in ["body", "beside"] {
+            let (mut app, ctx, chat) = sweep_chat(8);
+            let clock = std::cell::Cell::new(10.0);
+            let step = |app: &mut App, seconds: f64, events: Vec<egui::Event>| {
+                clock.set(clock.get() + seconds);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1180.0, 780.0),
+                        )),
+                        time: Some(clock.get()),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+            };
+            let at = if part == "body" {
+                drawn_rect(&ctx, &chat, "m003", "body").center()
+            } else {
+                let bubble = drawn_rect(&ctx, &chat, "m003", "rect");
+                egui::pos2(bubble.right() + 120.0, bubble.center().y)
+            };
+            step(&mut app, 0.1, finger(egui::TouchPhase::Start, at));
+            step(&mut app, 0.1, vec![]);
+            assert!(!egui::Popup::is_any_open(&ctx), "{part}: a tap opens none");
+            step(&mut app, 1.5, vec![]);
+            step(&mut app, 0.1, vec![]);
+            assert!(egui::Popup::is_any_open(&ctx), "{part}: the menu opens");
+            step(&mut app, 0.1, finger(egui::TouchPhase::End, at));
+            step(&mut app, 0.1, vec![]);
+            assert!(egui::Popup::is_any_open(&ctx), "{part}: the menu stays");
+            assert!(!text_selected(&ctx));
+            assert!(selected_ids(&app).is_empty());
+        }
+    }
+
     /// #246: while selecting, a drag over messages sweeps them into the
     /// selection, text included, and dragging back leaves rows out again.
     #[test]

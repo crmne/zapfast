@@ -6330,8 +6330,12 @@ fn bubble_frame(
     let viewport = ui.clip_rect();
     let shown =
         Rect::from_x_y_ranges(viewport.x_range(), bubble.rect.y_range()).intersect(viewport);
+    // Holding a finger on a message is a touchscreen's right-click.
+    let long_touched = ui
+        .ctx()
+        .interaction_snapshot(|snapshot| snapshot.long_touched.is_some());
     let right_clicked = ui.input(|input| {
-        input.pointer.secondary_clicked()
+        (input.pointer.secondary_clicked() || long_touched)
             && input
                 .pointer
                 .interact_pos()

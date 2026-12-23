@@ -763,7 +763,7 @@ the text instead of landing precisely on a letter. In long chats, the view
 stays in place while you select text. Hold the pointer near the top or bottom
 edge to scroll and extend the selection; messages that leave the screen remain
 included when you copy. On a touchscreen, dragging a finger over messages
-scrolls them instead. A selection across messages uses WhatsApp's sharing
+scrolls them instead, and holding a finger on one opens its menu. A selection across messages uses WhatsApp's sharing
 format:
 
 ```
