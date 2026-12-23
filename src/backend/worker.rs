@@ -4968,7 +4968,7 @@ impl Worker {
                         .as_ref()
                         .map(|message| format!(": {message}"))
                         .unwrap_or_default();
-                    self.emit(Event::Error(crate::a11y::fill(
+                    self.emit(Event::ConnectionError(crate::a11y::fill(
                         &crate::i18n::gettext(
                             self.locale,
                             "WhatsApp connection failed ({:?}){detail}",
@@ -4981,7 +4981,7 @@ impl Worker {
                 }
             }
             E::StreamReplaced(_) => {
-                self.emit(Event::Error(
+                self.emit(Event::ConnectionError(
                     crate::i18n::gettext(
                         self.locale,
                         "Another WhatsApp Web session replaced this one",

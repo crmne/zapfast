@@ -1793,6 +1793,9 @@ pub enum Event {
         failure: ArchiveFailure,
     },
     Error(String),
+    /// WhatsApp refused or replaced this account's connection. Shown like an
+    /// error, and taken back once the account is connected again.
+    ConnectionError(String),
     /// A change to a group's name or photo went to WhatsApp (`saving`), or
     /// WhatsApp answered it.
     GroupSaving {

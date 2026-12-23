@@ -874,6 +874,9 @@ pub struct App {
     /// under the pointer or lose Alt+Up/Down's place.
     all_unread_kept: HashSet<(AccountId, ChatId)>,
     pub toasts: Vec<Toast>,
+    /// Each account's latest connection error, whose toast is taken back once
+    /// the account reconnects.
+    connection_errors: Vec<(AccountId, String)>,
     pub actions: Vec<Action>,
     /// Invalidates editor history when a composer closes and reopens before
     /// another frame, including a new session reusing the same account id.
@@ -1853,6 +1856,7 @@ impl App {
             all_unread_stale: true,
             all_unread_kept: HashSet::new(),
             toasts: Vec::new(),
+            connection_errors: Vec::new(),
             actions: Vec::new(),
             composer_undo_epoch: 0,
             prefilled: None,
@@ -5638,6 +5642,7 @@ impl App {
                     self.timer_saving.remove(&chat);
                 }
             }
+            Event::ConnectionError(message) => self.toast_connection_error(message),
             Event::Error(message) => {
                 self.sticker_import_pending = false;
                 // The worker sends the English catalog key. `gettext` only
@@ -5826,6 +5831,7 @@ impl App {
         }
         match &status {
             LinkStatus::Connected => {
+                self.clear_connection_error();
                 for conversation in self.conversations.values_mut() {
                     for message in &mut conversation.messages {
                         if let Content::Poll { state, .. } = &mut message.content {
@@ -11576,6 +11582,38 @@ impl App {
         });
     }
 
+    /// Shows why this account's link failed, until it is dismissed or the
+    /// account is connected again.
+    fn toast_connection_error(&mut self, message: String) {
+        let account = self.account().id.clone();
+        self.connection_errors.retain(|(id, _)| *id != account);
+        self.connection_errors.push((account, message.clone()));
+        self.toast_error(message);
+    }
+
+    /// Takes back this account's connection error now that it is connected
+    /// (#1580). Another account that failed the same way shares the toast and
+    /// keeps it.
+    fn clear_connection_error(&mut self) {
+        let account = self.account().id.clone();
+        let Some(index) = self
+            .connection_errors
+            .iter()
+            .position(|(id, _)| *id == account)
+        else {
+            return;
+        };
+        let (_, message) = self.connection_errors.remove(index);
+        if self
+            .connection_errors
+            .iter()
+            .all(|(_, other)| *other != message)
+        {
+            self.toasts
+                .retain(|toast| toast.kind != ToastKind::Error || toast.message != message);
+        }
+    }
+
     /// Starts the quote a starred row asked for, once the message it points at
     /// is in the open chat. The composer drops a quote whose message has not
     /// loaded, so waiting for it here keeps Reply working from the list.
@@ -14245,6 +14283,34 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("Back online"))
         );
+    }
+
+    #[test]
+    fn a_connection_error_goes_once_its_account_reconnects() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let failure = || Event::ConnectionError("Connection failed".into());
+        app.toast_error("Could not send");
+        app.apply_backend_event(failure(), true);
+        app.active = 1;
+        app.apply_backend_event(failure(), true);
+        assert_eq!(app.toasts.len(), 2, "both accounts share one toast");
+        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message == "Connection failed"),
+            "the other account is still failing"
+        );
+        app.active = 0;
+        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
+        let errors: Vec<_> = app
+            .toasts
+            .iter()
+            .filter(|toast| toast.kind == ToastKind::Error)
+            .map(|toast| toast.message.as_str())
+            .collect();
+        assert_eq!(errors, ["Could not send"], "other errors wait to be read");
     }
 
     #[test]
