@@ -496,6 +496,41 @@ pub fn play_sound(sound: NotificationSound) {
     }
 }
 
+/// Plays the short pop that says a like landed. It is made here rather than
+/// kept as a file: a tenth of a second of a soft tone, quiet and done, so a
+/// like in a group chat does not turn into a chime.
+pub fn play_like_sound() {
+    let spawned = std::thread::Builder::new()
+        .name("like-sound".into())
+        .spawn(|| {
+            let played = (|| -> Result<(), String> {
+                // The tone is shaped through the Source trait's own methods.
+                use rodio::Source as _;
+                let device = crate::audio::open_output(None)?;
+                let player = rodio::Player::connect_new(device.mixer());
+                player.set_volume(0.18);
+                let tone = rodio::source::SineWave::new(660.0)
+                    .take_duration(std::time::Duration::from_millis(90))
+                    .amplify(0.5)
+                    .fade_in(std::time::Duration::from_millis(6));
+                player.append(tone);
+                while !player.empty() {
+                    if device.failed() {
+                        return Err("the sound output failed".to_owned());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Ok(())
+            })();
+            if let Err(error) = played {
+                log::debug!("like sound not played: {error}");
+            }
+        });
+    if let Err(error) = spawned {
+        log::debug!("no thread for a like sound: {error}");
+    }
+}
+
 trait ReadSeek: std::io::Read + std::io::Seek + Send + Sync {}
 impl<T: std::io::Read + std::io::Seek + Send + Sync> ReadSeek for T {}
 

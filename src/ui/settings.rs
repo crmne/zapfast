@@ -807,6 +807,12 @@ fn sections(app: &App) -> Vec<Section> {
         receipts_note,
         |settings| &mut settings.send_read_receipts,
     );
+    let like_note = translated(locale, "A short, quiet pop when WhatsApp takes a like on a status.");
+    privacy.toggle(
+        translated(locale, "Sound when a like lands"),
+        like_note,
+        |settings| &mut settings.like_sound,
+    );
     privacy.account_toggle(
         translated(locale, "Show when you are typing"),
         "",

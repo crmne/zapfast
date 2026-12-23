@@ -5363,6 +5363,10 @@ impl App {
             }
             Event::StatusLiked { id, liking } => {
                 if liking {
+                    // The pop is for a like WhatsApp took, not for the tap.
+                    if self.settings.like_sound {
+                        crate::notify::play_like_sound();
+                    }
                     self.status_likes.insert(id);
                 } else {
                     self.status_likes.remove(&id);

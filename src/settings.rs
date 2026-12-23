@@ -426,12 +426,20 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+/// A setting that is on for a settings file written before it existed.
+fn sound_by_default() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// [`SETTINGS_VERSION`] when written; missing, and so 0, in older files.
     #[serde(default)]
     pub version: u32,
+    /// Whether a like that lands plays its short pop. On by default.
+    #[serde(default = "sound_by_default")]
+    pub like_sound: bool,
     pub theme: ThemeChoice,
     /// Whether a `"system"` theme is really Messages. The file says
     /// `"system"` for Messages, which releases before it read as Follow
@@ -716,6 +724,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            like_sound: true,
             theme: ThemeChoice::System,
             messages_theme: false,
             font: FontChoice::System,
