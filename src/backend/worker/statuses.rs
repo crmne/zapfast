@@ -12,6 +12,9 @@ use super::*;
 use crate::archive::STATUS_CHAT;
 use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
 
+/// What a status like sends: the heart WhatsApp's own like sends.
+const STATUS_LIKE: &str = "\u{2764}";
+
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
 enum NoAudience {
@@ -418,6 +421,60 @@ impl Worker {
             expiration,
             None,
         ));
+    }
+
+    /// Likes one status the person tapped the heart on. WhatsApp carries a
+    /// status like as a reaction on the post itself: it goes to the poster's
+    /// chat, naming the status broadcast and the post, which is the same
+    /// shape the phone sends.
+    ///
+    /// Nothing here likes a post on its own, and nothing likes a run of them:
+    /// one call is one tap.
+    pub(super) fn like_status(&mut self, id: String, sender: ChatId) {
+        let Some(client) = self.connected_client() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let Some(jid) = Self::jid_of(&sender) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "This status has nobody to like")
+                    .into_owned(),
+            ));
+            return;
+        };
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let key = {
+                let mut proto = wa::MessageKey::default();
+                // The post is not a message in the poster's chat: it lives on
+                // the status broadcast, and that is what the reaction names.
+                proto.remote_jid = Some(Jid::status_broadcast().to_string());
+                proto.from_me = Some(false);
+                proto.id = Some(id.clone());
+                proto.participant = Some(jid.to_string());
+                proto
+            };
+            let result = client
+                .send_reaction_raw(jid, key, STATUS_LIKE)
+                .await
+                .map_err(|error| error.to_string());
+            let _ = commands.send(Command::StatusLiked {
+                session,
+                id,
+                error: result.err(),
+            });
+        });
+    }
+
+    /// Records a like the server took, or says why it did not.
+    pub(super) fn status_liked(&mut self, id: String, error: Option<String>) {
+        match error {
+            Some(error) => self.emit(Event::Error(error)),
+            None => self.emit(Event::StatusLiked { id }),
+        }
     }
 
     /// Files a deletion WhatsApp accepted, or says why it did not.

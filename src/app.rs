@@ -5182,6 +5182,9 @@ impl App {
                     self.status_index = position;
                 }
             }
+            Event::StatusLiked { id } => {
+                self.status_likes.insert(id);
+            }
             Event::StatusPosted { attempt } => {
                 if let Some((posting, draft)) = &self.status_posting
                     && *posting == attempt
@@ -9937,6 +9940,9 @@ impl App {
             }
             Action::DeleteStatus { id } => {
                 self.backend.send(Command::DeleteStatus { id });
+            }
+            Action::LikeStatus { id, sender } => {
+                self.backend.send(Command::LikeStatus { id, sender });
             }
             Action::ReplyToStatus { id, sender, text } => {
                 // A reply is the person's own words: an empty one is not sent,

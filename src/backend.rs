@@ -702,6 +702,18 @@ pub enum Command {
         sender: ChatId,
         text: String,
     },
+    /// Likes status `id`, which WhatsApp carries as a reaction on the post.
+    /// Only ever sent for a heart the person tapped.
+    LikeStatus {
+        id: String,
+        sender: ChatId,
+    },
+    /// Internal: the like on status `id` went out, or `error` says why not.
+    StatusLiked {
+        session: u64,
+        id: String,
+        error: Option<String>,
+    },
     /// Internal: our post `id` was deleted for everyone, or `error` says why
     /// it was not.
     StatusDeleted {
@@ -1975,6 +1987,10 @@ pub enum Event {
     StatusFailed {
         attempt: u64,
         error: String,
+    },
+    /// A status the person liked, so the viewer's heart can stay filled.
+    StatusLiked {
+        id: String,
     },
     /// The picture picked for a status post, under the pick that asked, or
     /// none when the picker closed.

@@ -8962,6 +8962,12 @@ impl Worker {
             Command::ReplyToStatus { id, sender, text } => {
                 self.reply_to_status(id, sender, text)
             }
+            Command::LikeStatus { id, sender } => self.like_status(id, sender),
+            Command::StatusLiked { session, id, error } => {
+                if session == self.account_session {
+                    self.status_liked(id, error);
+                }
+            }
             Command::StatusDeleted { session, id, error } => {
                 // A deletion that finished after a logout belongs to the
                 // account that went away.

@@ -4028,6 +4028,12 @@ pub enum Action {
         sender: ChatId,
         text: String,
     },
+    /// Likes one status the person tapped the heart on. Nothing likes a post
+    /// on its own.
+    LikeStatus {
+        id: String,
+        sender: ChatId,
+    },
     /// Places a call the reader agreed may skip the proxy.
     CallWithoutProxy {
         chat: ChatId,
