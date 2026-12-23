@@ -785,8 +785,14 @@ mod tests {
         reqwest::Url::parse(&format!("http://{address}/")).unwrap()
     }
 
+    /// A client that reaches the pages served on this machine.
+    fn test_client() -> reqwest::Client {
+        crate::proxy::https_ready();
+        reqwest::Client::new()
+    }
+
     async fn read_url(url: reqwest::Url, wait: Duration) -> String {
-        let response = reqwest::Client::new().get(url).send().await.unwrap();
+        let response = test_client().get(url).send().await.unwrap();
         let body = read_head(response, tokio::time::Instant::now() + wait).await;
         String::from_utf8(body).unwrap()
     }
@@ -829,14 +835,9 @@ mod tests {
         let url = local_page(sent, 100_000).await;
         // Reading stops `PARSE_TIME` before this, 300 ms from now.
         let deadline = tokio::time::Instant::now() + PARSE_TIME + Duration::from_millis(300);
-        let preview = preview_from(
-            &reqwest::Client::new(),
-            url.to_string(),
-            url.clone(),
-            deadline,
-        )
-        .await
-        .expect("a preview from what came");
+        let preview = preview_from(&test_client(), url.to_string(), url.clone(), deadline)
+            .await
+            .expect("a preview from what came");
         // `timeout_at` returns once its deadline has passed, so allow the
         // scheduler a moment past it.
         assert!(
