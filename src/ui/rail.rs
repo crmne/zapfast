@@ -79,15 +79,33 @@ pub(crate) fn badge_rect_id(destination: Destination) -> egui::Id {
 /// side. Beside the list the row is the title bar the buttons share with the
 /// headers. With the list hidden, macOS's lights have a strip of their own
 /// above the rail instead ([`super::macos_title_strip`]), and the caption
-/// buttons ZapFast draws on the left (GNOME's) their own row. Zero when no
-/// buttons sit over the rail.
+/// buttons ZapFast draws their own row. The rail stands at the reading
+/// start, so drawn buttons count only on that side: GNOME's on the left in a
+/// left-to-right layout, Windows' on the right in a right-to-left one. Zero
+/// when no buttons sit over the rail.
 pub(crate) fn buttons_row(ctx: &egui::Context, hidden: bool, strip: bool) -> f32 {
-    if strip || theme::traffic_light_inset(ctx) <= 0.0 {
-        0.0
-    } else if !hidden || theme::macos_chrome(ctx) {
-        theme::TOP_BAR_HEIGHT
+    if strip {
+        return 0.0;
+    }
+    if theme::macos_chrome(ctx) {
+        return if theme::traffic_light_inset(ctx) > 0.0 {
+            theme::TOP_BAR_HEIGHT
+        } else {
+            0.0
+        };
+    }
+    let footprint = theme::caption_footprint(ctx);
+    let over_rail = if crate::rtl::is(ctx) {
+        footprint.right
     } else {
-        theme::caption_footprint(ctx).height
+        footprint.left
+    };
+    if over_rail <= 0.0 {
+        0.0
+    } else if hidden {
+        footprint.height
+    } else {
+        theme::TOP_BAR_HEIGHT
     }
 }
 
@@ -219,8 +237,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     let palette = app.palette;
     let strip = super::macos_title_strip(app, ui.ctx());
     // Beside the list, the window's buttons over the rail (the traffic
-    // lights, or the caption buttons ZapFast draws on the left) sit in one
-    // title bar with the headers, so the rail's top takes the list's colour.
+    // lights, or the caption buttons ZapFast draws on the rail's side) sit
+    // in one title bar with the headers, so the rail's top takes the list's
+    // colour.
     let title_bar = !hidden && buttons_row(ui.ctx(), hidden, strip) > 0.0;
     // Its own panel id: sharing the list's would hand that resizable panel
     // this narrow width, and it would save it as the list's width.
@@ -671,5 +690,59 @@ mod tests {
             Destination::Chats.actions(&app).as_slice(),
             [Action::ShowArchived(false)]
         ));
+    }
+
+    /// The rail's top clearance follows the side the rail sits on: drawn
+    /// caption buttons reserve their row only over the rail, expanded or
+    /// collapsed, while macOS keeps its title bar either way.
+    #[test]
+    fn buttons_row_follows_the_rails_side() {
+        use fastframe_titlebar::Footprint;
+
+        let left = Footprint {
+            left: 122.0,
+            right: 0.0,
+            height: 41.0,
+        };
+        let right = Footprint {
+            left: 0.0,
+            right: 138.0,
+            height: 41.0,
+        };
+        if !cfg!(target_os = "macos") {
+            for (footprint, rtl, expanded, hidden) in [
+                (left, false, theme::TOP_BAR_HEIGHT, left.height),
+                (left, true, 0.0, 0.0),
+                (right, false, 0.0, 0.0),
+                (right, true, theme::TOP_BAR_HEIGHT, right.height),
+            ] {
+                let ctx = egui::Context::default();
+                crate::rtl::set(&ctx, rtl);
+                theme::preview_titlebar(&ctx, footprint);
+                assert_eq!(
+                    buttons_row(&ctx, false, false),
+                    expanded,
+                    "{footprint:?} rtl={rtl}"
+                );
+                assert_eq!(
+                    buttons_row(&ctx, true, false),
+                    hidden,
+                    "{footprint:?} rtl={rtl}"
+                );
+                assert_eq!(
+                    buttons_row(&ctx, false, true),
+                    0.0,
+                    "the strip stands above it"
+                );
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::rtl::set(&ctx, true);
+        theme::preview_macos(&ctx);
+        if theme::traffic_light_inset(&ctx) > 0.0 {
+            assert_eq!(buttons_row(&ctx, false, false), theme::TOP_BAR_HEIGHT);
+            assert_eq!(buttons_row(&ctx, true, false), theme::TOP_BAR_HEIGHT);
+            assert_eq!(buttons_row(&ctx, true, true), 0.0);
+        }
     }
 }

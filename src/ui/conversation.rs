@@ -453,17 +453,13 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 // With no chat list beside it, the header clears the traffic
                 // lights itself. Reading right to left, the chat list stands
                 // on the right, so the header reaches the window's left edge
-                // beside an expanded list too.
+                // beside a full list too, including one Calls or Communities
+                // forces open while the chats are collapsed.
                 if theme::macos_chrome(ui.ctx())
-                    && (narrow
-                        || (crate::rtl::enabled(ui)
-                            && app.sidebar_mode() == crate::model::SidebarDisplayMode::Expanded))
+                    && (narrow || (crate::rtl::enabled(ui) && super::full_list(app)))
                 {
                     ui.add_space(theme::traffic_light_inset(ui.ctx()));
-                } else if app.sidebar_mode() == crate::model::SidebarDisplayMode::CollapsedIconsOnly
-                    && app.page == crate::model::Page::Chats
-                    && !super::macos_title_strip(app, ui.ctx())
-                {
+                } else if !super::full_list(app) && !super::macos_title_strip(app, ui.ctx()) {
                     // Beside the rail alone, the lights reach over this header,
                     // unless they have the strip above it.
                     ui.add_space(super::rail::lights_overhang(ui.ctx()));
@@ -637,6 +633,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     ui.painter()
                         .set(name_pill, glass(&palette, glass_rect, NAME_GLASS_RADIUS));
                 }
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(header_info_id(), block.rect));
                 let block = ui
                     .interact(
                         block.rect,
@@ -992,6 +990,12 @@ pub(crate) fn back_button_id() -> egui::Id {
 /// Where the conversation header's row was laid out, for layout tests.
 pub(crate) fn header_row_id() -> egui::Id {
     egui::Id::unique("conversation-header-row")
+}
+
+/// Where the conversation header's avatar and title were laid out, for
+/// layout tests.
+pub(crate) fn header_info_id() -> egui::Id {
+    egui::Id::unique("conversation-header-info")
 }
 
 /// What the header says of `names` doing `activity` in a group. Filled in

@@ -158,6 +158,15 @@ fn announce(app: &mut App, ctx: &egui::Context) {
     app.announcer.show(ctx, !app.app_lock.is_locked());
 }
 
+/// Whether the list pane is displayed in full beside the rail: expanded, or
+/// forced open by a page whose own list it is. Only the chats collapse into
+/// the rail's avatars, so a collapsed sidebar still shows a full list on
+/// Calls, Updates and Communities.
+pub(crate) fn full_list(app: &App) -> bool {
+    app.sidebar_mode() == SidebarDisplayMode::Expanded
+        || matches!(app.page, Page::Calls | Page::Updates | Page::Communities)
+}
+
 /// The chat list, or the open chat or page with the list beside it unless
 /// the window is narrow.
 fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
@@ -171,8 +180,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     // too little room for it and the conversation, the list and the rail
     // step aside while the panel is open. The Calls tab's history needs the
     // full list pane: only the chats collapse into the rail's avatars.
-    let full_list = app.sidebar_mode() == SidebarDisplayMode::Expanded
-        || matches!(app.page, Page::Calls | Page::Updates | Page::Communities);
+    let full_list = full_list(app);
     let mut list_width = chats::compact_width(ui.ctx());
     if full_list {
         list_width += app.settings.sidebar_width;
@@ -883,8 +891,7 @@ pub fn macos_title_strip(app: &App, ctx: &egui::Context) -> bool {
     {
         return false;
     }
-    let full_list = app.sidebar_mode() == SidebarDisplayMode::Expanded
-        || matches!(app.page, Page::Calls | Page::Updates | Page::Communities);
+    let full_list = full_list(app);
     // The info panel can push the rail aside, as `main_view` decides.
     let crowded = app.info_visible()
         && ctx.content_rect().width() - chats::compact_width(ctx)

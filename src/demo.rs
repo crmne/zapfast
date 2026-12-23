@@ -30026,6 +30026,7 @@ mod rail_tests {
             data.remove::<egui::Rect>(rail::rect_id());
             data.remove::<egui::Rect>(crate::ui::chats::header_row_id());
             data.remove::<egui::Rect>(crate::ui::conversation::header_row_id());
+            data.remove::<egui::Rect>(crate::ui::conversation::header_info_id());
             for chat in &app.chats {
                 data.remove::<egui::Rect>(crate::ui::chats::compact_chat_id(&chat.id));
             }
@@ -30421,10 +30422,12 @@ mod rail_tests {
     }
 
     /// The lit Chats plate sits as far below what is above it as from the
-    /// rail's left edge: the window's top under the desktop's own title bar
-    /// or with the caption buttons on the right; the title bar the window's
-    /// buttons share with the headers beside the list; and with the list
-    /// hidden, the macOS lights' strip or the row of GNOME's left buttons.
+    /// rail's outer edge: the window's top under the desktop's own title bar
+    /// or with the caption buttons on the other side; the title bar the
+    /// window's buttons share with the headers beside the list; and with the
+    /// list hidden, the macOS lights' strip or the row of the caption
+    /// buttons over the rail, GNOME's on the left or, right to left,
+    /// Windows' on the right.
     #[test]
     fn the_chats_plate_keeps_one_margin_to_the_side_and_above() {
         use fastframe_titlebar::Footprint;
@@ -30438,7 +30441,8 @@ mod rail_tests {
             right: 0.0,
             height: 41.0,
         };
-        // (chrome, list hidden, what the plate sits under).
+        // (chrome, macOS, list hidden, right to left, what the plate sits
+        // under).
         enum Above {
             /// The rail's own top.
             Rail,
@@ -30447,24 +30451,33 @@ mod rail_tests {
             /// The caption buttons' row.
             Buttons,
         }
-        let cases: [(Option<Footprint>, bool, bool, Above); 8] = [
-            (None, false, false, Above::Rail),
-            (None, false, true, Above::Rail),
-            (Some(right), false, false, Above::Rail),
-            (Some(right), false, true, Above::Rail),
-            (Some(gnome_left), false, false, Above::Header),
-            (Some(gnome_left), false, true, Above::Buttons),
-            (None, true, false, Above::Header),
+        let cases: [(Option<Footprint>, bool, bool, bool, Above); 12] = [
+            (None, false, false, false, Above::Rail),
+            (None, false, true, false, Above::Rail),
+            (Some(right), false, false, false, Above::Rail),
+            (Some(right), false, true, false, Above::Rail),
+            (Some(gnome_left), false, false, false, Above::Header),
+            (Some(gnome_left), false, true, false, Above::Buttons),
+            (None, true, false, false, Above::Header),
             // The lights' strip is above the rail, which starts under it.
-            (None, true, true, Above::Rail),
+            (None, true, true, false, Above::Rail),
+            // Right to left the rail stands under Windows' buttons on the
+            // right, expanded or collapsed, and clear of GNOME's on the left.
+            (Some(right), false, false, true, Above::Header),
+            (Some(right), false, true, true, Above::Buttons),
+            (Some(gnome_left), false, false, true, Above::Rail),
+            (Some(gnome_left), false, true, true, Above::Rail),
         ];
-        for (footprint, macos, hidden, above) in cases {
+        for (footprint, macos, hidden, rtl, above) in cases {
             // A Mac lays out its own way whichever the preview says.
             if cfg!(target_os = "macos") && !macos {
                 continue;
             }
             let mut app = app();
             apply_flags(&mut app, Some(if hidden { "chat,rail" } else { "chat" }));
+            if rtl {
+                app.locale = crate::i18n::Locale::Arabic;
+            }
             let ctx = egui::Context::default();
             app.attach(&ctx);
             if macos {
@@ -30476,7 +30489,7 @@ mod rail_tests {
             for _ in 0..3 {
                 frame(&mut app, &ctx, 1180.0, Vec::new());
             }
-            let case = format!("macOS={macos}, {footprint:?}, hidden={hidden}");
+            let case = format!("macOS={macos}, {footprint:?}, hidden={hidden}, rtl={rtl}");
             assert!(Destination::Chats.lit(&app), "{case}");
             let rail = rail_rect(&ctx).expect("the rail is drawn");
             let chats = destination_rect(&ctx, Destination::Chats);
@@ -30485,9 +30498,13 @@ mod rail_tests {
                 Above::Header => recorded(&ctx, crate::ui::conversation::header_rect_id())
                     .expect("the open chat's header")
                     .bottom(),
-                Above::Buttons => gnome_left.height,
+                Above::Buttons => footprint.expect("buttons over the rail").height,
             };
-            let side = chats.left() - rail.left();
+            let side = if rtl {
+                rail.right() - chats.right()
+            } else {
+                chats.left() - rail.left()
+            };
             let top = chats.top() - edge;
             assert!(side > 0.0, "{case}: {chats:?} in {rail:?}");
             assert!(
@@ -31033,6 +31050,28 @@ mod rail_tests {
                 );
             }
             if rtl {
+                // Calls and Communities force the full list open while the
+                // chats are collapsed, with no title strip above it: the
+                // avatar and title still clear the lights.
+                app.sidebar_visible = false;
+                for page in [Page::Calls, Page::Communities] {
+                    app.page = page;
+                    for _ in 0..4 {
+                        frame(&mut app, &ctx, 1180.0, Vec::new());
+                    }
+                    assert!(
+                        !crate::ui::macos_title_strip(&app, &ctx),
+                        "{page:?}: the forced list leaves no strip"
+                    );
+                    let info = recorded(&ctx, crate::ui::conversation::header_info_id())
+                        .expect("the header's avatar and title");
+                    assert!(
+                        info.left() >= lights,
+                        "{page:?}: {info:?} is under the traffic lights"
+                    );
+                }
+                app.page = Page::Chats;
+                app.sidebar_visible = true;
                 // In a narrow pane Back is the header's first control at the
                 // physical left, after the lights.
                 for _ in 0..8 {
