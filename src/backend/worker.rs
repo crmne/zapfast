@@ -1446,6 +1446,7 @@ pub async fn run(
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
         sticker_sounds: HashMap::new(),
+        archived_sounds: None,
         emoji_cache: HashMap::new(),
         favorite_fetches: HashSet::new(),
         sticker_pace: Default::default(),
@@ -2123,10 +2124,13 @@ struct Worker {
     /// Cancel flags of the files being sent.
     /// Content hashes of the stickers last listed in Recent, by file.
     recent_hashes: HashMap<PathBuf, String>,
-    /// The sound of each audio sticker the picker lists under Recent and
-    /// Received, by its picture's hash, so sending one from any copy of the
-    /// picture keeps its sound.
+    /// The sound of each audio sticker the picker lists under Recent,
+    /// Received or Favorites, by its picture's hash, so sending one from any
+    /// copy of the picture keeps its sound.
     sticker_sounds: HashMap<String, wa::message::AudioMessage>,
+    /// The sounds of every audio sticker in the archive, read when a favorite
+    /// has none on the shelves, and read again once the archive has changed.
+    archived_sounds: Option<stickers::ArchivedSounds>,
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
@@ -5581,6 +5585,7 @@ impl Worker {
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
         self.sticker_sounds.clear();
+        self.archived_sounds = None;
         self.stop_bot().await;
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
@@ -23680,6 +23685,7 @@ mod receipt_tests {
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
             sticker_sounds: HashMap::new(),
+            archived_sounds: None,
             emoji_cache: HashMap::new(),
             favorite_fetches: HashSet::new(),
             sticker_pace: Default::default(),

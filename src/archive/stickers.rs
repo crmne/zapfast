@@ -137,6 +137,32 @@ impl Archive {
         rows.collect()
     }
 
+    /// Messages of audio stickers, newest first, to find a favorite's sound.
+    /// Received ones count only with `received`, and never from locked chats.
+    pub fn audio_sticker_raws(&self, received: bool) -> Result<Vec<Vec<u8>>> {
+        let mut statement = self.connection.prepare(
+            "SELECT raw FROM messages
+             WHERE json_extract(content, '$.kind') = 'sticker'
+               AND json_extract(content, '$.audio') IS NOT NULL AND raw IS NOT NULL
+               AND (from_me OR (?1 AND NOT EXISTS (
+                   SELECT 1 FROM chats WHERE chats.id = messages.chat AND chats.locked)))
+             ORDER BY timestamp DESC",
+        )?;
+        let rows = statement.query_map(params![received], |row| row.get(0))?;
+        rows.collect()
+    }
+
+    /// Changes whenever the archive is written, a message added or a chat
+    /// locked, so a list read from [`Self::audio_sticker_raws`] knows when it
+    /// may be out of date.
+    pub fn audio_sticker_stamp(&self) -> Result<(i64, i64)> {
+        self.connection.query_row(
+            "SELECT (SELECT COALESCE(MAX(rowid), 0) FROM messages), total_changes()",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
     /// Raw sticker messages, newest first, to find a sticker's CDN references.
     pub fn sticker_message_raws(&self, limit: usize) -> Result<Vec<Vec<u8>>> {
         let mut statement = self.connection.prepare(
