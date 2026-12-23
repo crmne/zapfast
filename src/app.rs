@@ -90,6 +90,9 @@ pub struct ScrollRoute {
     /// Kept after the gesture settles so late native momentum cannot follow a
     /// conversation switch into the newly opened transcript.
     message_chat: Option<(AccountId, ChatId)>,
+    /// Once the view changes, keep rejecting the old native contact even if
+    /// the reader returns to the same conversation before that contact ends.
+    message_scroll_revoked: bool,
     /// Whether a Windows touchpad contact is still down. A contact can be
     /// stationary for several frames before its first movement arrives.
     trackpad_contact_active: bool,
@@ -152,13 +155,16 @@ impl ScrollRoute {
             .as_ref()
             .is_some_and(|owner| current_chat.as_ref() != Some(owner))
         {
+            self.message_scroll_revoked = true;
             self.owner = None;
             self.last_input = None;
             self.lifted = false;
             self.trackpad_contact_active = false;
             #[cfg(windows)]
             {
-                self.native_wheel_action = NativeWheelActionState::default();
+                if !input.trackpad_started {
+                    self.native_wheel_action = NativeWheelActionState::default();
+                }
             }
         }
         // Floating layers, such as menus and dialogs, are no pane.
@@ -178,6 +184,7 @@ impl ScrollRoute {
             .last_input
             .is_some_and(|at| now - at < SCROLL_GESTURE_GAP);
         if input.trackpad_started {
+            self.message_scroll_revoked = false;
             self.owner = under;
             self.message_chat = if under == Some(ScrollPane::Messages) {
                 current_chat.clone()
@@ -13725,15 +13732,31 @@ impl App {
     /// Filtering in `frame_ui` is too late because `InputState` has already
     /// processed the events.
     #[cfg(windows)]
-    pub fn filter_stale_message_scroll_before_egui(&self, input: &mut egui::RawInput) {
+    pub fn filter_stale_message_scroll_before_egui(&mut self, input: &mut egui::RawInput) {
         let current_chat = self.scroll_chat_identity();
-        let stale_message_scroll = self
+        let owner_changed = self
             .scroll_route
             .message_chat
             .as_ref()
             .is_some_and(|owner| current_chat.as_ref() != Some(owner));
+        if owner_changed {
+            self.scroll_route.message_scroll_revoked = true;
+        }
+        let stale_message_scroll = owner_changed || self.scroll_route.message_scroll_revoked;
         if stale_message_scroll {
             input.events = filter_stale_native_momentum(&input.events, true);
+            if input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::MouseWheel {
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                        ..
+                    }
+                )
+            }) {
+                self.scroll_route.message_scroll_revoked = false;
+            }
         }
     }
 
@@ -17914,6 +17937,13 @@ mod tests {
             last_input: Some(1.0),
             ..Default::default()
         };
+        #[cfg(windows)]
+        {
+            route.native_wheel_action = NativeWheelActionState {
+                modifiers: egui::Modifiers::SHIFT,
+                active: true,
+            };
+        }
 
         route.route_for_chat(
             &context,
@@ -17923,6 +17953,93 @@ mod tests {
         );
 
         assert_eq!(route.owner, None);
+        #[cfg(windows)]
+        {
+            assert_eq!(route.native_wheel_action.modifiers, egui::Modifiers::NONE);
+            assert!(!route.native_wheel_action.active);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacement_trackpad_contact_keeps_its_pane_and_modifiers_after_chat_change() {
+        let context = egui::Context::default();
+        let old_chat = (AccountId("1".into()), "old@s.whatsapp.net".into());
+        let new_chat = (AccountId("1".into()), "new@s.whatsapp.net".into());
+        let chats = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        let messages = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0));
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(1.0),
+            message_chat: Some(old_chat),
+            trackpad_contact_active: true,
+            native_wheel_action: NativeWheelActionState {
+                modifiers: egui::Modifiers::SHIFT,
+                active: true,
+            },
+            ..Default::default()
+        };
+        route.place(ScrollPane::Chats, chats);
+        route.place(ScrollPane::Messages, messages);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.008),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::SHIFT,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::SHIFT,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route_for_chat(ui.ctx(), summary, false, Some(new_chat.clone()));
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+        assert_eq!(route.message_chat, None);
+        assert_eq!(route.native_wheel_action.modifiers, egui::Modifiers::SHIFT);
+        assert!(route.native_wheel_action.active);
+
+        route.place(ScrollPane::Chats, chats);
+        route.place(ScrollPane::Messages, messages);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.016),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(150.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::SHIFT,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route_for_chat(ui.ctx(), summary, false, Some(new_chat.clone()));
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
     }
 
     #[cfg(windows)]
@@ -18412,6 +18529,106 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn returning_to_the_same_chat_does_not_revive_an_old_trackpad_contact() {
+        let mut app = app();
+        let account = app.account().id.clone();
+        app.scroll_route.message_chat = Some((account, "same@s.whatsapp.net".into()));
+        app.open_chat = Some("other@s.whatsapp.net".into());
+
+        let mut switched_away = egui::RawInput {
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            }],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&mut switched_away);
+        assert!(app.scroll_route.message_scroll_revoked);
+        assert!(!switched_away.events.iter().any(|event| {
+            matches!(event, egui::Event::MouseWheel { delta, .. } if *delta != egui::Vec2::ZERO)
+        }));
+
+        app.open_chat = Some("same@s.whatsapp.net".into());
+        let mut returned = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 4.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 5.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&mut returned);
+        assert!(app.scroll_route.message_scroll_revoked);
+        assert!(matches!(
+            returned.events.as_slice(),
+            [egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                delta,
+                ..
+            }] if *delta == egui::Vec2::ZERO
+        ));
+
+        let mut fresh = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 6.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&mut fresh);
+        assert!(!app.scroll_route.message_scroll_revoked);
+        assert!(fresh.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                    ..
+                }
+            )
+        }));
+        assert!(fresh.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Move,
+                    delta,
+                    source: egui::MouseWheelSource::Trackpad,
+                    ..
+                } if delta.y == 6.0
+            )
+        }));
     }
 
     #[cfg(windows)]

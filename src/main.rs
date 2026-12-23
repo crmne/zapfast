@@ -515,8 +515,6 @@ fn run() -> eframe::Result<()> {
                         update_receipt: receipt,
                         #[cfg(target_os = "windows")]
                         taskbar: Default::default(),
-                        #[cfg(windows)]
-                        scroll_state: Default::default(),
                         #[cfg(feature = "demo")]
                         shot,
                         #[cfg(feature = "demo")]
@@ -721,8 +719,6 @@ struct Shell {
     /// This window's unread overlay on its taskbar button.
     #[cfg(target_os = "windows")]
     taskbar: zapfast::notify::Taskbar,
-    #[cfg(windows)]
-    scroll_state: windows_input::ScrollState,
     #[cfg(feature = "demo")]
     shot: Option<Shot>,
     #[cfg(feature = "demo")]
@@ -807,12 +803,7 @@ impl eframe::App for Shell {
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _input: &mut egui::RawInput) {
         #[cfg(windows)]
-        windows_input::restore_at(
-            _input,
-            &mut self.scroll_state,
-            _ctx.options(|options| options.input_options.line_scroll_speed),
-            _ctx,
-        );
+        windows_input::restore_at(_input);
         #[cfg(windows)]
         self.app.filter_stale_message_scroll_before_egui(_input);
 
@@ -857,10 +848,6 @@ impl Shell {
         }
         app.background_frame(ctx);
         app.window_logic(ctx);
-        #[cfg(windows)]
-        if let Some(window) = frame.winit_window() {
-            windows_input::register_touchpad(window, &mut self.scroll_state);
-        }
         #[cfg(all(unix, not(target_os = "macos")))]
         self.links.drive(ctx, frame);
         #[cfg(target_os = "windows")]

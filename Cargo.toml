@@ -270,18 +270,19 @@ fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # target shows on the frame it lands (emilk/egui#9015). A text field no
 # longer clips marks and descenders that reach past its row (crmne/egui#11,
 # emilk/egui#8812), and a long unbroken run no longer lays out in quadratic
-# time (crmne/egui#8). Every egui crate
-# comes from the same revision so they share one emath and epaint. Drop this once egui releases them all.
-ecolor = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-eframe = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui-wgpu = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui-winit = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui_extras = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui_glow = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-emath = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-epaint = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+# time (crmne/egui#8). All egui crates come from one revision so they share one emath and epaint.
+# This revision also preserves Winit's wheel, finger and momentum source (crmne/egui#12); switch
+# back to crmne/egui once the PR is merged.
+ecolor = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+eframe = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+egui = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+egui-wgpu = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+egui-winit = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+egui_extras = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+egui_glow = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+emath = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+epaint = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+epaint_default_fonts = { git = "https://github.com/bayfitt/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
@@ -304,8 +305,10 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "b6bb69b89
 # path reports a Wayland connection the compositor closed instead of
 # panicking (crmne/spotifast#1067).
 # On macOS a quit Apple Event's sender waits for the answer, and the held
-# letter stays out of the accent picker's choice.
-winit = { git = "https://github.com/crmne/winit", rev = "87de1de06e4561e7a77a1f05ab337fbaac4adbb9" }
+# letter stays out of the accent picker's choice. The current revision also
+# provides native Windows Precision Touchpad scrolling (crmne/winit#15); switch
+# back to crmne/winit after that PR merges.
+winit = { git = "https://github.com/bayfitt/winit", rev = "73c218abd6f0990936847bdfc852d5116e11cf54" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
@@ -350,7 +353,7 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-avf
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
 # Locale and keyboard layout calls, and the taskbar's light or dark style.
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_InteractionContext", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse"] }
 # Accesses the native window handle for the Messages theme's Mica backdrop.
 raw-window-handle = "0.6"
 # The camera for video calls, through Media Foundation.
