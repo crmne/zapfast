@@ -45,3 +45,17 @@ fn the_bundle_follows_the_gpu_that_drives_the_screen() {
         packaging("Info.plist").contains("<key>NSSupportsAutomaticGraphicsSwitching</key><true/>")
     );
 }
+
+#[test]
+fn the_bundle_turns_off_the_large_allocation_cache() {
+    // Without it, macOS 26 keeps large freed blocks for reuse and still counts
+    // them as used by ZapFast.
+    assert!(
+        packaging("Info.plist")
+            .split_whitespace()
+            .collect::<String>()
+            .contains(
+                "<key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>"
+            )
+    );
+}
