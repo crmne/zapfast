@@ -12793,7 +12793,7 @@ impl App {
                 ctx.input_mut(|input| input.events.push(paste.event));
                 self.focus_composer = true;
             }
-            Self::paste_shift_insert(ctx);
+            self.paste_shift_insert(ctx);
             // The camera covers the window: nothing is staged behind it.
             if self.camera.is_none() {
                 self.take_drops_and_pastes(ctx);
@@ -12961,7 +12961,7 @@ impl App {
             })
             .unwrap_or_default()
         } else {
-            clipboard_text().unwrap_or_default()
+            self.clipboard_reader.text().unwrap_or_default()
         };
         self.pending_paste = Some(PendingPaste {
             account: self.account().id.clone(),
@@ -13042,7 +13042,7 @@ impl App {
     /// espanso pastes clipboard-based expansions (non-ASCII text, long
     /// replacements) with Shift+Insert, so without this their trigger is
     /// deleted and nothing appears.
-    fn paste_shift_insert(ctx: &egui::Context) {
+    fn paste_shift_insert(&self, ctx: &egui::Context) {
         if !ctx.text_edit_focused() {
             return;
         }
@@ -13066,7 +13066,7 @@ impl App {
                 data.remove_temp::<String>(egui::Id::unique("fixture-clipboard-text"))
             })
         } else {
-            clipboard_text()
+            self.clipboard_reader.text()
         };
         let text = text.filter(|text| !text.is_empty());
         // Replacing the key event where it is keeps the paste's place in the
@@ -13605,6 +13605,18 @@ impl ClipboardReader {
             return native_clipboard_image(&bytes);
         }
         clipboard_image()
+    }
+
+    /// The clipboard's text, if it holds any. On Wayland it is read through
+    /// the window's own connection: text copied in ZapFast is served by the
+    /// thread asking for it, so a second connection waiting for the transfer
+    /// here would wait forever (#1513).
+    fn text(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(clipboard) = &self.wayland {
+            return clipboard.load_text().ok();
+        }
+        clipboard_text()
     }
 }
 
