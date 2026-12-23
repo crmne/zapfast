@@ -360,6 +360,10 @@ pub struct Chat {
     pub is_default_sub_group: bool,
 }
 
+/// Where status posts live in the protocol: not a chat anyone can open, which
+/// is why a quote that names a post says so instead of naming a chat.
+pub const STATUS_BROADCAST: &str = "status@broadcast";
+
 /// A group's permissions and admins, as its metadata says. Kept in the
 /// archive with the chat; a change made here lands once WhatsApp accepts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3983,6 +3987,9 @@ pub enum Action {
     ShowNewCall(bool),
     /// Opens one poster's statuses in the Updates page's viewer.
     OpenStatusSender(ChatId),
+    /// Opens the viewer on one person's post, for a quote that answers a
+    /// status rather than a message in a chat.
+    OpenStatusPost { sender: ChatId, id: String },
     /// Closes the status viewer.
     CloseStatusViewer,
     /// Steps through the open poster's statuses.

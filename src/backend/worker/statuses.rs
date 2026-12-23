@@ -483,7 +483,9 @@ impl Worker {
             &original,
         );
         let quoted = crate::model::Quoted {
-            chat: None,
+            // The post lives in the status broadcast, not in a chat: the row
+            // says so, so a click opens the viewer on it.
+            chat: Some(crate::model::STATUS_BROADCAST.to_owned()),
             id: id.to_owned(),
             sender: sender.clone(),
             sender_name: status

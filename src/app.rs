@@ -10075,6 +10075,26 @@ impl App {
                 self.status_index = self.first_unseen(&sender);
                 self.status_viewer = Some(sender);
             }
+            Action::OpenStatusPost { sender, id } => {
+                self.status_composing = false;
+                let run = crate::ui::updates::run(
+                    &self.statuses,
+                    &sender,
+                    self.settings.keep_statuses,
+                );
+                match run.iter().position(|status| status.id == id) {
+                    Some(at) => {
+                        self.status_index = at;
+                        self.status_viewer = Some(sender);
+                    }
+                    // A post that expired or was deleted has nothing left to
+                    // open, so say that rather than the message error.
+                    None => self.toast(crate::i18n::gettext(
+                        self.locale,
+                        "That status is no longer there",
+                    )),
+                }
+            }
             Action::CloseStatusViewer => {
                 self.status_viewer = None;
                 self.clear_status_reply();

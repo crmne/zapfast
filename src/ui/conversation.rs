@@ -9581,9 +9581,15 @@ pub(crate) fn copy_key_action(
 /// it brings into view, loading older history when needed. A private reply
 /// quotes a message of another chat, which opens at it.
 pub(crate) fn quote_jump_action(quoted: &crate::model::Quoted) -> Action {
-    match &quoted.chat {
+    match quoted.chat.as_deref() {
+        // A reply to a status quotes a post, which is not a message in any
+        // chat: the viewer opens on that post instead.
+        Some(crate::model::STATUS_BROADCAST) => Action::OpenStatusPost {
+            sender: quoted.sender.clone(),
+            id: quoted.id.clone(),
+        },
         Some(chat) => Action::OpenMessage {
-            chat: chat.clone(),
+            chat: chat.to_owned(),
             message: quoted.id.clone(),
         },
         None => Action::ScrollTo(quoted.id.clone()),
@@ -9593,7 +9599,7 @@ pub(crate) fn quote_jump_action(quoted: &crate::model::Quoted) -> Action {
 /// The quote's jump from the keys: the same, except that in the same chat
 /// the list keeps its place until the replied message is there to move to.
 pub(crate) fn quote_key_action(quoted: &crate::model::Quoted) -> Action {
-    match &quoted.chat {
+    match quoted.chat.as_deref() {
         Some(_) => quote_jump_action(quoted),
         None => Action::GoToReplied(quoted.id.clone()),
     }
