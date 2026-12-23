@@ -67,6 +67,7 @@ mod star_recovery;
 mod statuses;
 mod sticker_pace;
 mod stickers;
+mod video_convert;
 #[cfg(test)]
 mod write_batching;
 
@@ -1450,6 +1451,7 @@ pub async fn run(
         poll_sending: HashSet::new(),
         prefetch: prefetch::State::default(),
         chat_export: chat_export::State::default(),
+        video_conversions: video_convert::State::default(),
         older_serial: 0,
         late_older: VecDeque::new(),
         older_ids_match: false,
@@ -1588,6 +1590,7 @@ pub async fn run(
         }
     }
     worker.stop_chat_export().await;
+    worker.video_conversions.stop().await;
     worker.shutdown_call().await;
     worker.stop_bot().await;
 }
@@ -1938,6 +1941,9 @@ struct Worker {
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
     chat_export: chat_export::State,
+    /// Account-owned outgoing non-MP4 video conversions, cancelled on shutdown
+    /// or account reset.
+    video_conversions: video_convert::State,
     /// Numbers phone-history requests, so a send result or a late answer is
     /// matched to the request it belongs to rather than to whichever request
     /// the chat has now.
@@ -5455,6 +5461,7 @@ impl Worker {
 
     async fn on_logged_out(&mut self) {
         self.stop_chat_export().await;
+        self.video_conversions.stop().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
         self.message_removals_in_flight.clear();
@@ -10058,6 +10065,7 @@ impl Worker {
                 }
             }
             Command::RemoveAccount => {
+                self.video_conversions.stop().await;
                 // A link that does not answer must not keep the account:
                 // the folders go once the backend stops either way.
                 if let Some(client) = self.client.clone()
@@ -13062,18 +13070,46 @@ impl Worker {
                 name,
             );
             let locale = self.locale;
+            let video_conversions = self.video_conversions.handle();
 
             tokio::spawn(async move {
                 let outcome = async {
-                    let bytes = tokio::fs::read(&path)
-                        .await
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
                     let mime = mime_guess2::from_path(&path)
                         .first_or_octet_stream()
                         .to_string();
                     let file_name = path
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned());
+                    let converted = if !documents
+                        && let Some(demuxer) = video_convert::demuxer_for(&path, &mime)
+                    {
+                        match video_conversions
+                            .convert(path.clone(), demuxer, uploading.gate.clone())
+                            .await
+                        {
+                            video_convert::Outcome::Converted(mp4) => Some(mp4),
+                            video_convert::Outcome::Cancelled => {
+                                return Err(UPLOAD_CANCELLED.to_owned());
+                            }
+                            video_convert::Outcome::Fallback => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let (bytes, mime, file_name) = match converted {
+                        Some(mp4) => (
+                            mp4,
+                            "video/mp4".to_owned(),
+                            video_convert::mp4_file_name(file_name.as_deref()),
+                        ),
+                        None => (
+                            tokio::fs::read(&path)
+                                .await
+                                .map_err(|error| format!("{}: {error}", path.display()))?,
+                            mime,
+                            file_name,
+                        ),
+                    };
                     let mut prepared = if documents {
                         prepare_document(
                             &client,
@@ -15277,8 +15313,10 @@ fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
 /// Whether an attached video goes as a video message. Phones play only MP4
 /// inline, and WhatsApp drops a video message in another container (a
 /// QuickTime `.mov`, WebM, MKV, AVI) without telling either side, so the
-/// recipient gets nothing (#553). Those go as documents and arrive as the
-/// original file; ZapFast does not transcode.
+/// recipient gets nothing (#553). When `ffmpeg` is available on `PATH`,
+/// `video_convert` transcodes those containers to MP4 before calling
+/// `prepare_media`; otherwise they fall through here as documents and arrive as
+/// the original file.
 fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
 }
@@ -22899,6 +22937,7 @@ mod receipt_tests {
             poll_sending: HashSet::new(),
             prefetch: prefetch::State::default(),
             chat_export: chat_export::State::default(),
+            video_conversions: video_convert::State::default(),
             older_serial: 0,
             late_older: VecDeque::new(),
             older_ids_match: false,
