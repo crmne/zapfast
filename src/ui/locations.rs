@@ -1,6 +1,6 @@
 //! Sending a location: the spot the reader pastes, checked before it goes out.
 
-use egui::{Align, Layout};
+use egui::Align;
 
 use crate::app::App;
 use crate::bidi::{ResponseExt as _, TextEditExt as _};
@@ -18,7 +18,7 @@ pub fn send(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             theme::bold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,

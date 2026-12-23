@@ -1,4 +1,4 @@
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
+use egui::{Align, CornerRadius, Frame, Margin, RichText, Stroke};
 
 use crate::app::App;
 use crate::model::Action;
@@ -32,14 +32,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(420.0_f32.min((ctx.content_rect().width() - 64.0).max(240.0)));
-            ui.horizontal(|ui| {
+            super::mirror::horizontal(ui, locale.rtl(), |ui| {
                 theme::text(
                     ui,
                     crate::i18n::gettext(locale, "Update ZapFast"),
                     theme::bold(20.0),
                     palette.text,
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     close |= theme::icon_button(
                         ui,
                         Icon::X,
@@ -158,8 +158,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             }
             ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            super::mirror::horizontal(ui, locale.rtl(), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     if let Some((label, action)) = action
                         && theme::soft_button(ui, &palette, None, &label, true).clicked()
                     {

@@ -100,22 +100,20 @@ pub fn chip_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         return;
     }
     ui.add_space(2.0);
-    let row = widgets::chip_scroll_row(ui, "label-chips", |ui| {
+    let rtl = app.locale.rtl();
+    let row = widgets::chip_scroll_row(ui, "label-chips", rtl, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
-            label_chips(app, ui, palette);
+            label_chips(app, ui, palette, rtl);
             ui.add_space(4.0);
         });
     });
-    let hidden = row.content_size.x - row.state.clamped_offset().x - row.inner_rect.width();
-    if hidden > 0.5 {
-        widgets::fade_right(ui, row.inner_rect, super::chats::CHIP_FADE, palette.panel);
-    }
+    widgets::fade_hidden_chips(ui, &row, rtl, palette.panel);
     ui.ctx()
         .data_mut(|data| data.insert_temp(chip_row_id(), row.inner_rect));
 }
 
-fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette, rtl: bool) {
     let active = active_label(app);
     let rows: Vec<(String, String, usize, Color32)> = app
         .labels
@@ -130,7 +128,12 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         })
         .collect();
     let mut pick: Option<Option<String>> = None;
-    for (index, (id, name, count, color)) in rows.into_iter().enumerate() {
+    let mut rows: Vec<_> = rows.into_iter().enumerate().collect();
+    // Mirrored, the row is laid out last to first.
+    if rtl {
+        rows.reverse();
+    }
+    for (index, (id, name, count, color)) in rows {
         let selected = active.as_deref() == Some(id.as_str());
         let chip =
             widgets::unread_chip(ui, app.locale, palette, Some(color), &name, count, selected)
@@ -212,7 +215,7 @@ pub fn manager(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             theme::bold(18.0),
             palette.text,
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, egui::Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,

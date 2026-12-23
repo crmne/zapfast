@@ -4,7 +4,7 @@
 //! The draft lives in `Account::new_group`; this view edits only its name
 //! and the dialog's search, and pushes `Action`s for everything else.
 
-use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, pos2, vec2};
+use egui::{Align, CornerRadius, Frame, Margin, Rect, Sense, pos2, vec2};
 
 use crate::app::App;
 use crate::bidi::{ResponseExt as _, TextEditExt as _};
@@ -39,7 +39,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, label: &str) {
     ui.horizontal(|ui| {
         if theme::icon_button(
             ui,
-            Icon::ArrowLeft,
+            super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
             16.0,
             palette.secondary,
             palette.text,
@@ -50,7 +50,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, label: &str) {
             app.actions.push(Action::NewGroupBack);
         }
         theme::text(ui, label, theme::bold(18.0), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -107,7 +107,7 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
             theme::regular(13.5),
             palette.secondary,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let next = if adding {
                 crate::i18n::pgettext(app.locale, "add group members", "Add")
             } else {
@@ -260,6 +260,10 @@ fn chips(app: &mut App, ui: &mut egui::Ui, members: &[String]) {
 
 /// One contact with its check box. The row and the box both pick.
 fn member_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
+    super::mirror::row(ui, |ui| member_row_ltr(app, ui, id, picked))
+}
+
+fn member_row_ltr(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
     let palette = app.palette;
     let name = app.display_name(id);
     let (rect, response) =
@@ -280,7 +284,11 @@ fn member_row(app: &mut App, ui: &mut egui::Ui, id: &str, picked: bool) {
             pos2(rect.right() - 18.0, rect.center().y),
             egui::Vec2::splat(20.0),
         );
-        toggled = super::widgets::round_check(ui, &palette, check, id, picked, true, &name);
+        // Hit, focused and painted where the mirrored row shows it.
+        let check = super::mirror::place(ui, check);
+        toggled = super::mirror::kept(ui, || {
+            super::widgets::round_check(ui, &palette, check, id, picked, true, &name)
+        });
         let avatar = Rect::from_center_size(
             pos2(rect.left() + 23.0, rect.center().y),
             egui::Vec2::splat(38.0),
@@ -334,7 +342,7 @@ fn naming(app: &mut App, ui: &mut egui::Ui) {
                 palette.secondary,
             );
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let create = crate::i18n::gettext(app.locale, "Create");
             let needs_name = crate::i18n::gettext(app.locale, "Enter a name for the group.");
             let clicked = ui

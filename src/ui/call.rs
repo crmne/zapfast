@@ -137,12 +137,15 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked();
-            let mut left_max_x = strip_rect.right();
+            // The buttons sit at the end of the reading direction, and the
+            // name and status take what is left from its start.
+            let rtl = super::mirror::rtl(ui.ctx());
+            let mut lead = strip_rect;
             if call.phase.is_live() {
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(strip_rect)
-                        .layout(Layout::right_to_left(Align::Center)),
+                        .layout(super::mirror::end_to_start(rtl, Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         let hang_up = gettext(locale, "Hang up").into_owned();
@@ -181,7 +184,11 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                         );
                         ui.ctx()
                             .data_mut(|data| data.insert_temp(pill_id, response.hovered()));
-                        left_max_x = (response.rect.left() - 12.0).max(strip_rect.left());
+                        if rtl {
+                            lead.min.x = (response.rect.right() + 12.0).min(strip_rect.right());
+                        } else {
+                            lead.max.x = (response.rect.left() - 12.0).max(strip_rect.left());
+                        }
                         if response
                             .bidi_name(&back)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -192,15 +199,13 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                     },
                 );
             }
-            let left_rect =
-                Rect::from_min_max(strip_rect.min, egui::pos2(left_max_x, strip_rect.bottom()));
-            if left_rect.width() > 20.0 {
+            if lead.width() > 20.0 {
                 ui.scope_builder(
                     egui::UiBuilder::new()
-                        .max_rect(left_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
+                        .max_rect(lead)
+                        .layout(super::mirror::start_to_end(rtl, Align::Center)),
                     |ui| {
-                        ui.set_clip_rect(left_rect);
+                        ui.set_clip_rect(lead);
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let icon = if call.video { Icon::Video } else { Icon::Phone };
                         theme::icon(ui, icon, 15.0, palette.on_accent);
@@ -212,10 +217,18 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                         let status_w = status_galley.size().x + 8.0;
                         let peer_max = (ui.available_width() - status_w).max(0.0);
                         if peer_max > 12.0 {
-                            ui.allocate_ui(vec2(peer_max, left_rect.height()), |ui| {
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    theme::text(ui, peer, theme::semibold(13.0), palette.on_accent);
-                                });
+                            ui.allocate_ui(vec2(peer_max, lead.height()), |ui| {
+                                ui.with_layout(
+                                    super::mirror::start_to_end(rtl, Align::Center),
+                                    |ui| {
+                                        theme::text(
+                                            ui,
+                                            peer,
+                                            theme::semibold(13.0),
+                                            palette.on_accent,
+                                        );
+                                    },
+                                );
                             });
                         }
                         theme::text(ui, status, theme::medium(13.0), palette.on_accent);
@@ -375,16 +388,23 @@ fn corner_buttons(
         egui::pos2(corner.right() - room.right, corner.bottom() + room.top),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, super::mirror::rtl(ui.ctx()), |ui| {
             if call.phase.is_live() {
                 let back = gettext(locale, "Hide the call screen").into_owned();
-                if theme::icon_button(ui, Icon::ArrowLeft, 20.0, corner_tint, corner_hover, &back)
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
+                    20.0,
+                    corner_tint,
+                    corner_hover,
+                    &back,
+                )
+                .clicked()
                 {
                     app.actions.push(Action::LeaveCallSurface);
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 let (icon, tip) = if app.call_fullscreen {
                     (Icon::Minimize, gettext(locale, "Exit full screen"))
                 } else {

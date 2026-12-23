@@ -1,6 +1,6 @@
 //! The left panel: the chat list.
 
-use egui::{Align, Frame, Key, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Align, Frame, Key, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
 use crate::bidi::{PainterExt as _, ResponseExt as _};
@@ -15,7 +15,8 @@ use super::widgets;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     search_keyboard(app, ui);
     let palette = app.palette;
-    let panel = egui::Panel::left("chats")
+    // A mirrored interface puts the list on the right.
+    let panel = super::start_panel(app.locale, "chats")
         .resizable(true)
         .default_size(app.settings.sidebar_width)
         .size_range(260.0..=520.0)
@@ -39,7 +40,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::SettingsChanged);
     }
     // Separate the panel from the conversation, as the header's line does.
-    widgets::paint_edge_beside(ui, &palette, response.response.rect);
+    widgets::paint_edge_beside(ui, &palette, response.response.rect, app.locale.rtl());
 }
 
 /// The chat list across the whole window, when the window is too narrow to
@@ -178,21 +179,29 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                 ),
             );
             ui.add_space(room.top);
+            // Mirrored, the title starts on the right; the caption buttons
+            // keep their corners, so their room stays where it is.
+            let rtl = app.locale.rtl();
+            let (start_room, end_room) = if rtl {
+                (room.right, room.left)
+            } else {
+                (room.left, room.right)
+            };
             let row = ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), super::conversation::HEADER_ROW),
-                Layout::left_to_right(Align::Center),
+                super::mirror::start_to_end(rtl, Align::Center),
                 |ui| {
-                    ui.add_space(room.left);
+                    ui.add_space(start_room);
                     let buttons = list_header_buttons(app, ui.ctx());
                     // The title measures its room from the buttons and the
                     // caption buttons' room after them.
-                    let buttons_width = header_buttons_width(ui, &buttons) + room.right;
+                    let buttons_width = header_buttons_width(ui, &buttons) + end_room;
                     if app.page == Page::Calls && app.new_call {
                         new_call_header(app, ui, 20.0, buttons_width);
                     } else if app.page != Page::Calls && app.show_all_unread {
                         if theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, rtl),
                             18.0,
                             palette.secondary,
                             palette.text,
@@ -213,7 +222,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                     } else if app.page != Page::Calls && app.show_starred {
                         if theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, rtl),
                             18.0,
                             palette.secondary,
                             palette.text,
@@ -234,7 +243,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                     } else if app.page == Page::Chats && (app.show_archived || app.locked_folder) {
                         if theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, rtl),
                             18.0,
                             palette.secondary,
                             palette.text,
@@ -270,8 +279,8 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                             buttons_width,
                         );
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(room.right);
+                    ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
+                        ui.add_space(end_room);
                         header_button_row(app, ui, &buttons, false);
                     });
                 },
@@ -315,7 +324,7 @@ fn new_call_header(app: &mut App, ui: &mut egui::Ui, title: f32, buttons: f32) {
     let palette = app.palette;
     if theme::icon_button(
         ui,
-        Icon::ArrowLeft,
+        super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
         18.0,
         palette.secondary,
         palette.text,
@@ -640,17 +649,31 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
     Frame::new()
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
-            let row = ui.horizontal(|ui| {
+            // Mirrored, the title starts on the right and the buttons end on
+            // the left, and the list is away from the traffic lights.
+            let rtl = app.locale.rtl();
+            // Mirrored, the rail is on the right, and a list filling a
+            // narrow window ends in the traffic lights' corner.
+            let end_room = if rtl {
+                let from_edge = ui.max_rect().left() - ui.ctx().content_rect().left();
+                (theme::traffic_light_inset(ui.ctx()) - from_edge).max(0.0)
+            } else {
+                0.0
+            };
+            let row = super::mirror::horizontal(ui, rtl, |ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
                 // The traffic lights reach past the rail over this header.
-                ui.add_space(super::rail::lights_overhang(ui.ctx()));
+                if !rtl {
+                    ui.add_space(super::rail::lights_overhang(ui.ctx()));
+                }
                 let buttons = list_header_buttons(app, ui.ctx());
+                let buttons_width = header_buttons_width(ui, &buttons) + end_room;
                 if app.page == Page::Calls && app.new_call {
-                    new_call_header(app, ui, 16.0, header_buttons_width(ui, &buttons));
+                    new_call_header(app, ui, 16.0, buttons_width);
                 } else if app.page != Page::Calls && app.show_all_unread {
                     if theme::icon_button(
                         ui,
-                        Icon::ArrowLeft,
+                        super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                         18.0,
                         palette.secondary,
                         palette.text,
@@ -666,12 +689,12 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                         crate::i18n::gettext(app.locale, "All accounts").as_ref(),
                         theme::bold(16.0),
                         palette.text,
-                        header_buttons_width(ui, &buttons),
+                        buttons_width,
                     );
                 } else if app.page != Page::Calls && app.show_starred {
                     if theme::icon_button(
                         ui,
-                        Icon::ArrowLeft,
+                        super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                         18.0,
                         palette.secondary,
                         palette.text,
@@ -687,12 +710,12 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                         crate::i18n::gettext(app.locale, "Starred").as_ref(),
                         theme::bold(16.0),
                         palette.text,
-                        header_buttons_width(ui, &buttons),
+                        buttons_width,
                     );
                 } else if app.page == Page::Chats && (app.show_archived || app.locked_folder) {
                     if theme::icon_button(
                         ui,
-                        Icon::ArrowLeft,
+                        super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                         18.0,
                         palette.secondary,
                         palette.text,
@@ -715,7 +738,7 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                         },
                         theme::bold(16.0),
                         palette.text,
-                        header_buttons_width(ui, &buttons),
+                        buttons_width,
                     );
                 } else {
                     // Our avatar and the account switcher are in the rail,
@@ -725,10 +748,11 @@ fn macos_header(app: &mut App, ui: &mut egui::Ui) {
                         &tab_title(app, &app.page),
                         theme::bold(20.0),
                         palette.text,
-                        header_buttons_width(ui, &buttons),
+                        buttons_width,
                     );
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+                    ui.add_space(end_room);
                     header_button_row(app, ui, &buttons, true);
                 });
             });
@@ -776,10 +800,17 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     ui.add_space(8.0);
-    let output = widgets::chip_scroll_row(ui, "chat-filters", |ui| {
+    let rtl = locale.rtl();
+    // Mirrored, the row is laid out last to first, so All starts it on the
+    // right.
+    let mut filters = ChatFilter::EVERY.to_vec();
+    if rtl {
+        filters.reverse();
+    }
+    let output = widgets::chip_scroll_row(ui, "chat-filters", rtl, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
-            for filter in ChatFilter::EVERY {
+            for filter in filters {
                 let count = match filter {
                     ChatFilter::All => 0,
                     _ => app.unread_chats(filter),
@@ -847,14 +878,10 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
     });
     // Chips cut off at the edge fade into the panel, which says the row
     // scrolls on.
-    let hidden =
-        output.content_size.x - output.state.clamped_offset().x - output.inner_rect.width();
-    if hidden > 0.5 {
-        // A translucent sidebar would show the fade as a band; the chips
-        // are only cut there.
-        if !palette.vibrant() {
-            widgets::fade_right(ui, output.inner_rect, CHIP_FADE, palette.panel);
-        }
+    // A translucent sidebar would show the fade as a band; the chips are
+    // only cut there.
+    if !palette.vibrant() {
+        widgets::fade_hidden_chips(ui, &output, rtl, palette.panel);
     }
     labels::chip_row(app, ui, &palette);
 }
@@ -973,6 +1000,10 @@ fn all_unread_list(app: &mut App, ui: &mut egui::Ui) {
 /// One chat among every account's unread ones, laid out as a chat row is,
 /// with its account's picture on the corner of its avatar.
 fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> egui::Response {
+    super::mirror::row(ui, |ui| all_unread_row_ltr(app, ui, row))
+}
+
+fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> egui::Response {
     let palette = app.palette;
     let locale = app.locale;
     let (rect, response) = ui.allocate_exact_size(
@@ -1084,6 +1115,19 @@ fn starred_row(
     marks: conversation::Marks,
     actions: &mut Vec<Action>,
 ) {
+    super::mirror::row(ui, |ui| {
+        starred_row_ltr(app, ui, palette, message, marks, actions)
+    })
+}
+
+fn starred_row_ltr(
+    app: &App,
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    message: &Message,
+    marks: conversation::Marks,
+    actions: &mut Vec<Action>,
+) {
     let width = ui.available_width();
     let clock = widgets::line(
         ui,
@@ -1185,7 +1229,8 @@ fn starred_row(
         palette.secondary,
     );
     // The bubble's rect is what the menu is anchored to, and what a test reads
-    // to click it.
+    // to click it: where it is seen once a mirrored row has flipped it.
+    let bubble = super::mirror::place(ui, bubble);
     ui.ctx()
         .data_mut(|data| data.insert_temp(row_id.with("bubble"), bubble));
     // Right-click is read from the input because the row's own response cannot
@@ -1710,12 +1755,24 @@ fn section(ui: &mut egui::Ui, palette: &Palette, label: &str) {
             bottom: 10,
         })
         .show(ui, |ui| {
-            theme::text(ui, label, theme::semibold(12.5), palette.accent);
+            let rtl = super::mirror::rtl(ui.ctx());
+            let align = if rtl {
+                egui::Align::Max
+            } else {
+                egui::Align::Min
+            };
+            ui.with_layout(egui::Layout::top_down(align), |ui| {
+                theme::text(ui, label, theme::semibold(12.5), palette.accent);
+            });
         });
 }
 
 /// A message search result. Clicking it opens the chat at that message.
 fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
+    super::mirror::row(ui, |ui| hit_row_ltr(app, ui, hit))
+}
+
+fn hit_row_ltr(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
     let palette = app.palette;
     let title = match app.chat(&hit.chat) {
         Some(chat) => app.chat_title(&chat.clone()),
@@ -1763,7 +1820,7 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
         if hit.from_me {
             let who = widgets::line(
                 ui,
-                &format!("{}: ", crate::i18n::gettext(app.locale, "You")),
+                &sender_prefix(app.locale, &crate::i18n::gettext(app.locale, "You")),
                 theme::regular(13.0),
                 palette.dim,
                 (right - x) * 0.5,
@@ -1776,7 +1833,7 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
             let first = app.short_name(&hit.sender, &sender);
             let who = widgets::line(
                 ui,
-                &sender_prefix(first),
+                &sender_prefix(app.locale, first),
                 theme::regular(13.0),
                 palette.dim,
                 (right - x) * 0.5,
@@ -1787,7 +1844,10 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
         }
         let words = widgets::line(
             ui,
-            &app.preview_line(&hit.summary_in(app.locale), hit),
+            &preview_words(
+                app.locale,
+                &app.preview_line(&hit.summary_in(app.locale), hit),
+            ),
             theme::regular(13.0),
             palette.dim,
             (right - x).max(0.0),
@@ -1838,6 +1898,10 @@ pub(crate) fn revealed_row_id() -> egui::Id {
 /// accent colour where the photo would be. New chat's New group and Add
 /// contact.
 pub(super) fn action_row(app: &App, ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+    super::mirror::row(ui, |ui| action_row_ltr(app, ui, icon, label))
+}
+
+fn action_row_ltr(app: &App, ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
     let palette = app.palette;
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), theme::ROW_HEIGHT),
@@ -1873,6 +1937,17 @@ pub(super) fn action_row(app: &App, ui: &mut egui::Ui, icon: Icon, label: &str) 
 }
 
 pub(super) fn person_row(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: &str,
+    name: &str,
+    detail: Option<&str>,
+    selected: bool,
+) -> egui::Response {
+    super::mirror::row(ui, |ui| person_row_ltr(app, ui, id, name, detail, selected))
+}
+
+fn person_row_ltr(
     app: &mut App,
     ui: &mut egui::Ui,
     id: &str,
@@ -1953,7 +2028,13 @@ pub(super) fn person_row(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A chat's row, mirrored when the interface reads right to left.
 fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+    let rtl = app.locale.rtl();
+    super::mirror::mirrored(ui, rtl, |ui| row_ltr(app, ui, chat))
+}
+
+fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     let palette = app.palette;
     let locale = app.locale;
     let title = app.chat_title(chat);
@@ -2085,7 +2166,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             } else if !last.from_me && chat.is_group() {
                 let sender = app.display_name_or(&last.sender, last.sender_name.as_deref());
                 let first = app.short_name(&last.sender, &sender);
-                prefix = sender_prefix(first);
+                prefix = sender_prefix(locale, first);
                 let sender = widgets::line(
                     ui,
                     &prefix,
@@ -2139,7 +2220,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     .join(" ");
             let words = widgets::line(
                 ui,
-                &text.split_whitespace().collect::<Vec<_>>().join(" "),
+                &preview_words(locale, &text),
                 theme::regular(13.0),
                 preview_color,
                 (badge_right - x).max(0.0),
@@ -2155,7 +2236,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             }
             // Offer the whole message when the row cut it short or ran its
             // lines together.
-            if words.galley.elided || last.full.trim_end() != last.summary {
+            if words.is_elided() || last.full.trim_end() != last.summary {
                 let area = Rect::from_min_max(
                     pos2(left, line_y - 4.0),
                     pos2(badge_right, line_y + words.size().y.max(16.0) + 4.0),
@@ -2170,6 +2251,8 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some((area, prefix, full)) = full_preview {
+        // The area answers the pointer where the line is seen.
+        let area = super::mirror::place(ui, area);
         full_preview_tooltip(app, ui, &chat.id, area, &prefix, &full);
     }
     if response.clicked() {
@@ -2214,6 +2297,33 @@ struct RowHead<'a> {
     community: Option<(&'a str, egui::Color32)>,
     muted: bool,
     pinned: bool,
+}
+
+/// A message's preview on one line. Mirrored, it reads as a right-to-left
+/// paragraph whatever its script: a cut English message ends with its
+/// ellipsis on the left, beside the badges, as an Arabic one does. The mark
+/// after it keeps a whole English message's closing punctuation with its
+/// words; a cut line drops that mark, and the ellipsis takes the row's
+/// direction. A mark before an English message keeps what opens it, such as
+/// the @ of a mention, with its words too.
+pub(super) fn preview_words(locale: crate::i18n::Locale, text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !locale.rtl() {
+        words
+    } else if crate::bidi::starts_left_to_right(&words) {
+        format!("\u{200F}\u{200E}{words}\u{200E}")
+    } else {
+        format!("\u{200F}{words}\u{200E}")
+    }
+}
+
+/// "Name: " before a group message's preview. The name is isolated so that,
+/// left to right, a right-to-left one keeps the colon after it on its right.
+/// Mirrored, a leading right-to-left mark puts the colon on the left, beside
+/// the message, whatever script the name is in.
+pub(crate) fn sender_prefix(locale: crate::i18n::Locale, name: &str) -> String {
+    let mark = if locale.rtl() { "\u{200F}" } else { "" };
+    format!("{mark}{}: ", crate::bidi::isolate(name))
 }
 
 /// Where a row's preview line goes, once [`paint_row_head`] drew the rest.
@@ -2383,13 +2493,6 @@ const FULL_PREVIEW_ROWS: usize = 12;
 /// Characters of a message the tooltip lays out: far more than its rows
 /// hold, so a very long message costs no more than a long one.
 const FULL_PREVIEW_CHARS: usize = 2_000;
-
-/// What a group row shows before its last message: the sender's name and a
-/// colon. The name is isolated so a right-to-left one keeps the colon after
-/// it, on its right, rather than taking the colon to its other side.
-pub fn sender_prefix(name: &str) -> String {
-    format!("{}: ", crate::bidi::isolate(name))
-}
 
 /// Where a chat row's latest-message preview sits, for hover tests.
 pub fn preview_id(chat: &str) -> egui::Id {
@@ -2646,6 +2749,10 @@ fn compact_locked_id() -> egui::Id {
 /// One avatar in the collapsed chat list: a click opens the chat, hovering
 /// names it, and unread chats carry the same badge as a full row.
 fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> egui::Response {
+    super::mirror::row(ui, |ui| compact_row_ltr(app, ui, chat, reveal))
+}
+
+fn compact_row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> egui::Response {
     let palette = app.palette;
     let locale = app.locale;
     let title = app.chat_title(chat);
@@ -3011,6 +3118,65 @@ mod tests {
         let calls = crate::i18n::gettext(app.locale, "Calls");
         assert_ne!(calls, "Calls", "the catalog translates the name");
         assert_eq!(tab_title(&app, &Page::Calls), calls);
+    }
+
+    /// In a mirrored row the message is left of the sender's label, so the
+    /// colon must end the label on the left, for a Latin or Arabic name.
+    #[test]
+    fn a_senders_colon_sits_beside_the_message_in_a_mirrored_row() {
+        use crate::bidi::PainterExt as _;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for name in ["Mira", "ميرا"] {
+                let prefix = sender_prefix(crate::i18n::Locale::Arabic, name);
+                let galley = ui.painter().bidi_layout_no_wrap(
+                    prefix,
+                    theme::regular(13.0),
+                    egui::Color32::WHITE,
+                );
+                let glyphs = &galley.rows[0].glyphs;
+                let x_of = |wanted: char| {
+                    glyphs
+                        .iter()
+                        .find(|glyph| glyph.chr == wanted)
+                        .map(|glyph| glyph.pos.x)
+                        .expect("the glyph is drawn")
+                };
+                let colon = x_of(':');
+                let first = name.chars().next().expect("a name");
+                // The message is on the label's left: the colon must be too.
+                assert!(colon < x_of(first), "{name}: the colon is not on the left");
+            }
+            assert_eq!(
+                sender_prefix(crate::i18n::Locale::English, "Mira"),
+                format!("{}: ", crate::bidi::isolate("Mira"))
+            );
+        });
+        output.textures_delta.clear();
+    }
+
+    /// A mirrored preview of an English message keeps the @ of a mention
+    /// that opens it beside the name, and its closing full stop after its
+    /// words.
+    #[test]
+    fn an_english_preview_keeps_its_punctuation_in_a_mirrored_row() {
+        use crate::bidi::PainterExt as _;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().bidi_layout_no_wrap(
+                preview_words(crate::i18n::Locale::Arabic, "@Jonas will do."),
+                theme::regular(13.0),
+                egui::Color32::WHITE,
+            );
+            let drawn: String = galley.rows[0]
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.chr)
+                .filter(|c| !matches!(c, '\u{200E}' | '\u{200F}'))
+                .collect();
+            assert_eq!(drawn, "@Jonas will do.");
+        });
+        output.textures_delta.clear();
     }
 
     /// A header title shows only when it fits before its buttons, whatever

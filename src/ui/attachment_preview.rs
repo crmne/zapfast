@@ -305,8 +305,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.painter()
         .rect_filled(ui.available_rect_before_wrap(), 0.0, palette.surface);
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    super::mirror::horizontal(ui, super::mirror::rtl(ui.ctx()), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             ui.add_space(8.0);
             close = theme::icon_button(
                 ui,
