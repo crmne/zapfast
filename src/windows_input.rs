@@ -23,7 +23,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_LMENU, VK_MENU,
 };
 #[cfg(windows)]
-use windows_sys::Win32::UI::Input::Pointer::POINTER_TOUCH_INFO;
+use windows_sys::Win32::UI::Input::Pointer::{
+    POINTER_FLAG_INCONTACT, POINTER_FLAG_UP, POINTER_TOUCH_INFO,
+};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::{
     GetCurrentInputMessageSource, IMDT_MOUSE, IMDT_TOUCHPAD, INPUT_MESSAGE_SOURCE,
@@ -89,6 +91,7 @@ struct NativeInteractionState {
     subclass_installed: bool,
     interaction_context_ready: bool,
     native_touchpad_seen: bool,
+    touchpad_contact_count: Option<usize>,
     output: Arc<Mutex<NativeOutputState>>,
 }
 
@@ -100,6 +103,7 @@ struct NativeOutputState {
     momentum_active: bool,
     inertia_timer: usize,
     inertia_timer_failed: bool,
+    cancelled_momentum_end: bool,
     pixels_per_point: f32,
     modifiers: Modifiers,
     events: Vec<Event>,
@@ -116,6 +120,7 @@ impl Default for NativeOutputState {
             momentum_active: false,
             inertia_timer: 0,
             inertia_timer_failed: false,
+            cancelled_momentum_end: false,
             pixels_per_point: 1.0,
             modifiers: Modifiers::NONE,
             events: Vec::new(),
@@ -136,6 +141,7 @@ impl Default for NativeInteractionState {
             subclass_installed: false,
             interaction_context_ready: false,
             native_touchpad_seen: false,
+            touchpad_contact_count: None,
             output: Arc::new(Mutex::new(NativeOutputState::default())),
         }
     }
@@ -303,8 +309,13 @@ impl NativeInteractionState {
         self.with_output(|output| output.momentum_active)
     }
 
-    fn take_output_events(&self) -> Vec<Event> {
-        self.with_output(|output| std::mem::take(&mut output.events))
+    fn take_output_events(&self) -> (Vec<Event>, bool) {
+        self.with_output(|output| {
+            (
+                std::mem::take(&mut output.events),
+                std::mem::take(&mut output.cancelled_momentum_end),
+            )
+        })
     }
 
     fn initialize(&mut self, hwnd: HWND) -> bool {
@@ -399,6 +410,7 @@ impl NativeInteractionState {
         self.process_pointer_frames = None;
         self.report_inertia = None;
         self.native_touchpad_seen = false;
+        self.touchpad_contact_count = None;
         self.interaction_context_ready = false;
     }
 
@@ -411,6 +423,7 @@ impl NativeInteractionState {
             return;
         }
         self.native_touchpad_seen = true;
+        self.touchpad_contact_count = None;
         if message == WM_POINTERDOWN {
             self.cancel_momentum();
         }
@@ -463,6 +476,17 @@ impl NativeInteractionState {
         if actual_info_count != touch_infos.len() {
             return;
         }
+        let frame_pointer_count = actual_pointer_count as usize;
+        let last_frame_start = (actual_frame_count as usize - 1) * frame_pointer_count;
+        self.touchpad_contact_count = Some(
+            touch_infos[last_frame_start..last_frame_start + frame_pointer_count]
+                .iter()
+                .filter(|touch_info| {
+                    let flags = touch_info.pointerInfo.pointerFlags;
+                    flags & POINTER_FLAG_INCONTACT != 0 && flags & POINTER_FLAG_UP == 0
+                })
+                .count(),
+        );
         let pointer_infos = touch_infos
             .into_iter()
             .map(|touch_info| POINTER_TYPE_INFO {
@@ -522,7 +546,8 @@ impl NativeInteractionState {
     }
 
     fn cancel_momentum(&mut self) {
-        if !self.momentum_active() {
+        let was_active = self.momentum_active();
+        if !was_active {
             return;
         }
         if !self.context.is_null() {
@@ -530,16 +555,7 @@ impl NativeInteractionState {
         }
         self.with_output(|output| {
             output.stop_inertia_reporting();
-            output.events.retain(|event| {
-                !matches!(
-                    event,
-                    Event::MouseWheel {
-                        source: MouseWheelSource::Momentum,
-                        ..
-                    }
-                )
-            });
-            output.momentum_active = false;
+            cancel_queued_momentum(output, was_active);
             output.request_repaint();
         });
     }
@@ -568,6 +584,7 @@ impl NativeInteractionState {
         self.process_pointer_frames = None;
         self.report_inertia = None;
         self.native_touchpad_seen = false;
+        self.touchpad_contact_count = None;
         self.with_output(|output| *output = NativeOutputState::default());
     }
 }
@@ -730,10 +747,15 @@ unsafe extern "system" fn touchpad_window_subclass(
     _subclass_id: usize,
     reference_data: usize,
 ) -> LRESULT {
-    if matches!(message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
-        && should_suppress_touchpad_primary_press(message, current_input_device_type())
-    {
-        return 0;
+    if matches!(message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) && reference_data != 0 {
+        let native = unsafe { &*(reference_data as *const NativeInteractionState) };
+        if should_suppress_touchpad_primary_press(
+            message,
+            current_input_device_type(),
+            native.touchpad_contact_count,
+        ) {
+            return 0;
+        }
     }
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
         if reference_data != 0 {
@@ -759,8 +781,14 @@ fn should_cancel_native_momentum(message: u32, device_type: Option<i32>) -> bool
 }
 
 #[cfg(windows)]
-fn should_suppress_touchpad_primary_press(message: u32, device_type: Option<i32>) -> bool {
-    matches!(message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) && device_type == Some(IMDT_TOUCHPAD)
+fn should_suppress_touchpad_primary_press(
+    message: u32,
+    device_type: Option<i32>,
+    touchpad_contact_count: Option<usize>,
+) -> bool {
+    matches!(message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+        && device_type == Some(IMDT_TOUCHPAD)
+        && touchpad_contact_count.is_some_and(|count| count >= 2)
 }
 
 #[cfg(windows)]
@@ -1100,14 +1128,61 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
             state.native.set_trackpad_active(false);
         }
     }
-    let mut native_events = state.native.take_output_events();
+    let (mut native_events, cancelled_momentum) = state.native.take_output_events();
     update_momentum_modifiers(&mut native_events, state.modifiers);
+    prepend_cancelled_momentum_end(&mut events, &mut native_events, cancelled_momentum);
     events.extend(native_events);
     state
         .pending_touchpad_scroll_ends
         .extend(defer_touchpad_scroll_ends(&mut events));
     state.native_touchpad_scroll_active = is_active;
     input.events = events;
+}
+
+#[cfg(windows)]
+fn cancel_queued_momentum(output: &mut NativeOutputState, was_active: bool) {
+    output.events.retain(|event| {
+        !matches!(
+            event,
+            Event::MouseWheel {
+                source: MouseWheelSource::Momentum,
+                ..
+            }
+        )
+    });
+    if was_active {
+        push_momentum_scroll(
+            &mut output.events,
+            Vec2::ZERO,
+            TouchPhase::End,
+            output.modifiers,
+        );
+        output.cancelled_momentum_end = true;
+    }
+    output.momentum_active = false;
+}
+
+#[cfg(windows)]
+fn prepend_cancelled_momentum_end(
+    events: &mut Vec<Event>,
+    native_events: &mut Vec<Event>,
+    cancelled_momentum: bool,
+) {
+    if !cancelled_momentum {
+        return;
+    }
+    if let Some(index) = native_events.iter().position(|event| {
+        matches!(
+            event,
+            Event::MouseWheel {
+                phase: TouchPhase::End | TouchPhase::Cancel,
+                source: MouseWheelSource::Momentum,
+                ..
+            }
+        )
+    }) {
+        events.insert(0, native_events.remove(index));
+    }
 }
 
 #[cfg(windows)]
@@ -1385,27 +1460,45 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn only_touchpad_primary_presses_are_suppressed() {
+    fn only_two_contact_touchpad_primary_presses_are_suppressed() {
         use windows_sys::Win32::UI::Input::{IMDT_MOUSE, IMDT_UNAVAILABLE};
 
         for message in [WM_LBUTTONDOWN, WM_LBUTTONDBLCLK] {
             assert!(should_suppress_touchpad_primary_press(
                 message,
-                Some(IMDT_TOUCHPAD)
+                Some(IMDT_TOUCHPAD),
+                Some(2)
             ));
             assert!(!should_suppress_touchpad_primary_press(
                 message,
-                Some(IMDT_MOUSE)
+                Some(IMDT_TOUCHPAD),
+                Some(1)
             ));
             assert!(!should_suppress_touchpad_primary_press(
                 message,
-                Some(IMDT_UNAVAILABLE)
+                Some(IMDT_TOUCHPAD),
+                None
             ));
-            assert!(!should_suppress_touchpad_primary_press(message, None));
+            assert!(!should_suppress_touchpad_primary_press(
+                message,
+                Some(IMDT_MOUSE),
+                Some(2)
+            ));
+            assert!(!should_suppress_touchpad_primary_press(
+                message,
+                Some(IMDT_UNAVAILABLE),
+                Some(2)
+            ));
+            assert!(!should_suppress_touchpad_primary_press(
+                message,
+                None,
+                Some(2)
+            ));
         }
         assert!(!should_suppress_touchpad_primary_press(
             WM_TIMER,
-            Some(IMDT_TOUCHPAD)
+            Some(IMDT_TOUCHPAD),
+            Some(2)
         ));
     }
 
@@ -1553,6 +1646,55 @@ mod tests {
         );
         assert!(state.direct_line_scroll);
         assert!(state.direct_line_scroll_open);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_whole_line_after_timeout_closes_the_synthetic_trackpad_action_first() {
+        let mut state = ScrollState::default();
+        let mut input = RawInput {
+            time: Some(1.0),
+            events: vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -0.25),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        normalize_windows_line_scroll(&mut input, &mut state, 1.0);
+        assert!(state.direct_line_scroll_open);
+
+        input.time = Some(1.2);
+        input.events = vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }];
+        normalize_windows_line_scroll(&mut input, &mut state, 1.0);
+
+        assert!(matches!(
+            input.events.as_slice(),
+            [
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    phase: TouchPhase::End,
+                    source: MouseWheelSource::Trackpad,
+                    ..
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    ..
+                }
+            ]
+        ));
+        assert!(!state.direct_line_scroll_open);
+        assert!(!state.direct_line_scroll);
     }
 
     #[cfg(windows)]
@@ -1935,6 +2077,93 @@ mod tests {
             output.events.as_slice(),
             [Event::MouseWheel {
                 phase: TouchPhase::End,
+                source: MouseWheelSource::Momentum,
+                ..
+            }]
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelling_delivered_momentum_keeps_a_terminal_event() {
+        let mut output = NativeOutputState {
+            momentum_active: true,
+            modifiers: Modifiers::CTRL,
+            events: vec![
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::Start,
+                    source: MouseWheelSource::Momentum,
+                    modifiers: Modifiers::CTRL,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -3.0),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Momentum,
+                    modifiers: Modifiers::CTRL,
+                },
+            ],
+            ..Default::default()
+        };
+
+        cancel_queued_momentum(&mut output, true);
+
+        assert!(!output.momentum_active);
+        assert!(output.cancelled_momentum_end);
+        assert!(matches!(
+            output.events.as_slice(),
+            [Event::MouseWheel {
+                delta: Vec2 { x: 0.0, y: 0.0 },
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Momentum,
+                ..
+            }]
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_momentum_end_precedes_replacement_input() {
+        let mut events = vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -1.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Trackpad,
+            modifiers: Modifiers::NONE,
+        }];
+        let mut native_events = vec![
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::ZERO,
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Momentum,
+                modifiers: Modifiers::NONE,
+            },
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: Vec2::ZERO,
+                phase: TouchPhase::Start,
+                source: MouseWheelSource::Momentum,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+
+        prepend_cancelled_momentum_end(&mut events, &mut native_events, true);
+
+        assert!(matches!(
+            events.first(),
+            Some(Event::MouseWheel {
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Momentum,
+                ..
+            })
+        ));
+        assert!(matches!(
+            native_events.as_slice(),
+            [Event::MouseWheel {
+                phase: TouchPhase::Start,
                 source: MouseWheelSource::Momentum,
                 ..
             }]
