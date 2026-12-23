@@ -13277,19 +13277,44 @@ impl App {
 
     /// Keeps this frame's scrolling with the pane its gesture began over,
     /// after fastframe-scroll's axis lock and glide have had their say.
-    fn route_scroll(&mut self, ctx: &egui::Context) {
-        let (moved, lifted) = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .fold((false, false), |(moved, lifted), event| match event {
-                    egui::Event::MouseWheel { delta, phase, .. } => (
-                        moved || *delta != egui::Vec2::ZERO,
-                        lifted || matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel),
-                    ),
-                    _ => (moved, lifted),
-                })
+    fn scroll_event_summary(events: &[egui::Event]) -> (bool, bool) {
+        let momentum_continues = events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                    ..
+                }
+            )
         });
+
+        events
+            .iter()
+            .fold((false, false), |(moved, lifted), event| match event {
+                egui::Event::MouseWheel {
+                    delta,
+                    phase,
+                    source,
+                    ..
+                } => {
+                    let momentum_handoff = momentum_continues
+                        && *source == egui::MouseWheelSource::Trackpad
+                        && *phase == egui::TouchPhase::End;
+                    (
+                        moved || *delta != egui::Vec2::ZERO,
+                        lifted
+                            || (matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+                                && *source != egui::MouseWheelSource::Momentum
+                                && !momentum_handoff),
+                    )
+                }
+                _ => (moved, lifted),
+            })
+    }
+
+    fn route_scroll(&mut self, ctx: &egui::Context) {
+        let (moved, lifted) = ctx.input(|input| Self::scroll_event_summary(&input.events));
         let gliding = self.scrolling.gliding();
         self.scroll_route.route(ctx, moved, lifted, gliding);
     }
@@ -17419,6 +17444,35 @@ mod tests {
         assert!(!app.scrolling.gliding(), "the glide stops");
         run(&mut app, time + 1.0, egui::Vec2::ZERO);
         assert_eq!(app.scroll_route.owner, None, "the next gesture picks");
+    }
+
+    #[test]
+    fn native_momentum_handoff_does_not_count_as_a_new_scroll_gesture() {
+        let events = [
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+
+        assert_eq!(App::scroll_event_summary(&events), (true, false));
     }
 
     /// The chat a link asked for can refuse to open: a locked chat outside
