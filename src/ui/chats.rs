@@ -1553,7 +1553,7 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
                         let title = app
                             .chat_title_without_phone(&app.chats[index])
                             .unwrap_or_else(|| {
-                                app.chats[index].phone().unwrap_or_default().to_owned()
+                                format!("+{}", app.chats[index].phone().unwrap_or_default())
                             });
                         let announcement = unread_announcement(locale, &title, &app.chats[index]);
                         ui.push_id(("chat", &id), |ui| {
