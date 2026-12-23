@@ -9748,6 +9748,13 @@ impl App {
             }
             Action::StartRecording => {
                 if self.open_chat.is_some() && self.recording.is_none() {
+                    // Stop any active or pending voice playback before opening
+                    // the microphone so speakers do not bleed into the recording.
+                    self.player.stop();
+                    self.voice_chat = None;
+                    self.voice_clip_chat = None;
+                    self.voice_wanted = None;
+                    self.cancel_sticker_sound();
                     self.picker = None;
                     self.composer_tools_open = false;
                     // An offline demo never opens the microphone.
@@ -23224,6 +23231,103 @@ mod tests {
             .push(Action::PlayVideoWhenDownloaded("video".into()));
         app.apply_actions(&ctx);
         assert!(app.voice_wanted.is_none() && app.voice_chat.is_none());
+    }
+
+    #[test]
+    fn starting_a_recording_stops_voice_playback_and_pending_clips() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let other = "2@s.whatsapp.net";
+        app.chats = vec![
+            Chat::new(chat.into(), "Ada".into()),
+            Chat::new(other.into(), "Bob".into()),
+        ];
+        app.conversations.entry(chat.into()).or_default().merge(
+            vec![
+                voice(chat, "first", 1, Some("first.ogg")),
+                voice(chat, "second", 2, None),
+            ],
+            false,
+        );
+        app.open_chat = Some(chat.into());
+        app.player.hold_playing("first");
+        app.voice_chat = Some(chat.into());
+        app.voice_clip_chat = Some(chat.into());
+        app.voice_wanted = Some((chat.into(), "second".into(), Instant::now()));
+        assert!(app.player.is_playing());
+        assert_eq!(app.player.current(), Some("first"));
+
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_some());
+        assert!(!app.player.is_playing());
+        assert!(app.player.current().is_none());
+        assert!(app.voice_chat.is_none());
+        assert!(app.voice_clip_chat.is_none());
+        assert!(app.voice_wanted.is_none());
+
+        app.continue_voice("first");
+        assert!(
+            app.actions.is_empty(),
+            "recording ends any active voice run"
+        );
+        app.handle_media(chat, "second", None, Ok(PathBuf::from("second.ogg")));
+        assert!(
+            app.actions.is_empty(),
+            "a downloaded follow-up clip does not start playing while recording"
+        );
+
+        app.apply(Action::CancelRecording, &ctx);
+        app.player.hold_playing("elsewhere");
+        app.play_clip_from(other);
+        assert!(app.voice_elsewhere().is_some());
+
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_some());
+        assert!(!app.player.is_playing());
+        assert!(app.player.current().is_none());
+        assert!(app.voice_elsewhere().is_none());
+
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_some());
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::PlayVoice { .. })),
+            "a pending sticker sound does not start playing while recording"
+        );
+    }
+
+    #[test]
+    fn blocked_or_unopened_recording_leaves_voice_playback_alone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+
+        app.open_chat = None;
+        app.player.hold_playing("clip");
+        app.play_clip_from(chat);
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_none());
+        assert!(app.player.is_playing());
+        assert_eq!(app.player.current(), Some("clip"));
+
+        app.open_chat = Some(chat.into());
+        app.blocklist.ids = Some([chat.into()].into());
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_none());
+        assert!(app.player.is_playing());
+        assert_eq!(app.player.current(), Some("clip"));
     }
 
     #[test]
