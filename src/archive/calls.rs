@@ -236,15 +236,19 @@ mod tests {
                 .insert_message(&entry(chat, id, false, timestamp), None)
                 .unwrap();
         }
-        // The chosen call is intact, but the refreshed list cannot be read.
+        // Keep the call JSON valid for the archive's indexes, but make the
+        // unrelated row fail to decode when the updated list is read.
         archive
             .connection
             .execute(
-                "UPDATE messages SET content = 'bad json' WHERE id = 'unrelated'",
-                [],
+                "UPDATE messages SET status = 'invalid' WHERE chat = ?1 AND id = 'unrelated'",
+                [chat],
             )
             .unwrap();
-        assert!(archive.remove_call_log_entry(chat, "first").is_err());
+        assert!(matches!(
+            archive.remove_call_log_entry(chat, "first"),
+            Err(rusqlite::Error::InvalidColumnType(_, ref name, _)) if name == "status"
+        ));
         let marked: i64 = archive
             .connection
             .query_row("SELECT count(*) FROM cleared_calls", [], |row| row.get(0))
