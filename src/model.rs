@@ -1785,6 +1785,50 @@ impl Content {
         }
     }
 
+    /// Applies an edit of an attachment's caption: takes only the caption
+    /// from `edited` and keeps everything else this copy has (file name,
+    /// size, duration, downloaded file), which an edit does not carry.
+    /// Returns false when `edited` is not a caption edit of the same kind of
+    /// attachment, so the caller can apply it as it stands.
+    pub fn apply_caption_edit(&mut self, edited: &Content) -> bool {
+        match (self, edited) {
+            (
+                Self::Document {
+                    caption: old_caption,
+                    ..
+                },
+                Self::Document {
+                    caption: new_caption,
+                    ..
+                },
+            )
+            | (
+                Self::Image {
+                    caption: old_caption,
+                    ..
+                },
+                Self::Image {
+                    caption: new_caption,
+                    ..
+                },
+            )
+            | (
+                Self::Video {
+                    caption: old_caption,
+                    ..
+                },
+                Self::Video {
+                    caption: new_caption,
+                    ..
+                },
+            ) => {
+                *old_caption = new_caption.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Takes the files that `other`, another copy of the same message,
     /// downloaded where this copy has none: the attachment, a motion photo's
     /// clip, and each carousel card's image. A file this copy has stays.
@@ -4407,6 +4451,67 @@ mod tests {
         let mut cached = sticker(Some("/sticker.webp"), None);
         cached.forget_files_in(std::path::Path::new("/"));
         assert_eq!(cached, sticker(None, None));
+    }
+
+    /// Checks that a caption edit, which carries no file name, size or
+    /// duration, keeps the stored attachment's own, and that other edits are
+    /// not applied.
+    #[test]
+    fn caption_edit_keeps_the_attachments_name_and_size() {
+        let document =
+            |file_name: &str, size: u64, path: Option<&str>, caption: &str| Content::Document {
+                media: Media {
+                    mime: "application/pdf".into(),
+                    size,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: path.map(PathBuf::from),
+                    state: MediaState::Idle,
+                },
+                file_name: file_name.into(),
+                caption: Some(caption.into()),
+                pages: None,
+            };
+        let mut stored = document("report.pdf", 2048, Some("/report.pdf"), "Old");
+        let edit = document("", 0, None, "New");
+        assert!(stored.apply_caption_edit(&edit));
+        assert_eq!(
+            stored,
+            document("report.pdf", 2048, Some("/report.pdf"), "New")
+        );
+
+        let video =
+            |seconds: Option<u32>, size: u64, path: Option<&str>, caption: &str| Content::Video {
+                caption: Some(caption.into()),
+                media: Media {
+                    mime: "video/mp4".into(),
+                    size,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: path.map(PathBuf::from),
+                    state: MediaState::Idle,
+                },
+                seconds,
+                gif: false,
+                note: false,
+            };
+        let mut stored = video(Some(42), 4096, Some("/clip.mp4"), "Old");
+        assert!(stored.apply_caption_edit(&video(None, 0, None, "New")));
+        assert_eq!(stored, video(Some(42), 4096, Some("/clip.mp4"), "New"));
+
+        let text = |text: &str| Content::Text {
+            text: text.into(),
+            preview: None,
+        };
+        let mut stored = text("Old");
+        assert!(!stored.apply_caption_edit(&text("New")));
+        assert_eq!(stored, text("Old"));
+
+        let mut stored = document("report.pdf", 2048, None, "Old");
+        assert!(!stored.apply_caption_edit(&text("New")));
+        assert_eq!(stored, document("report.pdf", 2048, None, "Old"));
     }
 
     #[test]
