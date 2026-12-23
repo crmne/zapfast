@@ -1606,6 +1606,16 @@ impl App {
 
     /// Creates a disconnected app and event sender for demos and tests.
     pub fn headless(dirs: AppDirs, settings: Settings) -> (Self, std::sync::mpsc::Sender<Event>) {
+        Self::headless_waking(dirs, settings, Waker::default())
+    }
+
+    /// A disconnected app whose every part, its players included, repaints
+    /// through `waker`.
+    fn headless_waking(
+        dirs: AppDirs,
+        settings: Settings,
+        waker: Waker,
+    ) -> (Self, std::sync::mpsc::Sender<Event>) {
         let (account, events) = Account::detached(
             &dirs,
             AccountId::first(),
@@ -1616,7 +1626,7 @@ impl App {
             active: account.id.0.clone(),
             ..AccountRoster::default()
         };
-        let app = Self::with_accounts(dirs, settings, roster, vec![account], 0, Waker::default());
+        let app = Self::with_accounts(dirs, settings, roster, vec![account], 0, waker);
         (app, events)
     }
 
@@ -1627,9 +1637,7 @@ impl App {
     /// still while the pointer did.
     #[cfg(feature = "demo")]
     pub fn demo(waker: &Waker, dirs: AppDirs, settings: Settings) -> Self {
-        let (mut app, _) = Self::headless(dirs, settings);
-        app.waker = waker.clone();
-        app
+        Self::headless_waking(dirs, settings, waker.clone()).0
     }
 
     /// Starts without a window (`--start-hidden`). The link and the archive
@@ -14850,9 +14858,6 @@ mod tests {
         }
     }
 
-    /// While recording, the light, the timer and the waveform ask for a
-    /// frame every 40 ms, or every step while a screen reader is attached,
-    /// and the recorder then stops asking for frames of its own.
     /// A demo wakes the window the shell attaches its waker to, so background
     /// work such as the recorder repaints it without input.
     #[test]
@@ -14882,6 +14887,9 @@ mod tests {
         );
     }
 
+    /// While recording, the light, the timer and the waveform ask for a
+    /// frame every 40 ms, or every step while a screen reader is attached,
+    /// and the recorder then stops asking for frames of its own.
     #[test]
     fn recording_progress_steps_while_a_screen_reader_is_attached() {
         let run = |reader: bool| {
