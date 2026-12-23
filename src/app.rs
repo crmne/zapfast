@@ -6443,6 +6443,18 @@ impl App {
         self.cached_key(name, |key| crate::util::search_matches(key, needle))
     }
 
+    /// The folded form of `text`, remembered across frames.
+    pub(crate) fn folded_key(&self, text: &str) -> String {
+        if let Some(key) = self.search_keys.borrow().get(text) {
+            return key.clone();
+        }
+        let key = crate::util::search_key(text);
+        self.search_keys
+            .borrow_mut()
+            .insert(text.to_owned(), key.clone());
+        key
+    }
+
     fn cached_key(&self, text: &str, hit: impl Fn(&str) -> bool) -> bool {
         if let Some(key) = self.search_keys.borrow().get(text) {
             return hit(key.as_str());
