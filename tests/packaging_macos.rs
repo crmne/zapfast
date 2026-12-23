@@ -50,12 +50,15 @@ fn the_bundle_follows_the_gpu_that_drives_the_screen() {
 fn the_bundle_turns_off_the_large_allocation_cache() {
     // Without it, macOS 26 keeps large freed blocks for reuse and still counts
     // them as used by ZapFast.
-    assert!(
-        packaging("Info.plist")
-            .split_whitespace()
-            .collect::<String>()
-            .contains(
-                "<key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>"
-            )
-    );
+    let plist = packaging("Info.plist");
+    // A setting commented out is not set.
+    let live: String = plist
+        .split("<!--")
+        .map(|part| part.split_once("-->").map_or(part, |(_, live)| live))
+        .collect();
+    let (environment, _) = live
+        .split_once("<key>LSEnvironment</key>")
+        .and_then(|(_, rest)| rest.split_once("</dict>"))
+        .expect("Info.plist sets an environment");
+    assert!(environment.contains("<key>MallocLargeCache</key><string>0</string>"));
 }
