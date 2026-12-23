@@ -3910,9 +3910,17 @@ impl Worker {
         match bot {
             Ok(bot) => {
                 let handle = bot.spawn();
-                self.client = Some(handle.client());
+                let client = handle.client();
+                // A store with no paired phone is not linked yet: `Connecting`
+                // would leave the linking screen for an empty chat list.
+                let status = if client.pn().is_some() {
+                    LinkStatus::Connecting
+                } else {
+                    self.unlinked()
+                };
+                self.client = Some(client);
                 self.handle = Some(handle);
-                self.set_status(LinkStatus::Connecting);
+                self.set_status(status);
             }
             Err(error) => self.set_status(LinkStatus::Failed(
                 crate::i18n::gettext(self.locale, "Could not start WhatsApp: {error}")
@@ -10254,16 +10262,29 @@ impl Worker {
                 }
             },
             Command::Unlink => {
-                if let Some(client) = self.client.clone() {
+                let answered = if let Some(client) = self.client.clone() {
                     // The logged-out event clears this side either way; a
                     // phone that never confirmed may still list the device.
-                    let report = client.logout().await;
-                    if let whatsapp_rust::DeregistrationOutcome::Failed { source } =
-                        &report.deregistration
-                    {
-                        log::warn!("the phone did not confirm the unlink: {source}");
+                    // A link that does not answer must not hold the worker.
+                    match tokio::time::timeout(Duration::from_secs(15), client.logout()).await {
+                        Ok(report) => {
+                            if let whatsapp_rust::DeregistrationOutcome::Failed { source } =
+                                &report.deregistration
+                            {
+                                log::warn!("the phone did not confirm the unlink: {source}");
+                            }
+                            true
+                        }
+                        Err(_) => {
+                            log::warn!("unlinking timed out; clearing this side");
+                            false
+                        }
                     }
                 } else {
+                    false
+                };
+                // The client is dropped by now, so its session can be deleted.
+                if !answered {
                     self.on_logged_out().await;
                 }
             }
@@ -26939,6 +26960,121 @@ mod receipt_tests {
             .await;
         assert_eq!(worker.pairing_phone.as_deref(), None);
         assert!(matches!(commands.try_recv(), Ok(Command::Relink)));
+    }
+
+    /// Starting the bot for a fresh or freshly unlinked session must stay
+    /// unlinked until a QR code or pairing succeeds; emitting `Connecting`
+    /// flips `is_linked()` true and kicks the window onto an empty chat list
+    /// with no way to link WhatsApp.
+    #[tokio::test]
+    async fn unlinked_start_bot_stays_unlinked_and_ignores_disconnects() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.start_bot().await;
+        assert!(
+            matches!(
+                worker.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "fresh session must stay unlinked, got {:?}",
+            worker.status
+        );
+        let links: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Link(status) => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::Connecting)),
+            "fresh session must not emit Connecting before pairing: {links:?}"
+        );
+
+        worker
+            .handle_wa_event(Arc::new(wa_events::Event::Disconnected(
+                wa_events::Disconnected::builder()
+                    .reason(whatsapp_rust::wacore::net::DisconnectReason::StreamEnded)
+                    .build(),
+            )))
+            .await;
+        assert!(
+            matches!(worker.status, LinkStatus::Unlinked { .. }),
+            "a disconnect before pairing must keep the login screen, got {:?}",
+            worker.status
+        );
+        worker.stop_bot().await;
+    }
+
+    /// A session store that already holds a registered device starts in
+    /// `Connecting` so the user keeps access to their local archive while
+    /// reconnecting.
+    #[tokio::test]
+    async fn registered_session_start_bot_enters_connecting() {
+        use whatsapp_rust::wacore::store::traits::DeviceStore as _;
+
+        let (mut worker, _events, _commands, _wa) = worker();
+        let path = worker.dirs.session_db();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = device_store::open(worker.locale, &path).await.unwrap();
+        let mut device = store.load().await.unwrap().unwrap_or_default();
+        device.pn = Some("15550001111@s.whatsapp.net".parse().unwrap());
+        store.save(&device).await.unwrap();
+        drop(store);
+
+        worker.start_bot().await;
+        assert!(
+            matches!(worker.status, LinkStatus::Connecting),
+            "registered session must enter Connecting, got {:?}",
+            worker.status
+        );
+        worker.stop_bot().await;
+    }
+
+    /// After `on_logged_out`, restarting the bot must emit `LoggedOut` and
+    /// remain unlinked instead of jumping back to `Connecting`.
+    #[tokio::test]
+    async fn on_logged_out_stays_unlinked_after_restarting_bot() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.status = LinkStatus::Connected;
+        worker.on_logged_out().await;
+        let links: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Link(status) => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::LoggedOut)),
+            "logout must emit LoggedOut: {links:?}"
+        );
+        assert!(
+            !links
+                .iter()
+                .any(|status| matches!(status, LinkStatus::Connecting)),
+            "logout restart must not emit Connecting: {links:?}"
+        );
+        assert!(
+            matches!(
+                worker.status,
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                }
+            ),
+            "logout restart must end in Unlinked, got {:?}",
+            worker.status
+        );
+        worker.stop_bot().await;
     }
 
     #[test]
