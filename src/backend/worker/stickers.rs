@@ -2155,6 +2155,91 @@ mod tests {
         path
     }
 
+    /// A reuse reference missing a full media key or encrypted-file hash is
+    /// not trusted: the upload happens again instead.
+    #[tokio::test]
+    async fn an_incomplete_upload_is_not_reused() {
+        let (worker, _root, _events, _commands) = sticker_worker();
+        let message = |key: Vec<u8>, hash: Vec<u8>| {
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.direct_path = Some("/v/t62.15575-24/x.enc".to_owned());
+            sticker.media_key = Some(key);
+            sticker.file_enc_sha256 = Some(hash);
+            sticker.media_key_timestamp = Some(crate::util::now());
+            let mut raw = wa::Message::default();
+            raw.sticker_message = MessageField::some(sticker);
+            raw
+        };
+        assert!(
+            worker
+                .uploaded_sticker(&message(vec![1; 32], vec![2; 32]))
+                .is_some(),
+            "complete references are used"
+        );
+        for (key, hash) in [
+            (Vec::new(), vec![2; 32]),
+            (vec![1; 16], vec![2; 32]),
+            (vec![1; 32], Vec::new()),
+            (vec![1; 32], vec![2; 16]),
+        ] {
+            assert!(
+                worker.uploaded_sticker(&message(key, hash)).is_none(),
+                "incomplete references upload again"
+            );
+        }
+    }
+
+    /// A send that can reuse an upload does not upload again: preparation
+    /// finishes on a client with no connection, keeping the upload's download
+    /// references.
+    #[tokio::test]
+    async fn a_reused_upload_is_not_uploaded_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let bot = whatsapp_rust::bot::Bot::builder()
+            .with_backend(store)
+            .build()
+            .await
+            .unwrap();
+        let client = bot.client();
+        assert!(!client.is_socket_connected());
+        let mut bytes = Vec::new();
+        let picture = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+            .encode(&picture, 4, 4, image::ExtendedColorType::Rgba8)
+            .expect("encodes");
+        let mut uploaded = wa::message::StickerMessage::default();
+        uploaded.url = Some("https://mmg.whatsapp.net/enc".to_owned());
+        uploaded.direct_path = Some("/v/t62.15575-24/reused.enc".to_owned());
+        uploaded.media_key = Some(vec![1; 32]);
+        uploaded.file_enc_sha256 = Some(vec![2; 32]);
+        uploaded.file_sha256 = Some(vec![3; 32]);
+        uploaded.media_key_timestamp = Some(1234);
+        let prepared = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            super::super::prepare_sticker(&client, bytes, Some(uploaded)),
+        )
+        .await
+        .expect("an upload would wait for a connection")
+        .expect("prepares");
+        let sticker = prepared
+            .message
+            .sticker_message
+            .as_option()
+            .expect("sticker");
+        assert_eq!(
+            sticker.direct_path.as_deref(),
+            Some("/v/t62.15575-24/reused.enc")
+        );
+        assert_eq!(sticker.media_key_timestamp, Some(1234));
+        assert_eq!(sticker.file_enc_sha256.as_deref(), Some(&[2; 32][..]));
+        assert_eq!(sticker.media_key.as_deref(), Some(&[1; 32][..]));
+    }
+
     /// A sticker sent again points at its recent upload instead of uploading
     /// the picture once more; an old upload, or another picture, is not used.
     #[tokio::test]

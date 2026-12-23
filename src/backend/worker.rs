@@ -13740,12 +13740,15 @@ impl Worker {
             && sticker
                 .media_key
                 .as_ref()
-                .is_some_and(|key| !key.is_empty())
+                .is_some_and(|key| key.len() == 32)
             && sticker
                 .direct_path
                 .as_ref()
                 .is_some_and(|path| !path.is_empty())
-            && sticker.file_enc_sha256.is_some();
+            && sticker
+                .file_enc_sha256
+                .as_ref()
+                .is_some_and(|hash| hash.len() == 32);
         reusable.then(|| sticker.clone())
     }
 
