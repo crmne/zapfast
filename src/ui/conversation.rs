@@ -5830,25 +5830,32 @@ fn player_controls_id(chat: &str, message: &str) -> egui::Id {
     bubble_id(chat, message).with("player-controls")
 }
 
-/// Stable message-bubble id used by interaction tests.
 /// Where to draw a sticker we just sent: it grows from 80% to its full size
-/// over a fifth of a second the first time it is drawn, so a click in the
-/// picker answers at once. Anything older is drawn where it lies.
+/// over a fifth of a second from the first time it is drawn, so a click in
+/// the picker answers at once, and finishes even if the sticker is delivered
+/// meanwhile. Anything older is drawn where it lies.
 fn send_pop(ui: &egui::Ui, message: &Message, rect: Rect) -> Rect {
-    let fresh = message.from_me
-        && matches!(message.status, Delivery::Pending)
-        && message.timestamp >= crate::util::now() - 10;
-    if !fresh {
+    if !message.from_me {
         return rect;
     }
     let id = bubble_id(&message.chat, &message.id).with("send-pop");
     let now = ui.input(|input| input.time);
-    let start = ui
-        .ctx()
-        .data_mut(|data| *data.get_temp_mut_or_insert_with(id, || now));
+    let fresh =
+        matches!(message.status, Delivery::Pending) && message.timestamp >= crate::util::now() - 10;
+    let start = ui.ctx().data_mut(|data| {
+        data.get_temp::<f64>(id).or_else(|| {
+            fresh.then(|| {
+                data.insert_temp(id, now);
+                now
+            })
+        })
+    });
+    let Some(start) = start else {
+        return rect;
+    };
     let grown = pop_scale(now - start);
     if grown < 1.0 {
-        ui.ctx().request_repaint();
+        crate::motion::request_frame(ui.ctx());
     }
     Rect::from_center_size(rect.center(), rect.size() * grown)
 }
@@ -5862,6 +5869,7 @@ fn pop_scale(elapsed: f64) -> f32 {
 
 const POP_SECONDS: f64 = 0.18;
 
+/// Stable message-bubble id used by interaction tests.
 pub fn bubble_id(chat: &str, message: &str) -> egui::Id {
     egui::Id::unique(("bubble", chat, message))
 }
@@ -11289,6 +11297,7 @@ fn picture(
                 let response = if sticker.is_some() {
                     // A sticker just sent grows into place.
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::new(egui::Role::Image));
                     image.paint_at(ui, send_pop(ui, message, rect));
                     response
                 } else {
@@ -13053,6 +13062,40 @@ mod tests {
         assert!(pop_scale(POP_SECONDS / 2.0) > 0.9, "eases out");
         assert_eq!(pop_scale(POP_SECONDS), 1.0);
         assert_eq!(pop_scale(5.0), 1.0);
+    }
+
+    /// A sticker delivered while it pops finishes growing; one received, or
+    /// sent long ago, is drawn at its size.
+    #[test]
+    fn a_sent_sticker_finishes_its_pop_once_delivered() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+        let width_at = |time: f64, message: &Message| {
+            let mut width = 0.0;
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| width = send_pop(ui, message, rect).width());
+            output.textures_delta.clear();
+            width
+        };
+        let mut sent = message(Content::text("sticker"));
+        sent.timestamp = crate::util::now();
+        sent.status = Delivery::Pending;
+        let mut received = sent.clone();
+        received.id = "m2".into();
+        received.from_me = false;
+        let mut old = sent.clone();
+        old.id = "m3".into();
+        old.timestamp = 0;
+        assert!((width_at(1.0, &sent) - 80.0).abs() < 0.01);
+        sent.status = Delivery::Sent;
+        let mid = width_at(1.0 + POP_SECONDS / 2.0, &sent);
+        assert!(mid > 80.0 && mid < 100.0, "{mid}");
+        assert_eq!(width_at(2.0, &sent), 100.0);
+        assert_eq!(width_at(2.0, &received), 100.0);
+        assert_eq!(width_at(2.0, &old), 100.0);
     }
 
     /// A participant named like a placeholder of the header's line goes in
