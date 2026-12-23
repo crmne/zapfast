@@ -4042,6 +4042,8 @@ pub enum Action {
     LikeStatus {
         id: String,
         sender: ChatId,
+        /// True fills the heart, false takes the like back.
+        liking: bool,
     },
     /// Places a call the reader agreed may skip the proxy.
     CallWithoutProxy {

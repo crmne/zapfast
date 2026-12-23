@@ -707,11 +707,14 @@ pub enum Command {
     LikeStatus {
         id: String,
         sender: ChatId,
+        /// True fills the heart, false takes it back.
+        liking: bool,
     },
     /// Internal: the like on status `id` went out, or `error` says why not.
     StatusLiked {
         session: u64,
         id: String,
+        liking: bool,
         error: Option<String>,
     },
     /// Internal: the like on `id` left with stanza `sent`, or `sent` says why
@@ -719,6 +722,7 @@ pub enum Command {
     StatusLikeSent {
         session: u64,
         id: String,
+        liking: bool,
         sent: Result<String, String>,
     },
     /// Internal: our post `id` was deleted for everyone, or `error` says why
@@ -1995,9 +1999,15 @@ pub enum Event {
         attempt: u64,
         error: String,
     },
-    /// A status the person liked, so the viewer's heart can stay filled.
+    /// A status the person liked or unliked, so the heart shows the truth.
     StatusLiked {
         id: String,
+        liking: bool,
+    },
+    /// The statuses this device has liked, read when the feed loads, so the
+    /// hearts are filled again after a restart.
+    StatusLikes {
+        ids: Vec<String>,
     },
     /// The picture picked for a status post, under the pick that asked, or
     /// none when the picker closed.

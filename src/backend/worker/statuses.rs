@@ -120,6 +120,11 @@ impl Worker {
     /// Updates page. Posts past their cutoff are dropped first: their 24
     /// hours, or with keeping on the longer retention the person chose.
     pub(super) fn emit_statuses(&mut self) {
+        // The hearts this device has filled, so they are filled again
+        // when the app opens.
+        if let Ok(liked) = self.archive.liked_statuses() {
+            self.emit(Event::StatusLikes { ids: liked });
+        }
         let before = if self.status_keep.keep {
             crate::util::now() - self.status_keep.retention_secs()
         } else {
@@ -434,7 +439,7 @@ impl Worker {
     ///
     /// Nothing here likes a post on its own, and nothing likes a run of them:
     /// one call is one tap.
-    pub(super) fn like_status(&mut self, id: String, sender: ChatId) {
+    pub(super) fn like_status(&mut self, id: String, sender: ChatId, liking: bool) {
         let Some(client) = self.connected_client() else {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
@@ -481,14 +486,21 @@ impl Worker {
                 proto.participant = Some(participant);
                 proto
             };
+            // An empty reaction is how WhatsApp takes a like back.
+            let reaction = if liking { STATUS_LIKE } else { "" };
             let sent = match client
-                .send_reaction_raw(Jid::status_broadcast(), key, STATUS_LIKE)
+                .send_reaction_raw(Jid::status_broadcast(), key, reaction)
                 .await
             {
                 Ok(sent) => Ok(sent.message_id.to_string()),
                 Err(error) => Err(error.to_string()),
             };
-            let _ = commands.send(Command::StatusLikeSent { session, id, sent });
+            let _ = commands.send(Command::StatusLikeSent {
+                session,
+                id,
+                liking,
+                sent,
+            });
         });
     }
 
@@ -500,7 +512,7 @@ impl Worker {
         let stale: Vec<String> = self
             .status_like_acks
             .iter()
-            .filter(|(_, (_, at))| now - *at >= STATUS_LIKE_WAIT)
+            .filter(|(_, (_, at, _))| now - *at >= STATUS_LIKE_WAIT)
             .map(|(stanza, _)| stanza.clone())
             .collect();
         for stanza in stale {
@@ -514,11 +526,20 @@ impl Worker {
         }
     }
 
-    /// Records a like the server took, or says why it did not.
-    pub(super) fn status_liked(&mut self, id: String, error: Option<String>) {
+    /// Records a like or an unlike the server took, or says why it did not.
+    /// A like is remembered on this device, so the heart is filled again when
+    /// the app opens.
+    pub(super) fn status_liked(&mut self, id: String, liking: bool, error: Option<String>) {
         match error {
             Some(error) => self.emit(Event::Error(error)),
-            None => self.emit(Event::StatusLiked { id }),
+            None => {
+                if liking {
+                    let _ = self.archive.like_status(&id, crate::util::now());
+                } else {
+                    let _ = self.archive.unlike_status(&id);
+                }
+                self.emit(Event::StatusLiked { id, liking });
+            }
         }
     }
 

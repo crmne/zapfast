@@ -2156,7 +2156,7 @@ struct Worker {
     /// The stanza id of each status like still waiting for WhatsApp's answer,
     /// the status it likes, and when it was sent. A like is never shown as
     /// taken before that answer.
-    status_like_acks: HashMap<String, (String, i64)>,
+    status_like_acks: HashMap<String, (String, i64, bool)>,
     /// Per chat, resolved when the attachment queued last has gone out.
     send_turns: HashMap<ChatId, oneshot::Receiver<()>>,
     /// Stickers keep their own line, so one never waits behind a video.
@@ -3346,7 +3346,7 @@ impl Worker {
     fn server_ack(&mut self, ack: &wa_events::ServerAck) {
         // A status like is answered by the ack of its own stanza, and only
         // that answer fills the heart.
-        if let Some((id, _)) = self.status_like_acks.remove(&ack.id) {
+        if let Some((id, _, liking)) = self.status_like_acks.remove(&ack.id) {
             log::info!(
                 "status like ack: id={} class={:?} error={:?}",
                 ack.id,
@@ -3361,7 +3361,7 @@ impl Worker {
                             .into_owned(),
                     ));
                 }
-                None => self.emit(Event::StatusLiked { id }),
+                None => self.status_liked(id, liking, None),
             }
             return;
         }
@@ -8991,23 +8991,37 @@ impl Worker {
             Command::ReplyToStatus { id, sender, text } => {
                 self.reply_to_status(id, sender, text)
             }
-            Command::LikeStatus { id, sender } => self.like_status(id, sender),
-            Command::StatusLikeSent { session, id, sent } => {
+            Command::LikeStatus {
+                id,
+                sender,
+                liking,
+            } => self.like_status(id, sender, liking),
+            Command::StatusLikeSent {
+                session,
+                id,
+                liking,
+                sent,
+            } => {
                 if session == self.account_session {
                     match sent {
                         Ok(stanza) => {
                             // Sent is not landed: the heart waits for the ack,
                             // and its absence is reported.
                             self.status_like_acks
-                                .insert(stanza, (id, crate::util::now()));
+                                .insert(stanza, (id, crate::util::now(), liking));
                         }
                         Err(error) => self.emit(Event::Error(error)),
                     }
                 }
             }
-            Command::StatusLiked { session, id, error } => {
+            Command::StatusLiked {
+                session,
+                id,
+                liking,
+                error,
+            } => {
                 if session == self.account_session {
-                    self.status_liked(id, error);
+                    self.status_liked(id, liking, error);
                 }
             }
             Command::StatusDeleted { session, id, error } => {

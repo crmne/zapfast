@@ -5346,8 +5346,15 @@ impl App {
                     self.status_index = position;
                 }
             }
-            Event::StatusLiked { id } => {
-                self.status_likes.insert(id);
+            Event::StatusLiked { id, liking } => {
+                if liking {
+                    self.status_likes.insert(id);
+                } else {
+                    self.status_likes.remove(&id);
+                }
+            }
+            Event::StatusLikes { ids } => {
+                self.status_likes = ids.into_iter().collect();
             }
             Event::StatusPosted { attempt } => {
                 if let Some((posting, draft)) = &self.status_posting
@@ -10113,8 +10120,16 @@ impl App {
             Action::DeleteStatus { id } => {
                 self.backend.send(Command::DeleteStatus { id });
             }
-            Action::LikeStatus { id, sender } => {
-                self.backend.send(Command::LikeStatus { id, sender });
+            Action::LikeStatus {
+                id,
+                sender,
+                liking,
+            } => {
+                self.backend.send(Command::LikeStatus {
+                    id,
+                    sender,
+                    liking,
+                });
             }
             Action::ShareToStatus { chat, message } => self.share_to_status(chat, message),
             Action::RepostStatus { id, sender } => self.repost_status(id, sender),

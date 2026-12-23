@@ -198,6 +198,13 @@ CREATE TABLE IF NOT EXISTS statuses (
     download_failed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS statuses_by_sender_time ON statuses (sender, timestamp);
+-- The statuses this device has liked, by the post's id. WhatsApp holds
+-- the reaction itself; this is only what the app remembers, so the
+-- heart is filled again when it opens.
+CREATE TABLE IF NOT EXISTS status_likes (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -3926,6 +3933,11 @@ impl Archive {
     pub fn prune_statuses(&self, before: i64) -> Result<()> {
         self.connection
             .execute("DELETE FROM statuses WHERE timestamp < ?1", params![before])?;
+        // A like for a post that is gone has no heart left to fill.
+        self.connection.execute(
+            "DELETE FROM status_likes WHERE id NOT IN (SELECT id FROM statuses)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -3952,6 +3964,29 @@ impl Archive {
             params![id, when],
         )?;
         Ok(())
+    }
+
+    /// Remembers that this device liked status `id`.
+    pub fn like_status(&self, id: &str, when: i64) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO status_likes (id, at) VALUES (?1, ?2)",
+            params![id, when],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a like this device took back.
+    pub fn unlike_status(&self, id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM status_likes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The statuses this device has liked.
+    pub fn liked_statuses(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare("SELECT id FROM status_likes")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        rows.collect()
     }
 
     /// Marks one status update as seen on this device.
