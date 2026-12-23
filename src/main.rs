@@ -813,6 +813,8 @@ impl eframe::App for Shell {
             _ctx.options(|options| options.input_options.line_scroll_speed),
             _ctx,
         );
+        #[cfg(windows)]
+        self.app.filter_stale_message_momentum_before_egui(_input);
 
         #[cfg(feature = "demo")]
         self.demo_input(_ctx, _input);

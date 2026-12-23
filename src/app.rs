@@ -13678,6 +13678,22 @@ impl App {
             .map(|chat| (self.account().id.clone(), chat))
     }
 
+    /// Remove momentum from a previous message scroll before egui derives its
+    /// zoom delta. Filtering in `frame_ui` is too late: `InputState` has
+    /// already interpreted Ctrl+wheel as zoom by then.
+    #[cfg(windows)]
+    pub fn filter_stale_message_momentum_before_egui(&self, input: &mut egui::RawInput) {
+        let current_chat = self.scroll_chat_identity();
+        let stale_message_momentum = self
+            .scroll_route
+            .message_chat
+            .as_ref()
+            .is_some_and(|owner| current_chat.as_ref() != Some(owner));
+        if stale_message_momentum {
+            input.events = filter_stale_native_momentum(&input.events, true);
+        }
+    }
+
     fn route_scroll(&mut self, ctx: &egui::Context) {
         let input = ctx.input(|input| Self::scroll_event_summary(&input.events));
         let gliding = self.scrolling.gliding();
@@ -18244,6 +18260,95 @@ mod tests {
 
         assert_eq!(observed, egui::Vec2::ZERO);
         assert!(!retained_momentum);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_ctrl_momentum_is_removed_before_egui_derives_zoom() {
+        let mut app = app();
+        let account = app.account().id.clone();
+        app.scroll_route.message_chat = Some((account, "old@s.whatsapp.net".into()));
+        app.open_chat = Some("new@s.whatsapp.net".into());
+        let events = vec![
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::CTRL,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -12.0),
+                modifiers: egui::Modifiers::CTRL,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+        let mut unfiltered_zoom = 1.0;
+        let mut unfiltered_output = egui::Context::default().run_ui(
+            egui::RawInput {
+                events: events.clone(),
+                ..Default::default()
+            },
+            |ui| unfiltered_zoom = ui.input(|input| input.zoom_delta()),
+        );
+        unfiltered_output.textures_delta.clear();
+        assert_ne!(unfiltered_zoom, 1.0, "egui derives zoom before frame_ui");
+
+        let mut input = egui::RawInput {
+            events: events.clone(),
+            ..Default::default()
+        };
+        app.filter_stale_message_momentum_before_egui(&mut input);
+        assert!(input.events.is_empty());
+
+        let context = egui::Context::default();
+        let mut zoom = 1.0;
+        let mut output = context.run_ui(input, |ui| {
+            zoom = ui.input(|input| input.zoom_delta());
+        });
+        output.textures_delta.clear();
+        assert_eq!(zoom, 1.0);
+
+        let mut fresh_handoff = egui::RawInput {
+            events: vec![
+                events[0].clone(),
+                events[1].clone(),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -2.0),
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_momentum_before_egui(&mut fresh_handoff);
+        assert_eq!(fresh_handoff.events.len(), 3);
+        assert!(matches!(
+            fresh_handoff.events.first(),
+            Some(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Trackpad,
+                phase: egui::TouchPhase::Start,
+                ..
+            })
+        ));
     }
 
     #[cfg(windows)]
