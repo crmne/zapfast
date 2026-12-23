@@ -526,7 +526,12 @@ fn register_holds_words(connection: &Connection) -> Result<()> {
             let (Some(text), Some(words)) = (argument(0)?, argument(1)?) else {
                 return Ok(false);
             };
-            let key = crate::util::search_key(text);
+            let mut key = crate::util::search_key(text);
+            // Only a phrase holds a space, and the text may put more than one,
+            // or a line break, between the same words.
+            if words.contains(' ') {
+                key = key.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
             Ok(words.split('\n').all(|word| key.contains(word)))
         },
     )
@@ -4792,15 +4797,16 @@ pub(crate) mod tests {
             row.content = Content::text(text);
             archive.insert_message(&row, None).expect("insert");
         };
+        insert("spaced", 0, "Te\n  amo");
         insert("older", 1, "Eu te amo");
         insert("newer", 2, "TE AMO!");
         for minute in 0..60 {
             insert(&format!("m{minute}"), 10 + minute, "Gente, vamos almoçar?");
         }
-        let expected: Vec<String> = ["newer", "older"]
+        let expected: Vec<String> = ["newer", "older", "spaced"]
             .into_iter()
             .map(str::to_owned)
-            .chain((12..60).rev().map(|minute| format!("m{minute}")))
+            .chain((13..60).rev().map(|minute| format!("m{minute}")))
             .collect();
         let ids =
             |hits: Vec<Message>| -> Vec<String> { hits.into_iter().map(|hit| hit.id).collect() };
