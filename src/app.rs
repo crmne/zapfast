@@ -3865,8 +3865,15 @@ impl App {
         let Some(status) = self.statuses.iter().find(|status| status.id == id) else {
             return;
         };
+        let is_video = matches!(&status.content, Content::Video { .. });
+        let video_seconds = match &status.content {
+            Content::Video { seconds, .. } => *seconds,
+            _ => None,
+        };
         let (caption, path, words) = match &status.content {
-            Content::Image { caption, media, .. } => (caption.clone(), media.path.clone(), None),
+            Content::Image { caption, media, .. } | Content::Video { caption, media, .. } => {
+                (caption.clone(), media.path.clone(), None)
+            }
             Content::Text { text, .. } => (None, None, Some(text.clone())),
             _ => (None, None, None),
         };
@@ -3883,8 +3890,19 @@ impl App {
         match path {
             Some(path) => {
                 self.status_text.clear();
-                self.status_image = Some(path);
                 self.status_caption = caption.unwrap_or_default();
+                // A clip comes back as a clip, not as a picture of one.
+                if is_video {
+                    self.status_image = None;
+                    self.status_video = Some(path);
+                    self.status_video_thumbnail = None;
+                    self.status_video_seconds = video_seconds;
+                } else {
+                    self.status_video = None;
+                    self.status_video_thumbnail = None;
+                    self.status_video_seconds = None;
+                    self.status_image = Some(path);
+                }
                 self.open_status_composer();
                 self.status_repost = true;
             }
@@ -5406,6 +5424,22 @@ impl App {
                 {
                     self.picked_from_disk(&path);
                     self.status_image = Some(path);
+                    self.status_caption.clear();
+                }
+            }
+            Event::StatusVideoPicked {
+                token,
+                path,
+                thumbnail,
+                seconds,
+            } => {
+                if token == self.status_pick_token
+                    && self.status_composing
+                    && let Some(path) = path
+                {
+                    self.status_video = Some(path);
+                    self.status_video_thumbnail = thumbnail;
+                    self.status_video_seconds = seconds;
                     self.status_caption.clear();
                 }
             }
@@ -10155,6 +10189,26 @@ impl App {
                 let attempt = self.status_attempt;
                 self.status_posting = Some((attempt, self.status_draft()));
                 self.backend.send(Command::SendStatusImage {
+                    attempt,
+                    path,
+                    caption,
+                    repost,
+                });
+            }
+            Action::PickStatusVideo => {
+                self.status_pick_token += 1;
+                let token = self.status_pick_token;
+                self.backend.send(Command::PickStatusVideo { token });
+            }
+            Action::PostStatusVideo {
+                path,
+                caption,
+                repost,
+            } => {
+                self.status_attempt += 1;
+                let attempt = self.status_attempt;
+                self.status_posting = Some((attempt, self.status_draft()));
+                self.backend.send(Command::SendStatusVideo {
                     attempt,
                     path,
                     caption,

@@ -4013,6 +4013,15 @@ pub enum Action {
         /// The picture is a repost of someone else's post.
         repost: bool,
     },
+    /// Posts a clip status from `path`, with its caption.
+    PostStatusVideo {
+        path: PathBuf,
+        caption: Option<String>,
+        /// The clip is a repost of someone else's post.
+        repost: bool,
+    },
+    /// Opens the picker for a clip status.
+    PickStatusVideo,
     /// The viewer shows this status: it is marked viewed here and on
     /// WhatsApp, if the window shows it to the person.
     MarkStatusViewed {

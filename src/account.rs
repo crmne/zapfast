@@ -200,6 +200,11 @@ pub struct Account {
     pub status_text: String,
     pub status_background: u32,
     pub status_image: Option<PathBuf>,
+    /// The clip picked for a status post, shown in the composer until it goes.
+    pub status_video: Option<PathBuf>,
+    /// The frame a phone shows before it downloads that clip, and its length.
+    pub status_video_thumbnail: Option<Vec<u8>>,
+    pub status_video_seconds: Option<u32>,
     pub status_caption: String,
     /// What the viewer's reply to the shown status holds.
     pub status_reply: String,
@@ -266,6 +271,9 @@ impl Account {
     pub fn clear_status_draft(&mut self) {
         self.status_text.clear();
         self.status_image = None;
+        self.status_video = None;
+        self.status_video_thumbnail = None;
+        self.status_video_seconds = None;
         self.status_caption.clear();
         self.status_repost = false;
     }
@@ -406,6 +414,9 @@ impl Account {
             repost_after_download: None,
             status_background: crate::ui::updates::BACKGROUNDS[0],
             status_image: None,
+            status_video: None,
+            status_video_thumbnail: None,
+            status_video_seconds: None,
             status_caption: String::new(),
             status_posting: None,
             status_attempt: 0,

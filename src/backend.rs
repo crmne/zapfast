@@ -676,9 +676,21 @@ pub enum Command {
         caption: Option<String>,
         repost: bool,
     },
+    /// Posts a clip status, `path` pointing at the clip; `caption` rides along
+    /// with it.
+    SendStatusVideo {
+        attempt: u64,
+        path: PathBuf,
+        caption: Option<String>,
+        repost: bool,
+    },
     /// Picks a picture for a status post with the desktop picker; `token`
     /// comes back with the answer, so a late pick cannot fill a newer draft.
     PickStatusImage {
+        token: u64,
+    },
+    /// Picks a clip for a status post, with the same token as a picture.
+    PickStatusVideo {
         token: u64,
     },
     /// Marks one status viewed here and, when `receipts`, tells WhatsApp.
@@ -2027,6 +2039,15 @@ pub enum Event {
     StatusImagePicked {
         token: u64,
         path: Option<PathBuf>,
+    },
+    /// The clip picked for a status post, and the token it was asked with.
+    /// The picture a phone shows before it downloads the clip rides along, with
+    /// the clip's length, so the draft can show what will be posted.
+    StatusVideoPicked {
+        token: u64,
+        path: Option<PathBuf>,
+        thumbnail: Option<Vec<u8>>,
+        seconds: Option<u32>,
     },
     /// One video frame for the call screen: our own preview, the peer's picture, or both.
     CallVideo {

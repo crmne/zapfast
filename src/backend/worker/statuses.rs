@@ -878,6 +878,105 @@ impl Worker {
         });
     }
 
+    /// Posts a clip status, `path` pointing at the clip; `caption` rides along
+    /// with it. The clip's own frame becomes the picture a phone shows before
+    /// it downloads the clip, beside the size and the length.
+    pub(super) fn send_status_video(
+        &mut self,
+        attempt: u64,
+        path: PathBuf,
+        caption: Option<String>,
+        repost: bool,
+    ) {
+        let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
+            return;
+        };
+        let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let send = async {
+                let data = tokio::fs::read(&path)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let size = data.len() as u64;
+                // Reading a second of frames takes a moment, so off the
+                // runtime.
+                let poster = {
+                    let data = data.clone();
+                    tokio::task::spawn_blocking(move || crate::animation::poster(&data))
+                        .await
+                        .ok()
+                        .flatten()
+                };
+                let thumbnail = poster
+                    .as_ref()
+                    .and_then(|poster| poster.picture.clone())
+                    .and_then(|picture| thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture)));
+                let size_in_pixels = poster.as_ref().map(|poster| (poster.width, poster.height));
+                let seconds = poster.as_ref().map(|poster| poster.seconds);
+                let mime = "video/mp4".to_owned();
+                let upload = client
+                    .upload(data, MediaType::Video, UploadOptions::default())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let mut message = video_message(upload, {
+                    let mut options = VideoOptions::default().with_mimetype(mime.clone());
+                    options.jpeg_thumbnail = thumbnail.clone();
+                    options.duration_seconds = seconds;
+                    options
+                });
+                if let (Some(video), Some((width, height))) =
+                    (message.video_message.as_option_mut(), size_in_pixels)
+                {
+                    video.width = Some(width);
+                    video.height = Some(height);
+                }
+                if repost {
+                    // The clip goes out as his own post with the repost badge,
+                    // the way the picture and the words do.
+                    mark_repost(&mut message);
+                }
+                let sent = client
+                    .status()
+                    .send_raw(message, &recipients, options)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((sent, size, size_in_pixels, seconds))
+            }
+            .await;
+            let command = match send {
+                Ok((sent, size, size_in_pixels, seconds)) => Command::StatusPosted {
+                    session,
+                    attempt,
+                    id: sent.message_id.to_string(),
+                    content: Content::Video {
+                        caption,
+                        media: Media {
+                            mime: "video/mp4".to_owned(),
+                            size,
+                            width: size_in_pixels.map(|(width, _)| width),
+                            height: size_in_pixels.map(|(_, height)| height),
+                            album: None,
+                            path: Some(path),
+                            state: Default::default(),
+                        },
+                        seconds,
+                        gif: false,
+                        note: false,
+                    },
+                    background: None,
+                },
+                Err(error) => Command::StatusFailed {
+                    session,
+                    attempt,
+                    error,
+                },
+            };
+            let _ = commands.send(command);
+        });
+    }
+
     /// Files a status we posted, so it shows among our own updates.
     pub(super) fn status_posted(
         &mut self,
@@ -960,6 +1059,45 @@ impl Worker {
                 )
                 .pick_file();
             let _ = events.send(Event::StatusImagePicked { token, path });
+            waker.wake();
+        });
+    }
+    /// Picks a clip for a status post: the same dialog as a picture, kept to
+    /// the clips the phone plays. The clip's own frame, and its length, come
+    /// back with the answer so the draft can show them.
+    pub(super) fn pick_status_video(&self, token: u64) {
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let locale = self.locale;
+        tokio::task::spawn_blocking(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(crate::i18n::gettext(
+                    locale,
+                    "Choose a video for your status",
+                ))
+                .add_filter(crate::i18n::gettext(locale, "Videos"), &["mp4", "m4v", "mov"])
+                .pick_file();
+            let (thumbnail, seconds) = match &path {
+                Some(path) => {
+                    let poster = std::fs::read(path)
+                        .ok()
+                        .and_then(|bytes| crate::animation::poster(&bytes));
+                    let thumbnail = poster
+                        .as_ref()
+                        .and_then(|poster| poster.picture.clone())
+                        .and_then(|picture| {
+                            thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture))
+                        });
+                    (thumbnail, poster.map(|poster| poster.seconds))
+                }
+                None => (None, None),
+            };
+            let _ = events.send(Event::StatusVideoPicked {
+                token,
+                path,
+                thumbnail,
+                seconds,
+            });
             waker.wake();
         });
     }

@@ -8982,7 +8982,14 @@ impl Worker {
                 caption,
                 repost,
             } => self.send_status_image(attempt, path, caption, repost),
+            Command::SendStatusVideo {
+                attempt,
+                path,
+                caption,
+                repost,
+            } => self.send_status_video(attempt, path, caption, repost),
             Command::PickStatusImage { token } => self.pick_status_image(token),
+            Command::PickStatusVideo { token } => self.pick_status_video(token),
             Command::MarkStatusViewed {
                 id,
                 sender,
