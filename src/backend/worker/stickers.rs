@@ -350,6 +350,12 @@ impl Worker {
             Ok(rows) => {
                 for sticker in rows {
                     let hash = archived_hash(&sticker);
+                    // Audio and Lottie stickers were once known by their file
+                    // here, and removed from Recent under it.
+                    let file = sticker.path.display().to_string();
+                    if hidden(&file, sticker.last_used) {
+                        continue;
+                    }
                     if let Some(&index) = listed.get(&hash) {
                         list[index].0 = list[index].0.max(sticker.last_used);
                     } else if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
@@ -1442,6 +1448,53 @@ mod tests {
             })
             .expect("stickers");
         assert_eq!(recent, [ours_path, other_path]);
+    }
+
+    /// An audio sticker removed from Recent while it was known by its file
+    /// stays removed now that it is known by its picture, until it is used
+    /// again.
+    #[tokio::test]
+    async fn a_wrapped_sticker_removed_by_its_file_stays_removed() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let path = root.path().join("loud.webp");
+        std::fs::write(&path, b"webp").unwrap();
+        let send = |worker: &Worker, id: &str, at: i64| {
+            sent_sticker(worker, "a@s.whatsapp.net", id, at, Some(path.clone()));
+            let raw = worker.archive.raw("a@s.whatsapp.net", id).unwrap().unwrap();
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(wa::Message::decode_from_slice(&raw).unwrap());
+            let mut wrapped = wa::Message::default();
+            wrapped.audio_sticker_message = MessageField::some(wrapper);
+            let row = worker
+                .archive
+                .message("a@s.whatsapp.net", id)
+                .unwrap()
+                .unwrap();
+            worker
+                .archive
+                .insert_message(&row, Some(&wrapped.encode_to_vec()))
+                .unwrap();
+        };
+        let recent = |worker: &mut Worker| {
+            worker.emit_stickers();
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Stickers { recent, .. } => Some(recent),
+                    _ => None,
+                })
+                .last()
+                .expect("stickers")
+        };
+        send(&worker, "s1", 100);
+        assert_eq!(recent(&mut worker), std::slice::from_ref(&path));
+        worker
+            .archive
+            .remove_recent_sticker(&path.display().to_string(), 200)
+            .unwrap();
+        assert!(recent(&mut worker).is_empty());
+        send(&worker, "s2", 300);
+        assert_eq!(recent(&mut worker), std::slice::from_ref(&path));
     }
 
     /// Opening the picker once started every missing chat sticker at once,
