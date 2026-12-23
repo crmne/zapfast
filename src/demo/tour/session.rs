@@ -3,10 +3,42 @@
 use crate::{
     app::App,
     backend::Command,
-    model::{Content, LastMessage, Message, Quoted, Reaction},
+    model::{Content, Delivery, LastMessage, Message, Quoted, Reaction},
 };
 
 pub fn respond(app: &mut App) {
+    // Everything sent a moment ago is answered as WhatsApp would online:
+    // the demo's own messages go out pending and are delivered shortly
+    // after. The margin over the whole-second timestamps keeps even the
+    // least lucky send pending for a few hundred milliseconds, so the
+    // sending state is always drawn at least once. Wall time rather than
+    // the fixed clock, so headless tests keep them pending and interactive
+    // demos read as the real thing.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or_default();
+    let mut acked = Vec::new();
+    for (id, chat) in app.conversations.iter_mut() {
+        for row in &mut chat.messages {
+            if row.from_me
+                && matches!(row.status, Delivery::Pending)
+                && row.timestamp * 1000 + 1400 <= now_ms
+            {
+                row.status = Delivery::Delivered;
+                row.delivered_at = Some(row.timestamp);
+                acked.push((id.clone(), row.timestamp));
+            }
+        }
+    }
+    for (id, at) in acked {
+        if let Some(shown) = app.chats.iter_mut().find(|shown| shown.id == id)
+            && shown.last_activity == at
+            && let Some(last) = &mut shown.last
+        {
+            last.status = Delivery::Delivered;
+        }
+    }
     for command in app.backend.take_demo_commands() {
         match command {
             Command::SetArchived(chat, archived) => {
@@ -395,13 +427,17 @@ fn outgoing(app: &App, chat: &str, content: Content) -> Message {
         .conversations
         .get(chat)
         .map_or(0, |chat| chat.messages.len());
-    super::super::message(
+    let mut row = super::super::message(
         chat,
         &format!("tour-{count}"),
         true,
         crate::util::now(),
         content,
-    )
+    );
+    // Sent things start pending, as online, so the transcript shows the
+    // sending state until `respond` answers them.
+    row.status = Delivery::Pending;
+    row
 }
 
 pub(super) fn append(app: &mut App, row: Message) {
