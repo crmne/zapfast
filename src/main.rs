@@ -1382,9 +1382,10 @@ mod eframe_storage_tests {
     #[test]
     fn eframe_keeps_no_storage_of_its_own() {
         let lock = include_str!("../Cargo.lock");
+        // By line: a Windows checkout ends them with CRLF.
         let package = lock
             .split("[[package]]")
-            .find(|package| package.contains("\nname = \"eframe\"\n"))
+            .find(|package| package.lines().any(|line| line == "name = \"eframe\""))
             .expect("eframe is a dependency");
         assert!(
             !package.contains("\"ron\""),
