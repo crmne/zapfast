@@ -695,6 +695,13 @@ pub enum Command {
     DeleteStatus {
         id: String,
     },
+    /// Sends `text` to the poster of status `id` as a direct message that
+    /// quotes the post. Only ever sent for a reply the person typed.
+    ReplyToStatus {
+        id: String,
+        sender: ChatId,
+        text: String,
+    },
     /// Internal: our post `id` was deleted for everyone, or `error` says why
     /// it was not.
     StatusDeleted {

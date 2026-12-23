@@ -9872,13 +9872,18 @@ impl App {
                 self.status_viewer = Some(sender);
                 self.status_index = 0;
             }
-            Action::CloseStatusViewer => self.status_viewer = None,
+            Action::CloseStatusViewer => {
+                self.status_viewer = None;
+                self.status_reply.clear();
+            }
             Action::NextStatus => {
                 let last = self.shown_run().map_or(0, |run| run.len() - 1);
                 self.status_index = (self.status_index + 1).min(last);
+                self.status_reply.clear();
             }
             Action::PreviousStatus => {
                 self.status_index = self.status_index.saturating_sub(1);
+                self.status_reply.clear();
             }
             Action::ComposeStatus => {
                 self.status_composing = !self.status_composing;
@@ -9932,6 +9937,15 @@ impl App {
             }
             Action::DeleteStatus { id } => {
                 self.backend.send(Command::DeleteStatus { id });
+            }
+            Action::ReplyToStatus { id, sender, text } => {
+                // A reply is the person's own words: an empty one is not sent,
+                // and the field clears only once the reply is on its way.
+                let text = text.trim().to_owned();
+                if !text.is_empty() {
+                    self.status_reply.clear();
+                    self.backend.send(Command::ReplyToStatus { id, sender, text });
+                }
             }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a

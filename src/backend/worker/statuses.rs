@@ -322,6 +322,104 @@ impl Worker {
         });
     }
 
+    /// Replies to a status: a direct message to the poster that quotes the
+    /// post, which is how WhatsApp's own status reply travels. The reply is
+    /// stored in the poster's chat like any message, so it appears there and
+    /// not only on the phone.
+    ///
+    /// This is only ever reached from a reply the person typed and sent in
+    /// the viewer: nothing here replies on its own.
+    pub(super) fn reply_to_status(&mut self, id: String, sender: ChatId, text: String) {
+        let Some(client) = self.connected_client() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let Some(jid) = Self::jid_of(&sender) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "This status has nobody to reply to")
+                    .into_owned(),
+            ));
+            return;
+        };
+        let status = match self.archive.status(&id) {
+            Ok(Some(status)) => status,
+            _ => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "That status is no longer here")
+                        .into_owned(),
+                ));
+                return;
+            }
+        };
+        // The quote is built from the post's own protobuf, so the reply shows
+        // what it answers even though the post is not a message in the chat.
+        let original = match self.archive.status_raw(&id) {
+            Ok(Some(raw)) => wa::Message::decode_from_slice(&raw).ok(),
+            _ => None,
+        };
+        let Some(original) = original else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "That status can no longer be quoted")
+                    .into_owned(),
+            ));
+            return;
+        };
+        let context = whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info(
+            id.clone(),
+            &jid,
+            &Jid::status_broadcast(),
+            &jid,
+            &original,
+        );
+        let (mut message, content, thumbnail) = self.compose_text(text, Some(context), &[], None);
+        let expiration = self.apply_ephemeral(&sender, &mut message);
+        let row_id = client.generate_message_id().into_string();
+        let quoted = crate::model::Quoted {
+            chat: None,
+            id,
+            sender: sender.clone(),
+            sender_name: status
+                .sender_name
+                .clone()
+                .or_else(|| self.name_for(&sender)),
+            summary: status.content.summary(),
+            labelled: Some(status.content.labelled()),
+            mentions: Vec::new(),
+        };
+        let row = crate::model::Message {
+            id: row_id.clone(),
+            chat: sender.clone(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            content,
+            status: crate::model::Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted: Some(quoted),
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail,
+        };
+        self.store_message(row, Some(message.encode_to_vec()), None);
+        tokio::spawn(super::send_outgoing(
+            client,
+            self.commands.clone(),
+            sender,
+            jid,
+            row_id,
+            message,
+            expiration,
+            None,
+        ));
+    }
+
     /// Files a deletion WhatsApp accepted, or says why it did not.
     pub(super) fn status_deleted(&mut self, id: String, error: Option<String>) {
         match error {

@@ -4021,6 +4021,13 @@ pub enum Action {
     DeleteStatus {
         id: String,
     },
+    /// Sends a reply the person typed to the poster of a status, as a direct
+    /// message that quotes the post.
+    ReplyToStatus {
+        id: String,
+        sender: ChatId,
+        text: String,
+    },
     /// Places a call the reader agreed may skip the proxy.
     CallWithoutProxy {
         chat: ChatId,

@@ -8959,6 +8959,9 @@ impl Worker {
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
             Command::DeleteStatus { id } => self.delete_status(id),
+            Command::ReplyToStatus { id, sender, text } => {
+                self.reply_to_status(id, sender, text)
+            }
             Command::StatusDeleted { session, id, error } => {
                 // A deletion that finished after a logout belongs to the
                 // account that went away.

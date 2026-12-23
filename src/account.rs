@@ -198,6 +198,8 @@ pub struct Account {
     pub status_background: u32,
     pub status_image: Option<PathBuf>,
     pub status_caption: String,
+    /// What the viewer's reply to the shown status holds.
+    pub status_reply: String,
     /// The post in flight, by its attempt number, with the draft it carries:
     /// kept until its answer, so a failed post leaves the draft to retry and
     /// a late answer to an older attempt changes nothing.
@@ -370,6 +372,7 @@ impl Account {
             status_videos_asked: std::collections::HashSet::new(),
             status_composing: false,
             status_text: String::new(),
+            status_reply: String::new(),
             status_background: crate::ui::updates::BACKGROUNDS[0],
             status_image: None,
             status_caption: String::new(),
