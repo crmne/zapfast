@@ -205,6 +205,8 @@ pub struct Account {
     /// A message shared to the status composer whose picture is still
     /// downloading: the composer opens when it lands.
     pub share_after_download: Option<(ChatId, String)>,
+    /// A status reposted whose picture is still downloading, by its id.
+    pub repost_after_download: Option<String>,
     /// The post in flight, by its attempt number, with the draft it carries:
     /// kept until its answer, so a failed post leaves the draft to retry and
     /// a late answer to an older attempt changes nothing.
@@ -380,6 +382,7 @@ impl Account {
             status_reply: String::new(),
             status_likes: std::collections::HashSet::new(),
             share_after_download: None,
+            repost_after_download: None,
             status_background: crate::ui::updates::BACKGROUNDS[0],
             status_image: None,
             status_caption: String::new(),

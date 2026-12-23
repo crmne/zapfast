@@ -3856,6 +3856,70 @@ impl App {
         }
     }
 
+    /// Opens the status composer with another person's post in it, for the
+    /// person to post as his own. Nothing is posted here.
+    fn repost_status(&mut self, id: String, sender: ChatId) {
+        let _ = sender;
+        // The post's own fields come out first, so the composer can be filled
+        // without holding a borrow of the list it was read from.
+        let Some((caption, path)) = self
+            .statuses
+            .iter()
+            .find(|status| status.id == id)
+            .and_then(|status| match &status.content {
+                Content::Image { caption, media, .. } => {
+                    Some((caption.clone(), media.path.clone()))
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+        match path {
+            Some(path) => {
+                self.status_text.clear();
+                self.status_image = Some(path);
+                self.status_caption = caption.unwrap_or_default();
+                self.open_status_composer();
+            }
+            None => {
+                // The picture is not on this device yet: fetch it, and the
+                // composer opens when it lands.
+                self.repost_after_download = Some(id.clone());
+                self.backend.send(Command::FetchStatusMedia { id });
+            }
+        }
+    }
+
+    /// A reposted status whose picture only just arrived: the composer opens
+    /// with it, as if the file had been there.
+    fn take_reposted_download(&mut self) {
+        let Some(id) = self.repost_after_download.clone() else {
+            return;
+        };
+        let Some((caption, path)) = self
+            .statuses
+            .iter()
+            .find(|status| status.id == id)
+            .and_then(|status| match &status.content {
+                Content::Image { caption, media, .. } => {
+                    Some((caption.clone(), media.path.clone()))
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let Some(path) = path else {
+            return;
+        };
+        self.repost_after_download = None;
+        self.status_text.clear();
+        self.status_image = Some(path);
+        self.status_caption = caption.unwrap_or_default();
+        self.open_status_composer();
+    }
+
     /// Opens the status composer on the Updates page, ready for a post.
     fn open_status_composer(&mut self) {
         self.status_composing = true;
@@ -5264,6 +5328,7 @@ impl App {
                 let shown = self.shown_status_id();
                 self.statuses = statuses;
                 self.statuses_loaded = true;
+                self.take_reposted_download();
                 if let Some(id) = shown
                     && let Some(position) = self
                         .shown_run()
@@ -10038,6 +10103,7 @@ impl App {
                 self.backend.send(Command::LikeStatus { id, sender });
             }
             Action::ShareToStatus { chat, message } => self.share_to_status(chat, message),
+            Action::RepostStatus { id, sender } => self.repost_status(id, sender),
             Action::ReplyToStatus { id, sender, text } => {
                 // A reply is the person's own words: an empty one is not sent,
                 // and the field clears only once the reply is on its way.
