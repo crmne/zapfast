@@ -3048,6 +3048,7 @@ impl App {
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
         self.leave_chat(id);
+        self.forward_titles.borrow_mut().clear();
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
         // The recorded places belong to the account on screen, and chat ids
@@ -4362,6 +4363,7 @@ impl App {
                 about,
             } => {
                 self.me = Some(id);
+                self.forward_titles.borrow_mut().clear();
                 self.me_lid = lid;
                 self.me_name = name;
                 self.me_about = about;
@@ -4466,6 +4468,7 @@ impl App {
             }
             Event::Communities(communities) => {
                 self.communities = communities;
+                self.forward_titles.borrow_mut().clear();
                 self.communities_loading = false;
                 if let Some(selected) = &self.selected_community
                     && !self.communities.iter().any(|c| c.id == *selected)
@@ -4601,6 +4604,7 @@ impl App {
                     }
                 }
                 self.chats = chats;
+                self.forward_titles.borrow_mut().clear();
                 if live {
                     self.info_members = None;
                     self.drop_locked_panel();
@@ -4989,6 +4993,7 @@ impl App {
                 }
             }
             Event::Contacts(contacts) => {
+                self.forward_titles.borrow_mut().clear();
                 if live {
                     self.info_members = None;
                 }
@@ -5908,6 +5913,7 @@ impl App {
                 self.poll_draft = Default::default();
                 self.notifications.clear_account(&account);
                 self.chats.clear();
+                self.forward_titles.borrow_mut().clear();
                 self.conversations.clear();
                 self.contacts.clear();
                 self.avatars.clear();
@@ -6027,6 +6033,17 @@ impl App {
                 self.actions.push(Action::CloseChat);
             } else {
                 self.open_chat = None;
+            }
+        }
+        if !self.forward_titles.borrow().is_empty() {
+            if chat.is_group() {
+                self.forward_titles.borrow_mut().remove(&chat.id);
+            } else if self.chat(&chat.id).is_none_or(|old| old.name != chat.name) {
+                // An unsaved participant can take their name from a direct chat.
+                self.forward_titles.borrow_mut().retain(|id, _| {
+                    id != &chat.id
+                        && crate::model::ChatKind::from_id(id) != crate::model::ChatKind::Group
+                });
             }
         }
         let newly_locked = chat.locked && self.chat(&chat.id).is_none_or(|known| !known.locked);
@@ -6433,7 +6450,7 @@ impl App {
 
     /// Whether `text` holds `needle` once both are normalized, remembering
     /// the normalized form so the next frame does not pay for it again.
-    fn text_matches(&self, text: &str, needle: &str) -> bool {
+    pub(crate) fn text_matches(&self, text: &str, needle: &str) -> bool {
         self.cached_key(text, |key| key.contains(needle))
     }
 
@@ -9319,6 +9336,7 @@ impl App {
                 self.follow_sent_chat();
                 self.dialog = None;
                 self.forward_search.clear();
+                self.forward_titles.borrow_mut().clear();
                 self.forward_reviewing = false;
                 self.selection = None;
             }
@@ -10240,6 +10258,7 @@ impl App {
                 }
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
+                    self.forward_titles.borrow_mut().clear();
                     self.forward_recipients.clear();
                     self.forward_reviewing = false;
                     // Until the worker has read the messages' forwarding
@@ -10286,6 +10305,7 @@ impl App {
                 };
                 self.invite = None;
                 self.forward_search.clear();
+                self.forward_titles.borrow_mut().clear();
                 self.forward_recipients.clear();
                 self.forward_reviewing = false;
                 self.contact_edit = None;
@@ -10839,6 +10859,7 @@ impl App {
             Action::SetInterfaceLanguage(choice) => {
                 self.settings.interface_language = choice;
                 self.locale = crate::i18n::resolve(choice);
+                self.forward_titles.borrow_mut().clear();
                 // The worker's own words follow the interface's language.
                 for account in &self.accounts {
                     account.backend.send(Command::SetLocale(self.locale));
@@ -15715,6 +15736,35 @@ mod tests {
             chat: "source".into(),
             messages: messages.iter().map(|id| (*id).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn forward_search_refreshes_unnamed_groups_when_members_change() {
+        let mut app = app();
+        let mut group = Chat::new("1@g.us".into(), String::new());
+        group.last_activity = 3;
+        group.participants.push("1".into());
+        app.chats.push(group.clone());
+        for (id, name, activity) in [("1", "Débora", 1), ("2", "Ada", 2)] {
+            let mut chat = Chat::new(id.into(), name.into());
+            chat.last_activity = activity;
+            app.chats.push(chat);
+        }
+        app.dialog = Some(forward_dialog(&["m"]));
+        app.forward_search = "debora".into();
+        let ctx = egui::Context::default();
+        let draw = |app: &mut App| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                crate::ui::dialogs::show(app, ui.ctx())
+            });
+            output.textures_delta.clear();
+        };
+        draw(&mut app);
+        assert_eq!(app.forward_titles.borrow()[&group.id], "Débora");
+        group.participants = vec!["2".into()];
+        app.handle_chat_updated(group.clone(), true);
+        draw(&mut app);
+        assert_eq!(app.forward_titles.borrow()[&group.id], "Ada");
     }
 
     #[test]
