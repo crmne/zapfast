@@ -332,6 +332,9 @@ impl Worker {
         let hidden = |hash: &str, used: i64| removed.get(hash).is_some_and(|at| *at >= used);
         let mut seen = HashSet::new();
         let mut list: Vec<(i64, PathBuf, String)> = Vec::new();
+        // Where each sticker is in `list`, so a later use of one already
+        // listed moves it up instead of leaving it at the phone's older time.
+        let mut listed: HashMap<String, usize> = HashMap::new();
         if let Ok(phone) = self.archive.phone_stickers() {
             for sticker in phone {
                 if let Some(path) = sticker.path
@@ -339,6 +342,7 @@ impl Worker {
                     && !hidden(&sticker.hash, sticker.last_used)
                     && seen.insert(sticker.hash.clone())
                 {
+                    listed.insert(sticker.hash.clone(), list.len());
                     list.push((sticker.last_used, path, sticker.hash));
                 }
             }
@@ -347,7 +351,10 @@ impl Worker {
             Ok(rows) => {
                 for sticker in rows {
                     let hash = archived_hash(&sticker);
-                    if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
+                    if let Some(&index) = listed.get(&hash) {
+                        list[index].0 = list[index].0.max(sticker.last_used);
+                    } else if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
+                        listed.insert(hash.clone(), list.len());
                         list.push((sticker.last_used, sticker.path, hash));
                     }
                 }
@@ -1338,6 +1345,10 @@ mod tests {
     /// Archives a sticker we sent in `chat` whose file was never fetched,
     /// with the references a download needs.
     fn sent_sticker_without_file(worker: &Worker, chat: &str, id: &str, at: i64) {
+        sent_sticker(worker, chat, id, at, None);
+    }
+
+    fn sent_sticker(worker: &Worker, chat: &str, id: &str, at: i64, path: Option<PathBuf>) {
         use crate::model::{Content, Media, MediaState};
         let mut message = crate::archive::tests::message(chat, id, at, true);
         message.content = Content::Sticker {
@@ -1347,7 +1358,7 @@ mod tests {
                 width: Some(512),
                 height: Some(512),
                 album: None,
-                path: None,
+                path,
                 state: MediaState::Idle,
             },
             animated: false,
@@ -1393,6 +1404,45 @@ mod tests {
         let chat = "a@s.whatsapp.net";
         worker.archive.ensure_chat(chat, "A").expect("chat");
         (worker, root, bot, commands, events)
+    }
+
+    /// A sticker the phone listed long ago and we just sent goes to the top
+    /// of Recent: the newer use wins, not the phone's older one.
+    #[tokio::test]
+    async fn a_sticker_sent_again_moves_to_the_top_of_recent() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let file = |name: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"webp").unwrap();
+            path
+        };
+        // The phone's: ours (the hash a sent copy has) long ago, another later.
+        let ours = super::super::sticker_hash(Some(&[3; 32]), Some(&[2; 32])).unwrap();
+        let ours_path = file("ours.webp");
+        let other_path = file("other.webp");
+        for (hash, path, used) in [(ours.as_str(), &ours_path, 10), ("other", &other_path, 500)] {
+            worker
+                .archive
+                .upsert_phone_sticker(hash, b"", used, 0.5)
+                .expect("stored");
+            worker.archive.set_sticker_path(hash, path).expect("path");
+        }
+        sent_sticker(
+            &worker,
+            "a@s.whatsapp.net",
+            "s1",
+            1_000,
+            Some(ours_path.clone()),
+        );
+        worker.emit_stickers();
+        let recent = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Stickers { recent, .. } => Some(recent),
+                _ => None,
+            })
+            .expect("stickers");
+        assert_eq!(recent, [ours_path, other_path]);
     }
 
     /// Opening the picker once started every missing chat sticker at once,
