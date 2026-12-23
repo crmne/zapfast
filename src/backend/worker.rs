@@ -1190,6 +1190,20 @@ fn newest_device_preferences(
     })
 }
 
+/// Keeps a setting that arrived while the archive was locked, in place of an
+/// older value of the same one. The window sends these only at start and on a
+/// change, so one dropped here would stay lost until a restart (#1472).
+/// Anything else needs the archive and is dropped.
+fn keep_locked_setting(kept: &mut VecDeque<Command>, command: Command) {
+    if matches!(
+        command,
+        Command::SetDownloadFolder(_) | Command::SetKeepChatsArchived(_)
+    ) {
+        kept.retain(|older| std::mem::discriminant(older) != std::mem::discriminant(&command));
+        kept.push_back(command);
+    }
+}
+
 /// The next command: those queued before the link started come first, in their order.
 async fn next_command(
     early: &mut VecDeque<Command>,
@@ -1217,6 +1231,8 @@ pub async fn run(
     // kept for the worker built once it opens, since the window sends it only at start and on a
     // change.
     let mut preferred_devices = crate::settings::DevicePreferences::default();
+    // Likewise the window's other settings, handed to the worker first.
+    let mut locked_settings = VecDeque::new();
     let archive = loop {
         let path = dirs.archive_db();
         let opened = tokio::task::spawn_blocking(move || Archive::open(&path)).await;
@@ -1262,7 +1278,9 @@ pub async fn run(
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
                         Some(Command::SetPreferredDevices(devices)) => preferred_devices = devices,
-                        _ => {}
+                        // Read when the link starts, so it needs no worker.
+                        Some(Command::SetProxy(setting)) => crate::proxy::configure(&setting),
+                        Some(command) => keep_locked_setting(&mut locked_settings, command),
                     }
                 }
             }
@@ -1274,6 +1292,9 @@ pub async fn run(
     if let Some(devices) = newest_device_preferences(&early) {
         preferred_devices = devices;
     }
+    // Older than anything still queued, so a later change wins.
+    locked_settings.append(&mut early);
+    let mut early = locked_settings;
     let (wa_sender, wa_events) = mpsc::unbounded_channel();
     let privacy_confirmed = archive
         .meta("chat_privacy_ready_v1")
@@ -16694,6 +16715,25 @@ mod tests {
         assert!(matches!(
             next_command(&mut early, &mut inbox).await,
             Some(Command::Shutdown)
+        ));
+    }
+
+    #[test]
+    fn settings_sent_while_the_archive_is_locked_are_kept() {
+        let mut kept = VecDeque::new();
+        for command in [
+            Command::SetDownloadFolder(Some("old".into())),
+            Command::SetKeepChatsArchived(false),
+            Command::SearchMessages { query: "a".into() },
+            Command::SetDownloadFolder(Some("new".into())),
+        ] {
+            keep_locked_setting(&mut kept, command);
+        }
+        assert_eq!(kept.len(), 2, "only the newest of each setting is kept");
+        assert!(matches!(kept[0], Command::SetKeepChatsArchived(false)));
+        assert!(matches!(
+            &kept[1],
+            Command::SetDownloadFolder(Some(folder)) if folder == std::path::Path::new("new")
         ));
     }
 
