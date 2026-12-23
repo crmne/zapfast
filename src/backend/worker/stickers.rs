@@ -2416,4 +2416,75 @@ mod tests {
         let sound = worker.sticker_sound(&favorite).expect("sound");
         assert_eq!(sound.mimetype.as_deref(), Some("audio/ogg; id=open"));
     }
+
+    /// A sound harvested while its chat was open must leave the cache the
+    /// moment the chat is locked, not whenever the picker happens to
+    /// refresh. The lock update re-lists the shelves, which rebuilds the
+    /// sounds without the locked chat's rows.
+    #[tokio::test]
+    async fn a_lock_takes_its_chats_sounds_out_of_the_cache() {
+        use crate::model::{Content, Media, MediaState};
+        use sha2::{Digest, Sha256};
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        worker.privacy_ready = true;
+        let dir = worker.dirs.saved_sticker_dir();
+        std::fs::create_dir_all(&dir).expect("dir");
+        let hash = super::super::super::sticker_store::content_hash(b"loud");
+        let favorite = dir.join(format!("{hash}.webp"));
+        std::fs::write(&favorite, b"loud").expect("writes");
+        let chat = "open@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Open").expect("chat");
+        let mut message = crate::archive::tests::message(chat, "sounded", 100, false);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: 4,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path: None,
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: Some(Default::default()),
+        };
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.file_sha256 = Some(Sha256::digest(b"loud").to_vec());
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+            audio,
+        )));
+        let mut nested = wa::Message::default();
+        nested.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(nested);
+        let mut raw = wa::Message::default();
+        raw.audio_sticker_message = MessageField::some(wrapper);
+        worker
+            .archive
+            .insert_message(&message, Some(&raw.encode_to_vec()))
+            .expect("inserted");
+        worker.emit_stickers();
+        assert!(worker.sticker_sound(&favorite).is_some(), "open chat");
+        let lock = whatsapp_rust::types::events::LockChatUpdate::builder()
+            .jid(chat.parse().unwrap())
+            .timestamp(whatsapp_rust::wacore::time::now_utc())
+            .from_full_sync(false)
+            .action(Box::new({
+                let mut proto = wa::sync_action_value::LockChatAction::default();
+                proto.locked = Some(true);
+                proto
+            }))
+            .build();
+        worker
+            .handle_wa_event(std::sync::Arc::new(
+                whatsapp_rust::types::events::Event::LockChatUpdate(lock),
+            ))
+            .await;
+        assert!(
+            worker.sticker_sound(&favorite).is_none(),
+            "a locked chat's sound leaves the cache with the lock"
+        );
+    }
 }

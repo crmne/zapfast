@@ -5344,6 +5344,12 @@ impl Worker {
                     .archive
                     .set_locked_at(&chat, locked, update.timestamp.as_millis());
                 self.emit_chat(&chat);
+                // The shelves and the sounds cache follow the lock: a locked
+                // chat's received stickers leave both, an unlocked one's
+                // return. Without a re-listing the sounds harvested before
+                // the lock would keep sending until something else refreshed
+                // the picker.
+                self.emit_stickers();
             }
             E::DeleteChatUpdate(update) => {
                 log::info!("chat removal: received delete update");
@@ -10220,6 +10226,9 @@ impl Worker {
             Command::SetLocked(chat, locked) => {
                 let _ = self.archive.set_locked(&chat, locked);
                 self.emit_chat(&chat);
+                // Same as the phone's lock update: the shelves and the
+                // sounds cache follow the lock at once.
+                self.emit_stickers();
                 self.tell_phone(&chat, move |client, jid| async move {
                     if locked {
                         client.chat_actions().lock_chat(&jid).await
