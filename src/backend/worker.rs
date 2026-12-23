@@ -31014,7 +31014,7 @@ mod missing_attachment_tests {
             })
             .last()
             .expect("stars sent again");
-        assert_eq!(stars, [row.id.clone()], "the star comes back");
+        assert_eq!(stars, [row.id.as_str()], "the star comes back");
     }
 
     #[test]
