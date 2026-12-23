@@ -10,6 +10,8 @@ use crate::model::{CALL_ENTRY_WINDOW, Message};
 /// How many entries the Calls page lists.
 pub const CALL_LOG_LIMIT: usize = 500;
 
+const CALL_LOG_CLEARED_THROUGH: &str = "call_log_cleared_through";
+
 impl Archive {
     /// Whether the chat already has an entry for a call placed by the same
     /// side around `timestamp`, other than `except`: the phone's own message
@@ -71,15 +73,37 @@ impl Archive {
         ids.collect()
     }
 
-    /// The account's call entries, newest first.
+    fn call_log_cleared_through(&self) -> Result<Option<i64>> {
+        Ok(self
+            .meta(CALL_LOG_CLEARED_THROUGH)?
+            .and_then(|value| value.parse().ok()))
+    }
+
+    /// Clears only the Calls page. Keeping a cutoff also keeps old calls from
+    /// reappearing when the phone sends more history. The chat entries stay.
+    pub fn clear_call_log_through(&self, timestamp: i64) -> Result<()> {
+        if self
+            .call_log_cleared_through()?
+            .is_some_and(|cleared| cleared >= timestamp)
+        {
+            return Ok(());
+        }
+        self.set_meta(CALL_LOG_CLEARED_THROUGH, &timestamp.to_string())
+    }
+
+    /// The account's visible call entries, newest first.
     pub fn call_log(&self, limit: usize) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(
             "SELECT chat, id FROM messages
              WHERE json_extract(content, '$.kind') = 'call'
+             AND (?2 IS NULL OR timestamp > ?2)
              ORDER BY timestamp DESC, rowid DESC LIMIT ?1",
         )?;
         let keys: Vec<(String, String)> = statement
-            .query_map(params![limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(
+                params![limit as i64, self.call_log_cleared_through()?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
             .collect::<Result<_>>()?;
         let mut entries = Vec::with_capacity(keys.len());
         for (chat, id) in keys {
@@ -148,6 +172,48 @@ mod tests {
                 .unwrap(),
             "an entry is not near itself"
         );
+    }
+
+    #[test]
+    fn clearing_the_call_log_stays_local_and_survives_history_sync_and_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("archive.db");
+        let open = || Archive::prepare(super::super::Connection::open(&db).unwrap()).unwrap();
+        let archive = open();
+        let other = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        for account in [&archive, &other] {
+            account.ensure_chat(chat, "Ada").unwrap();
+            account
+                .insert_message(&entry(chat, "old", false, 100), None)
+                .unwrap();
+            assert_eq!(account.call_log(10).unwrap().len(), 1);
+        }
+        archive.clear_call_log_through(100).unwrap();
+        archive.clear_call_log_through(75).unwrap();
+        assert!(archive.call_log(10).unwrap().is_empty());
+        assert_eq!(other.call_log(10).unwrap().len(), 1);
+        drop(archive);
+
+        let archive = open();
+        archive
+            .insert_message(&entry(chat, "backfill", true, 90), None)
+            .unwrap();
+        archive
+            .insert_message(&entry(chat, "new", true, 101), None)
+            .unwrap();
+        let mut ordinary = entry(chat, "ordinary", false, 98);
+        ordinary.content = Content::Text {
+            text: "hello".into(),
+            preview: None,
+        };
+        archive.insert_message(&ordinary, None).unwrap();
+        let log = archive.call_log(10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].id, "new");
+        assert!(archive.message(chat, "old").unwrap().is_some());
+        assert!(archive.message(chat, "backfill").unwrap().is_some());
+        assert!(archive.message(chat, "ordinary").unwrap().is_some());
     }
 
     #[test]

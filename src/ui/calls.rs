@@ -160,12 +160,22 @@ pub fn rows(calls: &[Message]) -> Vec<Vec<&Message>> {
 fn visible_calls(app: &App) -> Vec<Message> {
     app.call_log
         .iter()
-        .filter(|message| {
-            app.chat(&message.chat)
-                .is_none_or(|chat| !chat.locked || app.locked_folder_open())
-        })
+        .filter(|message| call_is_visible(app, message))
         .cloned()
         .collect()
+}
+
+fn call_is_visible(app: &App, message: &Message) -> bool {
+    app.chat(&message.chat)
+        .is_none_or(|chat| !chat.locked || app.locked_folder_open())
+}
+
+pub(super) fn has_visible_calls(app: &App) -> bool {
+    app.call_log_loaded
+        && app
+            .call_log
+            .iter()
+            .any(|message| call_is_visible(app, message))
 }
 
 /// The name a row of the history goes by: its chat's, or "Call link" for

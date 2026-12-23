@@ -1361,6 +1361,16 @@ impl Worker {
         });
     }
 
+    pub(super) fn clear_call_log(&mut self, through: i64) {
+        match self.archive.clear_call_log_through(through) {
+            Ok(()) => self.emit_call_log(),
+            Err(error) => {
+                log::warn!("[CALL] the call log could not be cleared: {error}");
+                self.emit(Event::CallLogClearFailed);
+            }
+        }
+    }
+
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
@@ -2010,6 +2020,36 @@ mod tests {
         assert!(!callable_chat("12345-67890@g.us"));
         assert!(!callable_chat("1234567890@broadcast"));
         assert!(!callable_chat("1234567890@newsletter"));
+    }
+
+    #[tokio::test]
+    async fn clear_call_log_command_refreshes_the_view_without_changing_the_chat() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        worker.file_call_entry(CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "clear-history-fixture".into(),
+            from_me: false,
+            timestamp: 100,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let mut calls = worker.archive.call_log(10).unwrap();
+        assert_eq!(calls.len(), 1);
+        let id = calls.pop().unwrap().id;
+        let _ = events.try_iter().count();
+
+        worker
+            .handle_command(Command::ClearCallLog { through: 100 })
+            .await;
+
+        let events = events.try_iter().collect::<Vec<_>>();
+        assert!(matches!(events.as_slice(), [Event::CallLog(entries)] if entries.is_empty()));
+        assert!(worker.archive.message(chat, &id).unwrap().is_some());
     }
 
     #[test]

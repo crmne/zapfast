@@ -4375,6 +4375,14 @@ impl App {
                 self.call_log = entries;
                 self.call_log_loaded = true;
             }
+            Event::CallLogClearFailed => {
+                if !self.events_hidden {
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "Couldn't clear call history.",
+                    ));
+                }
+            }
             Event::Statuses(statuses) => {
                 // The viewer stays on the post it shows, even when the list
                 // around it changed. The viewer marks what it shows as it
@@ -10315,6 +10323,15 @@ impl App {
                 self.unread_kept.clear();
                 self.remember_list_filter();
             }
+            Action::ClearCallLog(id) => {
+                if self.account().id == id
+                    && matches!(&self.dialog, Some(Dialog::ConfirmClearCallLog(account)) if account == &id)
+                {
+                    self.backend.send(Command::ClearCallLog {
+                        through: crate::util::now(),
+                    });
+                }
+            }
             Action::SetCallFilter(filter) => {
                 self.call_filter = filter;
                 // Kept for the next start, as the chat list's chip is.
@@ -14995,6 +15012,43 @@ mod tests {
         assert_eq!(
             app.open_chat, None,
             "the first account's chat is not restored"
+        );
+    }
+
+    #[test]
+    fn clearing_call_history_requires_the_active_accounts_confirmation() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let account = AccountId::parse("2").unwrap();
+        let other = app.account().id.clone();
+        app.apply(Action::SwitchAccount(account.clone()), &ctx);
+
+        app.apply(Action::ClearCallLog(account.clone()), &ctx);
+        app.apply(
+            Action::ShowDialog(Dialog::ConfirmClearCallLog(account.clone())),
+            &ctx,
+        );
+        app.apply(Action::CloseDialog, &ctx);
+        app.apply(Action::ClearCallLog(account.clone()), &ctx);
+        app.apply(
+            Action::ShowDialog(Dialog::ConfirmClearCallLog(other.clone())),
+            &ctx,
+        );
+        app.apply(Action::ClearCallLog(other), &ctx);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::ClearCallLog { .. }))
+        );
+
+        app.apply(
+            Action::ShowDialog(Dialog::ConfirmClearCallLog(account.clone())),
+            &ctx,
+        );
+        app.apply(Action::ClearCallLog(account), &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::ClearCallLog { .. }))
         );
     }
 
