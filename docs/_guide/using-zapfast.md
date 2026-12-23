@@ -952,7 +952,7 @@ Messages older than the archiving, duplicate deliveries, and history replay
 leave archived chats in place.
 
 The search icon in a chat's header (`Ctrl+F`) opens a pane listing that
-chat's matches, by the same rules and in the same order as the search bar. Its
+chat's matches, newest first, by the same rules as the search bar. Its
 calendar narrows them to one day.
 
 Click the chat header, or choose **Info** in its menu, to open the info panel

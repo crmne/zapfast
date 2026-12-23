@@ -350,7 +350,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                     ui.add_space(14.0);
                     let notice = crate::i18n::gettext(
                         app.locale,
-                        "Only the first {} matches are listed. Narrow the search or pick a day.",
+                        "Only the newest {} matches are listed. Narrow the search or pick a day.",
                     )
                     .replace("{}", &hits.len().to_string());
                     let line = widgets::line(
