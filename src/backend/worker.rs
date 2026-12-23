@@ -6818,7 +6818,10 @@ impl Worker {
             message.content.keep_local_paths(&existing.content);
             keep_live_location_notice(&mut message.content, existing);
         }
-        if let Err(error) = self.archive.insert_message(&message, raw.as_deref()) {
+        if let Err(error) = self
+            .archive
+            .insert_with_call_log_state(&message, raw.as_deref(), false)
+        {
             log::warn!("could not store a message: {error}");
             return;
         }
@@ -7488,10 +7491,11 @@ impl Worker {
                         (Content::LiveLocation { .. }, Content::LiveLocation { .. })
                     ) && existing.content != row.content;
                 }
-                if let Err(error) = self
-                    .archive
-                    .insert_call_history_message(&row, (!keep_raw).then_some(raw.as_slice()))
-                {
+                if let Err(error) = self.archive.insert_with_call_log_state(
+                    &row,
+                    (!keep_raw).then_some(raw.as_slice()),
+                    true,
+                ) {
                     failed += 1;
                     log::warn!("could not store a history message: {error}");
                 } else {

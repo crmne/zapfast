@@ -56,18 +56,26 @@ impl Archive {
     }
 
     /// ZapFast's own entries for a call the phone has now filed itself: the
-    /// same side's local entries around `timestamp`.
+    /// same side's local entries around `timestamp`. If either entry was
+    /// cleared, retire it only on an exact call-id match.
     pub fn local_call_twins(
         &self,
         chat: &str,
         timestamp: i64,
         from_me: bool,
+        replacement: &str,
     ) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(
-            "SELECT id FROM messages
-             WHERE chat = ?1 AND from_me = ?2 AND substr(id, 1, length(?3)) = ?3
-             AND json_extract(content, '$.kind') = 'call'
-             AND timestamp BETWEEN ?4 - ?5 AND ?4 + ?5",
+            "SELECT m.id FROM messages AS m
+             WHERE m.chat = ?1 AND m.from_me = ?2 AND substr(m.id, 1, length(?3)) = ?3
+             AND json_extract(m.content, '$.kind') = 'call'
+             AND (m.id = ?7 OR (
+                 m.timestamp BETWEEN ?4 - ?5 AND ?4 + ?5
+                 AND NOT EXISTS (
+                     SELECT 1 FROM cleared_calls AS c
+                     WHERE c.chat = m.chat AND c.id IN (m.id, ?6)
+                 )
+             ))",
         )?;
         let ids = statement.query_map(
             params![
@@ -75,7 +83,9 @@ impl Archive {
                 from_me,
                 crate::model::CALL_ENTRY_PREFIX,
                 timestamp,
-                CALL_ENTRY_WINDOW
+                CALL_ENTRY_WINDOW,
+                replacement,
+                paired_call_key(replacement)
             ],
             |row| row.get(0),
         )?;
@@ -119,41 +129,40 @@ impl Archive {
         transaction.commit()
     }
 
-    /// Backfill must not restore older calls, but a new live call is not
-    /// history even when its phone clock is behind. Never reclassify an
-    /// already-stored call just because it later appears in a history chunk.
-    pub(crate) fn insert_call_history_message(
+    /// Store a call and its cleared state together, including inside an
+    /// existing history batch. Use time only for previously unseen backfill;
+    /// a live call can have a phone clock behind the desktop.
+    pub(crate) fn insert_with_call_log_state(
         &self,
         message: &Message,
         raw: Option<&[u8]>,
+        backfill: bool,
     ) -> Result<()> {
-        if !matches!(message.content, Content::Call { .. })
-            || self
-                .call_log_cleared_through()?
-                .is_none_or(|cleared| message.timestamp >= cleared)
-        {
+        if !matches!(message.content, Content::Call { .. }) {
             return self.insert_message(message, raw);
         }
         let transaction = Batch::begin(&self.connection)?;
+        let paired = paired_call_key(&message.id);
+        if backfill
+            && self
+                .call_log_cleared_through()?
+                .is_some_and(|cleared| message.timestamp < cleared)
+        {
+            transaction.execute(
+                "INSERT OR IGNORE INTO cleared_calls (chat, id)
+                 SELECT ?1, ?2 WHERE NOT EXISTS (
+                     SELECT 1 FROM messages WHERE chat = ?1 AND id IN (?2, ?3)
+                 )",
+                params![message.chat, message.id, paired],
+            )?;
+        }
+        self.insert_message(message, raw)?;
         transaction.execute(
             "INSERT OR IGNORE INTO cleared_calls (chat, id)
-             SELECT ?1, ?2 WHERE NOT EXISTS (
-                 SELECT 1 FROM messages WHERE chat = ?1 AND id IN (?2, ?3)
-             )",
-            params![message.chat, message.id, paired_call_key(&message.id)],
-        )?;
-        self.insert_message(message, raw)?;
-        transaction.commit()
-    }
-
-    /// The phone may file a second entry for the same call under its bare call id.
-    pub(crate) fn inherit_cleared_call(&self, chat: &str, id: &str) -> Result<()> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO cleared_calls (chat, id)
              SELECT chat, ?2 FROM cleared_calls WHERE chat = ?1 AND id = ?3",
-            params![chat, id, paired_call_key(id)],
+            params![message.chat, message.id, paired],
         )?;
-        Ok(())
+        transaction.commit()
     }
 
     /// The account's visible call entries, newest first.
@@ -267,7 +276,7 @@ mod tests {
 
         let archive = open();
         archive
-            .insert_call_history_message(&entry(chat, "backfill", true, 90), None)
+            .insert_with_call_log_state(&entry(chat, "backfill", true, 90), None, true)
             .unwrap();
         archive
             .insert_message(&entry(chat, "new", true, 101), None)
@@ -301,14 +310,14 @@ mod tests {
 
         // A replay of a known call remains hidden even if its timestamp changes.
         archive
-            .insert_call_history_message(&entry(chat, "ahead", false, 301), None)
+            .insert_with_call_log_state(&entry(chat, "ahead", false, 301), None, true)
             .unwrap();
         for (id, time) in [("same-second-new", 100), ("behind-new", 75)] {
             archive
                 .insert_message(&entry(chat, id, false, time), None)
                 .unwrap();
             archive
-                .insert_call_history_message(&entry(chat, id, false, time), None)
+                .insert_with_call_log_state(&entry(chat, id, false, time), None, true)
                 .unwrap();
         }
         let calls = archive.call_log(10).unwrap();
@@ -367,18 +376,46 @@ mod tests {
                 .unwrap()
         );
         archive
-            .insert_message(&entry(chat, "new-call", false, 301), None)
+            .insert_with_call_log_state(&entry(chat, "new-call", false, 301), None, false)
             .unwrap();
         archive
-            .insert_message(&entry(chat, "same-call", false, 301), None)
+            .insert_with_call_log_state(&entry(chat, "same-call", false, 301), None, false)
             .unwrap();
-        archive.inherit_cleared_call(chat, "new-call").unwrap();
-        archive.inherit_cleared_call(chat, "same-call").unwrap();
+
         archive.delete_message(chat, &id).unwrap();
 
         assert_eq!(archive.call_log(10).unwrap()[0].id, "new-call");
         assert_eq!(archive.call_log(10).unwrap().len(), 1);
         assert!(archive.message(chat, "same-call").unwrap().is_some());
+    }
+
+    #[test]
+    fn failing_to_inherit_a_clear_rolls_back_the_replacement_insert() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        let local = format!("{CALL_ENTRY_PREFIX}same-call");
+        archive
+            .insert_message(&entry(chat, &local, false, 90), None)
+            .unwrap();
+        archive.clear_call_log(100).unwrap();
+        archive
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER block_replacement BEFORE INSERT ON cleared_calls
+             WHEN NEW.id = 'same-call'
+             BEGIN SELECT RAISE(ABORT, 'test marker failure'); END;",
+            )
+            .unwrap();
+
+        assert!(
+            archive
+                .insert_with_call_log_state(&entry(chat, "same-call", false, 90), None, false)
+                .is_err()
+        );
+        assert!(archive.message(chat, "same-call").unwrap().is_none());
+        assert!(archive.message(chat, &local).unwrap().is_some());
+        assert!(archive.call_log(10).unwrap().is_empty());
     }
 
     #[test]
@@ -390,10 +427,10 @@ mod tests {
 
         archive.begin_batch().unwrap();
         archive
-            .insert_call_history_message(&entry(chat, "old-history", false, 90), None)
+            .insert_with_call_log_state(&entry(chat, "old-history", false, 90), None, true)
             .unwrap();
         archive
-            .insert_call_history_message(&entry(chat, "new-history", false, 101), None)
+            .insert_with_call_log_state(&entry(chat, "new-history", false, 101), None, true)
             .unwrap();
         archive.end_batch().unwrap();
 
@@ -439,16 +476,21 @@ mod tests {
         archive
             .insert_message(&entry(chat, "PHONE-CALL-LOG", true, 1_030), None)
             .unwrap();
-        assert_eq!(archive.local_call_twins(chat, 1_030, true).unwrap(), [ours]);
+        assert_eq!(
+            archive
+                .local_call_twins(chat, 1_030, true, "PHONE-CALL-LOG")
+                .unwrap(),
+            [ours]
+        );
         assert!(
             archive
-                .local_call_twins(chat, 1_030, false)
+                .local_call_twins(chat, 1_030, false, "PHONE-CALL-LOG")
                 .unwrap()
                 .is_empty()
         );
         assert!(
             archive
-                .local_call_twins(chat, 5_000, true)
+                .local_call_twins(chat, 5_000, true, "PHONE-CALL-LOG")
                 .unwrap()
                 .is_empty()
         );
