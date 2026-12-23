@@ -121,16 +121,7 @@ impl ScrollRoute {
     /// `moved` is whether wheel input arrived this frame, `lifted` whether
     /// the fingers left the trackpad, and `gliding` whether fastframe-scroll's
     /// glide is still adding to the scroll.
-    fn route(
-        &mut self,
-        ctx: &egui::Context,
-        moved: bool,
-        lifted: bool,
-        moved_after_lift: bool,
-        lifted_after_move: bool,
-        momentum_moved: bool,
-        gliding: bool,
-    ) {
+    fn route(&mut self, ctx: &egui::Context, input: ScrollEventSummary, gliding: bool) {
         self.placed = std::mem::take(self.placing.get_mut().unwrap_or_else(|p| p.into_inner()));
         self.carry = None;
         let now = ctx.input(|input| input.time);
@@ -150,17 +141,17 @@ impl ScrollRoute {
         let recent = self
             .last_input
             .is_some_and(|at| now - at < SCROLL_GESTURE_GAP);
-        if moved {
-            if !momentum_moved && (self.lifted || moved_after_lift || !recent) {
+        if input.moved {
+            if !input.momentum_moved && (self.lifted || input.moved_after_lift || !recent) {
                 self.owner = under;
             }
             self.last_input = Some(now);
-            self.lifted = lifted_after_move;
+            self.lifted = input.lifted_after_move;
         } else {
-            self.lifted |= lifted;
+            self.lifted |= input.lifted;
         }
         let settling = ctx.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
-        if !moved && !gliding && !settling && !recent {
+        if !input.moved && !gliding && !settling && !recent {
             self.owner = None;
         }
         let Some(owner) = self.owner else {
@@ -173,6 +164,15 @@ impl ScrollRoute {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScrollEventSummary {
+    moved: bool,
+    lifted: bool,
+    moved_after_lift: bool,
+    lifted_after_move: bool,
+    momentum_moved: bool,
 }
 /// Delay after the last keystroke before clearing typing state.
 const COMPOSING_TIMEOUT: Duration = Duration::from_secs(4);
@@ -13287,12 +13287,9 @@ impl App {
 
     /// Keeps this frame's scrolling with the pane its gesture began over,
     /// after fastframe-scroll's axis lock and glide have had their say.
-    fn scroll_event_summary(events: &[egui::Event]) -> (bool, bool, bool, bool, bool) {
-        let mut moved = false;
-        let mut lifted = false;
-        let mut moved_after_lift = false;
+    fn scroll_event_summary(events: &[egui::Event]) -> ScrollEventSummary {
+        let mut summary = ScrollEventSummary::default();
         let mut lift_seen = false;
-        let mut momentum_moved = false;
         for (index, event) in events.iter().enumerate() {
             if let egui::Event::MouseWheel {
                 delta,
@@ -13316,35 +13313,27 @@ impl App {
                 if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
                     && !momentum_handoff
                 {
-                    lifted = true;
+                    summary.lifted = true;
                     lift_seen = true;
                 }
                 if *delta != egui::Vec2::ZERO {
-                    moved = true;
-                    momentum_moved |= *source == egui::MouseWheelSource::Momentum;
+                    summary.moved = true;
+                    summary.momentum_moved |= *source == egui::MouseWheelSource::Momentum;
                     if lift_seen {
-                        moved_after_lift = true;
+                        summary.moved_after_lift = true;
                         lift_seen = false;
                     }
                 }
             }
         }
-        (moved, lifted, moved_after_lift, lift_seen, momentum_moved)
+        summary.lifted_after_move = lift_seen;
+        summary
     }
 
     fn route_scroll(&mut self, ctx: &egui::Context) {
-        let (moved, lifted, moved_after_lift, lifted_after_move, momentum_moved) =
-            ctx.input(|input| Self::scroll_event_summary(&input.events));
+        let input = ctx.input(|input| Self::scroll_event_summary(&input.events));
         let gliding = self.scrolling.gliding();
-        self.scroll_route.route(
-            ctx,
-            moved,
-            lifted,
-            moved_after_lift,
-            lifted_after_move,
-            momentum_moved,
-            gliding,
-        );
+        self.scroll_route.route(ctx, input, gliding);
     }
 
     pub fn save_state(&mut self) {
@@ -17502,7 +17491,11 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (true, false, false, false, true)
+            ScrollEventSummary {
+                moved: true,
+                momentum_moved: true,
+                ..Default::default()
+            }
         );
     }
 
@@ -17518,7 +17511,11 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (false, true, false, true, false)
+            ScrollEventSummary {
+                lifted: true,
+                lifted_after_move: true,
+                ..Default::default()
+            }
         );
     }
 
@@ -17550,7 +17547,12 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (true, true, true, false, false)
+            ScrollEventSummary {
+                moved: true,
+                lifted: true,
+                moved_after_lift: true,
+                ..Default::default()
+            }
         );
     }
 
@@ -17575,7 +17577,13 @@ mod tests {
 
         assert_eq!(
             App::scroll_event_summary(&events),
-            (true, true, false, true, true)
+            ScrollEventSummary {
+                moved: true,
+                lifted: true,
+                lifted_after_move: true,
+                momentum_moved: true,
+                ..Default::default()
+            }
         );
     }
 
@@ -17589,7 +17597,15 @@ mod tests {
             ..Default::default()
         };
 
-        route.route(&context, true, false, false, false, true, false);
+        route.route(
+            &context,
+            ScrollEventSummary {
+                moved: true,
+                momentum_moved: true,
+                ..Default::default()
+            },
+            false,
+        );
 
         assert_eq!(route.owner, Some(ScrollPane::Messages));
         assert!(!route.lifted, "momentum continues the contact gesture");
