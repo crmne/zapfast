@@ -200,6 +200,16 @@ pub struct Account {
     pub status_caption: String,
     /// What the viewer's reply to the shown status holds.
     pub status_reply: String,
+    /// A picture picked to go with that reply, waiting for the person to
+    /// press send. It goes out with the words as its caption, or on its own.
+    pub status_reply_media: Option<PathBuf>,
+    /// The reply bar opened the file picker, so what comes back is a status
+    /// reply rather than the composer's attachment.
+    pub status_reply_pick: bool,
+    /// The reply bar opened the emoji, GIF and sticker picker, and the poster
+    /// its picks are for. While it is set, a picked emoji fills the reply
+    /// field and a picked sticker goes to that poster.
+    pub status_reply_picker: Option<ChatId>,
     /// The statuses liked from this window, so their hearts stay filled.
     pub status_likes: std::collections::HashSet<String>,
     /// A message shared to the status composer whose picture is still
@@ -380,6 +390,9 @@ impl Account {
             status_composing: false,
             status_text: String::new(),
             status_reply: String::new(),
+            status_reply_media: None,
+            status_reply_pick: false,
+            status_reply_picker: None,
             status_likes: std::collections::HashSet::new(),
             share_after_download: None,
             repost_after_download: None,

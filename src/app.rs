@@ -3964,7 +3964,16 @@ impl App {
         };
         self.status_viewer = Some(people[at].clone());
         self.status_index = 0;
+        self.clear_status_reply();
+    }
+
+    /// Empties the reply the viewer was writing, and the picture picked for
+    /// it: both belong to the status that was on screen.
+    fn clear_status_reply(&mut self) {
         self.status_reply.clear();
+        self.status_reply_media = None;
+        self.status_reply_pick = false;
+        self.status_reply_picker = None;
     }
 
     /// The id of the status the viewer shows, if any.
@@ -5820,7 +5829,12 @@ impl App {
                 paths,
                 documents,
             } => {
-                if live && self.open_chat.as_deref() == Some(chat.as_str()) {
+                if self.status_reply_pick {
+                    // A picture picked from the reply bar belongs to the reply,
+                    // not to whichever chat happens to be open behind it.
+                    self.status_reply_pick = false;
+                    self.status_reply_media = paths.into_iter().next();
+                } else if live && self.open_chat.as_deref() == Some(chat.as_str()) {
                     if documents {
                         self.stage_documents(paths);
                     } else {
@@ -10033,18 +10047,18 @@ impl App {
             }
             Action::CloseStatusViewer => {
                 self.status_viewer = None;
-                self.status_reply.clear();
+                self.clear_status_reply();
             }
             Action::NextStatus => {
                 let last = self.shown_run().map_or(0, |run| run.len() - 1);
                 self.status_index = (self.status_index + 1).min(last);
-                self.status_reply.clear();
+                self.clear_status_reply();
             }
             Action::NextStatusSender => self.step_status_sender(1),
             Action::PreviousStatusSender => self.step_status_sender(-1),
             Action::PreviousStatus => {
                 self.status_index = self.status_index.saturating_sub(1);
-                self.status_reply.clear();
+                self.clear_status_reply();
             }
             Action::ComposeStatus => {
                 self.status_composing = !self.status_composing;
@@ -10105,12 +10119,42 @@ impl App {
             Action::ShareToStatus { chat, message } => self.share_to_status(chat, message),
             Action::RepostStatus { id, sender } => self.repost_status(id, sender),
             Action::ReplyToStatus { id, sender, text } => {
-                // A reply is the person's own words: an empty one is not sent,
-                // and the field clears only once the reply is on its way.
+                // A reply is the person's own words and any picture he picked
+                // for it: an empty one of both is not sent, and the field
+                // clears only once the reply is on its way.
                 let text = text.trim().to_owned();
-                if !text.is_empty() {
+                let media = self.status_reply_media.take();
+                if !text.is_empty() || media.is_some() {
                     self.status_reply.clear();
-                    self.backend.send(Command::ReplyToStatus { id, sender, text });
+                    self.status_reply_picker = None;
+                    self.picker = None;
+                    if let Some(path) = media {
+                        // The words ride along as the picture's caption, so a
+                        // reply with a picture stays one message in his chat.
+                        self.toast(crate::i18n::gettext(self.locale, "Sending photo…"));
+                        self.backend.send(Command::SendFiles {
+                            chat: sender,
+                            paths: vec![path],
+                            documents: false,
+                            view_once: false,
+                            caption: Some(text).filter(|text| !text.is_empty()),
+                            mentions: Vec::new(),
+                            quoting: None,
+                        });
+                    } else {
+                        self.backend.send(Command::ReplyToStatus { id, sender, text });
+                    }
+                }
+            }
+            Action::AttachToStatus { sender } => {
+                // The reply bar's paperclip picks a picture to send with the
+                // reply; pressing it again with one already picked drops it.
+                if self.status_reply_media.is_some() {
+                    self.status_reply_media = None;
+                } else {
+                    self.status_reply_pick = true;
+                    self.backend
+                        .send(Command::PickFiles { chat: sender, documents: false });
                 }
             }
             Action::MarkStatusViewed { id, sender } => {
@@ -11416,6 +11460,9 @@ impl App {
                 self.reaction_anchor = None;
                 if self.picker == Some(tab) {
                     self.picker = None;
+                    // A picker the reply bar opened answers a status only
+                    // while it is open.
+                    self.status_reply_picker = None;
                     self.refocus_composer(ctx);
                 } else {
                     self.picker = Some(tab);
@@ -11454,6 +11501,7 @@ impl App {
                 }
             }
             Action::ClosePicker => {
+                self.status_reply_picker = None;
                 let was_reaction = self.reaction_target.is_some();
                 if let Some((chat, message)) = &self.reaction_target {
                     egui::Popup::close_id(
@@ -11506,9 +11554,15 @@ impl App {
                 self.emoji_jump = None;
             }
             Action::InsertEmoji(emoji) => {
-                self.insert_in_composer(ctx, &emoji);
-                self.remember_emoji(&emoji);
-                self.focus_composer = true;
+                if self.status_reply_picker.is_some() {
+                    // Picked from the reply bar: it fills the reply the person
+                    // is writing, not the composer behind the viewer.
+                    self.status_reply.push_str(&emoji);
+                } else {
+                    self.insert_in_composer(ctx, &emoji);
+                    self.remember_emoji(&emoji);
+                    self.focus_composer = true;
+                }
             }
             Action::InsertEmojiCompletion { emoji, start, end } => {
                 let starts_with_colon = start
@@ -11667,7 +11721,17 @@ impl App {
                 });
             }
             Action::SendSticker(path) => {
-                if let Some(chat) = self.open_chat.clone() {
+                if let Some(chat) = self.status_reply_picker.clone() {
+                    // Picked from the reply bar: the sticker answers the post,
+                    // so it goes to its poster and the viewer stays open.
+                    self.backend.send(Command::SendSticker {
+                        chat,
+                        path,
+                        quoting: None,
+                    });
+                    self.picker = None;
+                    self.status_reply_picker = None;
+                } else if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
                     self.backend.send(Command::SendSticker {
                         chat,
@@ -11713,7 +11777,16 @@ impl App {
                 }
             }
             Action::SendGif(gif) => {
-                if let Some(chat) = self.open_chat.clone() {
+                if let Some(chat) = self.status_reply_picker.clone() {
+                    self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
+                    self.backend.send(Command::SendGif {
+                        chat,
+                        gif,
+                        quoting: None,
+                    });
+                    self.picker = None;
+                    self.status_reply_picker = None;
+                } else if let Some(chat) = self.open_chat.clone() {
                     self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
                     let quoting = self.reply_to.take();
                     self.backend.send(Command::SendGif { chat, gif, quoting });

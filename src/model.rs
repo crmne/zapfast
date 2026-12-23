@@ -4032,6 +4032,11 @@ pub enum Action {
         sender: ChatId,
         text: String,
     },
+    /// Picks a picture to go with the reply the viewer is writing, in the
+    /// poster's own chat: the reply can carry a picture, not only words.
+    AttachToStatus {
+        sender: ChatId,
+    },
     /// Likes one status the person tapped the heart on. Nothing likes a post
     /// on its own.
     LikeStatus {
