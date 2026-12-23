@@ -4,6 +4,7 @@
 use egui::{Align, Align2, Color32, Layout, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::model::Action;
 use crate::theme::{self, Icon};
 
@@ -60,7 +61,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 vec2(room.width(), SHUTTER),
             );
             let note = |ui: &egui::Ui, text: &str| {
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     text,

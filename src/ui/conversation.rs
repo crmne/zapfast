@@ -11,6 +11,7 @@ use egui::{
 
 use crate::animation;
 use crate::app::{App, Conversation, JumpHighlight, KeyScroll, LinkPreviewState, RowHeight};
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::geo::Spot;
 use crate::markup;
 use crate::model::{
@@ -288,14 +289,14 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
         palette.surface,
         palette.dim,
     );
-    ui.painter().text(
+    ui.painter().bidi_text(
         center,
         Align2::CENTER_CENTER,
         "ZapFast",
         theme::bold(24.0),
         palette.text,
     );
-    ui.painter().text(
+    ui.painter().bidi_text(
         center + vec2(0.0, 30.0),
         Align2::CENTER_CENTER,
         if app.chats.is_empty() {
@@ -307,7 +308,7 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
         palette.secondary,
     );
     if app.settings.show_shortcut_hints {
-        ui.painter().text(
+        ui.painter().bidi_text(
             center + vec2(0.0, 56.0),
             Align2::CENTER_CENTER,
             super::keys::label(
@@ -1635,30 +1636,27 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                             palette.secondary,
                         );
                     } else {
-                        ui.horizontal(|ui| {
-                            let width = 230.0;
-                            ui.add_space((ui.available_width() - width).max(0.0) / 2.0);
-                            // One sentence, so a language puts its words in its
-                            // own order; "admins" keeps the accent.
-                            let sentence = crate::i18n::gettext(
-                                app.locale,
-                                "Only {admins} can send messages",
-                            );
+                        // Keep the emphasis within the paragraph so bidi and
+                        // line wrapping see the whole translated sentence.
+                        let sentence =
+                            crate::i18n::gettext(app.locale, "Only {admins} can send messages");
+                        let normal =
+                            egui::TextFormat::simple(theme::regular(13.5), palette.secondary);
+                        let mut job = egui::text::LayoutJob::default();
+                        if let Some((before, after)) = sentence.split_once("{admins}") {
                             let admins = crate::i18n::gettext(app.locale, "admins");
-                            let (before, after) = sentence.split_once("{admins}").map_or(
-                                (sentence.as_ref(), ""),
-                                |(before, after)| (before, after),
-                            );
-                            for (part, font, color) in [
-                                (before.trim_end(), theme::regular(13.5), palette.secondary),
-                                (admins.as_ref(), theme::semibold(13.5), palette.accent),
-                                (after.trim_start(), theme::regular(13.5), palette.secondary),
-                            ] {
-                                if !part.is_empty() {
-                                    theme::text(ui, part, font, color);
-                                }
-                            }
-                        });
+                            let accent =
+                                egui::TextFormat::simple(theme::semibold(13.5), palette.accent);
+                            job.append(before, 0.0, normal.clone());
+                            job.append(&admins, 0.0, accent);
+                            job.append(after, 0.0, normal);
+                        } else {
+                            job.append(&sentence, 0.0, normal);
+                        }
+                        ui.add(
+                            crate::bidi::label_widget(ui, job, egui::TextWrapMode::Wrap)
+                                .selectable(false),
+                        );
                     }
                     ui.add_space(8.0);
                 });
@@ -1767,7 +1765,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let mut send_click = review_send.unwrap_or(false);
             let line_height = ui
                 .painter()
-                .layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
+                .bidi_layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
                 .size()
                 .y;
             // Every control sits in a band as tall as a one-line field at the
@@ -1939,20 +1937,17 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 let caret_before = egui::TextEdit::load_state(ui.ctx(), id)
                                     .and_then(|state| state.cursor.char_range());
                                 let selection_before = caret_before.filter(|range| !range.is_empty());
+                                let hint = if app.pending.is_empty() {
+                                    crate::i18n::gettext(app.locale, "Type a message")
+                                } else {
+                                    crate::i18n::gettext(app.locale, "Add a caption")
+                                };
                                 let mut output = egui::TextEdit::multiline(&mut app.composer)
                                     .id(id)
                                     .frame(Frame::NONE.inner_margin(margin))
-                                    .hint_text(
-                                        egui::RichText::new(if app.pending.is_empty() {
-                                            crate::i18n::gettext(app.locale, "Type a message")
-                                                .into_owned()
-                                        } else {
-                                            crate::i18n::gettext(app.locale, "Add a caption")
-                                                .into_owned()
-                                        })
+                                    .bidi_hint_text(ui, egui::RichText::new(&*hint)
                                         .color(palette.dim)
-                                        .font(theme::regular(BODY_SIZE)),
-                                    )
+                                        .font(theme::regular(BODY_SIZE)), theme::regular(BODY_SIZE))
                                     .font(theme::regular(BODY_SIZE))
                                     .text_color(palette.text)
                                     .desired_rows(1)
@@ -2050,7 +2045,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 if (measured - text_height).abs() > 0.5 {
                                     ui.ctx().request_discard("composer height changed");
                                 }
-                                let response = output.response.response.clone().tab_stop(Stop::Composer);
+                                let response = output.response.response.clone().tab_stop(Stop::Composer).bidi_hint(&hint);
                                 let label = crate::i18n::gettext(app.locale, "Message");
                 ui.ctx()
                     .accesskit_node_builder(response.id, |node| node.set_label(label.as_ref()));
@@ -2080,7 +2075,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                         (true, crate::i18n::gettext(app.locale, "Select all"), Action::SelectComposerAll),
                                         (true, crate::i18n::gettext(app.locale, "Paste"), Action::PasteComposer),
                                     ] {
-                                        let button = ui.add_enabled(enabled, egui::Button::new(label));
+                                        let button = ui.add_enabled(enabled, egui::Button::new(crate::bidi::atom(&*label))).bidi_name(&label);
                                         if enabled && first_item.is_none() {
                                             first_item = Some(button.id);
                                         }
@@ -2097,7 +2092,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                             (ComposerFormat::Strikethrough, crate::i18n::gettext(app.locale, "Strikethrough")),
                                             (ComposerFormat::Monospace, crate::i18n::gettext(app.locale, "Monospace")),
                                         ] {
-                                            let button = ui.button(label);
+                                            let button = ui.button(crate::bidi::atom(&*label)).bidi_name(&label);
                                             if first_item.is_none() && ui.is_visible() {
                                                 first_item = Some(button.id);
                                             }
@@ -5391,7 +5386,7 @@ fn reaction_affordance(
     }
     if response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(crate::i18n::gettext(view.locale, "React"))
+        .bidi_hover_text(crate::i18n::gettext(view.locale, "React"))
         .clicked()
     {
         actions.push(open_reaction_picker_action(
@@ -5418,7 +5413,7 @@ fn reaction_affordance(
         }
         if reply
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(crate::i18n::gettext(view.locale, "Reply"))
+            .bidi_hover_text(crate::i18n::gettext(view.locale, "Reply"))
             .clicked()
         {
             actions.push(Action::Reply(message.id.clone()));
@@ -5442,7 +5437,7 @@ fn reaction_affordance(
         }
         if forward
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
+            .bidi_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
             .clicked()
         {
             // An album forwards the item the control is beside, not always
@@ -6123,7 +6118,7 @@ fn speed_pill(
         };
         let galley = ui
             .painter()
-            .layout_no_wrap(label, theme::medium(11.0), colour);
+            .bidi_layout_no_wrap(label, theme::medium(11.0), colour);
         ui.painter()
             .galley(rect.center() - galley.size() / 2.0, galley, colour);
     }
@@ -7237,10 +7232,10 @@ fn call_entry(
     let detail = entry.detail(locale);
     let title_galley =
         ui.painter()
-            .layout_no_wrap(title.clone(), theme::medium(14.0), palette.text);
+            .bidi_layout_no_wrap(title.clone(), theme::medium(14.0), palette.text);
     let detail_galley = detail.as_ref().map(|detail| {
         ui.painter()
-            .layout_no_wrap(detail.clone(), theme::regular(12.5), palette.secondary)
+            .bidi_layout_no_wrap(detail.clone(), theme::regular(12.5), palette.secondary)
     });
     let detail_width = detail_galley.as_ref().map_or(0.0, |galley| galley.size().x);
     // The time follows the detail on its line, 8 points after it as after a
@@ -7360,7 +7355,7 @@ fn forwarded_label(
             ..Default::default()
         },
     );
-    let galley = ui.painter().layout_job(job);
+    let galley = ui.painter().bidi_layout_job(job);
     let width = FORWARDED_ICON + FORWARDED_GAP + galley.size().x;
     let (reserved, response) =
         ui.allocate_exact_size(vec2(width, FORWARDED_HEIGHT), Sense::hover());
@@ -7419,7 +7414,7 @@ const FOOTER_STAR: Color32 = Color32::from_rgb(0xEA, 0xB3, 0x08);
 /// and the one part of it that depends on the reader's clock format.
 fn clock_width(ui: &egui::Ui, message: &Message) -> f32 {
     ui.painter()
-        .layout_no_wrap(
+        .bidi_layout_no_wrap(
             crate::util::clock(message.timestamp),
             theme::regular(11.0),
             Color32::WHITE,
@@ -7440,7 +7435,7 @@ fn footer_width(
     let time = clock_width(ui, message);
     let edited = if message.edited {
         ui.painter()
-            .layout_no_wrap(
+            .bidi_layout_no_wrap(
                 crate::i18n::gettext(locale, "edited").into_owned(),
                 font,
                 Color32::WHITE,
@@ -7453,7 +7448,7 @@ fn footer_width(
     };
     let not_sent = if not_sent(message) {
         ui.painter()
-            .layout_no_wrap(
+            .bidi_layout_no_wrap(
                 crate::i18n::gettext(locale, "Not sent").into_owned(),
                 theme::medium(11.0),
                 Color32::WHITE,
@@ -7543,11 +7538,13 @@ fn footer_over_picture(
 ) {
     let palette = &view.palette;
     let font = theme::regular(11.0);
-    let time =
-        ui.painter()
-            .layout_no_wrap(crate::util::clock(message.timestamp), font, Color32::WHITE);
+    let time = ui.painter().bidi_layout_no_wrap(
+        crate::util::clock(message.timestamp),
+        font,
+        Color32::WHITE,
+    );
     let failed = not_sent(message).then(|| {
-        ui.painter().layout_no_wrap(
+        ui.painter().bidi_layout_no_wrap(
             crate::i18n::gettext(view.locale, "Not sent").into_owned(),
             theme::medium(11.0),
             Color32::WHITE,
@@ -7611,7 +7608,7 @@ fn footer_over_picture(
             "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
-        response.on_hover_text(hint);
+        response.bidi_hover_text(hint);
     }
     if pinned {
         x -= FOOTER_MARK_SLOT;
@@ -7679,7 +7676,7 @@ fn status_opens_info(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(&*label);
+        .bidi_hover_text(&*label);
     if response.clicked() {
         actions.push(Action::ShowDialog(Dialog::MessageInfo {
             chat: message.chat.clone(),
@@ -7704,13 +7701,13 @@ fn footer(
 ) {
     let palette = &view.palette;
     let font = theme::regular(11.0);
-    let time = ui.painter().layout_no_wrap(
+    let time = ui.painter().bidi_layout_no_wrap(
         crate::util::clock(message.timestamp),
         font.clone(),
         palette.secondary,
     );
     let edited = message.edited.then(|| {
-        ui.painter().layout_no_wrap(
+        ui.painter().bidi_layout_no_wrap(
             crate::i18n::gettext(view.locale, "edited").into_owned(),
             font,
             palette.dim,
@@ -7720,7 +7717,7 @@ fn footer(
     // uses the text colour: the danger red on an outgoing bubble is too faint
     // to read, and the red icon beside it already carries the alarm.
     let failed = not_sent(message).then(|| {
-        ui.painter().layout_no_wrap(
+        ui.painter().bidi_layout_no_wrap(
             crate::i18n::gettext(view.locale, "Not sent").into_owned(),
             theme::medium(11.0),
             palette.text,
@@ -7804,7 +7801,7 @@ fn footer(
             "This message could not be sent, and ZapFast will not retry it. Send it again yourself.",
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
-        response.on_hover_text(hint);
+        response.bidi_hover_text(hint);
     }
     if starred {
         x -= FOOTER_MARK_SLOT;
@@ -7972,8 +7969,12 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                                 );
                                 if reaction.from_me {
                                     if ui
-                                        .add_enabled(view.chat.can_react(), egui::Button::new(&who))
-                                        .on_hover_text(crate::i18n::gettext(
+                                        .add_enabled(
+                                            view.chat.can_react(),
+                                            egui::Button::new(crate::bidi::atom(&who)),
+                                        )
+                                        .bidi_name(&who)
+                                        .bidi_hover_text(crate::i18n::gettext(
                                             view.locale,
                                             "Remove reaction",
                                         ))
@@ -8091,7 +8092,7 @@ fn summary_chip(
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .bidi_hover_text(label)
         .clicked()
 }
 
@@ -8455,7 +8456,7 @@ fn context_menu(
                 line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let response = if chosen {
-                    response.on_hover_text(
+                    response.bidi_hover_text(
                         crate::i18n::gettext(view.locale, "Remove your reaction").into_owned(),
                     )
                 } else {
@@ -8495,7 +8496,7 @@ fn context_menu(
             }
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(more)
+                .bidi_hover_text(more)
                 .clicked()
             {
                 actions.push(Action::OpenReactionPicker {
@@ -8691,7 +8692,7 @@ fn context_menu(
             }
             let clicked = response.clicked();
             if let Some(hint) = entry.hint {
-                response.on_hover_text(hint.said(view.locale));
+                response.bidi_hover_text(hint.said(view.locale));
             }
             if clicked && let Some(action) = entry.action {
                 actions.push(action);
@@ -10254,7 +10255,7 @@ fn carousel_arrow(
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .bidi_hover_text(label)
 }
 
 /// Draws WhatsApp's media-album items as one compact grid with one batch
@@ -10497,7 +10498,7 @@ fn album_tile(
     // Each member keeps its own failure: the others stay usable, and a click
     // on this one retries it.
     let response = if let MediaState::Failed(error) = &media.state {
-        response.on_hover_text(
+        response.bidi_hover_text(
             crate::i18n::gettext(view.locale, "{error} · Click to retry.")
                 .replace("{error}", error),
         )
@@ -10678,7 +10679,7 @@ fn carousel_picture(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let clicked = response.clicked();
     if let MediaState::Failed(error) = &media.state {
-        response.on_hover_text(
+        response.bidi_hover_text(
             crate::i18n::gettext(view.locale, "{error} · Click to retry.")
                 .replace("{error}", error),
         );
@@ -10972,11 +10973,11 @@ fn interactive_buttons(
         }
         if !enabled {
             let reason = interactive_reason(view, message, button).said(view.locale);
-            response.on_hover_text(format!("{}\n{reason}", button.label));
+            response.bidi_hover_text(format!("{}\n{reason}", button.label));
         } else if let Some(url) = &button.url {
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{}\n{url}", button.label))
+                .bidi_hover_text(format!("{}\n{url}", button.label))
                 .clicked()
                 && let Some(action) = interactive_action(message, index, button)
             {
@@ -10985,12 +10986,12 @@ fn interactive_buttons(
         } else {
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             let response = match &button.action {
-                InteractiveAction::Reply => response.on_hover_text(
+                InteractiveAction::Reply => response.bidi_hover_text(
                     crate::i18n::gettext(view.locale, "Send reply: {label}")
                         .replace("{label}", &button.label),
                 ),
                 InteractiveAction::Copy(_) => {
-                    response.on_hover_text(crate::i18n::gettext(view.locale, "Copy code"))
+                    response.bidi_hover_text(crate::i18n::gettext(view.locale, "Copy code"))
                 }
                 InteractiveAction::Select(_) | InteractiveAction::Unavailable => response,
             };
@@ -11735,7 +11736,7 @@ fn tile_notice(
         (rect.width() - 2.0 * TILE_NOTICE_MARGIN).max(1.0),
     );
     job.halign = Align::Center;
-    ui.painter().layout_job(job)
+    ui.painter().bidi_layout_job(job)
 }
 
 /// The room a tile's notice keeps from each side of its tile.
@@ -12081,7 +12082,7 @@ fn picture(
                     Color32::WHITE,
                 );
                 if sticker.is_none() {
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         rect.center() + vec2(0.0, 34.0),
                         Align2::CENTER_CENTER,
                         crate::util::bytes(media.size),
@@ -12172,7 +12173,7 @@ fn motion_clip(
         actions.push(toggle());
     }
     if let MediaState::Failed(error) = &motion.state {
-        response.on_hover_text(error);
+        response.bidi_hover_text(error);
     }
 }
 
@@ -12266,7 +12267,7 @@ pub(crate) fn sound_badge(
     if !response.hovered() {
         return response;
     }
-    response.on_hover_text(label)
+    response.bidi_hover_text(label)
 }
 
 /// The round button in a picture's top left corner: a motion photo's play
@@ -12498,7 +12499,7 @@ fn video(
                     label.push(crate::util::bytes(media.size));
                 }
                 if !label.is_empty() {
-                    let galley = ui.painter().layout_no_wrap(
+                    let galley = ui.painter().bidi_layout_no_wrap(
                         label.join(" · "),
                         theme::medium(11.5),
                         Color32::WHITE,
@@ -12644,7 +12645,7 @@ pub(crate) fn video_controls(
     if ui
         .interact(toggle, id.with("toggle"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip.as_ref())
+        .bidi_hover_text(tooltip.as_ref())
         .clicked()
     {
         actions.push(Action::PlayVideo {
@@ -12676,7 +12677,7 @@ pub(crate) fn video_controls(
         if ui
             .interact(window, id.with("window"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tooltip.as_ref())
+            .bidi_hover_text(tooltip.as_ref())
             .clicked()
         {
             actions.push(if controls.expanded {
@@ -12709,14 +12710,14 @@ pub(crate) fn video_controls(
     if ui
         .interact(sound, id.with("sound"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip.as_ref())
+        .bidi_hover_text(tooltip.as_ref())
         .clicked()
     {
         actions.push(Action::ToggleVideoSound);
     }
     // The playback speed, cycled by a click as the voice message chip is.
     let speed_label = crate::audio::speed_label(controls.player.speed());
-    let speed_galley = ui.painter().layout_no_wrap(
+    let speed_galley = ui.painter().bidi_layout_no_wrap(
         speed_label,
         theme::tabular(fastframe_fonts::Weight::Medium, 11.5),
         Color32::WHITE,
@@ -12747,7 +12748,7 @@ pub(crate) fn video_controls(
         crate::util::duration(status.position.as_secs() as u32),
         crate::util::duration(status.total.as_secs() as u32)
     );
-    let galley = ui.painter().layout_no_wrap(
+    let galley = ui.painter().bidi_layout_no_wrap(
         time,
         theme::tabular(fastframe_fonts::Weight::Medium, 11.5),
         Color32::WHITE,
@@ -12905,7 +12906,7 @@ fn video_note(
                 .or_else(|| media.path.is_none().then(|| crate::util::bytes(media.size))),
         };
         if let Some(label) = label {
-            let galley = ui.painter().layout_no_wrap(
+            let galley = ui.painter().bidi_layout_no_wrap(
                 label,
                 theme::tabular(fastframe_fonts::Weight::Medium, 11.5),
                 Color32::WHITE,
@@ -13083,7 +13084,7 @@ fn attachment(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if cut {
-        response.on_hover_text(title)
+        response.bidi_hover_text(title)
     } else {
         response
     };
@@ -13399,7 +13400,7 @@ fn voice_player(
                     let key = bubble_id(&view.chat.id, &message.id);
                     let response = ui.interact(mic, key.with("mic-hover"), Sense::hover());
                     if played {
-                        response.on_hover_text(crate::i18n::gettext(view.locale, "Played"));
+                        response.bidi_hover_text(crate::i18n::gettext(view.locale, "Played"));
                     }
                     ui.ctx().data_mut(|data| {
                         data.insert_temp(key.with("mic"), mic);
@@ -13455,7 +13456,7 @@ fn voice_player(
                         crate::audio::next_cycled_speed(speed),
                     ));
                 }
-                response.on_hover_text(if preparing {
+                response.bidi_hover_text(if preparing {
                     crate::i18n::gettext(view.locale, "Preparing playback speed")
                 } else {
                     crate::i18n::gettext(
@@ -13521,7 +13522,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
     // height while recording.
     let line_height = ui
         .painter()
-        .layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
+        .bidi_layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
         .size()
         .y;
     let row_height = (line_height + COMPOSER_PADDING)
@@ -13598,7 +13599,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
             let time_text = crate::util::duration(shown_time.as_secs() as u32);
             let time_width = if paused {
                 ui.painter()
-                    .layout_no_wrap(time_text.clone(), time.clone(), palette.text)
+                    .bidi_layout_no_wrap(time_text.clone(), time.clone(), palette.text)
                     .size()
                     .x
                     + spacing
@@ -14804,7 +14805,7 @@ END:VCARD"
             egui::TextFormat::simple(theme::regular(BODY_SIZE), Color32::WHITE),
         );
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let galley = ui.painter().layout_job(job.clone());
+            let galley = ui.painter().bidi_layout_job(job.clone());
             let ink = margin.top as f32 + fastframe_ui::paint::cap_middle(&ctx, &galley);
             let bubble = (margin.top + margin.bottom) as f32 / 2.0 + galley.rect.height() / 2.0;
             assert!(
@@ -17239,7 +17240,7 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(crate::i18n::gettext(
+        .bidi_hover_text(crate::i18n::gettext(
             app.locale,
             "The recipient can open this photo only once, on their phone.",
         ))

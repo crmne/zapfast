@@ -3,6 +3,7 @@
 use egui::{Align, Frame, Key, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::model::{Action, Chat, ChatActivity, ChatFilter, Contact, Dialog, Message, Page};
 use crate::theme::{self, Icon, Palette};
 
@@ -610,7 +611,7 @@ fn header_title(
 ) {
     let width = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), color)
+        .bidi_layout_no_wrap(text.to_owned(), font.clone(), color)
         .size()
         .x;
     let spacing = ui.spacing().item_spacing.x;
@@ -1066,7 +1067,7 @@ fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> 
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(&row.account_name)
+        .bidi_hover_text(&row.account_name)
 }
 
 /// The account's picture on the corner of a row's avatar.
@@ -1142,7 +1143,7 @@ fn starred_row(
         ),
         palette.text,
     );
-    ui.painter().text(
+    ui.painter().bidi_text(
         pos2(rect.right() - 16.0, rect.top() + 14.0),
         egui::Align2::RIGHT_CENTER,
         when,
@@ -1450,14 +1451,14 @@ fn locked_entry(app: &mut App, ui: &mut egui::Ui) {
         Icon::LockOpen
             .image(palette.accent, 22.0)
             .paint_at(ui, icon_rect);
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(rect.left() + 76.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             crate::i18n::gettext(app.locale, "Locked chats"),
             theme::medium(14.5),
             palette.text,
         );
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(rect.right() - 16.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             count.to_string(),
@@ -1742,7 +1743,7 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
         );
         let left = rect.left() + 76.0;
         let right = rect.right() - 14.0;
-        let stamp_galley = ui.painter().layout_no_wrap(
+        let stamp_galley = ui.painter().bidi_layout_no_wrap(
             crate::util::chat_stamp(app.locale, hit.timestamp),
             theme::regular(11.5),
             palette.dim,
@@ -2256,9 +2257,11 @@ fn paint_row_head(
     } else {
         String::new()
     };
-    let stamp_galley =
-        ui.painter()
-            .layout_no_wrap(stamp, theme::regular(row_layout::STAMP_SIZE), stamp_color);
+    let stamp_galley = ui.painter().bidi_layout_no_wrap(
+        stamp,
+        theme::regular(row_layout::STAMP_SIZE),
+        stamp_color,
+    );
     let name_top = rect.top() + row_layout::NAME_TOP;
     ui.painter().galley(
         pos2(right - stamp_galley.size().x, name_top + 1.0),
@@ -2276,7 +2279,7 @@ fn paint_row_head(
     if let Some((badge, color)) = head.community {
         let line_height = ui
             .painter()
-            .layout_no_wrap("A".to_owned(), name_font.clone(), palette.text)
+            .bidi_layout_no_wrap("A".to_owned(), name_font.clone(), palette.text)
             .size()
             .y;
         // At most half the room, so the chat's own name stays readable.
@@ -2628,7 +2631,7 @@ fn compact_locked_entry(app: &mut App, ui: &mut egui::Ui) {
         .data_mut(|data| data.insert_temp(compact_locked_id(), response.rect));
     if response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label.as_ref())
+        .bidi_hover_text(label.as_ref())
         .clicked()
     {
         app.actions.push(Action::OpenLockedFolder);
@@ -2711,7 +2714,7 @@ fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> e
         .data_mut(|data| data.insert_temp(compact_chat_id(&chat.id), response.rect));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(title);
+        .bidi_hover_text(title);
     if response.clicked() {
         app.actions.push(Action::OpenChat(chat.id.clone()));
     }

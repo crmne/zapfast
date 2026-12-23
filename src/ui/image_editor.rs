@@ -5,6 +5,7 @@ use egui::{Align, Color32, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, 
 
 use super::widgets;
 use crate::app::{App, Pending};
+use crate::bidi::ResponseExt as _;
 use crate::model::{
     Action, BlockColours, Brush, CropEdge, Ink, Mark, PictureCrop, PictureEdit, PictureFile,
     PictureSource, PictureTool, Point, Thickness,
@@ -568,7 +569,7 @@ fn tool_button(
     theme::focus_outline(ui, response.id, response.rect, response.rect.height() / 2.0);
     #[cfg(any(test, feature = "demo"))]
     crate::ui::focus::name_button(ui.ctx(), label, response.id);
-    response.on_hover_text(label)
+    response.bidi_hover_text(label)
 }
 
 const TOOL_ICON: f32 = 18.0;
@@ -606,7 +607,7 @@ fn choice(
     crate::ui::focus::name_button(ui.ctx(), label, response.id);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .bidi_hover_text(label)
 }
 
 /// The tools along the top. Answers the one picked this frame.

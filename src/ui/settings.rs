@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::calls::DeviceKind;
 use crate::i18n::Locale;
 use crate::model::{Action, Dialog, Page};
@@ -559,14 +560,17 @@ fn sections(app: &App) -> Vec<Section> {
             // stored form, so there is nothing to read it back from.
             let code_id = egui::Id::unique("settings-chat-lock-code");
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut code)
-                    .font(theme::regular(13.0))
-                    .text_color(palette.text)
-                    .desired_width(220.0)
-                    .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
-                    .password(true),
-            );
+            let hint = crate::i18n::gettext(app.locale, "Secret code");
+            let response = ui
+                .add(
+                    egui::TextEdit::singleline(&mut code)
+                        .font(theme::regular(13.0))
+                        .text_color(palette.text)
+                        .desired_width(220.0)
+                        .bidi_hint_text(ui, &*hint, theme::regular(13.0))
+                        .password(true),
+                )
+                .bidi_hint(&hint);
             if response.changed() {
                 let trimmed = code.trim().to_owned();
                 app.actions.push(Action::SetChatLockCode(Some(trimmed)));
@@ -610,8 +614,9 @@ fn sections(app: &App) -> Vec<Section> {
                 let palette = app.palette;
                 let locale = app.locale;
                 let selected = app.account().settings.limit_notifications;
+                let shown = selected.label(locale);
                 let response = egui::ComboBox::from_id_salt("limit_notifications")
-                    .selected_text(selected.label(locale))
+                    .selected_text(crate::bidi::atom(&*shown))
                     .width(200.0_f32.min(ui.available_width()))
                     .show_ui(ui, |ui| {
                         for limit in crate::settings::NotificationLimit::ALL {
@@ -626,7 +631,8 @@ fn sections(app: &App) -> Vec<Section> {
                             }
                         }
                     });
-                theme::reveal_focus(&response.response);
+                let response = response.response.bidi_selected(&shown);
+                theme::reveal_focus(&response);
             },
         );
         notifications.toggle(
@@ -845,7 +851,7 @@ fn sections(app: &App) -> Vec<Section> {
             .unwrap_or_else(|| app.settings.proxy.clone());
         let response = ui.add(
             egui::TextEdit::singleline(&mut draft)
-                .hint_text("socks5h://127.0.0.1:9050")
+                .bidi_hint_text(ui, "socks5h://127.0.0.1:9050", theme::regular(13.0))
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
                 .desired_width(220.0),
@@ -1060,8 +1066,9 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
             )),
             move |ui, app| {
                 let selected = app.settings.app_lock_after;
+                let shown = selected.label(app.locale);
                 let response = egui::ComboBox::from_id_salt("app_lock_after")
-                    .selected_text(selected.label(app.locale))
+                    .selected_text(crate::bidi::atom(&*shown))
                     .width(200.0_f32.min(ui.available_width()))
                     .show_ui(ui, |ui| {
                         for after in crate::settings::AutoLock::ALL {
@@ -1075,7 +1082,8 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
                             }
                         }
                     });
-                theme::reveal_focus(&response.response);
+                let response = response.response.bidi_selected(&shown);
+                theme::reveal_focus(&response);
             },
         );
     }
@@ -1132,15 +1140,17 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
         // TextEdit surrenders focus on Enter; take the key before drawing it.
         submit |= ui.memory(|memory| memory.has_focus(id))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let response = ui.add_enabled(
-            !busy,
-            egui::TextEdit::singleline(text)
-                .id(id)
-                .password(true)
-                .hint_text(hint)
-                .font(theme::regular(13.0))
-                .desired_width(320.0_f32.min(ui.available_width())),
-        );
+        let response = ui
+            .add_enabled(
+                !busy,
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .password(true)
+                    .bidi_hint_text(ui, &*hint, theme::regular(13.0))
+                    .font(theme::regular(13.0))
+                    .desired_width(320.0_f32.min(ui.available_width())),
+            )
+            .bidi_hint(&hint);
         if index == 0 && focus_first && !busy {
             response.request_focus();
         }
@@ -1287,8 +1297,9 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
+    let shown = label(selected);
     let response = egui::ComboBox::from_id_salt("interface_font")
-        .selected_text(label(selected))
+        .selected_text(crate::bidi::atom(shown.as_str()))
         .width(200.0_f32.min(ui.available_width()))
         .show_ui(ui, |ui| {
             for choice in FontChoice::ALL {
@@ -1297,7 +1308,8 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
                 }
             }
         });
-    theme::reveal_focus(&response.response);
+    let response = response.response.bidi_selected(&shown);
+    theme::reveal_focus(&response);
 }
 
 fn language_picker(ui: &mut egui::Ui, app: &mut App) {
@@ -1308,7 +1320,7 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
         None => crate::i18n::gettext(app.locale, "Auto").into_owned(),
     };
     let response = egui::ComboBox::from_id_salt("interface_language")
-        .selected_text(label)
+        .selected_text(crate::bidi::atom(label.as_str()))
         .width(200.0_f32.min(ui.available_width()))
         .show_ui(ui, |ui| {
             if theme_option(
@@ -1325,7 +1337,8 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
                 }
             }
         });
-    theme::reveal_focus(&response.response);
+    let response = response.response.bidi_selected(&label);
+    theme::reveal_focus(&response);
 }
 
 /// Wallpaper colour picker and live preview.
@@ -1402,11 +1415,11 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                         Layout::top_down(Align::Center),
                                         |ui| {
                                             let mut doodles = app.settings.show_wallpaper;
-                                            let checkbox = ui.checkbox(
-                                                &mut doodles,
-                                                crate::i18n::gettext(app.locale, "Add doodles"),
-                                            );
-                                            checkbox.on_hover_text(crate::i18n::gettext(
+                                            let add_doodles = crate::i18n::gettext(app.locale, "Add doodles");
+                                            let checkbox = ui
+                                                .checkbox(&mut doodles, crate::bidi::atom(&*add_doodles))
+                                                .bidi_name(&add_doodles);
+                                            checkbox.bidi_hover_text(crate::i18n::gettext(
                                                 app.locale,
                                                 "Show the default doodles over the selected colour.",
                                             ));
@@ -1462,7 +1475,7 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         vec2(preview_width, HEADER_HEIGHT),
                     );
                     ui.painter().rect_filled(header, 0.0, palette.panel);
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         header.center(),
                         egui::Align2::CENTER_CENTER,
                         crate::i18n::gettext(app.locale, "Wallpaper preview").as_ref(),
@@ -1544,7 +1557,7 @@ fn wallpaper_color_button(
     } else {
         egui::RichText::new(" ")
     };
-    let button = egui::Button::new(text)
+    let button = egui::Button::new(crate::bidi::atom(text))
         .min_size(Vec2::splat(80.0))
         .fill(fill)
         .stroke(if color == selected {
@@ -1556,7 +1569,7 @@ fn wallpaper_color_button(
             Stroke::NONE
         })
         .corner_radius(CornerRadius::ZERO);
-    let response = ui.add(button).on_hover_text(label.as_str());
+    let response = ui.add(button).bidi_hover_text(label.as_str());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -1817,7 +1830,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             &change_picture,
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(change_picture.as_ref())
+        .bidi_hover_text(change_picture.as_ref())
         .clicked()
         {
             app.actions.push(Action::PickProfilePicture);
@@ -2157,23 +2170,30 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
         app.actions.push(Action::PreviewSound(current.clone()));
     }
     let response = egui::ComboBox::from_id_salt(("notification-sound", mention))
-        .selected_text(selected)
+        .selected_text(crate::bidi::atom(selected.as_str()))
         .width(170.0_f32.min(ui.available_width()))
         .show_ui(ui, |ui| {
             for (sound, name) in choices {
-                if ui.selectable_label(current == sound, name).clicked() {
+                if ui
+                    .selectable_label(current == sound, crate::bidi::atom(&*name))
+                    .bidi_name(&name)
+                    .clicked()
+                {
                     app.actions
                         .push(Action::SetNotificationSound { mention, sound });
                 }
             }
+            let choose = gettext(locale, "Choose a file…");
             if ui
-                .selectable_label(false, gettext(locale, "Choose a file…"))
+                .selectable_label(false, crate::bidi::atom(&*choose))
+                .bidi_name(&choose)
                 .clicked()
             {
                 app.actions.push(Action::PickNotificationSound { mention });
             }
         });
-    theme::reveal_focus(&response.response);
+    let response = response.response.bidi_selected(&selected);
+    theme::reveal_focus(&response);
 }
 
 /// One account privacy category's picker: what the phone holds, and the
@@ -2306,13 +2326,9 @@ fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
         DeviceKind::Speaker => "settings-speaker",
         DeviceKind::Camera => "settings-camera",
     };
+    let shown = device_label(app.locale, &app.settings.devices, kind, &listed);
     let response = egui::ComboBox::from_id_salt(salt)
-        .selected_text(device_label(
-            app.locale,
-            &app.settings.devices,
-            kind,
-            &listed,
-        ))
+        .selected_text(crate::bidi::atom(shown.as_str()))
         .width(240.0_f32.min(ui.available_width()))
         .truncate()
         .show_ui(ui, |ui| {
@@ -2327,7 +2343,8 @@ fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
                 }
             }
         });
-    theme::reveal_focus(&response.response);
+    let response = response.response.bidi_selected(&shown);
+    theme::reveal_focus(&response);
 }
 
 /// Theme filenames can contain emoji, so paint them through the shared line renderer.

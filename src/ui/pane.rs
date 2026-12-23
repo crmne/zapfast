@@ -10,6 +10,7 @@ use egui::{pos2, vec2};
 use jiff::civil::Date;
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::model::{Action, ChatKind, Message};
 use crate::theme::{self, Icon, Palette};
 use crate::util;
@@ -538,7 +539,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let left = rect.left();
     let top = rect.top() + head + 4.0;
     for (offset, name) in util::weekday_headings(app.locale).iter().enumerate() {
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(
                 left + CELL * offset as f32 + CELL / 2.0,
                 rect.top() + head / 2.0,
@@ -603,7 +604,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         } else {
             palette.text
         };
-        ui.painter().text(
+        ui.painter().bidi_text(
             cell.center(),
             Align2::CENTER_CENTER,
             day.to_string(),
@@ -704,7 +705,7 @@ fn hit_row(
         }
         let left = rect.left() + 16.0;
         let right = rect.right() - 16.0;
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(left, rect.top() + 10.0),
             Align2::LEFT_TOP,
             &stamp,

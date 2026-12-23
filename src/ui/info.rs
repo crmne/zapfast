@@ -9,6 +9,7 @@ use egui::{Align, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Str
 use egui::{pos2, vec2};
 
 use crate::app::{App, InfoFocus};
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::model::{Action, ChatMedia, Content, Dialog, InfoView, MediaTab, Message};
 use crate::theme::{self, Icon};
 
@@ -392,7 +393,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             if widgets::clickable_avatar(ui, &palette, name, id, photo, Some(picture), &label)
                 .tab_stop(Stop::InfoControl(PHOTO_STOP))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(label.as_ref())
+                .bidi_hover_text(label.as_ref())
                 .clicked()
             {
                 app.actions.push(view_photo(picture));
@@ -487,10 +488,12 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                             ui.add(
                                 egui::TextEdit::singleline(buffer)
                                     .id(egui::Id::unique(salt))
-                                    .hint_text(
+                                    .bidi_hint_text(
+                                        ui,
                                         egui::RichText::new(hint)
                                             .color(palette.dim)
                                             .font(theme::semibold(15.0)),
+                                        theme::semibold(15.0),
                                     )
                                     .font(theme::semibold(15.0))
                                     .text_color(palette.text)
@@ -499,6 +502,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                                     .align(egui::Align2([align, egui::Align::TOP]))
                                     .layouter(&mut layouter),
                             )
+                            .bidi_hint(hint)
                         });
                     theme::focus_outline(
                         ui,
@@ -1543,7 +1547,7 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
             ui.painter()
                 .rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, palette.surface_hover);
         }
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(rect.left(), rect.center().y),
             Align2::LEFT_CENTER,
             &title,
@@ -1562,7 +1566,7 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
             } else {
                 count.to_string()
             };
-            ui.painter().text(
+            ui.painter().bidi_text(
                 pos2(chevron.left() - 2.0, rect.center().y),
                 Align2::RIGHT_CENTER,
                 count,
@@ -1817,7 +1821,7 @@ fn media_cell(
                 .circle_filled(disc.center(), 15.0, Color32::from_black_alpha(140));
             theme::paint_icon(ui, Icon::Play, disc, 14.0, Color32::WHITE);
             if let Some(seconds) = seconds {
-                let galley = ui.painter().layout_no_wrap(
+                let galley = ui.painter().bidi_layout_no_wrap(
                     crate::util::duration(seconds),
                     theme::medium(11.0),
                     Color32::WHITE,
@@ -2502,7 +2506,7 @@ fn group_photo(
     let response = widgets::clickable_avatar(ui, &palette, name, id, size, picture, &label)
         .tab_stop(Stop::InfoControl(PHOTO_STOP))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label.as_ref());
+        .bidi_hover_text(label.as_ref());
     ui.ctx()
         .data_mut(|data| data.insert_temp(group_photo_id(), response.rect));
     let view = crate::i18n::gettext(app.locale, "View photo");
@@ -2617,10 +2621,12 @@ fn group_description_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> 
             ui.add(
                 egui::TextEdit::multiline(draft)
                     .id(group_description_field_id())
-                    .hint_text(
+                    .bidi_hint_text(
+                        ui,
                         egui::RichText::new(hint.as_ref())
                             .color(palette.dim)
                             .font(theme::regular(13.5)),
+                        theme::regular(13.5),
                     )
                     .font(theme::regular(13.5))
                     .text_color(palette.text)
@@ -2629,6 +2635,7 @@ fn group_description_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> 
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
             )
+            .bidi_hint(&hint)
         });
     theme::focus_outline(
         ui,
@@ -2700,10 +2707,12 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
                 ui.add(
                     egui::TextEdit::singleline(draft)
                         .id(group_name_field_id())
-                        .hint_text(
+                        .bidi_hint_text(
+                            ui,
                             egui::RichText::new(hint.as_ref())
                                 .color(palette.dim)
                                 .font(theme::semibold(15.0)),
+                            theme::semibold(15.0),
                         )
                         .font(theme::semibold(15.0))
                         .text_color(palette.text)
@@ -2714,6 +2723,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
                         .align(egui::Align2([align, egui::Align::TOP]))
                         .layouter(&mut layouter),
                 )
+                .bidi_hint(&hint)
             });
         theme::focus_outline(
             ui,
