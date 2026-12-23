@@ -167,6 +167,9 @@ type RegisterTouchpadCapableThread = unsafe extern "system" fn(i32) -> i32;
 #[cfg(windows)]
 type GetPointerType = unsafe extern "system" fn(u32, *mut i32) -> i32;
 #[cfg(windows)]
+type GetPointerFrameTouchpadInfo =
+    unsafe extern "system" fn(u32, *mut u32, *mut POINTER_TOUCH_INFO) -> BOOL;
+#[cfg(windows)]
 type GetPointerFrameTouchpadInfoHistory =
     unsafe extern "system" fn(u32, *mut u32, *mut u32, *mut POINTER_TOUCH_INFO) -> BOOL;
 #[cfg(windows)]
@@ -415,17 +418,17 @@ impl NativeInteractionState {
     }
 
     fn process_pointer_message(&mut self, message: u32, wparam: WPARAM) {
-        if !self.interaction_context_ready {
-            return;
-        }
         let pointer_id = (wparam as u32) & 0xffff;
         if !is_touchpad_pointer(u64::from(pointer_id)) {
             return;
         }
         self.native_touchpad_seen = true;
-        self.touchpad_contact_count = None;
+        self.touchpad_contact_count = current_touchpad_contact_count(pointer_id);
         if message == WM_POINTERDOWN {
             self.cancel_momentum();
+        }
+        if !self.interaction_context_ready {
+            return;
         }
 
         let Some(get_history) = self.frame_touchpad_history else {
@@ -476,17 +479,6 @@ impl NativeInteractionState {
         if actual_info_count != touch_infos.len() {
             return;
         }
-        let frame_pointer_count = actual_pointer_count as usize;
-        let last_frame_start = (actual_frame_count as usize - 1) * frame_pointer_count;
-        self.touchpad_contact_count = Some(
-            touch_infos[last_frame_start..last_frame_start + frame_pointer_count]
-                .iter()
-                .filter(|touch_info| {
-                    let flags = touch_info.pointerInfo.pointerFlags;
-                    flags & POINTER_FLAG_INCONTACT != 0 && flags & POINTER_FLAG_UP == 0
-                })
-                .count(),
-        );
         let pointer_infos = touch_infos
             .into_iter()
             .map(|touch_info| POINTER_TYPE_INFO {
@@ -546,8 +538,19 @@ impl NativeInteractionState {
     }
 
     fn cancel_momentum(&mut self) {
-        let was_active = self.momentum_active();
-        if !was_active {
+        let has_pending_momentum = self.with_output(|output| {
+            output.momentum_active
+                || output.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::MouseWheel {
+                            source: MouseWheelSource::Momentum,
+                            ..
+                        }
+                    )
+                })
+        });
+        if !has_pending_momentum {
             return;
         }
         if !self.context.is_null() {
@@ -555,7 +558,7 @@ impl NativeInteractionState {
         }
         self.with_output(|output| {
             output.stop_inertia_reporting();
-            cancel_queued_momentum(output, was_active);
+            cancel_queued_momentum(output);
             output.request_repaint();
         });
     }
@@ -781,6 +784,45 @@ fn should_cancel_native_momentum(message: u32, device_type: Option<i32>) -> bool
 }
 
 #[cfg(windows)]
+fn active_touchpad_contact_count(touchpad_infos: &[POINTER_TOUCH_INFO]) -> usize {
+    touchpad_infos
+        .iter()
+        .filter(|touch_info| {
+            let flags = touch_info.pointerInfo.pointerFlags;
+            flags & POINTER_FLAG_INCONTACT != 0 && flags & POINTER_FLAG_UP == 0
+        })
+        .count()
+}
+
+#[cfg(windows)]
+fn current_touchpad_contact_count(pointer_id: u32) -> Option<usize> {
+    let get_frame = frame_touchpad_info_lookup()?;
+    let mut pointer_count = 0;
+    if unsafe { get_frame(pointer_id, &mut pointer_count, std::ptr::null_mut()) } == 0 {
+        return None;
+    }
+    if pointer_count == 0 {
+        return Some(0);
+    }
+
+    let mut touchpad_infos = vec![POINTER_TOUCH_INFO::default(); pointer_count as usize];
+    let mut actual_pointer_count = pointer_count;
+    if unsafe {
+        get_frame(
+            pointer_id,
+            &mut actual_pointer_count,
+            touchpad_infos.as_mut_ptr(),
+        )
+    } == 0
+        || actual_pointer_count as usize != touchpad_infos.len()
+    {
+        return None;
+    }
+
+    Some(active_touchpad_contact_count(&touchpad_infos))
+}
+
+#[cfg(windows)]
 fn should_suppress_touchpad_primary_press(
     message: u32,
     device_type: Option<i32>,
@@ -826,6 +868,25 @@ fn frame_touchpad_history_lookup() -> Option<GetPointerFrameTouchpadInfoHistory>
             std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 GetPointerFrameTouchpadInfoHistory,
+            >(address)
+        })
+    })
+}
+
+#[cfg(windows)]
+fn frame_touchpad_info_lookup() -> Option<GetPointerFrameTouchpadInfo> {
+    static GET_FRAME: OnceLock<Option<GetPointerFrameTouchpadInfo>> = OnceLock::new();
+    *GET_FRAME.get_or_init(|| {
+        let module = unsafe { GetModuleHandleW(USER32_DLL.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        // GetPointerFrameTouchpadInfo is exported by user32 ordinal 2693.
+        let address = unsafe { GetProcAddress(module, 2693usize as *const u8) }?;
+        Some(unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetPointerFrameTouchpadInfo,
             >(address)
         })
     })
@@ -1011,6 +1072,18 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
                 state.native.native_touchpad_seen = true;
                 match phase {
                     TouchPhase::Start | TouchPhase::Move => {
+                        let transition = update_touchpad_contact_ids(
+                            &mut state.native_touchpad_pointer_ids,
+                            pointer_id,
+                            *phase,
+                        );
+                        if transition.started {
+                            if was_active || saw_touchpad_end {
+                                initial_positions.clear();
+                                frame_positions.clear();
+                            }
+                            saw_touchpad_start = true;
+                        }
                         let previous_position = state.native_touchpad_positions.get(&pointer_id);
                         if *phase == TouchPhase::Start {
                             touchpad_start_modifiers.get_or_insert(state.modifiers);
@@ -1019,10 +1092,8 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
                             // contact movement, not to a later key event.
                             touchpad_move_modifiers = Some(state.modifiers);
                         }
-                        saw_touchpad_start |= *phase == TouchPhase::Start;
                         initial_positions.entry(pointer_id).or_insert(*pos);
                         frame_positions.insert(pointer_id, *pos);
-                        state.native_touchpad_pointer_ids.insert(pointer_id);
                         state.native_touchpad_positions.insert(pointer_id, *pos);
                     }
                     TouchPhase::End | TouchPhase::Cancel => {
@@ -1034,7 +1105,6 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
                             touchpad_move_modifiers = Some(state.modifiers);
                         }
                         touchpad_end_modifiers = Some(state.modifiers);
-                        saw_touchpad_end = true;
                         cancelled |= *phase == TouchPhase::Cancel;
                         if !initial_positions.contains_key(&pointer_id) {
                             initial_positions.insert(
@@ -1051,7 +1121,12 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
                         } else {
                             frame_positions.remove(&pointer_id);
                         }
-                        state.native_touchpad_pointer_ids.remove(&pointer_id);
+                        let transition = update_touchpad_contact_ids(
+                            &mut state.native_touchpad_pointer_ids,
+                            pointer_id,
+                            *phase,
+                        );
+                        saw_touchpad_end |= transition.ended;
                         state.native_touchpad_positions.remove(&pointer_id);
                     }
                 }
@@ -1066,7 +1141,7 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
     let start_modifiers = touchpad_start_modifiers
         .or(touchpad_move_modifiers)
         .unwrap_or(state.modifiers);
-    if !was_active && (is_active || saw_touchpad_start) {
+    if saw_touchpad_start {
         push_trackpad_scroll(&mut events, Vec2::ZERO, TouchPhase::Start, start_modifiers);
         state.native.set_trackpad_active(true);
     }
@@ -1140,7 +1215,17 @@ fn route_touchpad_scroll(input: &mut RawInput, state: &mut ScrollState) {
 }
 
 #[cfg(windows)]
-fn cancel_queued_momentum(output: &mut NativeOutputState, was_active: bool) {
+fn cancel_queued_momentum(output: &mut NativeOutputState) {
+    let needs_terminal = output.momentum_active
+        || output.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::MouseWheel {
+                    source: MouseWheelSource::Momentum,
+                    ..
+                }
+            )
+        });
     output.events.retain(|event| {
         !matches!(
             event,
@@ -1150,7 +1235,7 @@ fn cancel_queued_momentum(output: &mut NativeOutputState, was_active: bool) {
             }
         )
     });
-    if was_active {
+    if needs_terminal {
         push_momentum_scroll(
             &mut output.events,
             Vec2::ZERO,
@@ -1160,6 +1245,35 @@ fn cancel_queued_momentum(output: &mut NativeOutputState, was_active: bool) {
         output.cancelled_momentum_end = true;
     }
     output.momentum_active = false;
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TouchpadContactTransition {
+    started: bool,
+    ended: bool,
+}
+
+#[cfg(windows)]
+fn update_touchpad_contact_ids(
+    active_ids: &mut HashSet<u64>,
+    pointer_id: u64,
+    phase: TouchPhase,
+) -> TouchpadContactTransition {
+    let was_active = !active_ids.is_empty();
+    match phase {
+        TouchPhase::Start | TouchPhase::Move => {
+            active_ids.insert(pointer_id);
+        }
+        TouchPhase::End | TouchPhase::Cancel => {
+            active_ids.remove(&pointer_id);
+        }
+    }
+    let is_active = !active_ids.is_empty();
+    TouchpadContactTransition {
+        started: !was_active && is_active,
+        ended: was_active && !is_active,
+    }
 }
 
 #[cfg(windows)]
@@ -1500,6 +1614,59 @@ mod tests {
             Some(IMDT_TOUCHPAD),
             Some(2)
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn touchpad_contact_transitions_only_start_and_end_at_zero() {
+        let mut active_ids = HashSet::new();
+
+        assert_eq!(
+            update_touchpad_contact_ids(&mut active_ids, 7, TouchPhase::Start),
+            TouchpadContactTransition {
+                started: true,
+                ended: false
+            }
+        );
+        assert_eq!(
+            update_touchpad_contact_ids(&mut active_ids, 8, TouchPhase::Start),
+            TouchpadContactTransition::default(),
+            "adding another finger does not start a second gesture"
+        );
+        assert_eq!(
+            update_touchpad_contact_ids(&mut active_ids, 7, TouchPhase::End),
+            TouchpadContactTransition::default(),
+            "ending one finger does not end the gesture while another remains"
+        );
+        assert_eq!(
+            update_touchpad_contact_ids(&mut active_ids, 8, TouchPhase::End),
+            TouchpadContactTransition {
+                started: false,
+                ended: true
+            }
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn touchpad_contact_restart_in_one_batch_is_a_new_gesture() {
+        let mut active_ids = HashSet::from([7]);
+
+        assert_eq!(
+            update_touchpad_contact_ids(&mut active_ids, 7, TouchPhase::End),
+            TouchpadContactTransition {
+                started: false,
+                ended: true
+            }
+        );
+        assert_eq!(
+            update_touchpad_contact_ids(&mut active_ids, 8, TouchPhase::Start),
+            TouchpadContactTransition {
+                started: true,
+                ended: false
+            },
+            "a zero-to-active transition remains visible within one batch"
+        );
     }
 
     #[cfg(windows)]
@@ -2108,9 +2275,54 @@ mod tests {
             ..Default::default()
         };
 
-        cancel_queued_momentum(&mut output, true);
+        cancel_queued_momentum(&mut output);
 
         assert!(!output.momentum_active);
+        assert!(output.cancelled_momentum_end);
+        assert!(matches!(
+            output.events.as_slice(),
+            [Event::MouseWheel {
+                delta: Vec2 { x: 0.0, y: 0.0 },
+                phase: TouchPhase::End,
+                source: MouseWheelSource::Momentum,
+                ..
+            }]
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelling_inactive_but_queued_momentum_replaces_the_queued_terminal() {
+        let mut output = NativeOutputState {
+            momentum_active: false,
+            events: vec![
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::Start,
+                    source: MouseWheelSource::Momentum,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -2.0),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Momentum,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: Vec2::ZERO,
+                    phase: TouchPhase::End,
+                    source: MouseWheelSource::Momentum,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+
+        cancel_queued_momentum(&mut output);
+
         assert!(output.cancelled_momentum_end);
         assert!(matches!(
             output.events.as_slice(),
