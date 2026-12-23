@@ -446,6 +446,11 @@ impl Worker {
         };
         let session = self.account_session;
         let commands = self.commands.clone();
+        // The author's plain address, without a device suffix: the post may
+        // have arrived under a privacy id, and a reaction that names its
+        // author in another form is one WhatsApp drops without a word.
+        let author = jid.to_non_ad();
+        let participant = author.to_non_ad_string();
         tokio::spawn(async move {
             let key = {
                 let mut proto = wa::MessageKey::default();
@@ -454,18 +459,14 @@ impl Worker {
                 proto.remote_jid = Some(Jid::status_broadcast().to_string());
                 proto.from_me = Some(false);
                 proto.id = Some(id.clone());
-                proto.participant = Some(jid.to_string());
+                proto.participant = Some(participant);
                 proto
             };
-            let result = client
-                .send_reaction_raw(jid, key, STATUS_LIKE)
-                .await
-                .map_err(|error| error.to_string());
-            let _ = commands.send(Command::StatusLiked {
-                session,
-                id,
-                error: result.err(),
-            });
+            let sent = match client.send_reaction_raw(author, key, STATUS_LIKE).await {
+                Ok(sent) => Ok(sent.message_id.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = commands.send(Command::StatusLikeSent { session, id, sent });
         });
     }
 

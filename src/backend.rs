@@ -714,6 +714,13 @@ pub enum Command {
         id: String,
         error: Option<String>,
     },
+    /// Internal: the like on `id` left with stanza `sent`, or `sent` says why
+    /// it did not. The heart waits for the server's ack of that stanza.
+    StatusLikeSent {
+        session: u64,
+        id: String,
+        sent: Result<String, String>,
+    },
     /// Internal: our post `id` was deleted for everyone, or `error` says why
     /// it was not.
     StatusDeleted {
