@@ -297,7 +297,7 @@ impl Worker {
                     // Hung up while the offer was on its way: it is ended with the peer at once,
                     // and filed like any call nobody answered.
                     log::info!("[CALL] the call was hung up while it was being placed");
-                    self.hangup_call().await;
+                    self.hangup_call(generation).await;
                 } else {
                     self.emit_call(update);
                 }
@@ -372,7 +372,7 @@ impl Worker {
                 self.call = Some(runtime);
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     log::info!("[CALL] the call was hung up while it was being placed");
-                    self.hangup_call().await;
+                    self.hangup_call(generation).await;
                 } else {
                     self.emit_call(update);
                 }
@@ -446,7 +446,7 @@ impl Worker {
                 let update = runtime.call.update();
                 self.call = Some(runtime);
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    self.hangup_call().await;
+                    self.hangup_call(generation).await;
                 } else {
                     self.emit_call(update);
                 }
@@ -530,29 +530,42 @@ impl Worker {
         }
     }
 
-    pub(super) async fn decline_call(&mut self) {
+    pub(super) async fn decline_call(&mut self, generation: u64) -> bool {
         let Some(client) = self.client.clone() else {
-            return;
+            return false;
         };
         let update = match self.call.as_mut() {
-            Some(runtime) => match runtime.call.decline(&client).await {
-                Ok(()) => Some(runtime.call.update()),
-                Err(error) => {
-                    log::error!("[CALL] could not decline the call: {error}");
-                    return;
+            Some(runtime) if runtime.call.generation() == generation => {
+                match runtime.call.decline(&client).await {
+                    Ok(()) => Some(runtime.call.update()),
+                    Err(error) => {
+                        log::error!("[CALL] could not decline the call: {error}");
+                        return true;
+                    }
                 }
-            },
-            None => None,
+            }
+            Some(_) => {
+                log::info!("[CALL] ignoring stale decline for generation={generation}");
+                return false;
+            }
+            None => return false,
         };
         if let Some(update) = update {
             self.emit_call(update);
         }
+        true
     }
 
-    pub(super) async fn hangup_call(&mut self) {
+    pub(super) async fn hangup_call(&mut self, generation: u64) {
         let client = self.client.clone();
         let update = match self.call.as_mut() {
-            Some(runtime) => Some(runtime.call.hangup(client.as_ref()).await),
+            Some(runtime) if runtime.call.generation() == generation => {
+                Some(runtime.call.hangup(client.as_ref()).await)
+            }
+            Some(_) => {
+                log::info!("[CALL] ignoring stale hangup for generation={generation}");
+                None
+            }
             None => None,
         };
         if let Some(update) = update {
@@ -2406,5 +2419,55 @@ mod tests {
             })
         ));
         assert!(missed_call_stub(StubType::GROUP_CREATE).is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_decline_and_hangup_leave_replacement_call_alone() {
+        use crate::calls::test_offers::group_offer;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        // Build only: never run or spawn this bot, so the fixture stays offline.
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.client = Some(bot.client());
+        let call = Call::ringing(
+            "120363000000000009@g.us".to_owned(),
+            Box::new(group_offer(Vec::new())),
+            false,
+        );
+        let generation = call.generation();
+        worker.call = Some(CallRuntime::new(call, None));
+
+        assert!(
+            !worker.decline_call(generation.wrapping_add(1)).await,
+            "stale decline must be ignored by the generation guard"
+        );
+        worker.hangup_call(generation.wrapping_add(1)).await;
+
+        let current = worker
+            .call
+            .as_ref()
+            .expect("stale commands must leave replacement call intact");
+        assert_eq!(current.call.generation(), generation);
+        assert_eq!(current.call.phase(), calls::CallPhase::Incoming);
+        assert!(events.try_iter().next().is_none());
+
+        assert!(
+            worker.decline_call(generation).await,
+            "matching decline must reach the decline operation"
+        );
+        worker.hangup_call(generation).await;
+        assert!(
+            events.try_iter().any(|event| matches!(
+                event,
+                Event::Call(update) if update.generation == generation && !update.phase.is_live()
+            )),
+            "matching generation must still hang up the call"
+        );
     }
 }

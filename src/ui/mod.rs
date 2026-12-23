@@ -62,6 +62,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         window_chrome(app, ui);
         return;
     }
+    if app.window_kind == crate::app::WindowKind::Call {
+        keys::handle_call_window(app, ctx, None);
+        call::floating_root(app, ui);
+        focus_ring(app, ctx);
+        announce(app, ctx);
+        return;
+    }
     keys::handle(app, ctx);
     history_buttons(app, ctx);
     let main_navigation = app.is_linked()
@@ -81,8 +88,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && app.selection.is_none()
         // The day filter keeps egui's own order among its days.
         && !app.chat_search_calendar
-        // The call screen covers the chats.
-        && (app.call.is_none() || app.call_surface_hidden)
+        // An embedded call screen covers the chats.
+        && !app.call_covers_chats(ctx)
         // A name typed in the info panel keeps Tab between its fields.
         && !(app.info_visible()
             && (app.contact_edit.is_some()
@@ -127,6 +134,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     image_preview::show(app, ctx);
     image_preview::show_sticker(app, ctx);
     call::show(app, ctx);
+    call::window(app, ctx);
     image_editor::show(app, ctx);
     viewfinder::show(app, ctx);
     overlay::finish(ctx);
@@ -995,19 +1003,30 @@ pub(crate) fn caption_room(ctx: &egui::Context, rect: egui::Rect, min_content: f
 /// above everything else in it, and the resizable edges, while the custom
 /// title bar is on (Windows and Linux).
 fn window_chrome(app: &App, ui: &mut egui::Ui) {
+    window_chrome_over(app, ui, false);
+}
+
+pub(crate) fn window_chrome_over(app: &App, ui: &mut egui::Ui, over_dark: bool) {
     if !fastframe_titlebar::enabled() {
         return;
     }
     let palette = app.palette;
     let style = fastframe_titlebar::Style {
         // GNOME's round buttons carry the text colour on the hover surface;
-        // Windows' glyphs are quieter, in the secondary colour.
-        icon: if cfg!(target_os = "linux") {
+        // Windows' glyphs are quieter, in the secondary colour. Over a dark
+        // video call backdrop, keep them crisp light-on-dark even in light mode.
+        icon: if over_dark {
+            egui::Color32::from_white_alpha(200)
+        } else if cfg!(target_os = "linux") {
             palette.text
         } else {
             palette.secondary
         },
-        button: palette.surface_hover,
+        button: if over_dark {
+            egui::Color32::from_white_alpha(32)
+        } else {
+            palette.surface_hover
+        },
         header_height: theme::TOP_BAR_HEIGHT,
     };
     // Literal calls, so xgettext extracts each label.

@@ -3054,6 +3054,16 @@ pub enum Action {
     /// Takes the call surface full screen, or leaves full screen again. The window moves; the call
     /// does not.
     ToggleCallFullscreen,
+    /// Pins or unpins the call window above other windows.
+    ToggleCallPin,
+    /// Dismisses a finished call farewell early.
+    DismissCallFarewell,
+    /// Records user-resized/moved call window geometry from a secondary viewport.
+    UpdateCallGeometry {
+        compact: bool,
+        size: egui::Vec2,
+        pos: Option<egui::Pos2>,
+    },
     /// Creates and opens a chat for a contact without one.
     StartChat {
         id: ChatId,
