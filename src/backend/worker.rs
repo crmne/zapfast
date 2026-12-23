@@ -14269,16 +14269,29 @@ fn shared_save_dir() -> Arc<std::sync::Mutex<Option<PathBuf>>> {
         .clone()
 }
 
-/// Where a save dialog opens: the folder the last one settled on, else
-/// the user's Downloads (#1435).
+/// Where a save dialog opens: the folder the last one settled on while it is
+/// still there, else the user's Downloads (#1435).
 fn save_dialog_dir(remembered: Option<PathBuf>) -> Option<PathBuf> {
-    remembered.or_else(|| {
+    remembered.filter(|dir| dir.is_dir()).or_else(|| {
         directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
     })
 }
 
+/// Whether `dir` belongs to the document portal, which stands in for the
+/// folder the person chose when the Flatpak cannot see it. It holds that one
+/// file, so a dialog opened there would show nothing else.
+fn in_document_portal(dir: &Path) -> bool {
+    dir.starts_with("/run/flatpak/doc")
+        || dir
+            .strip_prefix("/run/user")
+            .is_ok_and(|rest| rest.iter().nth(1).is_some_and(|name| name == "doc"))
+}
+
 /// Note where a save dialog settled, for the next one (#1435).
 fn note_save_dir(save_dir: &Arc<std::sync::Mutex<Option<PathBuf>>>, dir: &Path) {
+    if in_document_portal(dir) {
+        return;
+    }
     if let Ok(mut remembered) = save_dir.lock() {
         *remembered = Some(dir.to_path_buf());
     }
@@ -17288,12 +17301,26 @@ mod tests {
         let expected_fallback = directories::UserDirs::new()
             .and_then(|dirs| dirs.download_dir().map(Path::to_path_buf));
         assert_eq!(save_dialog_dir(None), expected_fallback);
-        let chosen = Path::new("PDFs").to_path_buf();
+        let root = tempfile::tempdir().unwrap();
+        let chosen = root.path().join("PDFs");
+        std::fs::create_dir(&chosen).unwrap();
         note_save_dir(&save_dir, &chosen);
         assert_eq!(remembered_save_dir(&save_dir), Some(chosen.clone()));
         assert_eq!(
             save_dialog_dir(remembered_save_dir(&save_dir)),
-            Some(chosen)
+            Some(chosen.clone())
+        );
+        // The folder a Flatpak is handed for one file is not the one chosen.
+        for portal in ["/run/user/1000/doc/a1b2c3d4", "/run/flatpak/doc/a1b2c3d4"] {
+            note_save_dir(&save_dir, Path::new(portal));
+            assert_eq!(remembered_save_dir(&save_dir), Some(chosen.clone()));
+        }
+        assert!(!in_document_portal(Path::new("/run/user/1000/other/doc")));
+        // A folder that is gone gives way to Downloads.
+        std::fs::remove_dir(&chosen).unwrap();
+        assert_eq!(
+            save_dialog_dir(remembered_save_dir(&save_dir)),
+            expected_fallback
         );
     }
 
