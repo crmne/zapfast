@@ -497,6 +497,26 @@ fn missing_audio_device(microphone: Option<&str>, speaker: Option<&str>) -> Opti
     crate::call_audio::unavailable(microphone, speaker)
 }
 
+/// How long a call waits for WhatsApp to name its peer's privacy id.
+const PRIVACY_ID_WAIT: Duration = Duration::from_secs(10);
+
+/// Asks WhatsApp for the privacy id of someone to call when none is known, as for a contact no
+/// message was exchanged with since linking: the call's media keys are made from it, and without
+/// it the offer fails (#1090). A lookup that fails leaves the refusal to the offer itself.
+async fn learn_privacy_id(client: &Client, peer: &Jid) {
+    if peer.is_lid() || !matches!(client.get_lid_pn_entry(peer).await, Ok(None)) {
+        return;
+    }
+    let contacts = client.contacts();
+    let asked = contacts.get_user_info(std::slice::from_ref(peer));
+    match tokio::time::timeout(PRIVACY_ID_WAIT, asked).await {
+        Ok(Ok(_)) => {}
+        // The error can name the peer, and this log ships.
+        Ok(Err(_)) => log::warn!("[CALL] the peer's privacy id could not be asked for"),
+        Err(_) => log::warn!("[CALL] WhatsApp did not name the peer's privacy id in time"),
+    }
+}
+
 /// The same check, run where it cannot stall the caller.
 ///
 /// `missing_audio_device` opens every device to name it, which is a blocking enumeration. Both
@@ -2011,6 +2031,10 @@ impl Call {
         require_video(video, pipe.is_some())?;
         if cancel.load(Ordering::Relaxed) {
             // The camera, if one started, is released as the pipeline drops.
+            return Err(Cancelled.into());
+        }
+        learn_privacy_id(client, &peer).await;
+        if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
         }
         let far_end = crate::call_audio::FarEnd::new();
