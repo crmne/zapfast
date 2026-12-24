@@ -8882,6 +8882,8 @@ impl Worker {
                 if let Err(error) = &result {
                     self.emit(Event::Error(error.clone()));
                 } else {
+                    // The chat may have moved to its phone number meanwhile.
+                    let chat = self.canonical_str(&chat);
                     // Only a confirmed star reaches the archive, so the list
                     // never claims something WhatsApp refused. The time is the
                     // moment of this answer: an older phone event cannot undo it.
@@ -8952,13 +8954,17 @@ impl Worker {
                 accepted,
             } => self.edit_settled(chat, id, generation, accepted),
             Command::Revoke { chat, id } => self.revoke(chat, id),
-            Command::RevokeAccepted { chat, id, files } => self.revoke_accepted(&chat, &id, files),
+            // The answers name the chat as it was filed when the deletion was
+            // sent; it may have moved to its phone number meanwhile.
+            Command::RevokeAccepted { chat, id, files } => {
+                self.revoke_accepted(&self.canonical_str(&chat), &id, files)
+            }
             Command::RevokeFailed {
                 chat,
                 id,
                 restore,
                 error,
-            } => self.revoke_failed(&chat, &id, restore, error),
+            } => self.revoke_failed(&self.canonical_str(&chat), &id, restore, error),
             Command::DeleteLocal { chat, id } => {
                 self.delete_message_for_me(chat, id);
             }
@@ -10463,6 +10469,8 @@ impl Worker {
                 if let Err(error) = &result {
                     self.emit(Event::Error(error.clone()));
                 } else {
+                    // The chat may have moved to its phone number meanwhile.
+                    let chat = self.canonical_str(&chat);
                     let written = if duration.is_some() {
                         self.archive.pin(&chat, &message, at, expires_at)
                     } else {
@@ -10751,6 +10759,8 @@ impl Worker {
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
             Command::MotionDownloaded { chat, id, result } => {
+                // The chat may have moved to its phone number meanwhile.
+                let chat = self.canonical_str(&chat);
                 let result = result
                     .and_then(|path| {
                         let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
@@ -12614,6 +12624,9 @@ impl Worker {
         let for_picker = self.sticker_downloads.remove(&key);
         let clicked = self.sticker_clicked.remove(&key);
         let retried = self.sticker_retried.remove(&key);
+        // The chat may have moved to its phone number meanwhile.
+        let chat = self.canonical_str(&chat);
+        let key = (chat.clone(), id.clone());
         if for_picker && let Err(error) = &result {
             if sticker_pace::rate_limited(error) {
                 log::warn!("sticker downloads paused: the server asked to slow down");
@@ -13317,7 +13330,10 @@ impl Worker {
         generation: u64,
         accepted: Result<(Content, Vec<MentionRef>), String>,
     ) {
-        let edits = self.edits.get_mut(&(chat.clone(), id.clone()));
+        let key = (chat, id.clone());
+        // The chat may have moved to its phone number meanwhile.
+        let chat = self.canonical_str(&key.0);
+        let edits = self.edits.get_mut(&key);
         match (accepted, edits) {
             (Ok((content, mentions)), Some(edits)) if generation > edits.applied => {
                 edits.applied = generation;
@@ -14384,10 +14400,15 @@ impl Worker {
     /// was on its way goes out next; with none left, a reaction that failed
     /// gives way to the last one WhatsApp has.
     fn reaction_sent(&mut self, chat: ChatId, message: String, succeeded: bool) {
-        let key = (chat.clone(), message.clone());
-        let Some(mut reaction) = self.reactions_sending.remove(&key) else {
+        let Some(mut reaction) = self
+            .reactions_sending
+            .remove(&(chat.clone(), message.clone()))
+        else {
             return;
         };
+        // The chat may have moved to its phone number meanwhile.
+        let chat = self.canonical_str(&chat);
+        let key = (chat.clone(), message.clone());
         if succeeded {
             reaction.confirmed = std::mem::take(&mut reaction.sending);
         }
@@ -27673,6 +27694,175 @@ mod receipt_tests {
         worker.ingest(&revoke, &revoke_info);
         worker.ingest(&post, &info);
         assert!(worker.archive.statuses().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_download_finds_its_message_after_the_chat_moves_to_its_phone_number() {
+        use crate::model::{Media, MediaState, Motion};
+        let (mut worker, events, _inbox, _wa) = worker();
+        worker.store_message(
+            Message {
+                chat: PEER_LID.into(),
+                content: Content::Image {
+                    motion: Some(Motion::default()),
+                    media: Media {
+                        mime: "image/jpeg".into(),
+                        size: 10,
+                        width: None,
+                        height: None,
+                        album: None,
+                        path: None,
+                        state: MediaState::Idle,
+                    },
+                    caption: None,
+                },
+                ..incoming("photo", 100)
+            },
+            None,
+            None,
+        );
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).unwrap();
+        let (photo, clip) = (cache.join("photo.jpg"), cache.join("clip.mp4"));
+        std::fs::write(&photo, b"photo").unwrap();
+        std::fs::write(&clip, b"clip").unwrap();
+        worker.learn_lid("167650256810092", "4917663430455");
+        events.try_iter().for_each(drop);
+
+        worker
+            .handle_command(Command::Downloaded {
+                chat: PEER_LID.into(),
+                id: "photo".into(),
+                card: None,
+                result: Ok(photo.clone()),
+            })
+            .await;
+        worker
+            .handle_command(Command::MotionDownloaded {
+                chat: PEER_LID.into(),
+                id: "photo".into(),
+                result: Ok(clip.clone()),
+            })
+            .await;
+
+        let stored = worker.archive.message(PEER, "photo").unwrap().unwrap();
+        let Content::Image {
+            media,
+            motion: Some(motion),
+            ..
+        } = stored.content
+        else {
+            panic!("still a motion photo");
+        };
+        assert_eq!(media.path.as_ref(), Some(&photo));
+        assert_eq!(motion.path.as_ref(), Some(&clip));
+        assert!(photo.exists() && clip.exists());
+        let told = events
+            .try_iter()
+            .filter(|event| {
+                matches!(event, Event::Media { chat, result: Ok(_), .. }
+                    | Event::Motion { chat, result: Ok(_), .. } if chat == PEER)
+            })
+            .count();
+        assert_eq!(told, 2, "the window hears of both in the chat on screen");
+    }
+
+    /// The other answers to what was asked while the chat was still filed
+    /// under the privacy id.
+    #[tokio::test]
+    async fn late_answers_reach_a_message_whose_chat_moved_to_its_phone_number() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        for (id, at) in [
+            ("deleted", 100),
+            ("kept", 101),
+            ("edited", 102),
+            ("reacted", 103),
+        ] {
+            worker.store_message(
+                Message {
+                    chat: PEER_LID.into(),
+                    ..own_message(id, at)
+                },
+                Some(wa::Message::text("hi").encode_to_vec()),
+                None,
+            );
+        }
+        let (files, _) = worker.start_revoke(PEER_LID, "deleted");
+        let (_, restore) = worker.start_revoke(PEER_LID, "kept");
+        let generation = worker.begin_edit(PEER_LID, "edited");
+        let star = worker.next_star_generation(PEER_LID, "edited");
+        let pin = worker.next_pin_generation(PEER_LID, "edited");
+        worker.file_own_reaction(PEER_LID, "reacted", "👍");
+        worker.reactions_sending.insert(
+            (PEER_LID.into(), "reacted".into()),
+            SendingReaction {
+                confirmed: String::new(),
+                sending: "👍".into(),
+                next: None,
+            },
+        );
+        worker.learn_lid("167650256810092", "4917663430455");
+
+        let now = crate::util::now();
+        for command in [
+            Command::RevokeAccepted {
+                chat: PEER_LID.into(),
+                id: "deleted".into(),
+                files,
+            },
+            Command::RevokeFailed {
+                chat: PEER_LID.into(),
+                id: "kept".into(),
+                restore,
+                error: "refused".into(),
+            },
+            Command::EditSettled {
+                chat: PEER_LID.into(),
+                id: "edited".into(),
+                generation,
+                accepted: Ok((Content::text("changed"), Vec::new())),
+            },
+            Command::Starred {
+                chat: PEER_LID.into(),
+                message: "edited".into(),
+                starred: true,
+                generation: star,
+                session: 0,
+                result: Ok(()),
+            },
+            Command::MessagePinned {
+                chat: PEER_LID.into(),
+                message: "edited".into(),
+                duration: Some(crate::model::PinDuration::Hours24),
+                at: now,
+                generation: pin,
+                session: 0,
+                expires_at: now + 1_000,
+                result: Ok(()),
+            },
+            Command::ReactionSent {
+                session: 0,
+                chat: PEER_LID.into(),
+                message: "reacted".into(),
+                succeeded: false,
+            },
+        ] {
+            worker.handle_command(command).await;
+        }
+
+        let row = |id: &str| worker.archive.message(PEER, id).unwrap().unwrap();
+        assert_eq!(worker.archive.raw(PEER, "deleted").unwrap(), None);
+        assert_eq!(row("kept").content, Content::text("hi"));
+        assert_eq!(row("edited").content, Content::text("changed"));
+        assert!(worker.archive.starred_ids(PEER).unwrap().contains("edited"));
+        assert!(
+            worker
+                .archive
+                .pinned_ids(PEER, now)
+                .unwrap()
+                .contains("edited")
+        );
+        assert!(row("reacted").reactions.is_empty());
     }
 
     #[test]
