@@ -15,6 +15,8 @@ undo history. Saved drafts remain available when you return to their chat.
 ZapFast reconnects by itself after a lost connection, within about five
 seconds once it notices. Text refused while offline goes back to its chat's
 composer, unless that chat already has other text there.
+In-app notices appear below the header at the upper right, leaving the
+composer clear.
 
 Enter sends and Shift+Enter adds a line. Turn off **Enter sends** in Settings
 to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
