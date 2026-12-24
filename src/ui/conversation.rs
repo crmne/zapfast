@@ -5461,7 +5461,7 @@ fn reaction_affordance(
             floating_circle(ui, &view.palette, forward_rect, forward.hovered());
             theme::paint_icon(
                 ui,
-                Icon::Forward,
+                Icon::ForwardAll,
                 forward_rect.shrink(5.0),
                 15.0,
                 if forward.hovered() {
@@ -8668,7 +8668,7 @@ fn context_menu(
     if crate::app::can_forward(message)
         && item(
             ui,
-            Icon::Forward,
+            Icon::ForwardAll,
             &crate::i18n::gettext(view.locale, "Forward"),
         )
     {

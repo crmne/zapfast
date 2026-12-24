@@ -513,7 +513,7 @@ fn header(
                 if forwardable
                     && theme::icon_button(
                         ui,
-                        Icon::Forward,
+                        Icon::ForwardAll,
                         18.0,
                         palette.secondary,
                         palette.text,

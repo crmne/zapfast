@@ -935,6 +935,8 @@ fastframe_icons::icons! {
         EyeOff => lucide "eye-off",
         FileText => "file-text",
         Forward => "forward",
+        /// Lucide's `reply-all`, mirrored: the action, told apart from Reply.
+        ForwardAll => "forward-all",
         Gif => "gif",
         Grid => "grid-3x3",
         Heart => "heart",
