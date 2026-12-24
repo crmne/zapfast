@@ -155,6 +155,8 @@ struct SpeakerResampler {
     /// Input advanced per output sample, in units of one phase.
     step: usize,
     phase: usize,
+    /// Input still to pass over: at a very low rate one step is longer than the buffer.
+    skip: usize,
     input: Vec<f32>,
 }
 
@@ -184,6 +186,7 @@ impl SpeakerResampler {
             phases,
             step,
             phase: 0,
+            skip: 0,
             input: vec![0.0; SPEAKER_TAPS - 1],
         }
     }
@@ -192,7 +195,7 @@ impl SpeakerResampler {
         self.input.extend_from_slice(samples);
         let count = self.phases.len();
         let mut out = Vec::with_capacity(samples.len() * count / self.step + 1);
-        let mut at = 0;
+        let mut at = self.skip;
         while at + SPEAKER_TAPS <= self.input.len() {
             let window = &self.input[at..at + SPEAKER_TAPS];
             out.push(
@@ -206,7 +209,9 @@ impl SpeakerResampler {
             at += self.phase / count;
             self.phase %= count;
         }
-        self.input.drain(..at);
+        let passed = at.min(self.input.len());
+        self.skip = at - passed;
+        self.input.drain(..passed);
         out
     }
 }
@@ -1921,12 +1926,12 @@ mod tests {
         }
 
         // An odd rate still yields the samples the device's own rate asks for, frame after frame.
-        let mut odd = Playback::new(Layout {
-            rate: 44_100,
-            channels: 1,
-        });
-        let played: usize = (0..50).map(|_| odd.convert(&frame).len()).sum();
-        assert_eq!(played, 50 * FRAME_SAMPLES * 44_100 / RATE as usize);
+        // One far below any real device's must not end the call's sound either.
+        for rate in [44_100, 301] {
+            let mut odd = Playback::new(Layout { rate, channels: 1 });
+            let played: usize = (0..50).map(|_| odd.convert(&frame).len()).sum();
+            assert_eq!(played, 50 * FRAME_SAMPLES * rate as usize / RATE as usize);
+        }
     }
 
     /// Frames played one after another join without a step: a tone split across frames comes out
