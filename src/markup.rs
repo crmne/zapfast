@@ -356,7 +356,8 @@ fn tally(read: usize) {
 
 fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
     let mut spans = Vec::new();
-    let mut in_block = false;
+    // How many backticks opened the block being read.
+    let mut in_block: Option<usize> = None;
     let mut first = true;
     for line in text.split('\n') {
         if !first {
@@ -367,12 +368,20 @@ fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
         }
         first = false;
         let trimmed = line.trim_end();
-        // A standalone ``` toggles a block. Inline ``` is handled below.
-        if trimmed.trim() == "```" {
-            in_block = !in_block;
+        // A line of three or more backticks opens a block, and one at least as
+        // long closes it, so a shorter fence inside stays part of the code.
+        // Inline ``` is handled below.
+        let fence = trimmed.trim();
+        let fence =
+            (fence.len() >= 3 && fence.bytes().all(|byte| byte == b'`')).then_some(fence.len());
+        if let Some(length) = fence.filter(|length| in_block.is_none_or(|open| *length >= open)) {
+            in_block = match in_block {
+                Some(_) => None,
+                None => Some(length),
+            };
             continue;
         }
-        if in_block {
+        if in_block.is_some() {
             spans.push(Span {
                 text: line.to_owned(),
                 mono: true,
@@ -2012,6 +2021,24 @@ mod monospace_tests {
         let spans = mono("```\ncode\n```\nafter");
         assert!(spans.iter().any(|(text, mono)| text == "code" && *mono));
         assert!(spans.iter().any(|(text, mono)| text == "after" && !*mono));
+    }
+
+    #[test]
+    fn a_longer_fence_keeps_a_shorter_one_as_code() {
+        let spans = mono("````\nbefore\n```\nafter\n````\noutside");
+        assert_eq!(
+            spans
+                .iter()
+                .filter(|(text, _)| text != "\n")
+                .map(|(text, mono)| (text.as_str(), *mono))
+                .collect::<Vec<_>>(),
+            vec![
+                ("before", true),
+                ("```", true),
+                ("after", true),
+                ("outside", false),
+            ]
+        );
     }
 
     #[test]
