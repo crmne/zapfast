@@ -2615,6 +2615,7 @@ impl Worker {
                     | Event::Typing { .. }
                     | Event::Call(_)
                     | Event::PhoneOnlyCall(_)
+                    | Event::CallLog { .. }
                     | Event::CallDevices(_)
                     | Event::StarredList(_)
                     | Event::Pins { .. }
@@ -4321,6 +4322,7 @@ impl Worker {
         // chat it belongs to can finally be judged private or not, so it rings against the right
         // lock state instead of being dropped for the whole recovery.
         self.replay_call();
+        self.emit_call_log();
         // The picker may have been sent an empty Received shelf meanwhile.
         self.emit_stickers();
         self.emit_starred();
@@ -20579,6 +20581,26 @@ mod tests {
                 .any(|event| matches!(event, Event::Call(_))),
             "the withheld call is re-sent once the locks are known"
         );
+    }
+
+    /// The Calls page cannot tell a locked chat's calls apart before the
+    /// locks are known, so the list waits and follows the chats.
+    #[test]
+    fn the_call_list_waits_until_lock_state_is_confirmed() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        unconfirmed(&mut worker);
+        worker.emit_call_log();
+        assert!(events.try_recv().is_err(), "the calls wait for the locks");
+        worker.preferences_recovered(0, true, true);
+        let sent: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Chats(_) => Some("chats"),
+                Event::CallLog { .. } => Some("calls"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["chats", "calls"]);
     }
 
     /// An album carries private thumbnails and paths, so it waits for the
