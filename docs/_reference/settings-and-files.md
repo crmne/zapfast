@@ -66,6 +66,13 @@ file already in the folder is never replaced, and the download becomes
 `name (1).pdf`, `name (2).pdf`, and so on. Characters a file system refuses
 become `_`.
 
+Files you save from a chat, and downloads into a folder you chose, are marked
+as downloaded from the internet, as a browser's are: with the quarantine
+attribute on macOS and the Mark of the Web on Windows. The system can then warn
+before it opens a risky one, and Office opens a document in Protected View.
+The mark never names the chat, a number, or an address. Files in the cache are
+not marked, and Linux has no such mark.
+
 On macOS, settings, state, and the logs are in
 `~/Library/Application Support/me.paolino.zapfast` and the caches in
 `~/Library/Caches/me.paolino.zapfast`. On Windows, settings are in

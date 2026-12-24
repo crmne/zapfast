@@ -690,7 +690,13 @@ async fn publish_download(
             .map(|()| path.to_owned())
     };
     match published {
-        Ok(path) => Ok(path),
+        Ok(landed) => {
+            // Anywhere but the cache is the reader's own folder.
+            if cache.is_some_and(|cache| cache != path) {
+                crate::downloaded::mark(&landed);
+            }
+            Ok(landed)
+        }
         Err(error) => {
             let Some(cache) = cache.filter(|cache| *cache != path) else {
                 return Err(error);
@@ -15065,7 +15071,9 @@ fn copy_unless_same_file(source: &Path, target: &Path) -> std::io::Result<()> {
     if is_same_file(source, target) {
         return Ok(());
     }
-    std::fs::copy(source, target).map(|_| ())
+    std::fs::copy(source, target)?;
+    crate::downloaded::mark(target);
+    Ok(())
 }
 
 /// Whether both paths already name one existing file, through links or case.
@@ -15118,6 +15126,8 @@ fn save_album_copy(source: &Path, folder: &Path, name: &str) -> std::io::Result<
                     let _ = std::fs::remove_file(&target);
                     return Err(error);
                 }
+                drop(output);
+                crate::downloaded::mark(&target);
                 return Ok(target);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
@@ -18173,6 +18183,41 @@ mod tests {
         );
         assert_eq!(std::fs::read(first).unwrap(), b"synthetic picture");
         assert_eq!(std::fs::read(second).unwrap(), b"synthetic picture");
+    }
+
+    /// Every way a file leaves a chat for a folder marks it as downloaded;
+    /// the cache, and a file saved onto itself, are left alone.
+    #[tokio::test]
+    async fn files_saved_from_a_chat_are_marked_as_downloaded() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.pdf");
+        std::fs::write(&source, b"synthetic").unwrap();
+        let folder = root.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        crate::downloaded::take_marked();
+
+        let chosen = root.path().join("saved.pdf");
+        copy_unless_same_file(&source, &source).unwrap();
+        copy_unless_same_file(&source, &chosen).unwrap();
+        let album = save_album_copy(&source, &folder, "photo.png").unwrap();
+        assert_eq!(crate::downloaded::take_marked(), [chosen, album]);
+
+        // Downloaded into the reader's own folder, under a free name.
+        let cache = root.path().join("cache.pdf");
+        let target = folder.join("report.pdf");
+        std::fs::write(&target, b"mine").unwrap();
+        let landed = publish_download(&source, &target, true, Some(&cache))
+            .await
+            .unwrap();
+        assert_eq!(landed, folder.join("report (1).pdf"));
+        assert_eq!(crate::downloaded::take_marked(), [landed.as_path()]);
+        assert_eq!(std::fs::read(&landed).unwrap(), b"synthetic");
+
+        // Into the cache, which only ZapFast reads.
+        publish_download(&landed, &cache, false, Some(&cache))
+            .await
+            .unwrap();
+        assert!(crate::downloaded::take_marked().is_empty());
     }
 
     /// Saving an attachment into its own folder under its own name keeps its bytes.

@@ -353,6 +353,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 raw-window-handle = "0.6"
 # Reads the locale's clock format and the text cursor's blink rate.
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDateFormatter", "NSFormatter", "NSLocale", "NSString", "NSUserDefaults"] }
+# Marks files saved from a chat as downloaded (setxattr).
+libc = "0.2"
 # The camera for video calls, through AVFoundation.
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-avfoundation"] }
 
