@@ -397,6 +397,8 @@ protocol. These notes are for coding agents and new contributors.
   complete baseline request phone history automatically, anchored after the
   creation message so the response includes its vote snapshot. `poll_history.rs` serializes these
   requests and retries from 30 seconds to 15 minutes without an interface timer.
+  With Fetch older history off, a request that reached the phone is not
+  repeated: each poll is asked for once per run (#842).
   History request timestamps are Unix seconds: the library argument and wire
   field misleadingly end in `Ms`. Do not multiply archive timestamps by 1,000.
   A repeated poll question with no usable vote snapshot cannot finish recovery.
@@ -737,8 +739,8 @@ protocol. These notes are for coding agents and new contributors.
   off), and a phone with nothing to add often leaves that unanswered, so only
   an `explicit` request (the reader scrolled to the top or clicked the chat's
   link) reports a silent phone, once per chat until it answers or the link
-  reconnects. Poll vote recovery asks for history whatever the setting says
-  (see the polls note). A chunk saying nothing more
+  reconnects. Poll vote recovery asks for history whatever the setting says,
+  but once per poll with it off (see the polls note). A chunk saying nothing more
   remains on the phone sets `chats.history_start`, and that chat is not
   asked again.
   `ReloadHistory` requests before a selected archived message to repair gaps

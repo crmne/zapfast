@@ -188,8 +188,8 @@ name or description, in the interface language or in English.
   shows a "Finished syncing" notification for each request). It still asks
   when you scroll to the top of a chat, click **Load older messages from your
   phone** above an empty or short one, or choose **Reload earlier messages**.
-  Recovering the votes of a poll you can see may also ask for history, even
-  with this off.
+  A poll you can see whose earlier votes are missing also asks for history
+  with this off, but only once each time ZapFast runs.
 - **Keep chats archived**: on by default. When off, a new message, received or
   sent, brings an archived chat back to the list. Applies to all accounts here
   whose phone has not sent its own **Keep chats archived**; once a phone has,
