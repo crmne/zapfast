@@ -3634,7 +3634,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.quick_switcher.open();
                 app.refresh_quick_switcher();
                 if part == "quick-switcher" {
-                    app.quick_switcher.set_query("el".into());
+                    app.quick_switcher.set_query("ber".into());
                 }
                 app.quick_switcher.focus_input = false;
             }
