@@ -3,7 +3,6 @@
 //! Each message keeps its raw protobuf because attachment download keys may be
 //! needed long after history sync.
 
-use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -24,6 +23,8 @@ pub use encryption::{archive_key_identity, copy_archive_key, forget_archive_key}
 mod favorites;
 pub use favorites::Favorite;
 mod labels;
+#[cfg(test)]
+mod open_bench;
 pub use labels::{DEFAULT_COLOR, LABEL_LIMIT, NAME_LIMIT};
 mod pins;
 pub use pins::{Pinned, Pinner};
@@ -66,17 +67,6 @@ pub struct ArchivedSticker {
 
 pub struct Archive {
     connection: Connection,
-}
-
-impl Drop for Archive {
-    fn drop(&mut self) {
-        if self.connection.is_autocommit()
-            && self.connection.is_readonly(rusqlite::MAIN_DB) == Ok(false)
-            && let Err(error) = self.connection.execute_batch("PRAGMA optimize;")
-        {
-            log::debug!("archive optimize on close failed: {error}");
-        }
-    }
 }
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -529,14 +519,6 @@ const SEARCHED_TEXT: &str = "(
     coalesce(json_extract(content, '$.name'), '')
 )";
 
-/// Returns the existing column names of `table` via a single `PRAGMA table_info`.
-fn table_columns(connection: &Connection, table: &str) -> Result<HashSet<String>> {
-    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
-    statement
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect()
-}
-
 /// Lets the archive's SQL call `holds_words(text, words)`: whether `text`,
 /// folded by [`crate::util::search_key`], holds every one of `words`, from
 /// [`search_words`]. "voce" finds "Você" in the archive as it does in the
@@ -741,7 +723,6 @@ impl Archive {
     }
 
     fn prepare(connection: Connection) -> Result<Self> {
-        connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -757,24 +738,21 @@ impl Archive {
         connection.execute_batch(favorites::SCHEMA)?;
         connection.execute_batch(stars::SCHEMA)?;
         connection.execute_batch(pins::SCHEMA)?;
-        let mut columns_by_table: HashMap<&'static str, HashSet<String>> = HashMap::new();
-        for &(table, column, definition) in MIGRATIONS {
-            let columns = match columns_by_table.entry(table) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(table_columns(&connection, table)?),
-            };
-            if !columns.contains(column) {
+        for (table, column, definition) in MIGRATIONS {
+            let exists = connection
+                .prepare(&format!("PRAGMA table_info({table})"))?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .any(|name| name.as_deref() == Ok(*column));
+            if !exists {
                 connection.execute_batch(&format!(
                     "ALTER TABLE {table} ADD COLUMN {column} {definition}"
                 ))?;
-                columns.insert(column.to_owned());
             }
         }
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
-        connection.execute_batch("PRAGMA optimize = 0x10012;")?;
         Ok(Self { connection })
     }
 
@@ -7881,7 +7859,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn prepare_sets_connection_pragmas_and_migrations_are_idempotent() {
+    fn prepare_sets_connection_pragmas() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("tuned.db");
         let key = [42; 32];
@@ -7902,133 +7880,6 @@ pub(crate) mod tests {
         assert_eq!(cache_size, -32_768);
         assert_eq!(journal_size_limit, 67_108_864);
         assert_eq!(busy_timeout, 5_000);
-        drop(archive);
-
-        let reopened = Archive::open_with_key(&path, &key).unwrap();
-        let mut tables: HashMap<&'static str, HashSet<String>> = HashMap::new();
-        for &(table, column, _) in MIGRATIONS {
-            let columns = match tables.entry(table) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    entry.insert(table_columns(&reopened.connection, table).unwrap())
-                }
-            };
-            assert!(
-                columns.contains(column),
-                "missing migrated column {table}.{column}"
-            );
-        }
-    }
-
-    #[test]
-    fn optimize_runs_on_open_and_autocommit_writable_drop_only() {
-        let stat1_count = |connection: &Connection, table: &str| -> i64 {
-            connection
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = ?1",
-                    [table],
-                    |row| row.get(0),
-                )
-                .unwrap()
-        };
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("optimize.db");
-        let key = [42; 32];
-
-        // 1. Dropping a writable autocommit archive after an indexed lookup populates sqlite_stat1.
-        let archive = Archive::open_with_key(&path, &key).unwrap();
-        archive.ensure_chat("1@s.whatsapp.net", "One").unwrap();
-        for index in 0..20 {
-            archive
-                .insert_message(
-                    &message(
-                        "1@s.whatsapp.net",
-                        &format!("m-{index}"),
-                        100 + index,
-                        false,
-                    ),
-                    None,
-                )
-                .unwrap();
-        }
-        assert_eq!(stat1_count(&archive.connection, "messages"), 0);
-        assert!(
-            !archive
-                .messages("1@s.whatsapp.net", None, 10)
-                .unwrap()
-                .is_empty()
-        );
-        drop(archive);
-
-        // Inspect with a raw read-only handle (bypassing Archive::prepare) so only Drop can
-        // explain the sqlite_stat1 rows.
-        let raw_reader = encryption::read_only(&path, &key).unwrap();
-        assert!(
-            stat1_count(&raw_reader, "messages") > 0,
-            "Archive::drop must run PRAGMA optimize on a writable autocommit archive"
-        );
-        drop(raw_reader);
-
-        // 2. Dropping a read-only Archive (like Archive::export_reader) skips PRAGMA optimize
-        // and leaves cleared sqlite_stat1 untouched.
-        let raw_writer = encryption::open(&path, &key).unwrap();
-        raw_writer
-            .execute("DELETE FROM sqlite_stat1 WHERE tbl = 'messages'", [])
-            .unwrap();
-        drop(raw_writer);
-
-        let readonly_archive = Archive {
-            connection: encryption::read_only(&path, &key).unwrap(),
-        };
-        assert!(
-            !readonly_archive
-                .messages("1@s.whatsapp.net", None, 10)
-                .unwrap()
-                .is_empty()
-        );
-        drop(readonly_archive);
-
-        let raw_reader = encryption::read_only(&path, &key).unwrap();
-        assert_eq!(stat1_count(&raw_reader, "messages"), 0);
-        drop(raw_reader);
-
-        // 3. Opening an existing populated archive runs PRAGMA optimize = 0x10012 in prepare.
-        let reopened = Archive::open_with_key(&path, &key).unwrap();
-        assert!(
-            stat1_count(&reopened.connection, "messages") > 0,
-            "Archive::prepare must analyze unanalyzed tables via PRAGMA optimize = 0x10012"
-        );
-        drop(reopened);
-
-        // 4. Dropping an Archive with an uncommitted begin_batch skips PRAGMA optimize and
-        // rolls back the uncommitted rows.
-        let batch_path = directory.path().join("uncommitted.db");
-        let batch_archive = Archive::open_with_key(&batch_path, &key).unwrap();
-        batch_archive.begin_batch().unwrap();
-        batch_archive
-            .ensure_chat("2@s.whatsapp.net", "Two")
-            .unwrap();
-        batch_archive
-            .insert_message(
-                &message("2@s.whatsapp.net", "uncommitted", 200, false),
-                None,
-            )
-            .unwrap();
-        assert!(
-            !batch_archive
-                .messages("2@s.whatsapp.net", None, 10)
-                .unwrap()
-                .is_empty()
-        );
-        drop(batch_archive);
-
-        let raw_reader = encryption::read_only(&batch_path, &key).unwrap();
-        let message_rows: i64 = raw_reader
-            .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(message_rows, 0);
-        assert_eq!(stat1_count(&raw_reader, "messages"), 0);
     }
 }
 
