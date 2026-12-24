@@ -23,8 +23,6 @@ const WIDTH: f32 = 420.0;
 const HEIGHT: f32 = 400.0;
 /// Room between the picker and the composer beneath it.
 const GAP: f32 = 16.0;
-/// The picker frame's margin around its content.
-const MARGIN: i8 = 10;
 /// Frame inner margin on each side. Placement uses the outer size.
 const FRAME_MARGIN: i8 = 10;
 /// Minimum emoji cell width. Columns expand to fill the grid.
@@ -110,7 +108,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // The frame adds its margin above and below the content's height. A
     // short window gets a shorter picker, its contents scrolling, rather
     // than one reaching over the composer.
-    let margins = 2.0 * f32::from(MARGIN);
+    let margins = 2.0 * f32::from(FRAME_MARGIN);
     let height = picker_height(composer_top - GAP - margins - (screen.top() + 8.0));
     let y = (composer_top - height - margins - GAP).max(screen.top() + 8.0);
     let area = egui::Area::new(area_id())
@@ -121,7 +119,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .fill(palette.overlay)
                 .stroke(Stroke::new(1.0, palette.outline))
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                .inner_margin(Margin::same(MARGIN))
+                .inner_margin(Margin::same(FRAME_MARGIN))
                 .shadow(palette.float_shadow())
                 .show(ui, |ui| {
                     ui.set_width(WIDTH);

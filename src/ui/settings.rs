@@ -500,14 +500,6 @@ fn sections(app: &App) -> Vec<Section> {
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,
     );
-    chats.toggle(
-        translated(locale, "Reopen the picker on the last tab"),
-        translated(
-            locale,
-            "The emoji button opens Emoji, GIFs or Stickers, whichever was used last.",
-        ),
-        |settings| &mut settings.remember_picker_tab,
-    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(

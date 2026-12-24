@@ -18115,9 +18115,6 @@ mod tests {
         assert!(!app.reaction_from_list);
     }
 
-    /// A reaction picker the list opened and something else closed (the
-    /// emoji tab, the composer tools, the chat cleared on the phone) has no
-    /// claim on focus: a later reaction from a chip leaves focus alone.
     #[test]
     fn opening_a_picker_tab_remembers_it_and_shows_its_gif_search() {
         let directory = tempfile::tempdir().unwrap();
@@ -18151,6 +18148,9 @@ mod tests {
         assert_eq!(app.settings.picker_tab, PickerTab::Emoji);
     }
 
+    /// A reaction picker the list opened and something else closed (the
+    /// emoji tab, the composer tools, the chat cleared on the phone) has no
+    /// claim on focus: a later reaction from a chip leaves focus alone.
     #[test]
     fn a_reaction_after_the_lists_picker_closed_elsewhere_leaves_focus_alone() {
         let chat = "peer@s.whatsapp.net";
