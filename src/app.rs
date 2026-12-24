@@ -606,6 +606,9 @@ pub struct UnreadRow {
     pub open: bool,
 }
 
+/// How long dragged files rest over a chat in the list before it opens.
+pub const SPRING_LOAD: f64 = 0.6;
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -778,6 +781,12 @@ pub struct App {
     pub(crate) sweep: Option<Sweep>,
     /// Whether files are being dragged over the window.
     pub dropping: bool,
+    /// Where files being dragged over the window are, when the platform can
+    /// say. The window gets no pointer moves during such a drag.
+    pub drop_pointer: Option<egui::Pos2>,
+    /// The chat that dragged files rest over, and since when, so it opens
+    /// after [`SPRING_LOAD`] for the drop (as Finder opens a folder).
+    drop_hover: Option<(ChatId, f64)>,
     /// Where the Ctrl/Cmd+V shortcut stands across frames.
     paste_keys: PasteKeys,
     /// The paste the composer menu queued, and the draft that asked for it.
@@ -2019,6 +2028,8 @@ impl App {
             selection_anchor: None,
             sweep: None,
             dropping: false,
+            drop_pointer: None,
+            drop_hover: None,
             paste_keys: PasteKeys::default(),
             pending_paste: None,
             picker: None,
@@ -14667,6 +14678,34 @@ impl App {
         });
     }
 
+    /// Whether files dragged over the window are over `rect`, a chat's row in
+    /// the list; resting there for [`SPRING_LOAD`] opens the chat, so the
+    /// files can be dropped into it.
+    pub fn spring_load(&mut self, chat: &ChatId, rect: egui::Rect, now: f64) -> bool {
+        if !self
+            .drop_pointer
+            .is_some_and(|pointer| rect.contains(pointer))
+        {
+            if self
+                .drop_hover
+                .as_ref()
+                .is_some_and(|(over, _)| over == chat)
+            {
+                self.drop_hover = None;
+            }
+            return false;
+        }
+        match &self.drop_hover {
+            Some((over, since)) if over == chat => {
+                if now - since >= SPRING_LOAD && self.open_chat.as_ref() != Some(chat) {
+                    self.actions.push(Action::OpenChat(chat.clone()));
+                }
+            }
+            _ => self.drop_hover = Some((chat.clone(), now)),
+        }
+        true
+    }
+
     /// Handles dropped files and pasted images for the open chat.
     fn take_drops_and_pastes(&mut self, ctx: &egui::Context) {
         let (dropped, hovering) = ctx.input(|input| {
@@ -14680,6 +14719,12 @@ impl App {
             (dropped, hovering)
         });
         self.dropping = hovering && self.open_chat.is_some();
+        if hovering {
+            // Nothing else wakes the window while files rest over it.
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        } else {
+            self.drop_hover = None;
+        }
         let frame = ctx.cumulative_frame_nr();
         let drop_id = egui::Id::unique("dropped-files-input-frame");
         let already_staged = ctx.data(|data| data.get_temp::<u64>(drop_id) == Some(frame));
@@ -16727,6 +16772,42 @@ mod tests {
             0,
             "a headless app's own waker reaches no window"
         );
+    }
+
+    #[test]
+    fn files_resting_over_a_chat_open_it_for_the_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, 60.0));
+        let chat: ChatId = "rest@s.whatsapp.net".into();
+        let other: ChatId = "other@s.whatsapp.net".into();
+        let opens = |app: &App| {
+            app.actions
+                .iter()
+                .filter(|action| matches!(action, Action::OpenChat(id) if *id == chat))
+                .count()
+        };
+        assert!(!app.spring_load(&chat, row, 0.0), "no files dragged");
+        app.drop_pointer = Some(egui::pos2(50.0, 130.0));
+        assert!(app.spring_load(&chat, row, 1.0));
+        assert!(app.spring_load(&chat, row, 1.0 + SPRING_LOAD / 2.0));
+        assert_eq!(opens(&app), 0, "not yet");
+        app.spring_load(&chat, row, 1.0 + SPRING_LOAD);
+        assert_eq!(opens(&app), 1);
+        // Passing over another row starts the wait again.
+        app.actions.clear();
+        app.drop_pointer = Some(egui::pos2(50.0, 10.0));
+        assert!(!app.spring_load(&chat, row, 2.0));
+        let above = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 60.0));
+        assert!(app.spring_load(&other, above, 2.0));
+        app.drop_pointer = Some(egui::pos2(50.0, 130.0));
+        app.spring_load(&chat, row, 2.1);
+        app.spring_load(&chat, row, 2.1 + SPRING_LOAD / 2.0);
+        assert_eq!(opens(&app), 0);
+        // An open chat is not opened again.
+        app.open_chat = Some(chat.clone());
+        app.spring_load(&chat, row, 2.1 + SPRING_LOAD);
+        assert_eq!(opens(&app), 0);
     }
 
     /// While recording, the light, the timer and the waveform ask for a

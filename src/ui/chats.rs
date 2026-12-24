@@ -1,10 +1,12 @@
 //! The left panel: the chat list.
 
-use egui::{Align, Frame, Key, Margin, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Align, Frame, Key, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
 use crate::bidi::{PainterExt as _, ResponseExt as _};
-use crate::model::{Action, Chat, ChatActivity, ChatFilter, Contact, Dialog, Message, Page};
+use crate::model::{
+    Action, Chat, ChatActivity, ChatFilter, ChatId, Contact, Dialog, Message, Page,
+};
 use crate::theme::{self, Icon, Palette};
 
 use super::conversation;
@@ -2028,6 +2030,33 @@ fn person_row_ltr(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Rings a chat's row while dragged files rest over it, and opens the chat
+/// once they have rested there long enough, ready for the drop.
+fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, rect: Rect) {
+    let now = ui.input(|input| input.time);
+    // Not the part of a row scrolled out of view, nor one under a dialog. An
+    // unfinished edit would be lost with its chat, so that one stays open.
+    let reachable = ui.is_enabled()
+        && app.editing.is_none()
+        && app
+            .drop_pointer
+            .and_then(|pointer| ui.ctx().layer_id_at(pointer))
+            .is_none_or(|layer| layer == ui.layer_id());
+    let over = if reachable {
+        rect.intersect(ui.clip_rect())
+    } else {
+        Rect::NOTHING
+    };
+    if app.spring_load(chat, over, now) {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            theme::RADIUS,
+            Stroke::new(2.0, app.palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 /// A chat's row, mirrored when the interface reads right to left.
 fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     let rtl = app.locale.rtl();
@@ -2249,6 +2278,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         };
         preview.paint(ui, pos2(x, line_y), preview_color);
     }
+    spring_load(app, ui, &chat.id, response.rect);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some((area, prefix, full)) = full_preview {
         // The area answers the pointer where the line is seen.
@@ -2816,6 +2846,7 @@ fn compact_row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) 
     }
     ui.ctx()
         .data_mut(|data| data.insert_temp(compact_chat_id(&chat.id), response.rect));
+    spring_load(app, ui, &chat.id, response.rect);
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .bidi_hover_text(title);

@@ -47,8 +47,66 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+/// A file drag over the window, and the Escape that cancels it.
+#[derive(Clone, Copy, Default)]
+struct DragEscape {
+    /// When files were last over the window, while its Escape may still come.
+    seen: Option<f64>,
+    /// The Escape came while they were still over the window.
+    cancelled: bool,
+    /// That press is held, so its repeats belong to it.
+    held: bool,
+}
+
+/// Drops the Escape that cancels a file drag over the window. A window that
+/// kept the keyboard gets that press too, as on Windows when the drag starts
+/// in a window behind it, and it would close the chat.
+fn swallow_drag_escape(ctx: &egui::Context) {
+    let id = egui::Id::unique("file-drag-escape");
+    let mut drag = ctx
+        .data(|data| data.get_temp::<DragEscape>(id))
+        .unwrap_or_default();
+    let (now, hovering, dropped, pressed) = ctx.input(|input| {
+        let pressed = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        });
+        (
+            input.time,
+            !input.raw.hovered_files.is_empty(),
+            !input.raw.dropped_files.is_empty(),
+            pressed,
+        )
+    });
+    if hovering {
+        drag.seen = Some(now);
+    } else if dropped || std::mem::take(&mut drag.cancelled) {
+        drag.seen = None;
+    }
+    if pressed {
+        // The press can arrive just after the drag has left.
+        drag.held = drag.seen.is_some_and(|seen| now - seen < 1.0);
+        if drag.held {
+            drag.cancelled = hovering;
+            drag.seen = None;
+        }
+    }
+    if drag.held {
+        ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+    }
+    ctx.data_mut(|data| data.insert_temp(id, drag));
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
+    swallow_drag_escape(ctx);
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
     if ctx.input_mut(take_quit) {
@@ -2637,6 +2695,62 @@ mod tests {
         app.search.clear();
         escape(&mut app, &ctx);
         assert!(matches!(app.actions.as_slice(), [Action::CloseChat]));
+    }
+
+    #[test]
+    fn escape_that_cancels_a_file_drag_leaves_the_chat_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.page = Page::Chats;
+        app.open_chat = Some("fixture".into());
+        let ctx = egui::Context::default();
+        // `escape` is whether the key is down.
+        let mut down = false;
+        let mut frame = |time: f64, files: bool, escape: bool| {
+            let mut input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            if files {
+                input.hovered_files.push(egui::HoveredFile::default());
+            }
+            if escape || down {
+                input.events.push(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: escape,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            down = escape;
+            let mut output = ctx.run_ui(input, |ui| handle(&mut app, ui.ctx()));
+            output.textures_delta.clear();
+            app.actions
+                .drain(..)
+                .any(|action| matches!(action, Action::CloseChat))
+        };
+        assert!(!frame(1.0, true, false));
+        assert!(!frame(1.1, true, true), "pressed over the window");
+        assert!(!frame(1.2, true, true), "the drag has yet to leave");
+        assert!(!frame(1.3, false, true), "still held");
+        assert!(!frame(3.0, false, true), "held for long");
+        assert!(!frame(3.1, false, false));
+        assert!(frame(3.2, false, true), "a new press closes the chat");
+        frame(3.3, false, false);
+        assert!(!frame(4.0, true, false));
+        assert!(!frame(4.1, false, true), "arrived after the drag left");
+        assert!(!frame(4.2, false, false));
+        assert!(frame(4.3, false, true), "a new press straight after");
+        frame(4.4, false, false);
+        assert!(!frame(5.0, true, false));
+        assert!(!frame(5.1, true, true));
+        assert!(!frame(5.2, false, false), "left as the key came up");
+        assert!(frame(5.3, false, true), "a new press straight after");
     }
 
     #[test]
