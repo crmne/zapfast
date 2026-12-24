@@ -35,8 +35,10 @@ and strikethrough mark each selected line. Formatting keeps the text selected
 and can be undone.
 A line beginning with `> ` (greater-than and a space) is a block quote.
 Without the space, text such as `>.<` stays literal.
-Paste text with Ctrl+V (Command+V on macOS) or Shift+Insert, as in other
-Linux applications.
+Paste with Ctrl+V (Command+V on macOS) or Shift+Insert, as in other Linux
+applications. Both paste the clipboard's text; a picture or copied files on the
+clipboard are staged instead, and the text that came with them stays out of the
+draft.
 Use Ctrl+Shift+V (Option+Shift+Command+V on macOS) to paste only text, even when
 the clipboard also offers a picture or copied files. If there is no text,
 this shortcut inserts nothing.

@@ -14951,6 +14951,203 @@ mod tests {
         assert_eq!(app.composer, "ab!", "the paste comes before later text");
     }
 
+    /// Puts a picture on the fixture clipboard, never the system one.
+    fn fixture_clipboard_picture(ctx: &egui::Context) {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-image"),
+                (2_usize, 2_usize, vec![200_u8; 16]),
+            );
+        });
+    }
+
+    /// Whether the fixture clipboard still holds its picture, so nothing read
+    /// it.
+    fn fixture_picture_waiting(ctx: &egui::Context) -> bool {
+        ctx.data(|data| {
+            data.get_temp::<(usize, usize, Vec<u8>)>(egui::Id::unique("fixture-clipboard-image"))
+                .is_some()
+        })
+    }
+
+    fn shift_insert_press() -> egui::Event {
+        key(egui::Key::Insert, egui::Modifiers::SHIFT)
+    }
+
+    /// A clipboard picture with no text pastes, as it does on Ctrl+V (#1615).
+    #[test]
+    fn shift_insert_stages_the_clipboard_picture() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        fixture_clipboard_picture(&ctx);
+        frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        assert!(
+            matches!(
+                app.pending.as_slice(),
+                [crate::app::Staged {
+                    item: crate::app::Pending::Picture { .. },
+                    ..
+                }]
+            ),
+            "the picture stages"
+        );
+        assert!(app.composer.is_empty(), "a picture stages no text");
+        assert!(!fixture_picture_waiting(&ctx), "the picture was read");
+    }
+
+    /// A browser offers a picture and its source URL: the picture stages and
+    /// the text beside it is dropped, as on Ctrl+V (#1615).
+    #[test]
+    fn shift_insert_stages_the_picture_and_drops_the_text_beside_it() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        fixture_clipboard_picture(&ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-text"),
+                "https://example.org/picture.png".to_owned(),
+            );
+        });
+        frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        assert!(
+            matches!(
+                app.pending.as_slice(),
+                [crate::app::Staged {
+                    item: crate::app::Pending::Picture { .. },
+                    ..
+                }]
+            ),
+            "the picture wins over its text"
+        );
+        assert!(app.composer.is_empty(), "the source URL is not pasted");
+    }
+
+    /// Copied files stage with their names left off the draft (#1615).
+    #[test]
+    fn shift_insert_stages_copied_files() {
+        let mut app = app();
+        let (photo, _) = sample_files(&app);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-files"),
+                vec![photo.clone()],
+            );
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-text"),
+                "photo.webp".to_owned(),
+            );
+        });
+        frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        assert_eq!(app.pending.len(), 1, "one copied file, one attachment");
+        assert!(
+            matches!(&app.pending[0].item, crate::app::Pending::File(path) if *path == photo),
+            "the file stages"
+        );
+        assert!(app.composer.is_empty(), "the file name is not pasted");
+    }
+
+    /// Holding the keys down repeats the press, and only the first paste
+    /// counts, as on Ctrl+V (#1615).
+    #[test]
+    fn a_held_shift_insert_stages_one_picture() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        // egui marks every press of a key that never went up as a repeat.
+        for _ in 0..3 {
+            fixture_clipboard_picture(&ctx);
+            frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        }
+        assert_eq!(app.pending.len(), 1, "one press, one attachment");
+        assert!(fixture_picture_waiting(&ctx), "a repeat reads no clipboard");
+        let release = egui::Event::Key {
+            key: egui::Key::Insert,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        frame_with(&mut app, &ctx, vec![release]);
+        fixture_clipboard_picture(&ctx);
+        frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        assert_eq!(app.pending.len(), 2, "a new press pastes again");
+    }
+
+    /// Holding the keys with only text on the clipboard keeps pasting it, as
+    /// Ctrl+V does (#1615).
+    #[test]
+    fn a_held_shift_insert_repeats_text() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        for _ in 0..3 {
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::unique("fixture-clipboard-text"), "a".to_owned());
+            });
+            frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        }
+        assert_eq!(app.composer, "aaa");
+        assert!(app.pending.is_empty());
+    }
+
+    /// Text fields other than the composer keep their text-only paste (#1615).
+    #[test]
+    fn shift_insert_in_the_search_field_stages_nothing() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::K, egui::Modifiers::COMMAND)],
+        );
+        render(&mut app, &ctx);
+        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search"))));
+        fixture_clipboard_picture(&ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("fixture-clipboard-text"), "ada".to_owned());
+        });
+        frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        assert_eq!(app.search, "ada", "the search field gets the text");
+        assert!(app.pending.is_empty(), "the search field stages nothing");
+        assert!(fixture_picture_waiting(&ctx), "the picture is never read");
+    }
+
+    /// With no chat to send to, a pasted picture goes nowhere (#1615).
+    #[test]
+    fn shift_insert_without_a_chat_to_send_to_stages_nothing() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let open = app.open_chat.clone().expect("the demo opens a chat");
+        app.chats
+            .iter_mut()
+            .find(|chat| chat.id == open)
+            .expect("the open chat is in the list")
+            .read_only = true;
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        fixture_clipboard_picture(&ctx);
+        frame_with(&mut app, &ctx, vec![shift_insert_press()]);
+        assert!(app.pending.is_empty(), "a read-only chat stages nothing");
+        assert!(fixture_picture_waiting(&ctx), "the clipboard is not read");
+    }
+
     #[test]
     fn plain_text_paste_keeps_table_text_in_the_composer() {
         for modifiers in [
