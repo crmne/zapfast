@@ -650,9 +650,10 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         .into_iter()
         .filter(|contact| contact != chat)
         .collect();
+    let list_height = (ui.ctx().content_rect().height() - 280.0).clamp(100.0, 420.0);
     egui::ScrollArea::vertical()
         .id_salt("send-contact-list")
-        .max_height((ui.ctx().content_rect().height() - 280.0).clamp(100.0, 420.0))
+        .max_height(list_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             if contacts.is_empty() {
@@ -663,7 +664,18 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                     palette.secondary,
                 );
             }
+            // As in New chat, rows far from view only take their room, and
+            // those near it stay for Tab to reach.
+            let near = ui.clip_rect().expand2(vec2(0.0, list_height));
             for contact in contacts {
+                let row = Rect::from_min_size(
+                    ui.cursor().min,
+                    vec2(ui.available_width(), theme::ROW_HEIGHT),
+                );
+                if !near.intersects(row) {
+                    ui.allocate_space(row.size());
+                    continue;
+                }
                 let name = app.display_name(&contact);
                 let detail = crate::model::phone_of(&contact).map(crate::util::phone);
                 let clicked = ui

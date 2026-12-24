@@ -30714,6 +30714,56 @@ mod tests {
         }
     }
 
+    /// A long address book lays out only the rows in and near the view.
+    #[test]
+    fn the_contact_picker_draws_only_the_rows_near_its_view() {
+        let mut app = app();
+        for index in 0..800 {
+            let id = format!("1555{index:07}@s.whatsapp.net");
+            app.contacts.insert(
+                id.clone(),
+                crate::model::Contact {
+                    id,
+                    full_name: Some(format!("Contact fixture {index}")),
+                    ..Default::default()
+                },
+            );
+        }
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let chat = "15550000003@s.whatsapp.net";
+        app.apply(Action::ShowDialog(Dialog::SendContact(chat.into())), &ctx);
+        let mut names = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| crate::ui::dialogs::show(&mut app, ui.ctx()),
+            );
+            // Rows out of view are never painted, so count those laid out:
+            // each has a node for screen readers.
+            names = output
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("a screen reader is attached")
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .filter(|label| label.starts_with("Contact fixture"))
+                .map(str::to_owned)
+                .collect();
+            output.textures_delta.clear();
+        }
+        assert!((3..60).contains(&names.len()), "{} rows", names.len());
+    }
+
     #[test]
     fn send_contact_keeps_a_saved_contact_whose_chat_is_locked() {
         let mut app = app();
