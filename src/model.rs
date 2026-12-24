@@ -3762,6 +3762,10 @@ pub enum Action {
         name: String,
         dismiss_dialog: bool,
     },
+    /// The reader followed a link to this chat: its first history load may
+    /// ask the phone even with Fetch older history off. Queued beside the
+    /// `StartChat` it belongs to, so both run in the same account (#842).
+    IntendChatHistory(ChatId),
     /// Puts a template in the named chat's composer without sending it, the
     /// way a share link's `text=` asks. Carries the chat it belongs to, since
     /// a chat the app refuses to open must not put its text in another one.

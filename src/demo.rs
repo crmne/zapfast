@@ -23447,6 +23447,9 @@ mod tests {
         // The archive holds the whole chat; only the phone may have more.
         conversation.complete = true;
         conversation.phone_exhausted = false;
+        // Automatic phone requests only exist with Fetch older history on
+        // (#842); this test is about the unread divider not claiming one.
+        app.account_mut().settings.history_prefetch = true;
         let ctx = egui::Context::default();
         app.attach(&ctx);
         render(&mut app, &ctx);
@@ -24053,6 +24056,59 @@ mod tests {
             later.iter().all(|&offset| offset >= turned - 0.5),
             "Home kept stepping after the wheel: {later:?}"
         );
+    }
+
+    /// A link focused with Tab can still be followed with Home: the key
+    /// scrolls the list, and that scroll is the reader's ask, unlike the
+    /// link's own reveal (#842).
+    #[test]
+    fn home_asks_the_phone_while_the_history_link_is_focused() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        lengthen_chat(&mut app, &chat, 60, "home-link");
+        {
+            let conversation = app.conversations.get_mut(&chat).expect("open chat");
+            conversation.complete = true;
+            conversation.phone_exhausted = false;
+        }
+        assert!(!app.account().settings.history_prefetch);
+        render(&mut app, &ctx);
+        let link = crate::ui::focus::stops(&ctx)
+            .into_iter()
+            .find_map(|(stop, id)| (stop == crate::ui::focus::Stop::HistoryLink).then_some(id))
+            .expect("the link is a Tab stop");
+        ctx.memory_mut(|memory| memory.request_focus(link));
+        app.backend.record_demo_commands();
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(link),
+            "the link holds the focus before Home"
+        );
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Home, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(link),
+            "the link keeps the focus through Home"
+        );
+        for _ in 0..40 {
+            frame_with(&mut app, &ctx, Vec::new());
+        }
+        let asked = app.backend.take_demo_commands().iter().any(|command| {
+            matches!(
+                command,
+                crate::backend::Command::FetchOlder {
+                    chat: asked,
+                    explicit: true
+                } if asked == &chat
+            )
+        });
+        assert!(asked, "Home asks the phone as the reader's scroll");
     }
 
     #[test]
