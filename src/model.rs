@@ -3433,6 +3433,8 @@ pub enum Dialog {
     },
     /// Manages the local labels.
     Labels,
+    /// Confirms deleting a saved contact. The chat stays.
+    ConfirmRemoveContact(ChatId),
     /// Confirms deleting a chat, which cannot be undone.
     ConfirmDeleteChat(ChatId),
     /// Confirms clearing a chat's messages, which cannot be undone.
@@ -4162,6 +4164,8 @@ pub enum Action {
         first: String,
         last: String,
     },
+    /// Deletes a saved contact, here and on the phone.
+    RemoveContact(String),
     /// Checks a number, optionally saves it, and opens its chat.
     /// `to_phone` is the dialog's "Save to phone" choice; `None` uses the
     /// last one.

@@ -2589,6 +2589,17 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     });
                 }
             }
+            // Use with `info`: the contact is in the phone's address book.
+            "contact-saved" | "contact-delete" => {
+                let id = SAMPLES[0].id.to_owned();
+                let contact = app.contacts.entry(id.clone()).or_default();
+                contact.id = id.clone();
+                contact.full_name = Some(SAMPLES[0].name.into());
+                contact.saved = true;
+                if part == "contact-delete" {
+                    app.dialog = Some(Dialog::ConfirmRemoveContact(id));
+                }
+            }
             "phone-menu" => phone_menu_sample(app),
             "short-chat" => short_chat_sample(app),
             "chat-menu" => app.open_chat_menu = Some(app.chats[0].id.clone()),
@@ -7408,6 +7419,48 @@ mod tests {
                     .any(|text| text == expected)
             );
         }
+    }
+
+    #[test]
+    fn deleting_a_contact_asks_first_and_is_offered_only_for_a_saved_one() {
+        use crate::backend::Command;
+        use egui::accesskit::Role;
+        let removals = |app: &mut App| -> Vec<String> {
+            app.backend
+                .take_demo_commands()
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::RemoveContact(id) => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let id = SAMPLES[0].id;
+        apply_flags(&mut app, Some("info"));
+        app.contacts.remove(id);
+        assert!(
+            !accessible_labels(&mut app, &ctx)
+                .iter()
+                .any(|label| label == "Delete contact"),
+            "nobody saved, nothing to delete"
+        );
+
+        apply_flags(&mut app, Some("contact-saved"));
+        render(&mut app, &ctx);
+        press_labelled(&mut app, &ctx, "Delete contact", Role::Button);
+        assert_eq!(app.dialog, Some(Dialog::ConfirmRemoveContact(id.into())));
+        press_labelled(&mut app, &ctx, "Cancel", Role::Button);
+        assert_eq!(app.dialog, None);
+        assert!(removals(&mut app).is_empty(), "cancelling deletes nobody");
+
+        press_labelled(&mut app, &ctx, "Delete contact", Role::Button);
+        press_labelled(&mut app, &ctx, "Delete", Role::Button);
+        assert_eq!(app.dialog, None);
+        assert_eq!(removals(&mut app), [id.to_owned()]);
     }
 
     #[test]

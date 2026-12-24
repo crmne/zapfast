@@ -47,7 +47,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmDeleteChat(_) | Dialog::JoinGroup | Dialog::ConfirmStartOver => {
                     380.0
                 }
-                Dialog::ConfirmClearChat(_) => 380.0,
+                Dialog::ConfirmClearChat(_) | Dialog::ConfirmRemoveContact(_) => 380.0,
                 Dialog::ExportChat { .. } => {
                     380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
                 }
@@ -107,6 +107,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmLockChat(id) => confirm_lock_chat(app, ui, &id),
                 Dialog::ConfirmDeleteChat(id) => confirm_delete_chat(app, ui, &id),
                 Dialog::ConfirmClearChat(id) => confirm_clear_chat(app, ui, &id),
+                Dialog::ConfirmRemoveContact(id) => confirm_remove_contact(app, ui, &id),
                 Dialog::ExportChat {
                     chat,
                     include_media,
@@ -1828,6 +1829,26 @@ pub(super) fn confirm_destructive(
             }
         });
     });
+}
+
+/// Asks before deleting a saved contact, which also leaves the phone.
+fn confirm_remove_contact(app: &mut App, ui: &mut egui::Ui, id: &str) {
+    let locale = app.locale;
+    let heading = crate::i18n::gettext(locale, "Delete contact?");
+    let body = crate::i18n::gettext(
+        locale,
+        "{name} is removed from your contacts here and on your phone. The chat stays.",
+    )
+    .replace("{name}", &app.chat_title_of(id));
+    let button = crate::i18n::gettext(locale, "Delete");
+    confirm_destructive(
+        app,
+        ui,
+        &heading,
+        &[&body],
+        &button,
+        [Action::RemoveContact(id.to_owned())],
+    );
 }
 
 /// Asks before revoking a group's invite link: everyone holding the old
