@@ -1826,8 +1826,21 @@ fn statuses_sample(app: &mut App) {
     let dir = app.dirs.media_cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     let dusk = stock::save_photo(&dir, stock::DUSK);
+    // One contact is saved by a different name than the one on their posts.
+    let ada = &SAMPLES[0];
+    app.contacts.insert(
+        ada.id.into(),
+        Contact {
+            id: ada.id.into(),
+            full_name: Some(ada.name.into()),
+            push_name: Some("Countess of Lovelace".into()),
+            saved: true,
+            ..Contact::default()
+        },
+    );
     let status = |id: &str, sample: usize, minutes: i64, content: Content, viewed: bool| {
         let (sender, name) = match SAMPLES.get(sample) {
+            Some(sample) if sample.id == ada.id => (sample.id, Some("Countess of Lovelace".into())),
             Some(sample) => (sample.id, Some(sample.name.to_owned())),
             None => (ME, None),
         };
@@ -3065,6 +3078,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.scroll_to_bottom = true;
             }
             "settings" => app.page = Page::Settings,
+            // Settings' Audio and video section, with a microphone picked
+            // and a camera that is not plugged in now.
+            "settings-devices" => {
+                app.page = Page::Settings;
+                app.settings_search = "Audio and video".to_owned();
+                app.call_devices = sample_devices();
+                app.settings.devices.microphone = Some("studio-mic".into());
+                app.settings.devices.camera = Some("usb-webcam".into());
+                app.settings.devices.camera_name = Some("USB Webcam".into());
+            }
             choice if choice.starts_with("settings-search=") => {
                 app.page = Page::Settings;
                 app.settings_search = choice["settings-search=".len()..].to_owned();
@@ -3111,21 +3134,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "call-devices" => {
                 call_sample(app, false, false);
-                app.call_devices = crate::calls::DeviceList {
-                    microphones: vec![crate::calls::AudioDevice {
-                        id: "studio-mic".into(),
-                        label: "Studio Microphone".into(),
-                    }],
-                    speakers: vec![crate::calls::AudioDevice {
-                        id: "desk-speakers".into(),
-                        label: "Desk Speakers".into(),
-                    }],
-                    cameras: vec![crate::calls::CameraDevice {
-                        id: "0".into(),
-                        label: "Integrated Camera".into(),
-                    }],
-                };
-                app.call_devices_open = true;
+                app.call_devices = sample_devices();
+                app.open_call_device_menu = Some(crate::calls::DeviceKind::Speaker);
                 if let Some(call) = app.call.as_mut() {
                     call.muted = true;
                     call.speaker = Some("desk-speakers".into());
@@ -3133,6 +3143,27 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         kind: crate::calls::DeviceKind::Microphone,
                         name: "Wireless Headset".into(),
                     }];
+                }
+            }
+            // The arrows on the microphone and camera controls, with their
+            // menus open.
+            "call-mic-menu" | "call-camera-menu" => {
+                call_sample(app, false, false);
+                app.call_devices = sample_devices();
+                if let Some(call) = app.call.as_mut() {
+                    call.microphone = Some("studio-mic".into());
+                }
+                app.open_call_device_menu = Some(if part == "call-mic-menu" {
+                    crate::calls::DeviceKind::Microphone
+                } else {
+                    crate::calls::DeviceKind::Camera
+                });
+            }
+            // The speaker silenced here, its button lit.
+            "call-speaker-off" => {
+                call_sample(app, false, false);
+                if let Some(call) = app.call.as_mut() {
+                    call.speaker_muted = true;
                 }
             }
             "call-ended" => {
@@ -5089,6 +5120,30 @@ fn call_bubbles_sample(app: &mut App) {
     app.scroll_to_bottom = true;
 }
 
+/// The microphones, speakers and cameras the device pickers offer in the demo.
+fn sample_devices() -> crate::calls::DeviceList {
+    crate::calls::DeviceList {
+        microphones: vec![
+            crate::calls::AudioDevice {
+                id: "studio-mic".into(),
+                label: "Studio Microphone".into(),
+            },
+            crate::calls::AudioDevice {
+                id: "laptop-mic".into(),
+                label: "Built-in Microphone".into(),
+            },
+        ],
+        speakers: vec![crate::calls::AudioDevice {
+            id: "desk-speakers".into(),
+            label: "Desk Speakers".into(),
+        }],
+        cameras: vec![crate::calls::CameraDevice {
+            id: "0".into(),
+            label: "Integrated Camera".into(),
+        }],
+    }
+}
+
 pub fn call_sample(app: &mut App, incoming: bool, video: bool) {
     let chat = SAMPLES[0].id;
     app.call = Some(CallUpdate {
@@ -5111,6 +5166,7 @@ pub fn call_sample(app: &mut App, incoming: bool, video: bool) {
             .then(|| std::time::Instant::now() - std::time::Duration::from_secs(221)),
         muted: false,
         camera_on: video,
+        speaker_muted: false,
         remote_video: video && !incoming,
         video_requested: false,
         outcome: None,
@@ -10821,6 +10877,10 @@ mod tests {
             "call-connecting",
             "call-failed",
             "call-devices",
+            "settings-devices",
+            "call-mic-menu",
+            "call-camera-menu",
+            "call-speaker-off",
             "call-ended",
             "call-strip",
             "call-group",
@@ -11794,6 +11854,202 @@ mod tests {
         press_at(app, ctx, rect.center());
     }
 
+    /// New chat with hundreds of contacts draws the rows near the view only,
+    /// in name order, and a skipped row lets go of the first-match scroll it
+    /// was given, so the same search again brings that match back into view.
+    #[test]
+    fn new_chat_draws_only_the_rows_near_view() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("new-chat"));
+        render(&mut app, &ctx);
+        let id = |index: usize| format!("4915{index:08}@s.whatsapp.net");
+        for index in 0..300 {
+            app.contacts.insert(
+                id(index),
+                crate::model::Contact {
+                    id: id(index),
+                    full_name: Some(format!("Abe {index:03}")),
+                    ..Default::default()
+                },
+            );
+        }
+        let revealed = crate::ui::chats::revealed_row_id();
+        ctx.data_mut(|data| data.insert_temp(revealed, id(299)));
+        for _ in 0..8 {
+            render(&mut app, &ctx);
+        }
+        // The rows drawn, top to bottom by where they are on screen: the
+        // tree's own order comes from a hash map.
+        // A tall window, so the whole list is on screen: AccessKit names only
+        // what is.
+        // A clock, so the wheel's smooth scroll plays out.
+        let clock = std::cell::Cell::new(10.0);
+        let tall = || {
+            clock.set(clock.get() + 0.2);
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 1400.0),
+                )),
+                time: Some(clock.get()),
+                ..Default::default()
+            }
+        };
+        // Buttons whose label starts with `prefix`, top to bottom.
+        let buttons = |app: &mut App, prefix: &str| {
+            ctx.run_ui(tall(), |ui| app.frame_ui(ui))
+                .textures_delta
+                .clear();
+            // Turned on again, AccessKit sends the whole tree, not changes.
+            ctx.enable_accesskit();
+            let mut output = ctx.run_ui(tall(), |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            let scale = ctx.pixels_per_point() as f64;
+            let mut rows: Vec<(String, f32)> = output
+                .platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let label = node.label()?.to_owned();
+                    let bounds = node.bounds()?;
+                    (node.role() == egui::accesskit::Role::Button && label.starts_with(prefix))
+                        .then(|| (label, ((bounds.y0 + bounds.y1) / 2.0 / scale) as f32))
+                })
+                .collect();
+            rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+            rows.dedup_by(|a, b| a.0 == b.0);
+            rows
+        };
+        let rows = |app: &mut App| buttons(app, "Abe ");
+        let drawn = rows(&mut app);
+        assert!(!drawn.is_empty(), "rows in view are drawn");
+        assert!(drawn.len() < 100, "{} of 300 rows drawn", drawn.len());
+        assert!(!drawn.iter().any(|(label, _)| label.starts_with("Abe 299")));
+        let labels: Vec<_> = drawn.iter().map(|(label, _)| label.clone()).collect();
+        let mut sorted = labels.clone();
+        sorted.sort();
+        assert_eq!(labels, sorted, "in name order on screen");
+        // Every row keeps one pitch, so the rows skipped above a drawn one
+        // took exactly their room.
+        let pitch = drawn[1].1 - drawn[0].1;
+        for pair in drawn.windows(2) {
+            assert!(((pair[1].1 - pair[0].1) - pitch).abs() < 0.5, "{pair:?}");
+        }
+        assert!(
+            labels[0].starts_with("Abe 000"),
+            "the list starts at its top"
+        );
+        // The list, headed by its New group row, shows 420 points; a row
+        // whose centre is at `y` is wholly inside it, or it is clipped, laid
+        // out near view but not seen.
+        let list_top = buttons(&mut app, "New group")
+            .first()
+            .map(|(_, y)| y - pitch / 2.0)
+            .expect("New group heads the list");
+        let in_view =
+            |y: f32| y - pitch / 2.0 >= list_top - 1.0 && y + pitch / 2.0 <= list_top + 420.0 + 1.0;
+        assert_eq!(
+            ctx.data(|data| data.get_temp::<String>(revealed)),
+            None,
+            "a skipped row lets go of its scroll"
+        );
+        // Frames in the tall window, so the list scrolls in the layout the
+        // rows are read from.
+        let step = |app: &mut App, events: Vec<egui::Event>| {
+            for events in [events, Vec::new(), Vec::new()] {
+                let mut output =
+                    ctx.run_ui(egui::RawInput { events, ..tall() }, |ui| app.frame_ui(ui));
+                output.textures_delta.clear();
+            }
+        };
+        // Tab walks down past the rows in view: the next row is drawn, so
+        // focus reaches it, and the list scrolls it into view.
+        let target = "Abe 030";
+        let mut reached = false;
+        for _ in 0..50 {
+            step(
+                &mut app,
+                vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            if focused_label(&mut app, &ctx).is_some_and(|label| label.starts_with(target)) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches {target}");
+        let at = rows(&mut app)
+            .into_iter()
+            .find(|(label, _)| label.starts_with(target))
+            .map(|(_, y)| y)
+            .expect("the focused row is drawn");
+        assert!(in_view(at), "{target} scrolled into view at {at}");
+
+        // A broad search, scrolled far down, cleared and typed again, shows
+        // its first match again.
+        let search = |app: &mut App, text: &str| {
+            app.new_chat_search = text.into();
+            step(app, Vec::new());
+        };
+        search(&mut app, "Abe 2");
+        // Tab walks far down the matches, scrolling the first out of view.
+        let tab = |app: &mut App| {
+            step(
+                app,
+                vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        };
+        let far = "Abe 215";
+        let mut reached = false;
+        for _ in 0..60 {
+            tab(&mut app);
+            if focused_label(&mut app, &ctx).is_some_and(|label| label.starts_with(far)) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches {far}");
+        let first_in_view = |rows: &[(String, f32)]| {
+            rows.iter()
+                .find(|(label, _)| label.starts_with("Abe 200"))
+                .is_some_and(|(_, y)| in_view(*y))
+        };
+        assert!(
+            !first_in_view(&rows(&mut app)),
+            "Tab scrolls the first match out of view"
+        );
+        search(&mut app, "");
+        search(&mut app, "Abe 2");
+        assert!(
+            first_in_view(&rows(&mut app)),
+            "the repeated search shows its first match again"
+        );
+
+        // A search still finds a far row, highlighted and drawn.
+        search(&mut app, "Abe 299");
+        assert!(
+            rows(&mut app)
+                .iter()
+                .any(|(label, _)| label.starts_with("Abe 299"))
+        );
+    }
+
     /// New chat's New group row gives the contacts check boxes; picked people
     /// become chips, Next asks for the name, and Create sends the group.
     #[test]
@@ -12538,6 +12794,15 @@ mod tests {
         // Ours come first, as "My status".
         let mine = find("My status");
         assert!(mine.top() < name.top());
+    }
+
+    #[test]
+    fn the_updates_list_and_viewer_show_the_saved_contact_name() {
+        let (_ctx, drawn) = painted_texts("updates-viewer");
+        let visible = |wanted: &str| drawn.iter().filter(|(text, _)| text == wanted).count();
+        // The row and the viewer's header use the same name.
+        assert_eq!(visible(SAMPLES[0].name), 2);
+        assert_eq!(visible("Countess of Lovelace"), 0);
     }
 
     /// #1409: an Arabic text status, and an Arabic caption under a picture,
@@ -14808,6 +15073,55 @@ mod tests {
         );
         render(&mut app, &ctx);
         assert!(ctx.memory(|memory| memory.has_focus(composer)));
+    }
+
+    /// A focused message field stays focused through a click on the chat's
+    /// empty space: it is never drawn unfocused for a frame, which blinks.
+    #[test]
+    fn clicking_beside_a_message_keeps_the_composer_focused_throughout() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = app.open_chat.clone().expect("the demo opens a chat");
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        let composer = crate::ui::conversation::composer_id();
+        assert!(ctx.memory(|memory| memory.has_focus(composer)));
+        let viewport = app
+            .selection_view
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .expect("the message viewport is on screen");
+        let bubble = app.conversations[&chat]
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| {
+                let id = crate::ui::conversation::bubble_id(&chat, &message.id).with("rect");
+                let rect = ctx.data(|data| data.get_temp::<egui::Rect>(id))?;
+                (viewport.contains_rect(rect) && rect.right() < viewport.right() - 60.0)
+                    .then_some(rect)
+            })
+            .expect("an incoming bubble with room beside it");
+        let at = egui::pos2(viewport.right() - 20.0, bubble.center().y);
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(at), pointer(true)],
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(composer)), "pressed");
+        frame_with(&mut app, &ctx, vec![pointer(false)]);
+        assert!(
+            ctx.memory(|memory| memory.has_focus(composer)),
+            "the frame of the click shows the field focused"
+        );
     }
 
     /// Our time or ticks open "Message info"; an incoming time opens nothing.
@@ -18862,6 +19176,119 @@ mod tests {
     fn text_selected(ctx: &egui::Context) -> bool {
         ctx.plugin_opt::<egui::text_selection::LabelSelectionState>()
             .is_some_and(|plugin| plugin.lock().has_selection())
+    }
+
+    /// What a touchscreen sends for one finger: the touch, and the pointer
+    /// events that stand in for it.
+    fn finger(phase: egui::TouchPhase, pos: egui::Pos2) -> Vec<egui::Event> {
+        let mut events = vec![egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        }];
+        match phase {
+            egui::TouchPhase::Start => {
+                events.extend([egui::Event::PointerMoved(pos), primary(pos, true)]);
+            }
+            egui::TouchPhase::Move => events.push(egui::Event::PointerMoved(pos)),
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                events.extend([primary(pos, false), egui::Event::PointerGone]);
+            }
+        }
+        events
+    }
+
+    /// #425: a finger dragged over messages scrolls them, wherever it lands.
+    /// It selects neither text nor messages, even from the first touch.
+    #[test]
+    fn a_finger_scrolls_the_conversation_instead_of_selecting() {
+        for (part, selecting) in [("body", false), ("beside", false), ("body", true)] {
+            let (mut app, ctx, chat) = sweep_chat(60);
+            if selecting {
+                app.actions
+                    .push(crate::model::Action::SelectMessage("m059".into()));
+                render(&mut app, &ctx);
+                render(&mut app, &ctx);
+            }
+            let offset = |ctx: &egui::Context| {
+                let id = crate::ui::conversation::scroll_metrics_id(&chat);
+                ctx.data(|data| data.get_temp::<(f32, f32)>(id))
+                    .expect("the list is drawn")
+                    .0
+            };
+            let selected = selected_ids(&app);
+            let from = if part == "body" {
+                drawn_rect(&ctx, &chat, "m053", "body").center()
+            } else {
+                let bubble = drawn_rect(&ctx, &chat, "m053", "rect");
+                egui::pos2(bubble.right() + 120.0, bubble.center().y)
+            };
+            let before = offset(&ctx);
+            frame_with(&mut app, &ctx, finger(egui::TouchPhase::Start, from));
+            for step in 1..=6 {
+                let at = from + egui::vec2(0.0, step as f32 * 20.0);
+                frame_with(&mut app, &ctx, finger(egui::TouchPhase::Move, at));
+                assert!(!text_selected(&ctx), "{part}: no text is selected");
+            }
+            let dragged = before - offset(&ctx);
+            assert!(
+                (80.0..=140.0).contains(&dragged),
+                "{part}, selecting {selecting}: the list follows the finger, moved {dragged}"
+            );
+            let at = from + egui::vec2(0.0, 120.0);
+            frame_with(&mut app, &ctx, finger(egui::TouchPhase::End, at));
+            render(&mut app, &ctx);
+            assert!(!text_selected(&ctx));
+            assert_eq!(selected_ids(&app), selected, "{part}: no message is swept");
+            assert!(app.sweep.is_none());
+            assert!(offset(&ctx) < before - 60.0, "the view stays where it went");
+        }
+    }
+
+    /// #425: holding a finger on a message opens its menu, which is where a
+    /// touchscreen, with no pointer to hover, finds the reactions. The menu
+    /// stays when the finger lifts.
+    #[test]
+    fn holding_a_finger_on_a_message_opens_its_menu() {
+        for part in ["body", "beside"] {
+            let (mut app, ctx, chat) = sweep_chat(8);
+            let clock = std::cell::Cell::new(10.0);
+            let step = |app: &mut App, seconds: f64, events: Vec<egui::Event>| {
+                clock.set(clock.get() + seconds);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1180.0, 780.0),
+                        )),
+                        time: Some(clock.get()),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+            };
+            let at = if part == "body" {
+                drawn_rect(&ctx, &chat, "m003", "body").center()
+            } else {
+                let bubble = drawn_rect(&ctx, &chat, "m003", "rect");
+                egui::pos2(bubble.right() + 120.0, bubble.center().y)
+            };
+            step(&mut app, 0.1, finger(egui::TouchPhase::Start, at));
+            step(&mut app, 0.1, vec![]);
+            assert!(!egui::Popup::is_any_open(&ctx), "{part}: a tap opens none");
+            step(&mut app, 1.5, vec![]);
+            step(&mut app, 0.1, vec![]);
+            assert!(egui::Popup::is_any_open(&ctx), "{part}: the menu opens");
+            step(&mut app, 0.1, finger(egui::TouchPhase::End, at));
+            step(&mut app, 0.1, vec![]);
+            assert!(egui::Popup::is_any_open(&ctx), "{part}: the menu stays");
+            assert!(!text_selected(&ctx));
+            assert!(selected_ids(&app).is_empty());
+        }
     }
 
     /// #246: while selecting, a drag over messages sweeps them into the
@@ -26046,15 +26473,28 @@ mod tests {
             ctx.memory_mut(|memory| {
                 memory.request_focus(crate::ui::conversation::composer_id());
             });
-            for (end, last) in [(egui::Key::Home, false), (egui::Key::End, true)] {
-                // Ctrl+Home and Ctrl+End, as a Windows or Linux keyboard
-                // sends them: egui reads `ctrl` for these keys.
-                let ctrl = egui::Modifiers {
-                    ctrl: true,
-                    command: true,
-                    ..Default::default()
+            for last in [false, true] {
+                // The platform's keys for the start and end of the text:
+                // Cmd+Up and Cmd+Down on a Mac, where egui keeps Ctrl for
+                // Emacs bindings and leaves the caret alone on Ctrl+End,
+                // Ctrl+Home and Ctrl+End elsewhere.
+                let (start, end, modifiers) = if cfg!(target_os = "macos") {
+                    let cmd = egui::Modifiers {
+                        mac_cmd: true,
+                        command: true,
+                        ..Default::default()
+                    };
+                    (egui::Key::ArrowUp, egui::Key::ArrowDown, cmd)
+                } else {
+                    let ctrl = egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    };
+                    (egui::Key::Home, egui::Key::End, ctrl)
                 };
-                frame(&mut app, vec![key(end, ctrl)]);
+                let press = key(if last { end } else { start }, modifiers);
+                frame(&mut app, vec![press]);
                 let mut shapes = Vec::new();
                 // Let the scroll to the caret settle.
                 for _ in 0..30 {
@@ -29614,7 +30054,12 @@ mod call_surface_tests {
         running.attach(&ctx);
         ctx.enable_accesskit();
         let shown = labels(&mut running, &ctx);
-        for expected in ["Mute", "Devices", "Hang up"] {
+        for expected in [
+            "Mute",
+            "Turn the speaker off",
+            "Choose a speaker",
+            "Hang up",
+        ] {
             assert!(
                 shown.contains(&expected.to_owned()),
                 "{expected} is on the call screen: {shown:?}"
@@ -29650,7 +30095,10 @@ mod call_surface_tests {
             "Full screen",
             "Mute",
             "Start video",
-            "Devices",
+            "Turn the speaker off",
+            "Choose a microphone",
+            "Choose a camera",
+            "Choose a speaker",
             "Hang up",
         ] {
             assert!(

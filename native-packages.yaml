@@ -1,8 +1,8 @@
-# Shared CLI: gem install native-packages --version 0.16.1
+# Shared CLI: gem install native-packages --version 0.17.0
 ---
 schema: 1
 tool:
-  version: 0.16.1
+  version: 0.17.0
   nfpm: 2.47.0
 # Ubuntu 24.04 and Debian 13 use the t64 package names; older releases the
 # plain ones. Sound goes to PipeWire itself, else PulseAudio, else ALSA.
@@ -259,15 +259,18 @@ repositories:
 # The signed repositories at https://pkgs.plenty.is that Linux machines
 # install and update ZapFast from, shared with Takt and the other apps
 # published there under one name, "plenty": the DEB in apt, the RPM in dnf
-# and the Arch package in pacman. Stable releases only: native-packages
-# never publishes a prerelease here, and packaging.yml publishes only when
-# the repository variable PUBLISH_HOSTED is true. keep: the versions of
-# each package a repository holds, so a bad release can be rolled back.
+# and the Arch package in pacman. beta: each has a beta channel, a
+# repository of its own named plenty-beta in its beta/ folder: a prerelease
+# goes there alone, a stable release to the stable channel and then to the
+# beta one. packaging.yml publishes only when the repository variable
+# PUBLISH_HOSTED is true. keep: the versions of each package a channel
+# holds, so a bad release can be rolled back.
 apt:
   url: https://pkgs.plenty.is/apt
   name: plenty
   signing_key: B0B95BF2B3E883399AD408210F7B5D50F63E25E8
   keep: 5
+  beta: true
   bucket:
     endpoint: https://7750c5bde5546d783eb87779b06ea410.r2.cloudflarestorage.com
     name: pkgs
@@ -278,6 +281,7 @@ dnf:
   name: plenty
   signing_key: B0B95BF2B3E883399AD408210F7B5D50F63E25E8
   keep: 5
+  beta: true
   bucket:
     endpoint: https://7750c5bde5546d783eb87779b06ea410.r2.cloudflarestorage.com
     name: pkgs
@@ -288,6 +292,7 @@ pacman:
   name: plenty
   signing_key: B0B95BF2B3E883399AD408210F7B5D50F63E25E8
   keep: 5
+  beta: true
   bucket:
     endpoint: https://7750c5bde5546d783eb87779b06ea410.r2.cloudflarestorage.com
     name: pkgs

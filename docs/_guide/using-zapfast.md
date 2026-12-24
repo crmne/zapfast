@@ -65,7 +65,9 @@ view and pause when they scroll away.
 
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through
-your proxy if one is set, and shows a preview card above the message box, for the first link. Edits
+your proxy if one is set, and shows a preview card above the message box, for the first link. Of the
+page it downloads only the start, up to the end of its head (`</head>` or
+`<body`), and never more than 2 MiB. Edits
 and captions get no card. The card is sent with the message. ZapFast identifies
 itself to the site as ZapFast, and some sites give no preview to apps they do
 not recognise, in which case the message goes out with a plain link. ZapFast
@@ -529,6 +531,12 @@ Space plays and pauses, the arrows jump five seconds, M mutes, S changes the
 speed, and Escape closes the viewer and stops the video. The built-in player
 supports H.264 video in MP4 files; other formats open in your system player.
 
+GIFs and animated stickers play inside their message. One larger than 4096
+pixels on a side, or that needs more than 64 MiB to decode, does not play. A
+GIF sent as a video in a codec other than H.264 plays through `ffmpeg` when it
+is installed, and only from an MP4, MOV, 3GP, WebM, or Matroska file; ZapFast
+lets `ffmpeg` read that local file and nothing else.
+
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
 fitting the window and the original size) and **Copy image**. **Open in the
@@ -545,7 +553,8 @@ downloads, and shows the message in the chat. A click on the
 empty space around the picture, at any zoom, or Escape, closes the viewer. It also closes
 when its chat is removed, becomes locked outside the unlocked folder, or when
 you close the locked folder. **Save as…** in a downloaded attachment's
-right-click menu keeps a copy wherever you choose. **Show in folder** opens
+right-click menu keeps a copy wherever you choose: it starts in your
+Downloads folder, then in the folder you last saved to. **Show in folder** opens
 the attachment's folder and selects the file when the file manager supports it.
 
 A motion photo has a play button in its corner. Click it to download the short
@@ -591,7 +600,8 @@ devices and the sender is not told. With **Send read receipts** off in
 ZapFast's settings, no played receipt is sent. A voice message you have not
 heard yet shows a dot beside its length; it goes away once you play it here or
 on another device. When the composer is empty, the send button becomes a
-microphone. The light beside the time turns red, and the time starts, once the
+microphone. Starting a recording stops any voice message that is playing. The
+light beside the time turns red, and the time starts, once the
 microphone delivers sound: one the system had put to sleep can take a moment to
 wake, and anything said before then is not recorded. Press Enter or the send
 button to send the recording, or Escape or
@@ -623,8 +633,12 @@ you open the locked chats with their code.
 
 During a call the window shows the length of the call, counted from the moment
 the two sides are connected, and the controls along the bottom: mute, the
-microphone and speaker pickers, and hang up. Mute tells the other side, as on
-the phone. The arrow in the top corner puts the call screen aside: the call
+camera, the speaker, and hang up. Mute tells the other side, as on the phone.
+The speaker button silences what this computer plays of the call and turns it
+back on; unlike mute, the other side is not told, and the next call starts with
+sound. The small arrow on the mute, camera and speaker buttons opens a menu of
+your microphones, cameras or speakers, with the one in use checked; in a voice
+call, the camera picked there is the one turning video on opens. The arrow in the top corner puts the call screen aside: the call
 keeps running in a strip at the bottom of the window with **Return to the
 call** and a hang-up button, and you can read and write in any chat meanwhile.
 Escape does the same, and leaves full screen first. Only hanging up ends a
@@ -649,12 +663,15 @@ the other side can rebuild a lost packet instead of freezing until the next
 full picture; it comes out of the same budget, so the call uses no more of your
 connection.
 
-Calls open the system's default microphone and speaker, and the first camera.
-The pickers move a call to another device while it runs without changing your
-system's defaults; a device that goes away falls back to the default, and the
-call screen says so. Cameras come through Video4Linux on Linux, AVFoundation on
-macOS (which asks once for permission), and Media Foundation on Windows. The
-Flatpak is allowed its devices for this, since Flatpak has no narrower
+Calls open the microphone, speaker and camera picked in **Settings > Audio and
+video**, or the system's default microphone and speaker and the first camera
+when nothing is picked there. A call that rings here is answered on the devices
+picked when it began to ring, and turning video on in a voice call opens the
+picked camera. The arrows' menus move a call to another device while it runs,
+without changing Settings or your system's defaults; a device that goes away
+falls back to the default, and the call screen says so. Cameras come through
+Video4Linux on Linux, AVFoundation on macOS (which asks once for permission),
+and Media Foundation on Windows. The Flatpak is allowed its devices for this, since Flatpak has no narrower
 permission for cameras. On Linux, YU12 (I420) cameras, including Iriun Webcam,
 are read natively without an external converter. Start Iriun on the computer
 and connect the phone before selecting its camera in a call.
@@ -678,7 +695,8 @@ Group calls are experimental. A group's header has the same call buttons as
 a person's, a call to one of your groups rings here as any call does, and a
 call link in a message (`call.whatsapp.com/voice/…` or `/video/…`) asks first,
 then joins that call with your microphone on, and your camera too for a
-`/video/` link. Everyone hears everyone, and each person's video gets a tile of its own.
+`/video/` link. A group call you started on your phone does not ring here when
+you invite someone: you are already on that call. Everyone hears everyone, and each person's video gets a tile of its own.
 In testing your own video, as the others see it, still stopped for a moment
 every few seconds: one-to-one calls rebuild lost video from repair packets,
 and group calls do not yet. If WhatsApp has not turned on group calls from a
@@ -724,10 +742,11 @@ under their group, named by who called; they are started on the phone.
 **Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) shows the
 number's status updates, the stories WhatsApp keeps for 24 hours. Each person
 who posted appears once, **My status** first and the rest by their newest
-post, with a green ring while there is something you have not seen. Click a
-row to open their posts and step through them with the arrows on the post or
-the left and right arrow keys. A post you see on screen is marked seen here,
-and the read receipt goes to the poster when read receipts are on for the
+post, with a green ring while there is something you have not seen. Both the
+list and the viewer use the name saved in your contacts, if there is one.
+Click a row to open their posts and step through them with the arrows on the
+post or the left and right arrow keys. A post you see on screen is marked seen
+here, and the read receipt goes to the poster when read receipts are on for the
 number and its privacy setting allows them, as for chat messages. A status you
 posted from any of your devices appears under **My status**. A post's picture
 downloads in the background. A video downloads once you open its post and
@@ -752,7 +771,8 @@ Select and copy any message text. You can begin dragging in the padding around
 the text instead of landing precisely on a letter. In long chats, the view
 stays in place while you select text. Hold the pointer near the top or bottom
 edge to scroll and extend the selection; messages that leave the screen remain
-included when you copy. A selection across messages uses WhatsApp's sharing
+included when you copy. On a touchscreen, dragging a finger over messages
+scrolls them instead, and holding a finger on one opens its menu. A selection across messages uses WhatsApp's sharing
 format:
 
 ```

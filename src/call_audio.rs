@@ -48,6 +48,11 @@ const BLOCK_MS: usize = 20;
 /// comment claimed. Five frames is the 300 ms the design wants, and it still sits above the
 /// engine's own jitter cushion rather than under it.
 pub const SPEAKER_QUEUE: usize = 5;
+/// Silence queued ahead of the peer's audio whenever the speaker starts or runs dry, so a frame
+/// that arrives a little late plays on time instead of cutting the voice off with a click.
+const CUSHION_MS: usize = 40;
+/// How long audio that resumes after the speaker ran dry takes to fade in.
+const FADE_IN_MS: usize = 5;
 /// How long the sink may hold audio without playing any of it before the stream is restarted.
 ///
 /// A device that stops draining is not a slow consumer to catch up with: the queue only grows and
@@ -198,30 +203,76 @@ impl Converter {
     }
 }
 
-/// The rate and channel count one device wants, and the conversion into them.
+/// The rate and channel count one device wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layout {
     rate: u32,
     channels: u16,
 }
 
-impl Layout {
-    /// Turns an engine frame into the interleaved samples this device wants.
-    fn convert(&self, frame: &[i16]) -> Vec<f32> {
-        let mono: Vec<f32> = frame
-            .iter()
-            .map(|sample| f32::from(*sample) / f32::from(i16::MAX))
-            .collect();
-        let at_rate = resample(&mono, RATE, self.rate);
-        if self.channels <= 1 {
-            return at_rate;
+/// Turns the engine's frames into the interleaved samples one speaker stream wants, carrying the
+/// interpolation from one frame into the next.
+///
+/// Converting each frame on its own left its last samples holding the frame's final value rather
+/// than leading into the next frame's first, so every frame boundary (16 a second) put a small step
+/// in the waveform, which is heard as crackle under the peer's voice. Here the last sample of a
+/// frame is kept and the next frame interpolates on from it, so the stream is continuous. The
+/// position is kept as a whole number of device-rate ticks, so an odd rate such as 44.1 kHz never
+/// drifts. The price is one engine sample (62.5 µs) of delay.
+#[derive(Debug)]
+struct Playback {
+    layout: Layout,
+    /// Where the next output sample lies after `last`, in `1 / layout.rate` of an input sample.
+    phase: u64,
+    /// The last engine sample converted, as `f32`.
+    last: f32,
+}
+
+impl Playback {
+    fn new(layout: Layout) -> Self {
+        Self {
+            layout,
+            phase: 0,
+            last: 0.0,
         }
-        let channels = usize::from(self.channels);
-        let mut out = Vec::with_capacity(at_rate.len() * channels);
-        for sample in at_rate {
-            out.extend(std::iter::repeat_n(sample, channels));
+    }
+
+    /// Turns an engine frame into the interleaved samples this device wants.
+    fn convert(&mut self, frame: &[i16]) -> Vec<f32> {
+        let channels = usize::from(self.layout.channels.max(1));
+        let to = u64::from(self.layout.rate.max(1));
+        let from = u64::from(RATE);
+        let capacity = (frame.len() as u64 * to / from + 1) as usize * channels;
+        let mut out = Vec::with_capacity(capacity);
+        let mut emit = |sample: f32| out.extend(std::iter::repeat_n(sample, channels));
+        for sample in frame {
+            let sample = f32::from(*sample) / f32::from(i16::MAX);
+            if to == from {
+                emit(sample);
+                continue;
+            }
+            while self.phase < to {
+                let fraction = self.phase as f32 / to as f32;
+                emit(self.last + (sample - self.last) * fraction);
+                self.phase += from;
+            }
+            self.phase -= to;
+            self.last = sample;
         }
         out
+    }
+}
+
+/// Ramps the start of interleaved `samples` up from silence over [`FADE_IN_MS`], so audio that
+/// resumes after the speaker ran dry does not start on a step.
+fn fade_in(samples: &mut [f32], channels: usize, rate: u32) {
+    let channels = channels.max(1);
+    let ramp = (rate as usize * FADE_IN_MS / 1000).max(1);
+    for (index, frame) in samples.chunks_mut(channels).take(ramp).enumerate() {
+        let gain = index as f32 / ramp as f32;
+        for sample in frame {
+            *sample *= gain;
+        }
     }
 }
 
@@ -481,6 +532,28 @@ fn open_sink(device: Option<&str>, far_end: &FarEnd) -> Result<Sink, String> {
     Ok(Sink::real(output))
 }
 
+/// Queues one converted frame on `player` and says how many buffers that took.
+///
+/// Playing each frame the moment it lands leaves no room for the next to be a little late, and
+/// every time it is, the voice cuts to silence and back mid-waveform, which is heard as a click.
+/// So when nothing is queued (the stream is starting, or the device ran dry) a short cushion of
+/// silence goes ahead of the frame, which fades in to hide the restart.
+fn queue_frame(player: &rodio::Player, layout: Layout, mut samples: Vec<f32>) -> u64 {
+    let channels = NonZero::new(layout.channels).unwrap_or(NonZero::<u16>::MIN);
+    let rate =
+        NonZero::new(layout.rate).unwrap_or(NonZero::new(48_000).expect("48 kHz is not zero"));
+    let mut queued = 1;
+    if player.empty() {
+        let frames = layout.rate as usize * CUSHION_MS / 1000;
+        let cushion = vec![0.0; frames * usize::from(channels.get())];
+        player.append(SamplesBuffer::new(channels, rate, cushion));
+        fade_in(&mut samples, usize::from(channels.get()), layout.rate);
+        queued += 1;
+    }
+    player.append(SamplesBuffer::new(channels, rate, samples));
+    queued
+}
+
 impl Sink {
     fn real(output: crate::audio::MixOutput) -> Self {
         let (rate, channels) = output.format();
@@ -503,6 +576,15 @@ impl Sink {
         }
     }
 
+    /// Plays at full volume, or at none while the person has silenced the speaker.
+    fn set_silenced(&self, silenced: bool) {
+        match self {
+            Sink::Real { player, .. } => player.set_volume(if silenced { 0.0 } else { 1.0 }),
+            #[cfg(test)]
+            Sink::Fake(_) => {}
+        }
+    }
+
     fn append(&mut self, samples: Vec<f32>) {
         match self {
             Sink::Real {
@@ -511,13 +593,7 @@ impl Sink {
                 appended,
                 ..
             } => {
-                *appended += 1;
-                player.append(SamplesBuffer::new(
-                    NonZero::new(layout.channels).unwrap_or(NonZero::<u16>::MIN),
-                    NonZero::new(layout.rate)
-                        .unwrap_or(NonZero::new(48_000).expect("48 kHz is not zero")),
-                    samples,
-                ));
+                *appended += queue_frame(player, *layout, samples);
                 player.play();
             }
             #[cfg(test)]
@@ -904,6 +980,8 @@ pub struct AudioOutput {
     pub restarts: Arc<AtomicUsize>,
     /// When the current grace window closes, if one is open.
     relink: Arc<Mutex<Option<Instant>>>,
+    /// Set while the person has silenced the speaker: the peer's frames are played as silence.
+    muted: Arc<AtomicBool>,
 }
 
 impl AudioOutput {
@@ -922,6 +1000,7 @@ impl AudioOutput {
         let stalls = Arc::new(AtomicUsize::new(0));
         let restarts = Arc::new(AtomicUsize::new(0));
         let relink = Arc::new(Mutex::new(None));
+        let muted = Arc::new(AtomicBool::new(false));
         tokio::spawn(play_pump(
             rx,
             swaps,
@@ -932,6 +1011,7 @@ impl AudioOutput {
                 stalls: Arc::clone(&stalls),
                 restarts: Arc::clone(&restarts),
                 relink: Arc::clone(&relink),
+                muted: Arc::clone(&muted),
             },
             far_end.clone(),
         ));
@@ -943,9 +1023,21 @@ impl AudioOutput {
                 stalls,
                 restarts,
                 relink,
+                muted,
             },
             tx,
         )
+    }
+
+    /// Silences the speaker, or lets it play again. Only here: the peer is not told, and the
+    /// stream keeps running, playing silence, so nothing reopens when it is turned back on.
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Whether the speaker is silenced.
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
     }
 
     /// Whether the call has ever opened a relink window, which is what a call's own test asks.
@@ -988,6 +1080,15 @@ impl AudioOutput {
     }
 }
 
+/// The peer's frame as the speaker should play it: silence of the same length while the person
+/// has silenced the speaker, so the stream keeps its pace and is never judged stalled.
+fn silenced(mut frame: Vec<i16>, muted: &AtomicBool) -> Vec<i16> {
+    if muted.load(Ordering::Relaxed) {
+        frame.fill(0);
+    }
+    frame
+}
+
 /// What one call's speaker keeps about itself, handed to the pump as one thing.
 ///
 /// Three counters and a window, which are four questions about one stream: how many were opened,
@@ -1000,6 +1101,7 @@ struct SpeakerHealth {
     stalls: Arc<AtomicUsize>,
     restarts: Arc<AtomicUsize>,
     relink: Arc<Mutex<Option<Instant>>>,
+    muted: Arc<AtomicBool>,
 }
 
 async fn play_pump(
@@ -1015,13 +1117,19 @@ async fn play_pump(
         stalls,
         restarts,
         relink,
+        muted,
     } = health;
     let mut target = initial;
     // Restarts in a row that never played a sample. Reset by any stream that plays one, so this
     // counts a device that is not there rather than a busy one.
     let mut unplayed = 0_usize;
     loop {
-        let writer = match SpkWriter::start(target.as_deref(), Arc::clone(&relink), &far_end) {
+        let writer = match SpkWriter::start(
+            target.as_deref(),
+            Arc::clone(&relink),
+            Arc::clone(&muted),
+            &far_end,
+        ) {
             Ok(writer) => {
                 opens.fetch_add(1, Ordering::Relaxed);
                 writer
@@ -1052,6 +1160,7 @@ async fn play_pump(
                 frame = rx.recv() => {
                     match frame {
                         Ok(frame) => {
+                            let frame = silenced(frame, &muted);
                             if writer.send(frame).await.is_err() {
                                 // The writer ended, either from a stall or from its device going away.
                                 break;
@@ -1148,6 +1257,7 @@ impl SpkWriter {
     fn start(
         device: Option<&str>,
         relink: Arc<Mutex<Option<Instant>>>,
+        muted: Arc<AtomicBool>,
         far_end: &FarEnd,
     ) -> Result<Self, String> {
         let (tx, rx) = async_channel::bounded::<Vec<i16>>(SPEAKER_QUEUE);
@@ -1174,6 +1284,7 @@ impl SpkWriter {
                             accepted: &accepted,
                             stalled: &stalled,
                             played: &played,
+                            muted: &muted,
                         },
                         &relink,
                         &ready,
@@ -1227,6 +1338,8 @@ struct SpeakerFlags<'a> {
     /// Set once the stream has played, which is what tells a stream that never started from one
     /// that was playing and stopped.
     played: &'a AtomicBool,
+    /// Set while the person has silenced the speaker.
+    muted: &'a AtomicBool,
 }
 
 fn write_speaker(
@@ -1242,6 +1355,7 @@ fn write_speaker(
         accepted,
         stalled,
         played,
+        muted,
     } = flags;
     let mut sink = match open_sink(device, far_end) {
         Ok(sink) => {
@@ -1253,6 +1367,7 @@ fn write_speaker(
             return;
         }
     };
+    let mut playback = Playback::new(sink.layout());
     let mut last_position = Duration::ZERO;
     let mut quiet_since: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
@@ -1264,7 +1379,9 @@ fn write_speaker(
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        sink.append(sink.layout().convert(&frame));
+        // Silencing reaches what the player already holds too, not only the frames still to come.
+        sink.set_silenced(muted.load(Ordering::Relaxed));
+        sink.append(playback.convert(&frame));
         accepted.store(true, Ordering::Relaxed);
         if sink.failed() {
             // Reopened the way a stalled stream is.
@@ -1569,6 +1686,16 @@ pub(crate) mod fake {
 mod tests {
     use super::*;
 
+    /// A silenced speaker plays the peer's frames as silence of the same length, so the stream
+    /// keeps its pace and nothing reads it as stalled; turned back on, the frames play as sent.
+    #[test]
+    fn a_silenced_speaker_plays_silence_at_the_same_pace() {
+        let muted = AtomicBool::new(true);
+        assert_eq!(silenced(vec![120, -340, 9], &muted), vec![0, 0, 0]);
+        muted.store(false, Ordering::Relaxed);
+        assert_eq!(silenced(vec![120, -340, 9], &muted), vec![120, -340, 9]);
+    }
+
     #[test]
     fn mono_mixes_every_channel_in() {
         assert_eq!(mono(&[1.0, 0.0, 0.0, 1.0], 2), vec![0.5, 0.5]);
@@ -1719,35 +1846,111 @@ mod tests {
             .map(|index| if index % 2 == 0 { 16_384 } else { -16_384 })
             .collect();
         // A mono device at the call's own rate gets the frame back, scaled to `f32`.
-        let same = Layout {
+        let same = Playback::new(Layout {
             rate: RATE,
             channels: 1,
-        }
+        })
         .convert(&frame);
         assert_eq!(same.len(), FRAME_SAMPLES);
         assert!((same[0] - 0.5).abs() < 1e-3 && (same[1] + 0.5).abs() < 1e-3);
 
         // A 48 kHz stereo device gets three samples per input sample, on both channels.
-        let wide = Layout {
+        let wide = Playback::new(Layout {
             rate: 48_000,
             channels: 2,
-        }
+        })
         .convert(&frame);
         assert_eq!(wide.len(), FRAME_SAMPLES * 6);
         for pair in wide.chunks(2) {
             assert_eq!(pair[0], pair[1], "both channels carry the same mono sample");
         }
 
-        // An odd rate still yields the samples the device's own rate asks for.
-        let odd = Layout {
+        // An odd rate still yields the samples the device's own rate asks for, frame after frame.
+        let mut odd = Playback::new(Layout {
             rate: 44_100,
             channels: 1,
+        });
+        let played: usize = (0..50).map(|_| odd.convert(&frame).len()).sum();
+        assert_eq!(played, 50 * FRAME_SAMPLES * 44_100 / RATE as usize);
+    }
+
+    /// Frames played one after another join without a step: a tone split across frames comes out
+    /// as smooth as the same tone converted in one go, at every device rate.
+    #[test]
+    fn frames_join_without_a_click() {
+        for rate in [44_100_u32, 48_000, 96_000] {
+            let tone: Vec<i16> = (0..FRAME_SAMPLES * 20)
+                .map(|index| {
+                    let at = index as f32 * 440.0 * std::f32::consts::TAU / RATE as f32;
+                    (at.sin() * 16_000.0) as i16
+                })
+                .collect();
+            let mut playback = Playback::new(Layout { rate, channels: 1 });
+            let played: Vec<f32> = tone
+                .chunks(FRAME_SAMPLES)
+                .flat_map(|frame| playback.convert(frame))
+                .collect();
+            // The largest step a 440 Hz tone at this level can take between two device samples,
+            // with room for rounding. A frame edge that held its last sample broke this.
+            let limit =
+                16_000.0 / f32::from(i16::MAX) * 440.0 * std::f32::consts::TAU / rate as f32 * 1.05;
+            let worst = played
+                .windows(2)
+                .skip(rate as usize / 100)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                worst <= limit,
+                "{rate} Hz: a step of {worst} against {limit}"
+            );
         }
-        .convert(&frame);
-        assert_eq!(
-            odd.len(),
-            (FRAME_SAMPLES as f64 * 44_100.0 / RATE as f64).floor() as usize
+    }
+
+    /// The cushion goes ahead of the voice only when nothing is queued: at the start and after the
+    /// speaker ran dry, never between frames that arrive in time.
+    #[test]
+    fn a_speaker_that_ran_dry_gets_a_cushion_and_a_fed_one_does_not() {
+        let layout = Layout {
+            rate: 48_000,
+            channels: 1,
+        };
+        let (mixer, mut device) = rodio::mixer::mixer(
+            NonZero::new(layout.channels).unwrap(),
+            NonZero::new(layout.rate).unwrap(),
         );
+        let player = rodio::Player::connect_new(&mixer);
+        let frame = vec![1.0_f32; FRAME_SAMPLES * 3];
+        let cushion = 48_000 * CUSHION_MS / 1000;
+        let ramp = 48_000 * FADE_IN_MS / 1000;
+        for start in ["the stream starts", "the speaker ran dry"] {
+            assert!(player.empty());
+            assert_eq!(queue_frame(&player, layout, frame.clone()), 2, "{start}");
+            assert_eq!(queue_frame(&player, layout, frame.clone()), 1, "{start}");
+            let mut heard = Vec::new();
+            while !player.empty() {
+                heard.push(device.next().expect("the player keeps the mixer going"));
+            }
+            let voice = heard.iter().position(|sample| *sample > 0.0).unwrap();
+            assert!(voice > cushion, "{start}: {voice} silent samples");
+            // The ramp's first sample is silent too, so the voice is one short of both frames.
+            let voice = &heard[voice..voice + 2 * frame.len() - 1];
+            assert!(voice[0] < 0.01, "{start}: starts at {}", voice[0]);
+            assert!(voice[ramp..].iter().all(|sample| *sample == 1.0), "{start}");
+        }
+    }
+
+    /// Audio that resumes after the speaker ran dry rises from silence instead of starting on a
+    /// step, on every channel.
+    #[test]
+    fn resumed_audio_fades_in() {
+        let mut samples = vec![1.0_f32; 2 * 48_000 / 100];
+        fade_in(&mut samples, 2, 48_000);
+        assert_eq!(samples[0], 0.0);
+        assert_eq!(samples[0], samples[1]);
+        let ramp = 48_000 * FADE_IN_MS / 1000;
+        assert!(samples[2 * ramp / 2] > 0.4 && samples[2 * ramp / 2] < 0.6);
+        assert!(samples[2 * ramp..].iter().all(|sample| *sample == 1.0));
+        assert!(samples.windows(2).all(|pair| pair[1] >= pair[0]));
     }
 
     #[test]

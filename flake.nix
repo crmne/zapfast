@@ -73,7 +73,8 @@
               ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
             }
             // pkgs.lib.optionalAttrs isLinux {
-              # The GUI dlopens its Wayland, X11 and GL libraries at run time.
+              # The GUI dlopens its Wayland, X11, GL and D-Bus libraries at run
+              # time.
               LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (
                 with pkgs;
                 [
@@ -84,6 +85,7 @@
                   libxcursor
                   libxi
                   libxrandr
+                  dbus
                 ]
               );
             }
@@ -108,6 +110,9 @@
             libxcursor
             libxi
             libxrandr
+            # rfd's XDG desktop portal backend dlopens libdbus-1.so for file
+            # pickers. Without it they fall back to zenity and fail.
+            dbus
           ];
           zapfast = rustPlatform.buildRustPackage rec {
             pname = "zapfast";
@@ -170,7 +175,8 @@
             disallowedReferences = pkgs.lib.optionals isLinux [ pkgs.stdenv.cc ];
 
             postFixup =
-              # The GUI dlopens its Wayland, X11 and GL libraries at run time.
+              # The GUI dlopens its Wayland, X11, GL and D-Bus libraries at run
+              # time.
               pkgs.lib.optionalString isLinux ''
                 find $out/bin -type f -exec remove-references-to -t ${pkgs.stdenv.cc} {} +
                 wrapProgram $out/bin/zapfast \
