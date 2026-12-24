@@ -1107,16 +1107,17 @@ pub enum Command {
     },
     SetPinned(ChatId, bool),
     /// Pins or unpins one message for everyone in the chat.
+    /// `Some(duration)` pins for that length; `None` unpins.
     SetMessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
     },
     /// Result of a pin or unpin request.
     MessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
         /// When the click was made. An older answer cannot overwrite a newer one.
         at: i64,
         /// Which attempt this answer belongs to.
@@ -1517,7 +1518,7 @@ pub enum Event {
     PinChanged {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
     },
     /// Chat messages in ascending order. `older` prepends them; `complete`
     /// means the archive has no earlier rows.

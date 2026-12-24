@@ -3657,6 +3657,29 @@ pub fn forward_limit(frequently_forwarded: bool) -> usize {
     }
 }
 
+/// How long a pinned message stays pinned, matching WhatsApp's choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinDuration {
+    Hours24,
+    #[default]
+    Days7,
+    Days30,
+}
+
+impl PinDuration {
+    /// Choices in the order WhatsApp presents them.
+    pub const ALL: [Self; 3] = [Self::Hours24, Self::Days7, Self::Days30];
+
+    /// Length in seconds, matching `whatsapp_rust::send::PinDuration`.
+    pub const fn secs(self) -> i64 {
+        match self {
+            Self::Hours24 => 86_400,
+            Self::Days7 => 604_800,
+            Self::Days30 => 2_592_000,
+        }
+    }
+}
+
 /// Actions queued by views and applied after drawing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -4222,10 +4245,11 @@ pub enum Action {
     ClearChat(ChatId),
     SetPinned(ChatId, bool),
     /// Pins or unpins one message for everyone in the chat.
+    /// `Some(duration)` pins for that length; `None` unpins.
     SetMessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<PinDuration>,
     },
     /// Marks a chat as a favorite, or removes the mark, here and on the phone.
     SetFavorite(ChatId, bool),

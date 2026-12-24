@@ -4995,20 +4995,27 @@ impl App {
             Event::PinChanged {
                 chat,
                 message,
-                pinned,
+                duration,
             } => {
                 let ids = self.pins.entry(chat.clone()).or_default();
-                if pinned {
+                if duration.is_some() {
                     ids.insert(message);
                 } else {
                     ids.remove(&message);
                 }
                 if live {
-                    // One literal per branch, so both reach the catalogs.
-                    let label = if pinned {
-                        crate::i18n::gettext(self.locale, "Pinned for 7 days")
-                    } else {
-                        crate::i18n::gettext(self.locale, "Pin removed")
+                    // One literal per branch, so all four reach the catalogs.
+                    let label = match duration {
+                        Some(crate::model::PinDuration::Hours24) => {
+                            crate::i18n::gettext(self.locale, "Pinned for 24 hours")
+                        }
+                        Some(crate::model::PinDuration::Days7) => {
+                            crate::i18n::gettext(self.locale, "Pinned for 7 days")
+                        }
+                        Some(crate::model::PinDuration::Days30) => {
+                            crate::i18n::gettext(self.locale, "Pinned for 30 days")
+                        }
+                        None => crate::i18n::gettext(self.locale, "Pin removed"),
                     };
                     self.toast(label);
                 }
@@ -10817,7 +10824,7 @@ impl App {
             Action::SetMessagePinned {
                 chat,
                 message,
-                pinned,
+                duration,
             } => {
                 // WhatsApp keeps three active pins per chat, and the phone
                 // replaces an existing one when a fourth arrives. Refuse the
@@ -10828,7 +10835,7 @@ impl App {
                         .filter(|row| row.expires_at > now && row.id != message)
                         .count()
                 });
-                if pinned && active >= 3 {
+                if duration.is_some() && active >= 3 {
                     self.toast(crate::i18n::gettext(
                         self.locale,
                         "This chat already has three pinned messages",
@@ -10837,7 +10844,7 @@ impl App {
                     self.backend.send(Command::SetMessagePinned {
                         chat,
                         message,
-                        pinned,
+                        duration,
                     });
                 }
             }
@@ -23726,7 +23733,7 @@ mod tests {
             Action::SetMessagePinned {
                 chat: chat.clone(),
                 message: "d".into(),
-                pinned: true,
+                duration: Some(crate::model::PinDuration::Days7),
             },
             &ctx,
         );
@@ -23744,17 +23751,46 @@ mod tests {
             Action::SetMessagePinned {
                 chat,
                 message: "a".into(),
-                pinned: false,
+                duration: None,
             },
             &ctx,
         );
         assert!(
             matches!(
                 commands.try_recv(),
-                Ok(Command::SetMessagePinned { pinned: false, .. })
+                Ok(Command::SetMessagePinned { duration: None, .. })
             ),
             "unpinning always goes through"
         );
+    }
+
+    #[test]
+    fn pinning_forwards_the_chosen_duration_to_the_backend() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net".to_owned();
+        for chosen in crate::model::PinDuration::ALL {
+            app.apply(
+                Action::SetMessagePinned {
+                    chat: chat.clone(),
+                    message: "m1".into(),
+                    duration: Some(chosen),
+                },
+                &ctx,
+            );
+            assert!(
+                matches!(
+                    commands.try_recv(),
+                    Ok(Command::SetMessagePinned {
+                        duration: Some(sent),
+                        ..
+                    }) if sent == chosen
+                ),
+                "{chosen:?} should reach the worker unchanged"
+            );
+        }
     }
 
     /// The banner reads a cache, so a delete, a clear or a lock has to take
@@ -23850,17 +23886,59 @@ mod tests {
             Action::SetMessagePinned {
                 chat,
                 message: "d".into(),
-                pinned: true,
+                duration: Some(crate::model::PinDuration::Days7),
             },
             &egui::Context::default(),
         );
         assert!(
             matches!(
                 commands.try_recv(),
-                Ok(Command::SetMessagePinned { pinned: true, .. })
+                Ok(Command::SetMessagePinned {
+                    duration: Some(crate::model::PinDuration::Days7),
+                    ..
+                })
             ),
             "expired rows leave a free slot"
         );
+    }
+
+    #[test]
+    fn pin_changed_toast_matches_each_duration_and_removal() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        for (duration, expected) in [
+            (
+                Some(crate::model::PinDuration::Hours24),
+                "Pinned for 24 hours",
+            ),
+            (Some(crate::model::PinDuration::Days7), "Pinned for 7 days"),
+            (
+                Some(crate::model::PinDuration::Days30),
+                "Pinned for 30 days",
+            ),
+            (None, "Pin removed"),
+        ] {
+            app.toasts.clear();
+            events
+                .send(Event::PinChanged {
+                    chat: chat.into(),
+                    message: "m1".into(),
+                    duration,
+                })
+                .unwrap();
+            app.handle_events();
+            assert_eq!(
+                app.pins.get(chat).is_some_and(|ids| ids.contains("m1")),
+                duration.is_some()
+            );
+            assert!(
+                app.toasts.iter().any(|toast| toast.message == expected),
+                "expected toast {expected:?}, got {:?}",
+                app.toasts
+            );
+        }
     }
 
     #[test]

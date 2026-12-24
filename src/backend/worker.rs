@@ -911,8 +911,16 @@ pub const PINNED_CHATS: usize = 3;
 /// WhatsApp Plus raises the limit to twenty.
 pub const PLUS_PINNED_CHATS: usize = 20;
 
-/// Seven days: the pin length WhatsApp offers for a message pinned in a chat.
-const PIN_SECS: i64 = 7 * 24 * 60 * 60;
+/// Seven days: fallback pin length when a synced pin carries no duration.
+const PIN_SECS: i64 = crate::model::PinDuration::Days7.secs();
+
+fn wire_pin_duration(duration: crate::model::PinDuration) -> PinDuration {
+    match duration {
+        crate::model::PinDuration::Hours24 => PinDuration::Hours24,
+        crate::model::PinDuration::Days7 => PinDuration::Days7,
+        crate::model::PinDuration::Days30 => PinDuration::Days30,
+    }
+}
 /// Says in the log whether WhatsApp lets this device start calls, and group
 /// calls in particular. WhatsApp Web shows group calling only while the server
 /// turns on `enable_web_group_calling` for the account, and a group offer from
@@ -10160,12 +10168,12 @@ impl Worker {
             Command::SetMessagePinned {
                 chat,
                 message,
-                pinned,
-            } => self.set_pin(chat, message, pinned),
+                duration,
+            } => self.set_pin(chat, message, duration),
             Command::MessagePinned {
                 chat,
                 message,
-                pinned,
+                duration,
                 at,
                 generation,
                 session,
@@ -10184,7 +10192,7 @@ impl Worker {
                 if let Err(error) = &result {
                     self.emit(Event::Error(error.clone()));
                 } else {
-                    let written = if pinned {
+                    let written = if duration.is_some() {
                         self.archive.pin(&chat, &message, at, expires_at)
                     } else {
                         self.archive.unpin(&chat, &message, at)
@@ -10194,7 +10202,7 @@ impl Worker {
                             self.emit(Event::PinChanged {
                                 chat: chat.clone(),
                                 message,
-                                pinned,
+                                duration,
                             });
                             self.emit_pins(&chat);
                         }
@@ -14002,7 +14010,7 @@ impl Worker {
         });
     }
 
-    /// Pins or unpins one message for everyone in the chat, for seven days.
+    /// Pins or unpins one message for everyone in the chat.
     /// The archive is written only once WhatsApp answers, so a request that
     /// never reaches the phone leaves nothing behind.
     fn next_pin_generation(&mut self, chat: &str, id: &str) -> u64 {
@@ -14014,11 +14022,13 @@ impl Worker {
         *slot
     }
 
-    fn set_pin(&mut self, chat: ChatId, id: String, pinned: bool) {
+    fn set_pin(&mut self, chat: ChatId, id: String, duration: Option<crate::model::PinDuration>) {
+        let pinned = duration.is_some();
         let generation = self.next_pin_generation(&chat, &id);
         let session = self.star_session;
         let commands = self.commands.clone();
         let now = crate::util::now();
+        let expires_at = duration.map_or(0, |d| now.saturating_add(d.secs()));
         if pinned && self.archive.pin_full(&chat, &id, now).unwrap_or(true) {
             self.emit(Event::Error(
                 "This chat already has three pinned messages".to_owned(),
@@ -14029,11 +14039,11 @@ impl Worker {
             let _ = commands.send(Command::MessagePinned {
                 chat,
                 message: id,
-                pinned,
+                duration,
                 at: now,
                 generation,
                 session,
-                expires_at: now + PIN_SECS,
+                expires_at,
                 result: Err(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                 ),
@@ -14044,11 +14054,11 @@ impl Worker {
             let _ = commands.send(Command::MessagePinned {
                 chat,
                 message: id,
-                pinned,
+                duration,
                 at: now,
                 generation,
                 session,
-                expires_at: now + PIN_SECS,
+                expires_at,
                 result: Err(crate::i18n::gettext(
                     self.locale,
                     "This message is not stored on this computer",
@@ -14061,29 +14071,30 @@ impl Worker {
         let participant = (jid.is_group() && !from_me)
             .then(|| target.sender.clone())
             .and_then(|sender| Self::jid_of(&sender));
-        let expires_at = now + PIN_SECS;
         tokio::spawn(async move {
             let target = whatsapp_rust::MessageId::new(&id).and_then(|message_id| {
                 whatsapp_rust::MessageRef::new(&jid, message_id, participant.as_ref(), from_me)
             });
             let result = match target {
-                Ok(target) if pinned => client
-                    .pin_message(&target, PinDuration::Days7)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string()),
-                Ok(target) => client
-                    .unpin_message(&target)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string()),
+                Ok(target) => match duration {
+                    Some(duration) => client
+                        .pin_message(&target, wire_pin_duration(duration))
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string()),
+                    None => client
+                        .unpin_message(&target)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string()),
+                },
                 // Only an empty id or a group message without its author fails here.
                 Err(error) => Err(error.to_string()),
             };
             let _ = commands.send(Command::MessagePinned {
                 chat,
                 message: id,
-                pinned,
+                duration,
                 at: now,
                 generation,
                 session,
@@ -31047,7 +31058,7 @@ mod chat_removal_tests {
             .handle_command(Command::MessagePinned {
                 chat: CHAT.into(),
                 message: "m1".into(),
-                pinned: true,
+                duration: Some(crate::model::PinDuration::Days7),
                 at: 100,
                 generation: 1,
                 session: 0,
@@ -31056,6 +31067,101 @@ mod chat_removal_tests {
             })
             .await;
         assert!(worker.archive.pinned_ids(CHAT, 200).unwrap().is_empty());
+    }
+
+    #[test]
+    fn wire_pin_duration_matches_all_three_whatsapp_lengths() {
+        assert!(matches!(
+            wire_pin_duration(crate::model::PinDuration::Hours24),
+            PinDuration::Hours24
+        ));
+        assert!(matches!(
+            wire_pin_duration(crate::model::PinDuration::Days7),
+            PinDuration::Days7
+        ));
+        assert!(matches!(
+            wire_pin_duration(crate::model::PinDuration::Days30),
+            PinDuration::Days30
+        ));
+        assert_eq!(crate::model::PinDuration::Hours24.secs(), 86_400);
+        assert_eq!(crate::model::PinDuration::Days7.secs(), 604_800);
+        assert_eq!(crate::model::PinDuration::Days30.secs(), 2_592_000);
+    }
+
+    #[tokio::test]
+    async fn set_pin_computes_and_persists_expiry_for_each_duration() {
+        let (mut worker, events, mut inbox, _) = receipt_tests::worker();
+        const CHAT: &str = "1@s.whatsapp.net";
+        const AT: i64 = 1_700_000_000;
+        worker.archive.ensure_chat(CHAT, "Ada").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(CHAT, "m1", 100, false),
+                None,
+            )
+            .unwrap();
+
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: AT,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        for (index, duration) in crate::model::PinDuration::ALL.into_iter().enumerate() {
+            worker.set_pin(CHAT.into(), "m1".into(), Some(duration));
+            let command = inbox.try_recv().expect("MessagePinned command");
+            let generation = (index + 1) as u64;
+            match command {
+                Command::MessagePinned {
+                    duration: got_duration,
+                    at,
+                    expires_at,
+                    generation: got_generation,
+                    ..
+                } => {
+                    assert_eq!(got_duration, Some(duration));
+                    assert_eq!(at, AT);
+                    assert_eq!(expires_at, AT + duration.secs());
+                    assert_eq!(got_generation, generation);
+                }
+                other => panic!("unexpected command: {other:?}"),
+            }
+            worker
+                .handle_command(Command::MessagePinned {
+                    chat: CHAT.into(),
+                    message: "m1".into(),
+                    duration: Some(duration),
+                    at: AT + index as i64,
+                    generation,
+                    session: worker.star_session,
+                    expires_at: AT + duration.secs(),
+                    result: Ok(()),
+                })
+                .await;
+            let pins = worker.archive.chat_pins(CHAT, AT).unwrap();
+            assert_eq!(pins.len(), 1);
+            assert_eq!(pins[0].expires_at, AT + duration.secs());
+            assert!(
+                events.try_iter().any(|event| matches!(
+                    event,
+                    Event::PinChanged {
+                        duration: Some(got),
+                        ..
+                    } if got == duration
+                )),
+                "Event::PinChanged should carry {duration:?}"
+            );
+        }
+
+        worker.set_pin(CHAT.into(), "m1".into(), None);
+        assert!(matches!(
+            inbox.try_recv(),
+            Ok(Command::MessagePinned {
+                duration: None,
+                expires_at: 0,
+                ..
+            })
+        ));
     }
 }
 
