@@ -64,14 +64,14 @@ pub fn sync(ctx: &egui::Context, focused: bool) {
 /// Whether a live Precision Touchpad HID stream has been detected.
 pub fn active() -> bool {
     #[cfg(test)]
-    if TEST_ACTIVE.with(std::cell::Cell::get) {
-        return true;
+    {
+        TEST_ACTIVE.with(std::cell::Cell::get)
     }
     #[cfg(all(windows, not(test)))]
     {
         imp::active()
     }
-    #[cfg(not(all(windows, not(test))))]
+    #[cfg(all(not(windows), not(test)))]
     {
         false
     }
@@ -110,12 +110,13 @@ mod imp {
     use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::Input::{
         GetRawInputData, GetRawInputDeviceInfoW, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
-        RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIDI_PREPARSEDDATA, RIM_TYPEHID,
-        RegisterRawInputDevices,
+        RAWINPUTHEADER, RID_INPUT, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDI_PREPARSEDDATA,
+        RIM_TYPEHID, RegisterRawInputDevices,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
-        RegisterClassExW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GIDC_REMOVAL, GetMessageW, HWND_MESSAGE,
+        MSG, RegisterClassExW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WM_INPUT_DEVICE_CHANGE,
+        WNDCLASSEXW,
     };
     use windows::core::PCWSTR;
 
@@ -127,6 +128,8 @@ mod imp {
     const HID_USAGE_DIGITIZER_CONFIDENCE: u16 = 0x47;
     /// HID Digitizer Usage: Contact Count (contacts described in this frame).
     const HID_USAGE_DIGITIZER_CONTACT_COUNT: u16 = 0x54;
+    /// HID Digitizer Usage: Scan Time (100 us hardware ticks per frame).
+    const HID_USAGE_DIGITIZER_SCAN_TIME: u16 = 0x56;
     /// Normalized virtual points across the full physical width of a touchpad
     /// (~100-120 mm, so ~14 mm travel is ~135 pt).
     const PAD_WIDTH_POINTS: f32 = 1000.0;
@@ -155,6 +158,11 @@ mod imp {
         seen_slots: u32,
         frame_points: Vec<(f32, f32)>,
         frame_rejected: bool,
+        frame_scan_time: Option<u32>,
+        scan_time_mod: u64,
+        prev_scan_time: Option<u32>,
+        prev_wall_time: Option<f64>,
+        hw_time: f64,
         tracking_two: bool,
         prev_centroid: Option<(f32, f32)>,
         prev_time: Option<f64>,
@@ -240,7 +248,7 @@ mod imp {
             let device = RAWINPUTDEVICE {
                 usUsagePage: HID_USAGE_PAGE_DIGITIZER,
                 usUsage: HID_USAGE_DIGITIZER_TOUCH_PAD,
-                dwFlags: RIDEV_INPUTSINK,
+                dwFlags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
                 hwndTarget: hwnd,
             };
             if RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32)
@@ -263,6 +271,18 @@ mod imp {
     ) -> LRESULT {
         if msg == WM_INPUT {
             handle_raw_input(HRAWINPUT(lparam.0 as *mut core::ffi::c_void));
+        } else if msg == WM_INPUT_DEVICE_CHANGE {
+            if wparam.0 as u32 == GIDC_REMOVAL {
+                let key = lparam.0 as isize;
+                DEVICES.with(|devices_cell| {
+                    if let Some(state) = devices_cell.borrow_mut().remove(&key)
+                        && state.tracking_two
+                    {
+                        push_event(TouchpadEvent::Cancel);
+                    }
+                });
+            }
+            return LRESULT(0);
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
@@ -374,6 +394,7 @@ mod imp {
 
         let mut x_span = 1000.0_f32;
         let mut y_span = 650.0_f32;
+        let mut scan_time_mod = 65_536_u64;
         let mut cap_len = caps.NumberInputValueCaps;
         if cap_len > 0 {
             let mut value_caps = vec![HIDP_VALUE_CAPS::default(); cap_len as usize];
@@ -381,18 +402,25 @@ mod imp {
                 unsafe { HidP_GetValueCaps(HidP_Input, value_caps.as_mut_ptr(), &mut cap_len, pp) };
             if vc_status == HIDP_STATUS_SUCCESS {
                 for vc in &value_caps[..cap_len as usize] {
-                    if vc.UsagePage != HID_USAGE_PAGE_GENERIC || vc.IsRange {
+                    if vc.IsRange {
                         continue;
                     }
                     // SAFETY: `!vc.IsRange` guarantees the `NotRange` variant is active.
                     let usage = unsafe { vc.Anonymous.NotRange.Usage };
-                    let span = (vc.LogicalMax - vc.LogicalMin) as f32;
-                    if span > 10.0 {
-                        if usage == HID_USAGE_GENERIC_X {
-                            x_span = span;
-                        } else if usage == HID_USAGE_GENERIC_Y {
-                            y_span = span;
+                    if vc.UsagePage == HID_USAGE_PAGE_GENERIC {
+                        let span = (vc.LogicalMax - vc.LogicalMin) as f32;
+                        if span > 10.0 {
+                            if usage == HID_USAGE_GENERIC_X {
+                                x_span = span;
+                            } else if usage == HID_USAGE_GENERIC_Y {
+                                y_span = span;
+                            }
                         }
+                    } else if vc.UsagePage == HID_USAGE_PAGE_DIGITIZER
+                        && usage == HID_USAGE_DIGITIZER_SCAN_TIME
+                        && vc.LogicalMax > 0
+                    {
+                        scan_time_mod = (vc.LogicalMax as u64).saturating_add(1);
                     }
                 }
             }
@@ -407,6 +435,11 @@ mod imp {
             seen_slots: 0,
             frame_points: Vec::with_capacity(5),
             frame_rejected: false,
+            frame_scan_time: None,
+            scan_time_mod,
+            prev_scan_time: None,
+            prev_wall_time: None,
+            hw_time: now_secs(),
             tracking_two: false,
             prev_centroid: None,
             prev_time: None,
@@ -429,6 +462,20 @@ mod imp {
         }
 
         let pp = PHIDP_PREPARSED_DATA(state.preparsed.as_mut_ptr() as isize);
+        let mut scan_time = 0u32;
+        if unsafe {
+            HidP_GetUsageValue(
+                HidP_Input,
+                HID_USAGE_PAGE_DIGITIZER,
+                None,
+                HID_USAGE_DIGITIZER_SCAN_TIME,
+                &mut scan_time,
+                pp,
+                report,
+            ) == HIDP_STATUS_SUCCESS
+        } {
+            state.frame_scan_time = Some(scan_time);
+        }
         let mut contact_count = 0u32;
         let has_contact_count = unsafe {
             HidP_GetUsageValue(
@@ -560,7 +607,33 @@ mod imp {
     }
 
     fn complete_frame(state: &mut DeviceState) {
-        let now = now_secs();
+        let wall_now = now_secs();
+        let scan_time = state.frame_scan_time.take();
+        if let (Some(curr), Some(prev)) = (scan_time, state.prev_scan_time)
+            && state
+                .prev_wall_time
+                .is_some_and(|prev_wall| wall_now - prev_wall < 2.0)
+        {
+            let modulus = state.scan_time_mod.max(1);
+            let delta_ticks = if curr >= prev {
+                u64::from(curr - prev)
+            } else {
+                modulus
+                    .saturating_sub(u64::from(prev))
+                    .saturating_add(u64::from(curr))
+            };
+            let hw_dt = (delta_ticks as f64) * 0.0001;
+            if hw_dt > 0.0 && hw_dt <= 2.0 {
+                state.hw_time += hw_dt;
+            } else if hw_dt > 2.0 {
+                state.hw_time = wall_now;
+            }
+        } else {
+            state.hw_time = wall_now;
+        }
+        state.prev_scan_time = scan_time;
+        state.prev_wall_time = Some(wall_now);
+        let now = state.hw_time;
         let rejected = std::mem::take(&mut state.frame_rejected);
         if state.frame_points.len() == 2 && !rejected {
             let (x0, y0) = state.frame_points[0];
