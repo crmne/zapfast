@@ -8423,10 +8423,41 @@ impl App {
                 } else {
                     Palette::messages_light()
                 }
-            } else if dark {
-                Palette::dark()
             } else {
-                Palette::light()
+                let palette = if dark {
+                    Palette::dark()
+                } else {
+                    Palette::light()
+                };
+                #[cfg(target_os = "linux")]
+                if self.settings.theme == ThemeChoice::System
+                    && self.settings.custom_theme.is_none()
+                    && !self.custom_themes.follows_omarchy()
+                    && let Some(accent) = self.system_appearance.as_ref().and_then(|a| a.accent())
+                {
+                    use egui::Color32;
+                    let on_accent = if crate::theme::contrast(accent, Color32::WHITE)
+                        > crate::theme::contrast(accent, Color32::BLACK)
+                    {
+                        Color32::WHITE
+                    } else {
+                        Color32::BLACK
+                    };
+                    return Palette {
+                        accent,
+                        on_accent,
+                        accent_hover: accent.lerp_to_gamma(
+                            if on_accent == Color32::WHITE {
+                                Color32::BLACK
+                            } else {
+                                Color32::WHITE
+                            },
+                            0.12,
+                        ),
+                        ..palette
+                    };
+                }
+                palette
             }
         });
         if crate::theme::apply_text_rendering_change(ctx) {
@@ -22345,6 +22376,17 @@ mod tests {
         app.apply_theme(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         assert_eq!(app.palette, Palette::dark());
+
+        app.system_appearance =
+            Some(crate::appearance::SystemAppearance::fixed(true).with_accent());
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette.accent, egui::Color32::RED);
+        assert_eq!(app.palette.on_accent, egui::Color32::BLACK);
+
+        app.custom_themes = crate::theme::Catalog::preview(Vec::new(), true);
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette, Palette::dark());
+        app.custom_themes = crate::theme::Catalog::default();
 
         app.settings.theme = ThemeChoice::Light;
         app.apply_theme(&ctx);
