@@ -28572,7 +28572,6 @@ mod tests {
                 Stop::Settings,
                 Stop::Profile,
                 Stop::NewChat,
-                Stop::MarkAllRead,
                 Stop::Sidebar,
                 Stop::Search,
                 Stop::All,
@@ -32623,8 +32622,8 @@ mod rail_tests {
         }
     }
 
-    /// Only the Chats header offers Mark all as read alongside its other
-    /// controls; the starred messages' header has only Back and its title, and
+    /// The list header keeps only New chat and Hide the chat list beside its
+    /// title; the starred messages' header has only Back and its title, and
     /// the Calls tab's New call and Clear call history.
     #[test]
     fn the_list_header_has_only_its_own_buttons() {
@@ -32641,11 +32640,7 @@ mod rail_tests {
         };
         for macos in [false, true] {
             let (_app, ctx) = open("chat", macos);
-            assert_eq!(
-                in_header(&ctx),
-                [Stop::NewChat, Stop::MarkAllRead, Stop::Sidebar],
-                "{macos}"
-            );
+            assert_eq!(in_header(&ctx), [Stop::NewChat, Stop::Sidebar], "{macos}");
             let (_app, ctx) = open("starred", macos);
             assert_eq!(in_header(&ctx), [Stop::Back], "{macos}");
             let (_app, ctx) = open("calls", macos);
@@ -32657,13 +32652,57 @@ mod rail_tests {
         }
     }
 
+    /// The Chats button's menu, opened with the mouse or the keyboard, marks
+    /// the list's chats read. The button itself still only goes to Chats.
     #[test]
-    fn mark_all_read_button_clears_unread_chats_and_disables_itself() {
-        let (mut app, ctx) = open("chat", false);
-        let button = stop_rect(&ctx, Stop::MarkAllRead).expect("unread chats enable the button");
-        click(&mut app, &ctx, 1180.0, button.center());
-        assert!(app.unread_unlocked_chats().next().is_none());
-        assert!(stop_rect(&ctx, Stop::MarkAllRead).is_none());
+    fn the_chats_buttons_menu_marks_every_chat_read() {
+        for keyboard in [false, true] {
+            let (mut app, ctx) = open("chat", false);
+            assert!(app.chats_to_mark_read().next().is_some());
+            let button = destination_rect(&ctx, Destination::Chats).center();
+            click(&mut app, &ctx, 1180.0, button);
+            assert!(app.chats_to_mark_read().next().is_some());
+            let key = |key, modifiers| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            if keyboard {
+                ctx.memory_mut(|memory| {
+                    memory.request_focus(rail::destination_id(Destination::Chats));
+                });
+                frame(&mut app, &ctx, 1180.0, Vec::new());
+                let open = key(egui::Key::F10, egui::Modifiers::SHIFT);
+                frame(&mut app, &ctx, 1180.0, vec![open]);
+            } else {
+                frame(
+                    &mut app,
+                    &ctx,
+                    1180.0,
+                    vec![egui::Event::PointerMoved(button)],
+                );
+                for pressed in [true, false] {
+                    let event = egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    frame(&mut app, &ctx, 1180.0, vec![event]);
+                }
+            }
+            frame(&mut app, &ctx, 1180.0, Vec::new());
+            let down = key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+            if !keyboard {
+                frame(&mut app, &ctx, 1180.0, vec![down]);
+            }
+            let enter = key(egui::Key::Enter, egui::Modifiers::NONE);
+            frame(&mut app, &ctx, 1180.0, vec![enter]);
+            frame(&mut app, &ctx, 1180.0, Vec::new());
+            assert!(app.chats_to_mark_read().next().is_none(), "{keyboard}");
+        }
     }
 
     /// Opening Calls keeps the open chat beside the history; picking a row

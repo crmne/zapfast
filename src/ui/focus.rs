@@ -50,7 +50,6 @@ pub enum Stop {
     Back,
     ClearCallLog,
     NewChat,
-    MarkAllRead,
     Sidebar,
     Search,
     /// The first chip, All, on the chat list and on the Calls page.

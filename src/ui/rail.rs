@@ -530,9 +530,31 @@ fn destination_button(
         }
     }
     let response = response.on_hover_text(label).tab_stop(stop);
+    if destination == Destination::Chats {
+        let menu = fastframe_ui::Menu::new().id(chats_menu_id());
+        menu.show_context(&response, |menu| chats_menu(app, menu));
+    }
     if response.clicked() {
         let actions = destination.actions(app);
         app.actions.extend(actions);
+    }
+}
+
+pub fn chats_menu_id() -> egui::Id {
+    egui::Id::unique("rail-chats-menu")
+}
+
+/// The Chats button's own menu, on a right-click or Shift+F10. Marking every
+/// chat read cannot be undone, so it takes a second, named step.
+fn chats_menu(app: &mut App, menu: &mut fastframe_ui::MenuUi<'_>) {
+    let available = app.chats_to_mark_read().next().is_some();
+    if super::menu::item_enabled(
+        menu,
+        Some(Icon::CheckCheck),
+        &gettext(app.locale, "Mark all as read"),
+        available,
+    ) {
+        app.actions.push(Action::MarkAllRead);
     }
 }
 

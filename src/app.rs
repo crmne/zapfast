@@ -7550,15 +7550,19 @@ impl App {
         self.link_history.insert((account, chat));
     }
 
-    pub(crate) fn unread_unlocked_chats(&self) -> impl Iterator<Item = &Chat> {
+    /// The chats Mark all as read clears: never a locked one, and archived
+    /// ones only while the archive is on screen, since each chat marked may
+    /// send receipts that cannot be taken back.
+    pub(crate) fn chats_to_mark_read(&self) -> impl Iterator<Item = &Chat> {
+        let archive = crate::ui::rail::Destination::Archived.lit(self);
         self.chats
             .iter()
-            .filter(|chat| chat.looks_unread() && !chat.locked)
+            .filter(move |chat| chat.looks_unread() && !chat.locked && (archive || !chat.archived))
     }
 
     fn mark_all_read(&mut self) {
         let chats: Vec<_> = self
-            .unread_unlocked_chats()
+            .chats_to_mark_read()
             .map(|chat| chat.id.clone())
             .collect();
         for chat in chats {
@@ -24433,7 +24437,7 @@ mod tests {
     }
 
     #[test]
-    fn mark_all_read_uses_the_active_account_and_skips_locked_chats() {
+    fn mark_all_read_uses_the_active_account_and_skips_locked_and_unseen_archived_chats() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, mut other_commands) = two_accounts(directory.path());
         let (backend, mut commands) = Backend::recording();
@@ -24455,17 +24459,30 @@ mod tests {
 
         assert_eq!(
             app.chats.iter().map(Chat::looks_unread).collect::<Vec<_>>(),
-            [false, false, true, false]
+            [false, true, true, false]
         );
         assert_eq!(app.accounts[1].chats[0].unread, 2);
         assert!(other_commands.try_recv().is_err());
-        for expected in ["counted@s.whatsapp.net", "archived@s.whatsapp.net"] {
-            assert!(matches!(
-                commands.try_recv().unwrap(),
-                Command::MarkRead { chat, receipts: false } if chat == expected
-            ));
-        }
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::MarkRead { chat, receipts: false } if chat == "counted@s.whatsapp.net"
+        ));
         assert!(commands.try_recv().is_err());
+
+        // The archive left open behind another page is not on screen.
+        app.show_archived = true;
+        app.page = Page::Calls;
+        app.apply(Action::MarkAllRead, &egui::Context::default());
+        assert!(commands.try_recv().is_err());
+
+        app.page = Page::Chats;
+        app.apply(Action::MarkAllRead, &egui::Context::default());
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::MarkRead { chat, receipts: false } if chat == "archived@s.whatsapp.net"
+        ));
+        assert!(commands.try_recv().is_err());
+        assert!(app.chats[2].looks_unread(), "a locked chat stays unread");
     }
 
     #[test]
