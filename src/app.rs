@@ -672,6 +672,10 @@ pub struct App {
     pub new_chat_search: String,
     /// What the reader typed to find a contact to send as a card.
     pub send_contact_search: String,
+    /// The contact picked there, while the dialog asks before sending it.
+    pub send_contact_picked: Option<ChatId>,
+    /// Moves focus to the dialog's Send button, or back to its search.
+    pub focus_send_contact: bool,
     /// Last answer from the slow code verifier, keyed by what was checked.
     chat_lock_check: std::cell::RefCell<Option<(String, Option<String>, bool)>>,
     /// Receipts of the message whose "Message info" is open.
@@ -1896,6 +1900,8 @@ impl App {
             chat_lock_error: false,
             new_chat_search: String::new(),
             send_contact_search: String::new(),
+            send_contact_picked: None,
+            focus_send_contact: false,
             chat_lock_check: Default::default(),
             message_receipts: None,
             receipts_watch: None,
@@ -5114,6 +5120,15 @@ impl App {
                         self.ensure_loaded(&open);
                     }
                 }
+                // The question can outlast its chat's turn on screen, but not
+                // name one that was locked or removed meanwhile.
+                if live
+                    && !self.locked_folder_open()
+                    && matches!(&self.dialog, Some(Dialog::SendContact(chat))
+                        if self.chat(chat).is_none_or(|chat| chat.locked))
+                {
+                    self.dialog = None;
+                }
             }
             Event::ChatMedia { chat, items, .. } => {
                 // An album for a chat the viewer has already left, or from an
@@ -7759,9 +7774,12 @@ impl App {
         self.pending_notifications
             .retain(|pending| pending.account != account || pending.chat != id);
         self.reset_notification_throttle(&id);
-        // The contact picker sends to the chat it was opened from, so it does
-        // not stay over another one.
-        if matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat != &id) {
+        // The contact picker sends to the chat it was opened from, so its
+        // list does not stay over another one. Its question names that chat
+        // and stays.
+        if self.send_contact_picked.is_none()
+            && matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat != &id)
+        {
             self.dialog = None;
         }
         if self.open_chat.as_deref() != Some(id.as_str()) {
@@ -8999,12 +9017,14 @@ impl App {
         let destination = match &action {
             Action::SendText { chat, .. }
             | Action::SendLocation { chat, .. }
-            | Action::SendContact { chat, .. }
             | Action::ReplyInteractive { chat, .. }
             | Action::CreatePoll { chat, .. }
             | Action::VotePoll { chat, .. }
             | Action::React { chat, .. } => Some(chat.as_str()),
-            Action::SendPending { account, chat, .. } if account == &self.account().id => {
+            Action::SendPending { account, chat, .. }
+            | Action::SendContact { account, chat, .. }
+                if account == &self.account().id =>
+            {
                 Some(chat.as_str())
             }
             Action::SendGif(_)
@@ -10926,19 +10946,52 @@ impl App {
             Action::ClearChat(chat) => self.backend.send(Command::ClearChat(chat)),
             // A card goes only to the chat on screen, which may have closed
             // between the click and here.
+            Action::PickContact(contact) => {
+                self.send_contact_picked = Some(contact);
+                self.focus_send_contact = true;
+            }
+            Action::BackToContacts => {
+                self.send_contact_picked = None;
+                self.focus_send_contact = true;
+                // The list belongs over its own chat.
+                if matches!(&self.dialog, Some(Dialog::SendContact(chat))
+                    if self.open_chat.as_ref() != Some(chat))
+                {
+                    self.dialog = None;
+                }
+            }
             Action::SendContact {
+                account,
                 chat,
                 contact,
                 name,
-            } if self.open_chat.as_deref() == Some(chat.as_str()) => {
-                self.backend.send(Command::SendContact {
+            } => {
+                // Another chat or account may have come on screen since: the
+                // card still goes where the dialog said, unless that chat has
+                // been locked away.
+                let active = account == self.account().id;
+                let folder_open = active && self.locked_folder_open();
+                let Some(sender) = self.accounts.iter().find(|known| known.id == account) else {
+                    return;
+                };
+                if !folder_open
+                    && sender
+                        .chats
+                        .iter()
+                        .any(|known| known.id == chat && known.locked)
+                {
+                    return;
+                }
+                let on_screen = active && sender.open_chat.as_ref() == Some(&chat);
+                sender.backend.send(Command::SendContact {
                     chat,
                     contact,
                     name,
                 });
-                self.follow_outgoing();
+                if on_screen {
+                    self.follow_outgoing();
+                }
             }
-            Action::SendContact { .. } => {}
             Action::SetPinned(chat, pinned) => {
                 if pinned && self.pinned_count() >= self.pin_limit {
                     self.toast(format!("You can only pin {} chats", self.pin_limit));
@@ -10997,6 +11050,7 @@ impl App {
                 }
                 if matches!(dialog, Dialog::SendContact(_)) {
                     self.send_contact_search.clear();
+                    self.send_contact_picked = None;
                 }
                 if dialog == Dialog::NewChat {
                     self.new_chat_search.clear();
@@ -11069,6 +11123,7 @@ impl App {
                     None
                 };
                 self.invite = None;
+                self.send_contact_picked = None;
                 self.forward_search.clear();
                 self.forward_titles.borrow_mut().clear();
                 self.forward_recipients.clear();
@@ -30634,6 +30689,7 @@ mod tests {
         app.reply_to = Some("synthetic-quote".into());
         app.apply(
             Action::SendContact {
+                account: app.account().id.clone(),
                 chat: "15550000003@s.whatsapp.net".into(),
                 contact: "15550000001@s.whatsapp.net".into(),
                 name: "Saved Person".into(),
@@ -30724,7 +30780,9 @@ mod tests {
         app.backend = backend;
         let ctx = egui::Context::default();
         let chat = "15550000003@s.whatsapp.net";
+        let account = app.account().id.clone();
         let send = || Action::SendContact {
+            account: account.clone(),
             chat: chat.into(),
             contact: "15550000001@s.whatsapp.net".into(),
             name: "Saved Person".into(),
@@ -30747,6 +30805,72 @@ mod tests {
         assert_eq!(app.dialog, None, "the picker goes with its chat");
         app.apply(send(), &ctx);
         assert!(!sent(&mut commands), "no card for a closed chat");
+    }
+
+    /// The question names its chat, so it stays when another chat opens, and
+    /// the card goes to the named chat. Going back to the list, which names
+    /// none, closes the dialog there.
+    #[test]
+    fn a_picked_contact_goes_to_the_chat_its_dialog_was_opened_for() {
+        let mut app = app();
+        let (backend, mut commands, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let first = "15550000003@s.whatsapp.net";
+        let other = "15550000001@s.whatsapp.net";
+        app.chats = vec![
+            Chat::new(first.into(), "First".into()),
+            Chat::new(other.into(), "Other".into()),
+        ];
+        app.open_chat(first.into());
+        app.apply(Action::ShowDialog(Dialog::SendContact(first.into())), &ctx);
+        app.apply(Action::PickContact(other.into()), &ctx);
+        app.open_chat(other.into());
+        assert_eq!(app.dialog, Some(Dialog::SendContact(first.into())));
+        app.apply(
+            Action::SendContact {
+                account: app.account().id.clone(),
+                chat: first.into(),
+                contact: other.into(),
+                name: "Other".into(),
+            },
+            &ctx,
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::SendContact { chat, .. } => Some(chat),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [first]);
+        app.apply(Action::BackToContacts, &ctx);
+        assert_eq!(app.dialog, None);
+    }
+
+    /// A Send pressed just before another account comes on screen still goes
+    /// out from the account the dialog was opened in.
+    #[test]
+    fn a_picked_contact_is_sent_by_the_account_that_picked_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut second) = two_accounts(directory.path());
+        let (backend, mut first, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "15550000003@s.whatsapp.net";
+        let send = Action::SendContact {
+            account: app.account().id.clone(),
+            chat: chat.into(),
+            contact: "15550000001@s.whatsapp.net".into(),
+            name: "Saved Person".into(),
+        };
+        app.switch_account(&AccountId::parse("2").unwrap());
+        app.apply(send, &ctx);
+        let sent = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, Command::SendContact { .. }))
+                .count()
+        };
+        assert_eq!((sent(&mut first), sent(&mut second)), (1, 0));
     }
 
     #[test]

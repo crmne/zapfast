@@ -3594,6 +3594,15 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "send-contact" => {
                 app.dialog = app.open_chat.clone().map(Dialog::SendContact);
             }
+            // The question asked once a contact is picked.
+            "send-contact-confirm" | "send-contact-group" => {
+                if part == "send-contact-group" {
+                    app.open_chat = Some(FAMILY.to_owned());
+                }
+                app.dialog = app.open_chat.clone().map(Dialog::SendContact);
+                app.actions
+                    .push(crate::model::Action::PickContact(SAMPLES[2].id.to_owned()));
+            }
             "shortcuts" => app.dialog = Some(Dialog::Shortcuts),
             "about" => app.dialog = Some(Dialog::About),
             "failed" => {
@@ -11345,6 +11354,8 @@ mod tests {
             "new-contact",
             "send-contact",
             "send-contact,light",
+            "send-contact-confirm",
+            "send-contact-group,light",
             "accounts",
             "accounts,light",
             "accounts-closed",
@@ -21560,6 +21571,72 @@ mod tests {
         let nodes = accessible_nodes(&mut on.app, &on.ctx, Vec::new());
         assert!(nodes.iter().any(|(label, ..)| label == "Copy text"));
         assert!(!nodes.iter().any(|(label, ..)| label == "View invite"));
+    }
+
+    /// Picking a contact only asks: Escape goes back to the search as it
+    /// was, a held Enter does not answer, and Enter on Send, which has the
+    /// focus, sends once to the chat the dialog was opened for.
+    #[test]
+    fn a_picked_contact_is_sent_only_once_confirmed() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let chat = app.open_chat.clone().unwrap();
+        app.actions
+            .push(crate::model::Action::ShowDialog(Dialog::SendContact(
+                chat.clone(),
+            )));
+        render(&mut app, &ctx);
+        app.send_contact_search = "grace".into();
+        app.backend.record_demo_commands();
+        let sent = |app: &mut App| {
+            app.backend
+                .take_demo_commands()
+                .into_iter()
+                .filter_map(|command| match command {
+                    crate::backend::Command::SendContact { chat, contact, .. } => {
+                        Some((chat, contact))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let enter = |app: &mut App| {
+            press_key(app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+            render(app, &ctx);
+        };
+        for confirm in [false, true] {
+            render(&mut app, &ctx);
+            for _ in 0..12 {
+                if focused_label(&mut app, &ctx).is_some_and(|label| label.starts_with("Grace")) {
+                    break;
+                }
+                press_key(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
+                release_key(&mut app, &ctx, egui::Key::Tab);
+            }
+            // Enter picks, and its repeats while held answer nothing.
+            enter(&mut app);
+            assert_eq!(app.send_contact_picked.as_deref(), Some(SAMPLES[2].id));
+            assert_eq!(focused_label(&mut app, &ctx).as_deref(), Some("Send"));
+            enter(&mut app);
+            assert!(sent(&mut app).is_empty(), "picking alone sends nothing");
+            release_key(&mut app, &ctx, egui::Key::Enter);
+            if confirm {
+                enter(&mut app);
+                enter(&mut app);
+            } else {
+                press_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+                release_key(&mut app, &ctx, egui::Key::Escape);
+                assert_eq!(app.dialog, Some(Dialog::SendContact(chat.clone())));
+                assert_eq!(app.send_contact_picked, None);
+                assert_eq!(app.send_contact_search, "grace");
+                assert!(sent(&mut app).is_empty(), "Escape sends nothing");
+            }
+        }
+        assert_eq!(sent(&mut app), [(chat, SAMPLES[2].id.to_owned())]);
+        assert_eq!(app.dialog, None);
     }
 
     /// "Go to replied message" goes where clicking the quote goes, and

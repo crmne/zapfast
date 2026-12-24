@@ -323,6 +323,10 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     if escape {
         if app.show_update {
             actions.push(Action::CloseUpdate);
+        } else if matches!(app.dialog, Some(Dialog::SendContact(_)))
+            && app.send_contact_picked.is_some()
+        {
+            actions.push(Action::BackToContacts);
         } else if app.dialog.is_some() {
             actions.push(Action::CloseDialog);
         } else if recording {

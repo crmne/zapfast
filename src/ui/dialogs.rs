@@ -628,6 +628,10 @@ fn new_chat(app: &mut App, ui: &mut egui::Ui) {
 
 /// Picks one of the reader's contacts to send to a chat as a contact card.
 fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
+    if let Some(contact) = app.send_contact_picked.clone() {
+        confirm_send_contact(app, ui, chat, &contact);
+        return;
+    }
     let palette = app.palette;
     title(ui, app, &crate::i18n::gettext(app.locale, "Send contact"));
     let width = ui.available_width();
@@ -642,7 +646,8 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         &search_hint,
         width,
     );
-    if ui.memory(|memory| memory.focused().is_none()) {
+    if std::mem::take(&mut app.focus_send_contact) || ui.memory(|memory| memory.focused().is_none())
+    {
         search.request_focus();
     }
     let needle = crate::util::search_key(app.send_contact_search.trim());
@@ -692,16 +697,81 @@ fn send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                     })
                     .inner;
                 if clicked {
-                    app.actions.push(Action::SendContact {
-                        chat: chat.to_owned(),
-                        contact: contact.clone(),
-                        name: app.card_name(&contact),
-                    });
-                    app.actions.push(Action::CloseDialog);
+                    app.actions.push(Action::PickContact(contact));
                 }
             }
         });
     cancel_row(app, ui);
+}
+
+/// Asks before sending the picked contact's number, naming who gets it.
+fn confirm_send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str, contact: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    // A held Enter that picked the contact must not press Send as well.
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    repeat: true,
+                    ..
+                }
+            )
+        });
+    });
+    title(ui, app, &crate::i18n::gettext(locale, "Send contact"));
+    let name = app.card_name(contact);
+    ui.horizontal(|ui| {
+        let picture = app.avatar(contact);
+        super::widgets::avatar(ui, &palette, &name, contact, 48.0, picture.as_deref());
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_space(4.0);
+            super::widgets::rich_text(ui, &name, theme::medium(14.5), palette.text);
+            if let Some(phone) = crate::model::phone_of(contact) {
+                theme::text(
+                    ui,
+                    crate::util::phone(phone),
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+            }
+        });
+    });
+    ui.add_space(4.0);
+    let question = crate::a11y::fill(
+        &crate::i18n::gettext(locale, "Send {contact}'s contact to {chat}?"),
+        &[("contact", &name), ("chat", &app.chat_title_of(chat))],
+    );
+    theme::paragraph(ui, question, theme::regular(13.5), palette.text);
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let send =
+                theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Send"), true);
+            if std::mem::take(&mut app.focus_send_contact) {
+                send.request_focus();
+            }
+            // The second click of a double-click on the list may land here.
+            if send.clicked() && !send.double_clicked() {
+                app.actions.push(Action::SendContact {
+                    account: app.account().id.clone(),
+                    chat: chat.to_owned(),
+                    contact: contact.to_owned(),
+                    name,
+                });
+                app.actions.push(Action::CloseDialog);
+            }
+            if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
+                .clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
 }
 
 /// The people New chat and New call offer, by name: the contacts and the

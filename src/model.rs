@@ -3975,8 +3975,14 @@ pub enum Action {
         /// Quoted message, in this chat or, for a private reply, in its group.
         quoting: Option<ReplyTarget>,
     },
+    /// Asks before sending the contact picked in the Send contact dialog.
+    PickContact(ChatId),
+    /// Returns from that question to the list, keeping its search.
+    BackToContacts,
     /// Sends one of the reader's contacts as a contact card.
     SendContact {
+        /// The account and chat the picker was opened for.
+        account: AccountId,
         chat: ChatId,
         /// The contact's id, a phone-number address.
         contact: ChatId,

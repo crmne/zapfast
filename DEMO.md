@@ -66,7 +66,8 @@ Use `--demo-page rtl-self` for a self-chat of mixed Hebrew, Arabic, and
 English lines.
 Use `--demo-page composer-tools` to preview the WhatsApp-style composer pill
 and its attachment and poll menu, or `--demo-page location` for the location
-dialog with a spot pasted in, and `send-contact` for the contact picker.
+dialog with a spot pasted in, and `send-contact` for the contact picker
+(`send-contact-confirm` with a contact picked, `send-contact-group` for a group).
 `camera` opens the camera to take a photo,
 with a stock picture in place of a real one, and `camera-failed` shows it
 without a camera. `typing`, `mention`, and
