@@ -22383,6 +22383,11 @@ mod tests {
         assert_eq!(app.palette.accent, egui::Color32::RED);
         assert_eq!(app.palette.on_accent, egui::Color32::BLACK);
 
+        app.settings.theme = ThemeChoice::Messages;
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette, Palette::messages());
+
+        app.settings.theme = ThemeChoice::System;
         app.custom_themes = crate::theme::Catalog::preview(Vec::new(), true);
         app.apply_theme(&ctx);
         assert_eq!(app.palette, Palette::dark());
@@ -22391,6 +22396,15 @@ mod tests {
         app.settings.theme = ThemeChoice::Light;
         app.apply_theme(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Light, "a chosen theme wins");
+        assert_eq!(app.palette, Palette::light());
+
+        app.settings.theme = ThemeChoice::System;
+        app.system_appearance =
+            Some(crate::appearance::SystemAppearance::fixed(false).with_accent());
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette.accent, egui::Color32::RED);
+        app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(false));
+        app.apply_theme(&ctx);
         assert_eq!(app.palette, Palette::light());
     }
 

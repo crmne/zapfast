@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use zbus::zvariant::{OwnedValue, Value};
 
-const UNKNOWN: u8 = 0;
 const DARK: u8 = 1;
 const LIGHT: u8 = 2;
 
@@ -210,7 +209,7 @@ mod tests {
 
     #[test]
     fn a_change_wakes_the_window_once() {
-        let scheme = AtomicU8::new(UNKNOWN);
+        let scheme = AtomicU8::default();
         let woken = std::cell::Cell::new(0);
         let wake = || woken.set(woken.get() + 1);
         publish(&scheme, 1, &wake);
