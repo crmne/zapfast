@@ -16,6 +16,10 @@ ZapFast reconnects by itself after a lost connection, within about five
 seconds once it notices. Text refused while offline goes back to its chat's
 composer, unless that chat already has other text there.
 
+If the connection fails several times, ZapFast shows the latest error for
+each account. The warning disappears when the account reconnects, unless
+another account still has the same error.
+
 Enter sends and Shift+Enter adds a line. Turn off **Enter sends** in Settings
 to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
 After five seconds without input, the text cursor stays visible without

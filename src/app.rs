@@ -11737,18 +11737,17 @@ impl App {
         });
     }
 
-    /// Shows why this account's link failed, until it is dismissed or the
-    /// account is connected again.
+    /// Shows the latest connection failure until the user dismisses it or
+    /// this account reconnects.
     fn toast_connection_error(&mut self, message: String) {
+        self.clear_connection_error();
         let account = self.account().id.clone();
-        self.connection_errors.retain(|(id, _)| *id != account);
         self.connection_errors.push((account, message.clone()));
         self.toast_error(message);
     }
 
-    /// Takes back this account's connection error now that it is connected
-    /// (#1580). Another account that failed the same way shares the toast and
-    /// keeps it.
+    /// Clears this account's previous warning on replacement or reconnect
+    /// (#1580). Another account with the same warning keeps the shared toast.
     fn clear_connection_error(&mut self) {
         let account = self.account().id.clone();
         let Some(index) = self
@@ -14458,6 +14457,36 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("Back online"))
         );
+    }
+
+    #[test]
+    fn consecutive_connection_errors_clear_on_reconnect() {
+        let mut app = app();
+        app.toast_error("Could not send");
+        for reason in ["Timeout", "Unavailable"] {
+            app.apply_backend_event(
+                Event::ConnectionError(format!("WhatsApp connection failed ({reason})")),
+                true,
+            );
+        }
+        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
+        assert_eq!(error_toasts(&app), ["Could not send"]);
+    }
+
+    #[test]
+    fn consecutive_connection_errors_keep_another_accounts_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(root.path());
+        let shared = || Event::ConnectionError("Connection failed".into());
+        app.apply_backend_event(shared(), true);
+        app.active = 1;
+        app.apply_backend_event(shared(), true);
+        app.apply_backend_event(Event::ConnectionError("Connection timed out".into()), true);
+        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
+        assert_eq!(error_toasts(&app), ["Connection failed"]);
+        app.active = 0;
+        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
+        assert!(error_toasts(&app).is_empty());
     }
 
     #[test]
