@@ -1525,17 +1525,35 @@ mod idle_tests {
             app.actions
         );
 
-        // Mirrored, Back starts the header from the right, as far in.
-        app.locale = crate::i18n::Locale::Arabic;
-        let (_, header) = run(&mut app, 480.0, Vec::new());
-        let header = header.expect("the conversation header is drawn");
-        let mirrored = ctx
-            .data(|data| data.get_temp::<egui::Rect>(conversation::back_button_id()))
-            .expect("Back is drawn");
-        assert!(
-            (480.0 - mirrored.right() - back_rect.left()).abs() < 1.0,
-            "back={mirrored:?}, was {back_rect:?}, header={header:?}"
-        );
+        // Mirrored, Back starts the header from the right, as far in. On macOS
+        // only the left end clears the traffic lights, so that room is not
+        // mirrored with it. The preview covers that on every platform.
+        for mac in [false, true] {
+            if mac {
+                crate::theme::preview_macos(&ctx);
+            }
+            let mut inset = |locale: crate::i18n::Locale| {
+                app.locale = locale;
+                let (_, header) = run(&mut app, 480.0, Vec::new());
+                let header = header.expect("the conversation header is drawn");
+                let back = ctx
+                    .data(|data| data.get_temp::<egui::Rect>(conversation::back_button_id()))
+                    .expect("Back is drawn");
+                if locale.rtl() {
+                    header.right() - back.right()
+                } else {
+                    back.left() - header.left()
+                }
+            };
+            let left = inset(crate::i18n::Locale::English);
+            let right = inset(crate::i18n::Locale::Arabic);
+            let lights = rail::lights_past(&ctx, 0.0);
+            assert!(!mac || lights > 0.0, "the traffic lights take room");
+            assert!(
+                (left - lights - right).abs() < 1.0,
+                "macOS {mac}: {left} from the left, {lights} of it for the lights, {right} from the right"
+            );
+        }
     }
 
     #[test]
