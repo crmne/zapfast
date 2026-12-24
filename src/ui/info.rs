@@ -2477,7 +2477,7 @@ pub fn group_photo_id() -> egui::Id {
     egui::Id::unique("group-photo")
 }
 
-/// The group's big photo, which opens a menu to change or remove it.
+/// The group's big photo, which opens a menu to view, change or remove it.
 fn group_photo(
     app: &App,
     ui: &mut egui::Ui,
@@ -2494,14 +2494,20 @@ fn group_photo(
         .on_hover_text(label.as_ref());
     ui.ctx()
         .data_mut(|data| data.insert_temp(group_photo_id(), response.rect));
+    let view = crate::i18n::gettext(app.locale, "View photo");
     let change = crate::i18n::gettext(app.locale, "Change photo");
     let remove = crate::i18n::gettext(app.locale, "Remove photo");
     let mut chosen = None;
     fastframe_ui::Menu::new().show(&response, |ui| {
+        // Only a photo that is there can be viewed or removed.
+        if let Some(picture) = picture
+            && super::menu::item(ui, Some(Icon::Eye), &view)
+        {
+            chosen = Some(view_photo(picture));
+        }
         if super::menu::item(ui, Some(Icon::Image), &change) {
             chosen = Some(Action::PickGroupPicture(id.to_owned()));
         }
-        // Only a photo that is there can be removed.
         if picture.is_some() && super::menu::item(ui, Some(Icon::Trash), &remove) {
             chosen = Some(Action::RemoveGroupPicture(id.to_owned()));
         }

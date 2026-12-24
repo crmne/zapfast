@@ -14920,6 +14920,48 @@ mod tests {
         );
     }
 
+    /// The photo of a group we can edit opens a menu, whose first row shows
+    /// the photo in the viewer (#1451). A group without one has nothing to view.
+    #[test]
+    fn a_group_photo_can_be_viewed_from_its_menu() {
+        for with_photo in [true, false] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some("group-info"));
+            let group = SAMPLES[1].id;
+            if !with_photo {
+                app.avatars.insert(group.into(), None);
+                app.avatars_full.insert(group.into(), None);
+            }
+            let photo = app.avatar_full(group).or_else(|| app.avatar(group));
+            assert_eq!(photo.is_some(), with_photo);
+            let size = (1180.0, 780.0);
+            info_frame(&mut app, &ctx, size, Vec::new());
+            let pos = ctx
+                .data(|data| data.get_temp::<egui::Rect>(crate::ui::info::group_photo_id()))
+                .expect("the photo is on screen")
+                .center();
+            info_click(&mut app, &ctx, size, pos);
+            info_frame(&mut app, &ctx, size, Vec::new());
+            let shapes = info_frame(&mut app, &ctx, size, Vec::new());
+            assert!(drawn_text(&shapes).contains(&"Change photo".to_owned()));
+            let view = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "View photo" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            assert_eq!(view.is_some(), with_photo);
+            if let Some(view) = view {
+                info_click(&mut app, &ctx, size, view);
+                let shown = app.image_preview.as_ref().expect("the viewer opens");
+                assert_eq!(shown.path(), photo.as_deref());
+                assert!(shown.stands_alone(), "it belongs to no message");
+            }
+        }
+    }
+
     /// A failure notice in an audio message's player stays inside the bubble
     /// instead of widening it past its settled card width.
     #[test]
