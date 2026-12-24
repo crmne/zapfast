@@ -140,7 +140,7 @@ pub fn connector() -> Result<Connector, anyhow::Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use rustls::pki_types::pem::PemObject;
@@ -172,7 +172,7 @@ F6Uv54D54Hwo61grm6vNJVO9k8sSQh3IVn4=\n\
 -----END CERTIFICATE-----\n";
 
     /// Signed `SERVER`, a certificate for localhost.
-    const SERVER_AUTHORITY: &str = "-----BEGIN CERTIFICATE-----\n\
+    pub(crate) const SERVER_AUTHORITY: &str = "-----BEGIN CERTIFICATE-----\n\
 MIIBajCCAQ+gAwIBAgIBAzAKBggqhkjOPQQDAjAjMSEwHwYDVQQDDBhaYXBGYXN0\n\
 IHRlc3QgYXV0aG9yaXR5IDMwIBcNMjYxMjI0MTM1ODQ4WhgPMjEyNjExMzAxMzU4\n\
 NDhaMCMxITAfBgNVBAMMGFphcEZhc3QgdGVzdCBhdXRob3JpdHkgMzBZMBMGByqG\n\
@@ -262,7 +262,7 @@ g+LD0gIgBZ3PLOcVTsVGnOYyWUcRGJDdwvhW9A7APkH2poJN9wI=\n\
 
     /// Answers every connection to a port of its own on localhost with
     /// `SERVER`'s certificate, and returns its address.
-    fn https_server() -> String {
+    pub(crate) fn https_server() -> String {
         use base64::Engine as _;
         use std::io::{Read as _, Write as _};
         let key = base64::engine::general_purpose::STANDARD

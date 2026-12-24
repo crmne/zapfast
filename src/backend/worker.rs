@@ -3947,6 +3947,33 @@ impl Worker {
                 return;
             }
         };
+        match self.build_bot(store).await {
+            Ok(bot) => {
+                let handle = bot.spawn();
+                let client = handle.client();
+                // A store with no paired phone is not linked yet: `Connecting`
+                // would leave the linking screen for an empty chat list.
+                let status = if client.pn().is_some() {
+                    LinkStatus::Connecting
+                } else {
+                    self.unlinked()
+                };
+                self.client = Some(client);
+                self.handle = Some(handle);
+                self.set_status(status);
+            }
+            Err(error) => self.set_status(LinkStatus::Failed(
+                crate::i18n::gettext(self.locale, "Could not start WhatsApp: {error}")
+                    .replace("{error}", &error.to_string()),
+            )),
+        }
+    }
+
+    /// The protocol client over `store`, not started yet.
+    async fn build_bot(
+        &self,
+        store: whatsapp_rust::store::SqliteStore,
+    ) -> Result<Bot, whatsapp_rust::bot::BotBuilderError> {
         let sender = self.wa_sender.clone();
         let mut cache_config = whatsapp_rust::CacheConfig::default();
         cache_config.original_message_resolver = Some(Arc::new(message_secrets::Resolver {
@@ -3989,7 +4016,7 @@ impl Worker {
                 }
             }
         };
-        let bot = builder
+        builder
             // WhatsApp reads the linked-device name, version, and icon at pairing.
             .with_device_props(
                 DevicePropsOverride::new()
@@ -4003,27 +4030,7 @@ impl Worker {
                 session: self.account_session,
             })
             .build()
-            .await;
-        match bot {
-            Ok(bot) => {
-                let handle = bot.spawn();
-                let client = handle.client();
-                // A store with no paired phone is not linked yet: `Connecting`
-                // would leave the linking screen for an empty chat list.
-                let status = if client.pn().is_some() {
-                    LinkStatus::Connecting
-                } else {
-                    self.unlinked()
-                };
-                self.client = Some(client);
-                self.handle = Some(handle);
-                self.set_status(status);
-            }
-            Err(error) => self.set_status(LinkStatus::Failed(
-                crate::i18n::gettext(self.locale, "Could not start WhatsApp: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
-        }
+            .await
     }
 
     /// New downloads use account/chat folders inside the chosen destination.
@@ -20707,6 +20714,53 @@ mod tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::Info(_)))
         );
+    }
+
+    /// Without a proxy, the protocol library's own requests (its version
+    /// request, which linking needs, and media) trust `ZAPFAST_CA_BUNDLE`.
+    /// The bundle is read once from the environment, so a process of its own
+    /// runs the check: this same test, told the server's address.
+    #[tokio::test]
+    async fn the_client_built_without_a_proxy_trusts_the_certificate_bundle() {
+        use whatsapp_rust::wacore::net::HttpRequest;
+        const SERVER: &str = "ZAPFAST_TEST_HTTPS_SERVER";
+        let directory = tempfile::tempdir().unwrap();
+        if let Ok(url) = std::env::var(SERVER) {
+            let (worker, _events, _, _) = receipt_tests::worker();
+            let store = device_store::open(worker.locale, &directory.path().join("session.db"))
+                .await
+                .unwrap();
+            // Build only: never run or spawn this bot, so it stays offline.
+            let bot = worker.build_bot(store).await.unwrap();
+            let answer = bot
+                .client()
+                .http_client()
+                .execute(HttpRequest::get(&url))
+                .await
+                .unwrap();
+            assert_eq!(answer.status_code, 200);
+            return;
+        }
+        let bundle = directory.path().join("bundle.crt");
+        std::fs::write(&bundle, crate::tls::tests::SERVER_AUTHORITY).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        for proxy in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"] {
+            child
+                .env_remove(proxy)
+                .env_remove(proxy.to_ascii_lowercase());
+        }
+        let run = child
+            .args([
+                "--exact",
+                "backend::worker::tests::the_client_built_without_a_proxy_trusts_the_certificate_bundle",
+            ])
+            .env("ZAPFAST_CA_BUNDLE", &bundle)
+            .env(SERVER, crate::tls::tests::https_server())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
     }
 
     pub(super) async fn offline_client(directory: &tempfile::TempDir) -> Arc<Client> {
