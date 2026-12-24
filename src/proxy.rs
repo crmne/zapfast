@@ -549,11 +549,30 @@ pub fn https_ready() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-/// The Settings proxy as a reqwest proxy. reqwest reads the environment
-/// itself when this is `None`.
+/// The proxy for update checks: Settings, then the environment's.
 pub fn reqwest_proxy() -> Result<Option<reqwest::Proxy>, String> {
-    from_settings()
-        .map(|proxy| reqwest_from(&proxy))
+    updates_proxy(
+        from_settings().as_ref(),
+        env_value().as_deref(),
+        reqwest::NoProxy::from_env(),
+    )
+}
+
+/// The environment's address is handed over as the connection reads it:
+/// reqwest's own reading skips one it does not know, such as `socks://`, and
+/// would then go direct. Only an address that is no proxy here either is left
+/// to it (`None`).
+fn updates_proxy(
+    settings: Option<&Proxy>,
+    environment: Option<&str>,
+    no_proxy: Option<reqwest::NoProxy>,
+) -> Result<Option<reqwest::Proxy>, String> {
+    if let Some(settings) = settings {
+        return reqwest_from(settings).map(Some);
+    }
+    environment
+        .and_then(|value| Proxy::parse(value).ok())
+        .map(|proxy| reqwest_from(&proxy).map(|proxy| proxy.no_proxy(no_proxy)))
         .transpose()
 }
 
@@ -702,6 +721,23 @@ mod tests {
             chosen(None, Some("http://127.0.0.1:3128"), Some(next.clone())).unwrap(),
             Some(next)
         );
+    }
+
+    /// reqwest skips `socks://` in the environment, so an update check would
+    /// have gone direct while everything else used the proxy.
+    #[test]
+    fn update_checks_use_the_environment_proxy_the_connection_uses() {
+        let updates = |value| updates_proxy(None, Some(value), None).unwrap();
+        assert!(updates("socks://127.0.0.1:1080").is_some());
+        assert!(updates("127.0.0.1:3128").is_some());
+        assert!(updates("ftp://127.0.0.1").is_none(), "no proxy anywhere");
+        let settings = Proxy::parse("http://127.0.0.1:3128").unwrap();
+        assert!(
+            updates_proxy(Some(&settings), None, None)
+                .unwrap()
+                .is_some()
+        );
+        assert!(updates_proxy(None, None, None).unwrap().is_none());
     }
 
     #[test]
