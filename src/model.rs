@@ -1416,19 +1416,29 @@ impl Content {
         }
     }
 
-    /// The first line of the text the archive search looks at that contains
-    /// `query`, trimmed, or `None` when no line has it. Case and accents do
+    /// The line with the most words of `query`, trimmed, when the text the
+    /// archive search looks at holds them all, or `None`. Case and accents do
     /// not matter, as in the archive's search.
     pub fn text_matching(&self, query: &str) -> Option<String> {
-        let needle = crate::util::search_key(query.trim());
-        if needle.is_empty() {
-            return None;
-        }
-        self.searchable_fields()
+        let terms = crate::util::search_terms(query);
+        let lines: Vec<(&str, String)> = self
+            .searchable_fields()
             .into_iter()
             .flat_map(str::lines)
-            .find(|line| crate::util::search_key(line).contains(&needle))
-            .map(|line| line.trim().to_owned())
+            .map(|line| (line, crate::util::search_key(line)))
+            .collect();
+        let held = |key: &str| terms.iter().filter(|term| key.contains(*term)).count();
+        let all = terms
+            .iter()
+            .all(|term| lines.iter().any(|(_, key)| key.contains(term)));
+        if terms.is_empty() || !all {
+            return None;
+        }
+        // The first of the lines that tie.
+        lines
+            .iter()
+            .min_by_key(|(_, key)| std::cmp::Reverse(held(key)))
+            .map(|(line, _)| line.trim().to_owned())
     }
 
     /// The text fields the archive search matches (its `SEARCHED_TEXT`), so
@@ -4663,6 +4673,18 @@ mod tests {
             None,
             "an empty query matches nothing"
         );
+        let words = super::Content::text("Oi!\nA reunião é hoje\nReunião de março");
+        assert_eq!(
+            words.text_matching("marco reuniao").as_deref(),
+            Some("Reunião de março"),
+            "the line with the most words"
+        );
+        assert_eq!(
+            words.text_matching("marco hoje").as_deref(),
+            Some("A reunião é hoje"),
+            "the first of two lines with one word each"
+        );
+        assert_eq!(words.text_matching("marco zebra"), None, "every word");
         // A caption is searched too, and previewed the same way.
         let photo = super::Content::Image {
             motion: None,

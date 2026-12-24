@@ -696,6 +696,18 @@ pub fn search_key(text: &str) -> String {
         .collect()
 }
 
+/// The words of a message search, each once, folded by [`search_key`]. A
+/// message matches when it holds every one, in any order and inside longer
+/// words.
+pub fn search_terms(query: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    query
+        .split_whitespace()
+        .map(search_key)
+        .filter(|term| !term.is_empty() && seen.insert(term.clone()))
+        .collect()
+}
+
 /// Whether a contact search finds `name`. The whole `needle` may appear
 /// anywhere in it, or each of its words may start a word of `name`, in
 /// order: "will shak" finds "William Shakespeare", and "j d" finds
@@ -1343,6 +1355,18 @@ mod tests {
         assert_eq!(initials("ada"), "A");
         assert_eq!(initials("  "), "#");
         assert_eq!(initials("🎉 Party Planning"), "PP");
+    }
+
+    #[test]
+    fn a_message_search_is_its_folded_words_once_each() {
+        use super::search_terms;
+        assert_eq!(
+            search_terms("  Reunião   AMANHÃ reuniao "),
+            ["reuniao", "amanha"]
+        );
+        // A lone accent folds to nothing and is no word.
+        assert_eq!(search_terms("\u{301} engine"), ["engine"]);
+        assert!(search_terms(" \u{301} ").is_empty());
     }
 
     #[test]

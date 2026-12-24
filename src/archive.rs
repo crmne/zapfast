@@ -494,11 +494,10 @@ const SEARCH_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp,
 /// never drawn.
 const BARE_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, NULL AS thumbnail, mentions, forwarded, delivered_at, read_at, history_order";
 
-/// The text a search matches, folded by [`SEARCH_KEY`] so case and accents
-/// do not matter: text, captions, file names, poll questions, contact names
-/// and places, one per line. `Content::text_matching` previews from the same
-/// fields.
-const SEARCHED_TEXT: &str = "search_key(
+/// The text a search looks in: text, captions, file names, poll questions,
+/// contact names and places, one per line. `Content::text_matching` previews
+/// from the same fields.
+const SEARCHED_TEXT: &str = "(
     coalesce(json_extract(content, '$.text'), '') || char(10) ||
     coalesce(json_extract(content, '$.caption'), '') || char(10) ||
     coalesce(json_extract(content, '$.file_name'), '') || char(10) ||
@@ -508,48 +507,59 @@ const SEARCHED_TEXT: &str = "search_key(
     coalesce(json_extract(content, '$.name'), '')
 )";
 
-/// The SQL function that folds text as [`crate::util::search_key`] does, so
-/// "voce" finds "Você" in the archive as it does in the chat list.
-const SEARCH_KEY: &str = "search_key";
-
-/// Lets the archive's SQL call [`SEARCH_KEY`].
-fn register_search_key(connection: &Connection) -> Result<()> {
+/// Lets the archive's SQL call `holds_words(text, words)`: whether `text`,
+/// folded by [`crate::util::search_key`], holds every one of `words`, from
+/// [`search_words`]. "voce" finds "Você" in the archive as it does in the
+/// chat list.
+fn register_holds_words(connection: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     connection.create_scalar_function(
-        SEARCH_KEY,
-        1,
+        "holds_words",
+        2,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         |context| {
-            let text = context
-                .get_raw(0)
-                .as_str_or_null()
-                .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))?;
-            Ok(text.map(crate::util::search_key))
+            let argument = |index| {
+                context
+                    .get_raw(index)
+                    .as_str_or_null()
+                    .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))
+            };
+            let (Some(text), Some(words)) = (argument(0)?, argument(1)?) else {
+                return Ok(false);
+            };
+            let mut key = crate::util::search_key(text);
+            // Only a phrase holds a space, and the text may put more than one,
+            // or a line break, between the same words.
+            if words.contains(' ') {
+                key = key.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            Ok(words.split('\n').all(|word| key.contains(word)))
         },
     )
 }
 
-/// A `LIKE` pattern that finds `needle` anywhere, folded as the searched
-/// text is and with its wildcards taken as text, or `None` for a blank
-/// needle.
-fn search_pattern(needle: &str) -> Option<String> {
+/// The words of `needle`, folded as the searched text is, one per line, or
+/// `None` for a blank needle.
+fn search_words(needle: &str) -> Option<String> {
     let needle = needle.trim();
     (!needle.is_empty()).then(|| {
+        let words = crate::util::search_terms(needle);
         // A lone accent folds to nothing; kept as typed, it matches nothing
         // rather than every message.
-        let key = crate::util::search_key(needle);
-        let key = if key.is_empty() {
+        if words.is_empty() {
             needle.to_owned()
         } else {
-            key
-        };
-        format!(
-            "%{}%",
-            key.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        )
+            words.join("\n")
+        }
     })
+}
+
+/// The whole of `needle` as one phrase, folded as the searched text is, its
+/// words one space apart, or `None` for a single word.
+fn search_phrase(needle: &str) -> Option<String> {
+    let key = crate::util::search_key(needle);
+    let words: Vec<&str> = key.split_whitespace().collect();
+    (words.len() > 1).then(|| words.join(" "))
 }
 
 /// A message from a row of [`SEARCH_COLUMNS`].
@@ -702,7 +712,7 @@ impl Archive {
 
     fn prepare(connection: Connection) -> Result<Self> {
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        register_search_key(&connection)?;
+        register_holds_words(&connection)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
         connection.execute_batch(polls::SCHEMA)?;
@@ -2179,7 +2189,7 @@ impl Archive {
              WHERE chat = ?1 AND timestamp >= ?2 AND timestamp < ?3
              AND json_valid(content)
              AND json_extract(content, '$.kind') != 'disappearing_timer'
-             AND (?4 IS NULL OR {SEARCHED_TEXT} LIKE ?4 ESCAPE '\\')
+             AND (?4 IS NULL OR holds_words({SEARCHED_TEXT}, ?4))
              ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
              LIMIT ?5"
         );
@@ -2189,7 +2199,7 @@ impl Archive {
                 chat,
                 from.unwrap_or(i64::MIN),
                 until.unwrap_or(i64::MAX),
-                search_pattern(needle),
+                search_words(needle),
                 limit as i64
             ],
             searched_message,
@@ -2253,19 +2263,28 @@ impl Archive {
         rows.collect()
     }
 
-    /// Searches visible message text, filenames, polls, contacts, and places,
-    /// ignoring case and accents as the chat list's search does.
+    /// Searches visible message text, filenames, polls, contacts, and places
+    /// for every word of `needle`, in any order, ignoring case and accents as
+    /// the chat list's search does.
+    ///
+    /// Messages with the whole phrase come first, then the others, newest
+    /// first in each group. Words match inside longer ones too, "te amo" in
+    /// "gente, vamos", and enough newer matches like that would push the
+    /// message meant past the limit. This reads every message anyway;
+    /// [`Self::search_chat_messages`] stops at its limit, so it stays newest
+    /// first.
     pub fn search_messages(&self, needle: &str, limit: usize) -> Result<Vec<Message>> {
         let sql = format!(
             "SELECT {SEARCH_COLUMNS}
              FROM messages
-             WHERE json_valid(content) AND {SEARCHED_TEXT} LIKE ?1 ESCAPE '\\'
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             WHERE json_valid(content) AND holds_words({SEARCHED_TEXT}, ?1)
+             ORDER BY CASE WHEN ?3 IS NULL THEN 0 ELSE holds_words({SEARCHED_TEXT}, ?3) END DESC,
+                 timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
              LIMIT ?2"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(
-            params![search_pattern(needle), limit as i64],
+            params![search_words(needle), limit as i64, search_phrase(needle)],
             searched_message,
         )?;
         rows.collect()
@@ -4673,7 +4692,7 @@ pub(crate) mod tests {
         let hits = archive.search_messages("ENGINE", 10).expect("search");
         let ids: Vec<&str> = hits.iter().map(|hit| hit.id.as_str()).collect();
         assert_eq!(ids, vec!["m2", "m1"]);
-        // Escape LIKE wildcards from the search query.
+        // Punctuation in the search query is text.
         let hits = archive.search_messages("100%", 10).expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "m2");
@@ -4723,6 +4742,10 @@ pub(crate) mod tests {
             ("café", vec!["m3"]),
             ("manha", vec!["m3", "m1"]),
             ("as seis", vec!["m2"]),
+            // Every word has to be there, in any order.
+            ("amanha voce", vec!["m1"]),
+            ("manha  cafe", vec!["m3"]),
+            ("voce cafe", vec![]),
         ] {
             assert_eq!(
                 ids(archive.search_messages(typed, 10).expect("search")),
@@ -4751,6 +4774,46 @@ pub(crate) mod tests {
                 .expect("search")
                 .is_empty()
         );
+    }
+
+    /// Short words sit inside many longer ones, so newer messages that only
+    /// hold the pieces must not push the phrase typed past the limit.
+    #[test]
+    fn the_phrase_typed_comes_before_newer_messages_with_its_words() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").expect("chat");
+        let insert = |id: &str, timestamp: i64, text: &str| {
+            let mut row = message(chat, id, timestamp, false);
+            row.content = Content::text(text);
+            archive.insert_message(&row, None).expect("insert");
+        };
+        insert("spaced", 0, "Te\n  amo");
+        insert("older", 1, "Eu te amo");
+        insert("newer", 2, "TE AMO!");
+        for minute in 0..60 {
+            insert(&format!("m{minute}"), 10 + minute, "Gente, vamos almoçar?");
+        }
+        let expected: Vec<String> = ["newer", "older", "spaced"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain((13..60).rev().map(|minute| format!("m{minute}")))
+            .collect();
+        let ids =
+            |hits: Vec<Message>| -> Vec<String> { hits.into_iter().map(|hit| hit.id).collect() };
+        for typed in ["te amo", "  Té   AMO "] {
+            assert_eq!(
+                ids(archive.search_messages(typed, 50).expect("search")),
+                expected,
+                "search for {typed:?}"
+            );
+        }
+        // The other order is no phrase of theirs: newest first throughout.
+        let hits = ids(archive.search_messages("amo te", 50).expect("search"));
+        assert_eq!(hits[0], "m59");
+        // One chat's search stops at its limit, so it stays newest first.
+        let hits = archive.search_chat_messages(chat, "te amo", None, None, 50);
+        assert_eq!(ids(hits.expect("search"))[0], "m59");
     }
 
     #[test]
