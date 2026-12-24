@@ -13942,6 +13942,20 @@ mod tests {
         }
     }
 
+    /// The wait for older messages from the phone starts with its spinner.
+    #[test]
+    fn loading_older_messages_reads_in_the_interface_direction() {
+        use crate::i18n::{Locale, gettext};
+        let [english, arabic] = [Locale::English, Locale::Arabic].map(|locale| {
+            let (_, drawn) = painted_texts_in(locale, "history-loading");
+            let loading = gettext(locale, "Loading older messages from your phone…");
+            from_reading_start(locale, painted_rect(&drawn, &loading))
+        });
+        // The windows mirror each other, and with them where the words start
+        // after the spinner.
+        assert!((english - arabic).abs() < 1.0, "{english} and {arabic}");
+    }
+
     /// A control's device menu starts its title and its devices on the side
     /// the interface reads from, with the device in use checked before its
     /// name. The controls themselves keep their order.

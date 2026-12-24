@@ -5009,7 +5009,7 @@ fn top_of_history(
                 ui.add_space(18.0);
             }
         } else if conversation.fetching_phone {
-            ui.horizontal(|ui| {
+            super::mirror::horizontal(ui, locale.rtl(), |ui| {
                 let width = 260.0;
                 ui.add_space((ui.available_width() - width).max(0.0) / 2.0);
                 theme::spinner(ui, 16.0, palette.accent);
