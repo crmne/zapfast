@@ -377,7 +377,9 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     let name = shown.name.as_str();
     // The photo takes the panel's width, up to a portrait size.
     let photo = (ui.available_width() * 0.55).clamp(120.0, 200.0);
-    let picture = app.avatar_full(id).or_else(|| app.avatar(id));
+    let (full, small) = app.avatar_sizes(id);
+    let drawn = widgets::ready_picture(ui, photo, full.clone(), small.clone());
+    let picture = full.or(small);
     let mine = app.me.as_deref() == Some(id);
     let editable = shown.phone.is_some() && !mine;
     // Saving or cancelling leaves the editor buffer checked out.
@@ -392,10 +394,10 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     let mut group_action = None;
     ui.vertical_centered(|ui| {
         if group_editable {
-            group_action = group_photo(app, ui, name, id, photo, picture.as_deref());
+            group_action = group_photo(app, ui, name, id, photo, drawn.as_deref());
         } else if let Some(picture) = picture.as_deref() {
             let label = crate::i18n::gettext(app.locale, "View photo");
-            if widgets::clickable_avatar(ui, &palette, name, id, photo, Some(picture), &label)
+            if widgets::clickable_avatar(ui, &palette, name, id, photo, drawn.as_deref(), &label)
                 .tab_stop(Stop::InfoControl(PHOTO_STOP))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .bidi_hover_text(label.as_ref())

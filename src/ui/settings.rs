@@ -1849,7 +1849,8 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
     .max(0.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = ACCOUNT_GAP;
-        let picture = app.avatar_full(&me).or_else(|| app.avatar(&me));
+        let (full, small) = app.avatar_sizes(&me);
+        let picture = widgets::ready_picture(ui, ACCOUNT_AVATAR, full, small);
         let change_picture = crate::i18n::gettext(app.locale, "Change profile picture");
         if widgets::clickable_avatar(
             ui,

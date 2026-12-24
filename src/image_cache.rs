@@ -222,6 +222,22 @@ pub fn forget(ctx: &egui::Context, uri: &str) {
     }
 }
 
+/// The copies of the file at `file_uri` decoded at a smaller size that are
+/// resident, the largest first.
+pub(crate) fn resident_scaled(ctx: &egui::Context, file_uri: &str) -> Vec<String> {
+    let registry = registry(ctx);
+    let entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+    let mut copies: Vec<(&String, usize)> = entries
+        .iter()
+        .filter(|(key, _)| {
+            crate::bounded_image::file_of(key) == file_uri && key.as_str() != file_uri
+        })
+        .filter_map(|(key, entry)| Some((key, entry.bytes?)))
+        .collect();
+    copies.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    copies.into_iter().map(|(key, _)| key.clone()).collect()
+}
+
 /// Forgets the images that have not been drawn for the longest, until the
 /// rest fit in the budget (48 MiB of decoded pixels).
 ///
