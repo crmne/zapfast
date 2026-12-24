@@ -24,7 +24,9 @@ turned blinking off there. After five seconds without input, it stays visible
 without blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
 the text. Its search field finds emoji by name, by shortcode, and by
-English keyword.
+English keyword. Press `Ctrl+.` or `Ctrl+;` in the message field (Control on
+macOS too) to open it with its search focused, as in GTK apps; Escape returns to
+the message.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Right-click in
 the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
