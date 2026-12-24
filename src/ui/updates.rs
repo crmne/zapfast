@@ -130,6 +130,24 @@ pub fn grouped(statuses: &[StatusUpdate]) -> Vec<Group> {
     groups
 }
 
+/// Names are resolved when drawn, so contact changes also reach posts that
+/// were filed earlier. Keep the archived label when there is no saved name.
+fn groups_for_app(app: &App) -> Vec<Group> {
+    let mut groups = grouped(&app.statuses);
+    for group in &mut groups {
+        if !group.ours()
+            && let Some(name) = app
+                .contacts
+                .get(&group.sender)
+                .and_then(|contact| contact.full_name.as_ref())
+                .filter(|name| !name.trim().is_empty())
+        {
+            group.name.clone_from(name);
+        }
+    }
+    groups
+}
+
 /// Stable id of a poster's row, for tests.
 pub fn row_id(sender: &str) -> egui::Id {
     egui::Id::unique(("status-row", sender))
@@ -139,7 +157,7 @@ pub fn row_id(sender: &str) -> egui::Id {
 pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     schedule_expiry(ui.ctx(), &app.statuses);
-    let groups = grouped(&app.statuses);
+    let groups = groups_for_app(app);
     let mut actions = Vec::new();
     // The rows start right under the header, as the chat header's line.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -454,7 +472,7 @@ pub(crate) fn card_rect_id() -> egui::Id {
 fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     let palette = app.palette;
     let locale = app.locale;
-    let groups = grouped(&app.statuses);
+    let groups = groups_for_app(app);
     let Some(group) = groups
         .into_iter()
         .find(|group| group.sender == sender && !group.statuses.is_empty())
@@ -553,7 +571,8 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
 const ARROW: f32 = 36.0;
 
 /// One post on its card filling `card`: text on its background, a picture
-/// with its caption, or what WhatsApp sent that this page does not play.
+/// or video with its caption, or what WhatsApp sent that this page does not
+/// show.
 fn post(
     app: &App,
     ui: &mut egui::Ui,
@@ -579,12 +598,17 @@ fn post(
                 radius,
                 background_color(status.background.unwrap_or(BACKGROUNDS[0])),
             );
-            let font = theme::semibold(22.0);
-            let height = ui
-                .painter()
-                .layout(text.clone(), font.clone(), Color32::WHITE, inner.width())
-                .size()
-                .y;
+            // Laid out as a message body is, so Arabic and Hebrew read
+            // right to left (#1409), with each row centred on the card.
+            let laid = widgets::paragraph(
+                ui,
+                text,
+                theme::semibold(22.0),
+                Color32::WHITE,
+                inner.width(),
+                Align::Center,
+            );
+            let height = laid.size().y;
             // Long statuses scroll inside the card instead of leaving it.
             egui::ScrollArea::vertical()
                 .id_salt(("status-text", &status.id))
@@ -593,28 +617,15 @@ fn post(
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(((inner.height() - height) / 2.0).max(0.0));
-                        ui.add(
-                            egui::Label::new(RichText::new(text).font(font).color(Color32::WHITE))
-                                .wrap()
-                                .selectable(false),
-                        );
+                        laid.show(ui, Color32::WHITE);
                     });
                 });
         }
         Content::Image { caption, media, .. } => {
             ui.painter().rect_filled(card, radius, palette.surface);
-            let caption_height = caption.as_ref().map_or(0.0, |caption| {
-                GAP + ui
-                    .painter()
-                    .layout(
-                        caption.clone(),
-                        theme::regular(14.0),
-                        palette.text,
-                        inner.width(),
-                    )
-                    .size()
-                    .y
-            });
+            let caption_height = caption
+                .as_ref()
+                .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
             let path = media.path.as_deref().filter(|path| path.is_file());
             let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
             // A picture and its caption sit together in the card's middle;
@@ -637,64 +648,89 @@ fn post(
                         widgets::file_image(ui, path).fit_to_exact_size(picture_area.size()),
                     );
                 }
+                None => missing(
+                    ui,
+                    &palette,
+                    picture_area,
+                    MissingMedia {
+                        failed: media.path.is_some() || status.download_failed,
+                        downloading: gettext(locale, "Downloading the picture…"),
+                        could_not: gettext(locale, "Could not download the picture"),
+                        try_again: gettext(locale, "Try again"),
+                    },
+                    &status.id,
+                    actions,
+                ),
+            }
+            if let Some(caption) = caption {
+                caption_below(ui, &palette, inner, picture_area, caption);
+            }
+        }
+        Content::Video { caption, media, .. } => {
+            ui.painter().rect_filled(card, radius, palette.surface);
+            let caption_height = caption
+                .as_ref()
+                .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
+            let path = media.path.as_deref().filter(|path| path.is_file());
+            let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
+            let playing = path.and_then(|_| app.video.status(&status.id));
+            // The decoded frame knows the clip's shape; until then the size
+            // WhatsApp sent, and a clip of unknown size fills the room.
+            let shape = playing
+                .as_ref()
+                .and_then(|playing| playing.frame.as_ref())
+                .map(|frame| frame.resolution_vec2())
+                .or_else(|| match (media.width, media.height) {
+                    (Some(width), Some(height)) if width > 0 && height > 0 => {
+                        Some(vec2(width as f32, height as f32))
+                    }
+                    _ => None,
+                })
+                .filter(|shape| shape.x > 0.0 && shape.y > 0.0);
+            let picture = shape.map_or(room, |shape| {
+                shape * (room.x / shape.x).min(room.y / shape.y)
+            });
+            let top = inner.top() + ((inner.height() - picture.y - caption_height) / 2.0).max(0.0);
+            let picture_area =
+                Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
+            match path {
+                Some(path) => clip(
+                    app,
+                    ui,
+                    ClipArea {
+                        picture: picture_area,
+                        controls: controls_area(picture_area, inner),
+                    },
+                    status,
+                    path,
+                    playing,
+                    actions,
+                ),
                 None => {
                     let failed = media.path.is_some() || status.download_failed;
-                    let message = if failed {
-                        gettext(locale, "Could not download the picture")
-                    } else {
-                        gettext(locale, "Downloading the picture…")
-                    };
-                    let mut middle = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(picture_area)
-                            .layout(Layout::top_down(Align::Center)),
-                    );
-                    let height = if failed { 64.0 } else { 20.0 };
-                    middle.add_space(((picture_area.height() - height) / 2.0).max(0.0));
-                    theme::text(
-                        &mut middle,
-                        message.as_ref(),
-                        theme::regular(14.0),
-                        palette.secondary,
-                    );
-                    if failed {
-                        middle.add_space(8.0);
-                    }
-                    if failed
-                        && theme::icon_button(
-                            &mut middle,
-                            Icon::Refresh,
-                            18.0,
-                            palette.secondary,
-                            palette.text,
-                            gettext(locale, "Try again").as_ref(),
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::RetryStatusImage {
+                    // A clip downloads once its post is on screen.
+                    if !failed {
+                        actions.push(Action::FetchStatusVideo {
                             id: status.id.clone(),
                         });
                     }
+                    missing(
+                        ui,
+                        &palette,
+                        picture_area,
+                        MissingMedia {
+                            failed,
+                            downloading: gettext(locale, "Downloading the video…"),
+                            could_not: gettext(locale, "Could not download the video"),
+                            try_again: gettext(locale, "Try again"),
+                        },
+                        &status.id,
+                        actions,
+                    );
                 }
             }
             if let Some(caption) = caption {
-                let mut below = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_min_max(
-                            pos2(inner.left(), picture_area.bottom() + GAP),
-                            inner.max,
-                        ))
-                        .layout(Layout::top_down(Align::Center)),
-                );
-                below.add(
-                    egui::Label::new(
-                        RichText::new(caption)
-                            .font(theme::regular(14.0))
-                            .color(palette.text),
-                    )
-                    .wrap()
-                    .selectable(false),
-                );
+                caption_below(ui, &palette, inner, picture_area, caption);
             }
         }
         other => {
@@ -706,6 +742,204 @@ fn post(
                 theme::regular(14.0),
                 palette.secondary,
             );
+        }
+    }
+}
+
+/// A caption laid out as a message body is, so right-to-left text reads in
+/// its order (#1409), each row centred under the picture.
+fn caption_text(ui: &egui::Ui, palette: &Palette, inner: Rect, caption: &str) -> widgets::Line {
+    widgets::paragraph(
+        ui,
+        caption,
+        theme::regular(14.0),
+        palette.text,
+        inner.width(),
+        Align::Center,
+    )
+}
+
+/// The room a caption takes under a post's picture or video.
+fn caption_height(ui: &egui::Ui, palette: &Palette, inner: Rect, caption: &str) -> f32 {
+    GAP + caption_text(ui, palette, inner, caption).size().y
+}
+
+/// A caption under the picture or video it describes.
+fn caption_below(ui: &mut egui::Ui, palette: &Palette, inner: Rect, above: Rect, caption: &str) {
+    let mut below = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(inner.left(), above.bottom() + GAP),
+                inner.max,
+            ))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    caption_text(&below, palette, inner, caption).show(&mut below, palette.text);
+}
+
+/// What a post says while its picture or video is not here.
+struct MissingMedia<'a> {
+    failed: bool,
+    downloading: std::borrow::Cow<'a, str>,
+    could_not: std::borrow::Cow<'a, str>,
+    try_again: std::borrow::Cow<'a, str>,
+}
+
+/// A picture or video still downloading, or one that could not, with Try
+/// again while the post is live.
+fn missing(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    area: Rect,
+    texts: MissingMedia<'_>,
+    id: &str,
+    actions: &mut Vec<Action>,
+) {
+    let message = if texts.failed {
+        texts.could_not
+    } else {
+        texts.downloading
+    };
+    let mut middle = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::top_down(Align::Center)),
+    );
+    let height = if texts.failed { 64.0 } else { 20.0 };
+    middle.add_space(((area.height() - height) / 2.0).max(0.0));
+    theme::text(
+        &mut middle,
+        message.as_ref(),
+        theme::regular(14.0),
+        palette.secondary,
+    );
+    if texts.failed {
+        middle.add_space(8.0);
+    }
+    if texts.failed
+        && theme::icon_button(
+            &mut middle,
+            Icon::Refresh,
+            18.0,
+            palette.secondary,
+            palette.text,
+            texts.try_again.as_ref(),
+        )
+        .clicked()
+    {
+        actions.push(Action::RetryStatusMedia { id: id.to_owned() });
+    }
+}
+
+/// The narrowest bar that holds the video's play button, time, seek track,
+/// speed and sound without overlapping.
+const CONTROLS_MIN_WIDTH: f32 = 240.0;
+
+/// Where a status clip's controls go: along the clip's foot, but at least
+/// [`CONTROLS_MIN_WIDTH`] wide (as far as the card allows), so a tall clip in
+/// a short window keeps its seek track and buttons apart.
+fn controls_area(picture: Rect, room: Rect) -> Rect {
+    let width = picture
+        .width()
+        .max(CONTROLS_MIN_WIDTH)
+        .min(room.width().max(picture.width()));
+    let left = (picture.center().x - width / 2.0)
+        .max(room.left())
+        .min(room.right() - width);
+    Rect::from_min_max(
+        pos2(left, picture.top()),
+        pos2(left + width, picture.bottom()),
+    )
+}
+
+/// Where a status clip draws: the picture, and the bar under its controls.
+struct ClipArea {
+    picture: Rect,
+    controls: Rect,
+}
+
+/// A downloaded video status, played by the chats' video player: it starts
+/// on its own when its post is reached, a click on it pauses or plays it,
+/// and the chats' controls run along its bottom.
+fn clip(
+    app: &App,
+    ui: &mut egui::Ui,
+    ClipArea {
+        picture: area,
+        controls,
+    }: ClipArea,
+    status: &StatusUpdate,
+    path: &std::path::Path,
+    playing: Option<crate::video::Status>,
+    actions: &mut Vec<Action>,
+) {
+    let palette = app.palette;
+    let play = || Action::PlayVideo {
+        message: status.id.clone(),
+        path: path.to_owned(),
+    };
+    // Once per visit: a clip that ended, or that the system player took,
+    // waits for a click instead of starting over.
+    if app.video_status.as_deref() != Some(status.id.as_str()) {
+        actions.push(play());
+    }
+    // The player pauses a clip it is not told is on screen.
+    app.video.saw(&status.id);
+    let frame = playing.as_ref().and_then(|playing| playing.frame.clone());
+    match &frame {
+        Some(frame) => {
+            ui.painter().image(
+                frame.id(),
+                area,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        None => {
+            ui.painter().rect_filled(area, 8.0, palette.shadow);
+        }
+    }
+    let response = ui
+        .interact(
+            area,
+            ui.scope_id().with(("status-video", &status.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = gettext(app.locale, "Play or pause the video");
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+    });
+    theme::reveal_focus(&response);
+    if response.clicked() {
+        actions.push(play());
+    }
+    let disc = Rect::from_center_size(area.center(), Vec2::splat(64.0));
+    match playing {
+        Some(playing) => {
+            if frame.is_none() {
+                theme::paint_spinner(ui, disc, 28.0, palette.text);
+            }
+            crate::ui::conversation::video_controls(
+                ui,
+                &crate::ui::conversation::VideoControls {
+                    player: &app.video,
+                    locale: app.locale,
+                    accent: palette.accent,
+                    expanded: false,
+                    window: false,
+                },
+                &status.id,
+                path,
+                controls,
+                &playing,
+                actions,
+            );
+        }
+        None => {
+            ui.painter()
+                .circle_filled(disc.center(), 32.0, palette.shadow);
+            theme::paint_icon(ui, Icon::Play, disc, 28.0, palette.text);
         }
     }
 }
@@ -888,6 +1122,29 @@ fn swatch(app: &mut App, ui: &mut egui::Ui, background: u32) {
 
 #[cfg(test)]
 mod tests {
+    /// A tall clip in a short window keeps controls wide enough to use,
+    /// centred on it and inside the card; a wide clip keeps its own width.
+    #[test]
+    fn a_tall_clip_keeps_room_for_its_controls() {
+        use super::{CONTROLS_MIN_WIDTH, controls_area};
+        use egui::{Rect, pos2, vec2};
+        let room = Rect::from_min_size(pos2(10.0, 0.0), vec2(360.0, 240.0));
+        // 9:16 at 240 points tall is 135 wide.
+        let picture = Rect::from_center_size(room.center(), vec2(135.0, 240.0));
+        let controls = controls_area(picture, room);
+        assert_eq!(controls.width(), CONTROLS_MIN_WIDTH);
+        assert_eq!(controls.center().x, picture.center().x);
+        assert_eq!(controls.bottom(), picture.bottom());
+        assert!(room.contains_rect(controls));
+        // A card narrower than the minimum gives the controls all of it.
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 240.0));
+        let picture = Rect::from_center_size(narrow.center(), vec2(60.0, 240.0));
+        assert_eq!(controls_area(picture, narrow), narrow);
+        // A wide clip's controls are its own width.
+        let picture = Rect::from_center_size(room.center(), vec2(320.0, 180.0));
+        assert_eq!(controls_area(picture, room), picture);
+    }
+
     use super::*;
 
     fn status(id: &str, sender: &str, timestamp: i64, viewed: bool) -> StatusUpdate {
@@ -935,6 +1192,65 @@ mod tests {
         );
         assert_eq!(ada.unseen(), 1);
         assert_eq!(ada.latest(), now - 100);
+    }
+
+    #[test]
+    fn updates_prefer_current_saved_names_without_changing_the_posts() {
+        use crate::model::Contact;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let now = crate::util::now();
+        let saved = "12025550101@s.whatsapp.net";
+        let unsaved = "12025550102@s.whatsapp.net";
+        let unnamed = "12025550103@s.whatsapp.net";
+        let own = "me@s.whatsapp.net";
+        let post = |sender, name: Option<&str>| {
+            let mut post = status(sender, sender, now, false);
+            post.sender_name = name.map(str::to_owned);
+            post
+        };
+        app.statuses = vec![
+            post(saved, Some("Profile name")),
+            post(unsaved, Some("Visitor")),
+            post(unnamed, None),
+            post(own, Some("My profile")),
+        ];
+        let contact = |id: &str, name: Option<&str>| Contact {
+            id: id.into(),
+            full_name: name.map(str::to_owned),
+            push_name: Some("Profile name".into()),
+            saved: name.is_some(),
+            ..Contact::default()
+        };
+        for entry in [
+            contact(saved, Some("Saved name")),
+            contact(unsaved, None),
+            contact(unnamed, Some("   ")),
+            contact(own, Some("Own address-book name")),
+        ] {
+            app.contacts.insert(entry.id.clone(), entry);
+        }
+
+        let title = |app: &App, sender| {
+            groups_for_app(app)
+                .into_iter()
+                .find(|group| group.sender == sender)
+                .unwrap()
+                .title(Locale::English)
+        };
+        assert_eq!(title(&app, saved), "Saved name");
+        assert_eq!(title(&app, unsaved), "Visitor");
+        assert_eq!(title(&app, unnamed), "12025550103");
+        assert_eq!(title(&app, own), "My status");
+
+        app.contacts
+            .insert(saved.into(), contact(saved, Some("New name")));
+        assert_eq!(title(&app, saved), "New name");
+        assert_eq!(app.statuses[0].sender_name.as_deref(), Some("Profile name"));
     }
 
     #[test]

@@ -875,6 +875,10 @@ pub enum Content {
     Sticker {
         media: Media,
         animated: bool,
+        /// The sound of an audio sticker. Its download keys stay in the
+        /// raw message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<Motion>,
     },
     /// A WhatsApp sticker pack shared in a chat. Its stickers download when
     /// someone opens it.
@@ -1665,9 +1669,93 @@ impl Content {
         }
     }
 
+    /// An audio sticker's sound, when this is one.
+    pub fn sticker_audio(&self) -> Option<&Motion> {
+        match self {
+            Self::Sticker { audio, .. } => audio.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Keeps the sound file `old`, another copy of this audio sticker,
+    /// downloaded where this copy has none.
+    fn keep_sticker_audio(&mut self, old: &Content) {
+        if let (
+            Self::Sticker {
+                audio: Some(new), ..
+            },
+            Some(old),
+        ) = (&mut *self, old.sticker_audio())
+            && new.path.is_none()
+        {
+            new.path = old.path.clone();
+        }
+    }
+
+    /// The name of a document that arrives without one.
+    pub const UNNAMED_DOCUMENT: &'static str = "Document";
+
+    /// Fills in what a caption edit leaves out from `old`, the message it
+    /// edits. WhatsApp sends the new caption alone, without the attachment's
+    /// name, size, type or length, so taking the edit as it came turned a
+    /// file into an unnamed "Document" of 0 bytes (#1515).
+    pub fn keep_attachment_details(&mut self, old: &Content) {
+        if std::mem::discriminant(self) != std::mem::discriminant(old) {
+            return;
+        }
+        // An edit that names its file describes it in full.
+        if let (
+            Self::Document {
+                file_name, pages, ..
+            },
+            Self::Document {
+                file_name: old_name,
+                pages: old_pages,
+                ..
+            },
+        ) = (&mut *self, old)
+            && file_name == Self::UNNAMED_DOCUMENT
+        {
+            file_name.clone_from(old_name);
+            *pages = pages.or(*old_pages);
+        }
+        if let (
+            Self::Video {
+                seconds, gif, note, ..
+            },
+            Self::Video {
+                seconds: old_seconds,
+                gif: old_gif,
+                note: old_note,
+                ..
+            },
+        ) = (&mut *self, old)
+        {
+            *seconds = seconds.or(*old_seconds);
+            *gif |= old_gif;
+            *note |= old_note;
+        }
+        if let (Some(new), Some(old)) = (self.media_mut(), old.media()) {
+            if new.mime.is_empty() {
+                new.mime.clone_from(&old.mime);
+            }
+            if new.size == 0 {
+                new.size = old.size;
+            }
+            if new.width.is_none() || new.height.is_none() {
+                (new.width, new.height) = (old.width, old.height);
+            }
+            if new.album.is_none() {
+                new.album.clone_from(&old.album);
+            }
+        }
+    }
+
     /// Carries downloaded file paths over from `old` when rederiving content
-    /// from the raw protobuf: the main attachment and each carousel card's image.
+    /// from the raw protobuf: the main attachment, a motion photo's clip, an
+    /// audio sticker's sound and each carousel card's image.
     pub fn keep_local_paths(&mut self, old: &Content) {
+        self.keep_sticker_audio(old);
         if let (Some(new), Some(old)) = (self.media_mut(), old.media()) {
             new.path = old.path.clone();
         }
@@ -1697,10 +1785,55 @@ impl Content {
         }
     }
 
+    /// Applies an edit of an attachment's caption: takes only the caption
+    /// from `edited` and keeps everything else this copy has (file name,
+    /// size, duration, downloaded file), which an edit does not carry.
+    /// Returns false when `edited` is not a caption edit of the same kind of
+    /// attachment, so the caller can apply it as it stands.
+    pub fn apply_caption_edit(&mut self, edited: &Content) -> bool {
+        match (self, edited) {
+            (
+                Self::Document {
+                    caption: old_caption,
+                    ..
+                },
+                Self::Document {
+                    caption: new_caption,
+                    ..
+                },
+            )
+            | (
+                Self::Image {
+                    caption: old_caption,
+                    ..
+                },
+                Self::Image {
+                    caption: new_caption,
+                    ..
+                },
+            )
+            | (
+                Self::Video {
+                    caption: old_caption,
+                    ..
+                },
+                Self::Video {
+                    caption: new_caption,
+                    ..
+                },
+            ) => {
+                *old_caption = new_caption.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Takes the files that `other`, another copy of the same message,
     /// downloaded where this copy has none: the attachment, a motion photo's
     /// clip, and each carousel card's image. A file this copy has stays.
     pub fn fill_local_paths(&mut self, other: &Content) {
+        self.keep_sticker_audio(other);
         if let (Some(new), Some(old)) = (self.media_mut(), other.media())
             && new.path.is_none()
         {
@@ -1754,6 +1887,10 @@ impl Content {
         match self {
             Self::Image {
                 motion: Some(motion),
+                ..
+            }
+            | Self::Sticker {
+                audio: Some(motion),
                 ..
             } => forget(&mut motion.path, &mut motion.state),
             Self::Interactive {
@@ -1995,7 +2132,8 @@ impl Media {
     }
 }
 
-/// A motion photo's clip. Its download keys stay in the archive.
+/// A second file a message plays on request: a motion photo's clip or an
+/// audio sticker's sound. Its download keys stay in the archive.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Motion {
     /// Decrypted downloaded file.
@@ -2676,6 +2814,8 @@ pub enum InfoView {
     Media(MediaTab),
     /// A group's permissions, for its admins.
     Permissions,
+    /// Every member of a group, with a search over them.
+    Members,
 }
 
 /// The info panel beside the conversation. It can show a member of the open
@@ -2983,8 +3123,13 @@ pub enum Action {
         id: String,
         sender: ChatId,
     },
-    /// Downloads a status picture again from the post's stored protobuf.
-    RetryStatusImage {
+    /// Downloads a status picture or video again, after a failure.
+    RetryStatusMedia {
+        id: String,
+    },
+    /// The viewer shows a video status that has not downloaded yet: it is
+    /// asked for once.
+    FetchStatusVideo {
         id: String,
     },
     /// Answers the ringing incoming call.
@@ -2995,6 +3140,8 @@ pub enum Action {
     HangupCall,
     /// Mutes or unmutes the current call's microphone.
     SetCallMuted(bool),
+    /// Silences the call's speaker here, or lets it play again; the peer is not told.
+    SetCallSpeakerMuted(bool),
     /// Turns the current call's camera on or off.
     SetCallCamera(bool),
     /// Rebinds the current call's microphone; `None` is the system default.
@@ -3690,6 +3837,9 @@ pub enum Action {
     SetKeepChatsArchived(bool),
     /// Saves the proxy setting and reconnects. Empty follows the environment.
     SetProxy(String),
+    /// Picks the microphone, speaker or camera every recording, sound and call uses; `None` is
+    /// the system default (the first camera, for video).
+    SetPreferredDevice(crate::calls::DeviceKind, Option<String>),
     /// Plays a notification sound once, as a preview.
     PreviewSound(crate::settings::NotificationSound),
     ZoomBy(f32),
@@ -4285,6 +4435,83 @@ mod tests {
         let mut new = content(None, [None, None]);
         new.keep_local_paths(&old);
         assert_eq!(new, old);
+
+        let sticker = |path: Option<&str>, sound: Option<&str>| Content::Sticker {
+            media: image(path),
+            animated: false,
+            audio: Some(Motion {
+                path: sound.map(PathBuf::from),
+                state: MediaState::Idle,
+            }),
+        };
+        let old = sticker(Some("/sticker.webp"), Some("/sound.ogg"));
+        let mut new = sticker(None, None);
+        new.keep_local_paths(&old);
+        assert_eq!(new, old);
+        let mut cached = sticker(Some("/sticker.webp"), None);
+        cached.forget_files_in(std::path::Path::new("/"));
+        assert_eq!(cached, sticker(None, None));
+    }
+
+    /// Checks that a caption edit, which carries no file name, size or
+    /// duration, keeps the stored attachment's own, and that other edits are
+    /// not applied.
+    #[test]
+    fn caption_edit_keeps_the_attachments_name_and_size() {
+        let document =
+            |file_name: &str, size: u64, path: Option<&str>, caption: &str| Content::Document {
+                media: Media {
+                    mime: "application/pdf".into(),
+                    size,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: path.map(PathBuf::from),
+                    state: MediaState::Idle,
+                },
+                file_name: file_name.into(),
+                caption: Some(caption.into()),
+                pages: None,
+            };
+        let mut stored = document("report.pdf", 2048, Some("/report.pdf"), "Old");
+        let edit = document("", 0, None, "New");
+        assert!(stored.apply_caption_edit(&edit));
+        assert_eq!(
+            stored,
+            document("report.pdf", 2048, Some("/report.pdf"), "New")
+        );
+
+        let video =
+            |seconds: Option<u32>, size: u64, path: Option<&str>, caption: &str| Content::Video {
+                caption: Some(caption.into()),
+                media: Media {
+                    mime: "video/mp4".into(),
+                    size,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: path.map(PathBuf::from),
+                    state: MediaState::Idle,
+                },
+                seconds,
+                gif: false,
+                note: false,
+            };
+        let mut stored = video(Some(42), 4096, Some("/clip.mp4"), "Old");
+        assert!(stored.apply_caption_edit(&video(None, 0, None, "New")));
+        assert_eq!(stored, video(Some(42), 4096, Some("/clip.mp4"), "New"));
+
+        let text = |text: &str| Content::Text {
+            text: text.into(),
+            preview: None,
+        };
+        let mut stored = text("Old");
+        assert!(!stored.apply_caption_edit(&text("New")));
+        assert_eq!(stored, text("Old"));
+
+        let mut stored = document("report.pdf", 2048, None, "Old");
+        assert!(!stored.apply_caption_edit(&text("New")));
+        assert_eq!(stored, document("report.pdf", 2048, None, "Old"));
     }
 
     #[test]
@@ -4843,6 +5070,7 @@ mod tests {
                 Content::Sticker {
                     media: media(),
                     animated: false,
+                    audio: None,
                 },
             ),
             row(

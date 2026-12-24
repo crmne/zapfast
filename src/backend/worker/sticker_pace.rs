@@ -79,9 +79,13 @@ fn names_status(error: &str, code: u16) -> bool {
         || error.contains(&format!("http_status: Some({code})"))
 }
 
-/// Whether a download error is the server's rate limit.
+/// Whether a download error is the server's rate limit. A media session the
+/// server refuses carries the code as `iq_code`, with no HTTP status.
 pub(super) fn rate_limited(error: &str) -> bool {
-    error.contains("rate-overlimit") || error.contains("code=429") || names_status(error, 429)
+    error.contains("rate-overlimit")
+        || error.contains("code=429")
+        || error.contains("iq_code: Some(429)")
+        || names_status(error, 429)
 }
 
 /// Whether a download error means the file is gone from the servers, so
@@ -166,5 +170,21 @@ mod tests {
         assert!(!gone(&failure("Some(4030)")));
         assert!(!gone(&failure("None")));
         assert!(!rate_limited(&failure("None")));
+    }
+
+    /// A rate limit on the media session, asked for before any download,
+    /// reaches the log without an HTTP status.
+    #[test]
+    fn a_refused_media_session_is_a_rate_limit() {
+        let refused = |code: &str| {
+            format!(
+                "failed to obtain media session (forced refresh: false): MediaFailure {{ \
+                 preparation: None, iq_kind: Some(\"server_rejection\"), iq_code: {code}, \
+                 http_status: None, io_kind: None, media_validation: false, .. }}"
+            )
+        };
+        assert!(rate_limited(&refused("Some(429)")));
+        assert!(!gone(&refused("Some(429)")));
+        assert!(!rate_limited(&refused("Some(500)")));
     }
 }

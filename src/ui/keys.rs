@@ -49,6 +49,9 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
+    if ctx.input_mut(take_quit) {
+        app.actions.push(Action::Quit);
+    }
     if app.camera.is_some() {
         camera_keys(app, ctx);
         return;
@@ -78,9 +81,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         jump_keys_reach_chat(editing_text, composer_focused, app.composer.is_empty());
     let mut actions = Vec::new();
     ctx.input_mut(|input| {
-        if take_quit(input) {
-            actions.push(Action::Quit);
-        }
         // The message list's key counts only with its modifier alone:
         // `consume_key` would also take Alt+Shift+2, and on macOS
         // Command+Control+2, which is Command+2's chat.
@@ -341,10 +341,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             actions.push(Action::CloseContactEdit);
         } else if app.info_visible() {
             // After what the composer was in the middle of: the media view
-            // goes back to the overview, and the overview closes the panel.
+            // and the members page go back to the overview, and the
+            // overview closes the panel.
             let media = matches!(
                 app.info.as_ref().map(|info| info.view),
-                Some(InfoView::Media(_))
+                Some(InfoView::Media(_) | InfoView::Members)
             );
             actions.push(if media {
                 Action::ShowInfo(InfoView::Overview)
@@ -1538,6 +1539,7 @@ mod tests {
             started: Some(std::time::Instant::now()),
             muted: false,
             camera_on: false,
+            speaker_muted: false,
             remote_video: false,
             video_requested: false,
             outcome: None,
@@ -1720,6 +1722,7 @@ mod tests {
             started: Some(std::time::Instant::now()),
             muted: false,
             camera_on: false,
+            speaker_muted: false,
             remote_video: false,
             video_requested: false,
             outcome: None,
@@ -1886,6 +1889,7 @@ mod tests {
             started: Some(std::time::Instant::now()),
             muted: false,
             camera_on: false,
+            speaker_muted: false,
             remote_video: false,
             video_requested: false,
             outcome: None,
@@ -2398,6 +2402,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// egui's own quit binding is off, so the quit shortcut must also reach
+    /// past the screens that take every other key, such as the media viewer.
+    #[test]
+    fn the_quit_shortcut_quits_over_the_media_viewer() {
+        let (_root, mut app, _) = app_with_chats(1);
+        let ctx = egui::Context::default();
+        app.image_preview = Some(crate::image_preview::PreviewState::new(
+            None,
+            "1@s.whatsapp.net".into(),
+            "m1".into(),
+        ));
+        assert!(!press(&mut app, &ctx, Key::Q, Modifiers::COMMAND));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Quit))
+        );
+        app.actions.clear();
+        // The viewer swallows typing itself, so only the quit is checked.
+        press(&mut app, &ctx, Key::Q, Modifiers::COMMAND | Modifiers::ALT);
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Quit))
+        );
     }
 
     /// Q without the command key, with or without Shift or Alt (Option+Q on
@@ -2961,6 +2992,7 @@ mod tests {
             started: Some(std::time::Instant::now()),
             muted: false,
             camera_on: false,
+            speaker_muted: false,
             remote_video: false,
             video_requested: false,
             outcome: None,

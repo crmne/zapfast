@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    Chat, ChatKind, Contact, Content, Delivery, GroupSettings, LastMessage, MediaItem, Message,
-    StatusUpdate,
+    Chat, ChatKind, Contact, Content, Delivery, GroupSettings, LastMessage, Media, MediaItem,
+    Message, StatusUpdate,
 };
 
 mod broadcast_lists;
@@ -1537,17 +1537,22 @@ impl Archive {
         let Some(mut message) = self.message(chat, id)? else {
             return Ok(false);
         };
-        if let Content::Image { motion, .. } = &mut message.content {
-            motion.get_or_insert_default().path = path.map(Path::to_path_buf);
-            return self.set_content(chat, id, &message.content, message.edited);
-        }
-        Ok(false)
+        let clip = match &mut message.content {
+            Content::Image { motion, .. } => motion.get_or_insert_default(),
+            Content::Sticker {
+                audio: Some(audio), ..
+            } => audio,
+            _ => return Ok(false),
+        };
+        clip.path = path.map(Path::to_path_buf);
+        self.set_content(chat, id, &message.content, message.edited)
     }
 
     /// Returns all recorded motion clip paths.
     pub fn motion_paths(&self) -> Result<Vec<(String, String, PathBuf)>> {
         let mut statement = self.connection.prepare(
-            "SELECT chat, id, json_extract(content, '$.motion.path') AS path
+            "SELECT chat, id, coalesce(json_extract(content, '$.motion.path'),
+                json_extract(content, '$.audio.path')) AS path
              FROM messages WHERE path IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| {
@@ -2900,7 +2905,8 @@ impl Archive {
     }
 
     /// Whether a message other than `id` in the JSON list `chats` points at
-    /// `file`, as an attachment, a card or carousel picture, or a motion clip.
+    /// `file`, as an attachment, a card or carousel picture, a motion clip or
+    /// a sticker's sound.
     fn file_used_outside(&self, chats: &str, id: &str, file: &Path) -> Result<bool> {
         self.connection
             .prepare_cached(
@@ -2909,6 +2915,7 @@ impl Archive {
                        AND (json_extract(content, '$.media.path') = ?3
                             OR json_extract(content, '$.card.image.path') = ?3
                             OR json_extract(content, '$.motion.path') = ?3
+                            OR json_extract(content, '$.audio.path') = ?3
                             OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
                                        WHERE json_extract(c.value, '$.image.path') = ?3)))",
             )?
@@ -2925,6 +2932,8 @@ impl Archive {
                  SELECT json_extract(m.content, '$.card.image.path') FROM messages m WHERE {filter}
                  UNION ALL
                  SELECT json_extract(m.content, '$.motion.path') FROM messages m WHERE {filter}
+                 UNION ALL
+                 SELECT json_extract(m.content, '$.audio.path') FROM messages m WHERE {filter}
                  UNION ALL
                  SELECT json_extract(c.value, '$.image.path')
                  FROM messages m, json_each(m.content, '$.card.carousel') c WHERE {filter}
@@ -3416,17 +3425,13 @@ impl Archive {
 
     /// Stores one status update, keeping its seen state when it is already
     /// there, taking a better poster name when the row offers one, and never
-    /// dropping a picture that already downloaded.
+    /// dropping a picture or video that already downloaded.
     pub fn put_status(&self, status: &StatusUpdate) -> Result<()> {
         let mut status = status.clone();
         if let Ok(Some(existing)) = self.status(&status.id)
-            && let (
-                Content::Image { media, .. },
-                Content::Image {
-                    media: downloaded, ..
-                },
-            ) = (&mut status.content, &existing.content)
+            && let Some(media) = status_media_mut(&mut status.content)
             && media.path.is_none()
+            && let Some(downloaded) = status_media(&existing.content)
         {
             media.path = downloaded.path.clone();
         }
@@ -3500,12 +3505,12 @@ impl Archive {
         Ok(())
     }
 
-    /// Stores a downloaded picture's path on a status.
+    /// Stores a downloaded picture's or video's path on a status.
     pub fn set_status_media_path(&self, id: &str, path: &Path) -> Result<()> {
         let Some(mut status) = self.status(id)? else {
             return Ok(());
         };
-        let Content::Image { media, .. } = &mut status.content else {
+        let Some(media) = status_media_mut(&mut status.content) else {
             return Ok(());
         };
         media.path = Some(path.to_owned());
@@ -3647,6 +3652,21 @@ impl Archive {
 /// WhatsApp's masked number (`+55∙∙∙∙∙∙∙∙12`) as one, hiding the profile name.
 fn saved_name(name: Option<String>) -> Option<String> {
     name.filter(|name| !crate::model::is_number_only(name))
+}
+
+/// The file a status post downloads: its picture or its video.
+fn status_media(content: &Content) -> Option<&Media> {
+    match content {
+        Content::Image { media, .. } | Content::Video { media, .. } => Some(media),
+        _ => None,
+    }
+}
+
+fn status_media_mut(content: &mut Content) -> Option<&mut Media> {
+    match content {
+        Content::Image { media, .. } | Content::Video { media, .. } => Some(media),
+        _ => None,
+    }
 }
 
 /// Reads one `statuses` row.
@@ -5672,6 +5692,17 @@ pub(crate) mod tests {
         assert!(archive.files_only_in(&here, "original").unwrap().is_empty());
         assert!(archive.file_in_use(Path::new("shared.jpg")).unwrap());
         assert!(!archive.file_in_use(Path::new("own.jpg")).unwrap());
+        // So does an audio sticker's sound.
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET content = json_set(content, '$.audio',
+                     json('{\"path\": \"sound.ogg\"}'))
+                 WHERE chat = ?1 AND id = 'carousel'",
+                params![chat],
+            )
+            .expect("sticker sound");
+        assert!(archive.file_in_use(Path::new("sound.ogg")).unwrap());
     }
 
     /// Every table keyed by chat besides `chats` itself.
@@ -7493,6 +7524,55 @@ pub(crate) mod tests {
         assert!(archive.status("status-1").expect("read").is_none());
     }
 
+    /// A video status keeps its downloaded clip the way a picture keeps its
+    /// file: storing the path files it, and a redelivery keeps it.
+    #[test]
+    fn a_video_status_keeps_its_downloaded_clip() {
+        let archive = super::Archive::in_memory().expect("opens");
+        let status = StatusUpdate {
+            id: "status-video".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            timestamp: 1_700_000_000,
+            from_me: false,
+            content: Content::Video {
+                caption: Some("cheers".into()),
+                media: crate::model::Media {
+                    mime: "video/mp4".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                seconds: Some(12),
+                gif: false,
+                note: false,
+            },
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        archive.put_status(&status).expect("stored");
+        let clip = std::path::Path::new("/cache/status-video.mp4");
+        archive
+            .set_status_media_path("status-video", clip)
+            .expect("filed");
+        archive.put_status(&status).expect("redelivered");
+        let stored = archive
+            .status("status-video")
+            .expect("read")
+            .expect("there");
+        assert_eq!(
+            stored
+                .content
+                .media()
+                .and_then(|media| media.path.as_deref()),
+            Some(clip)
+        );
+    }
+
     /// Unlinking clears statuses with the rest of the archive, so the next
     /// number linked into the slot never sees the last one's posts.
     #[test]
@@ -7564,6 +7644,7 @@ mod sticker_tests {
                     state: MediaState::Idle,
                 },
                 animated: false,
+                audio: None,
             },
             status: Delivery::None,
             delivered_at: None,
@@ -8018,6 +8099,7 @@ mod media_path_tests {
                 Content::Sticker {
                     media: media(),
                     animated: false,
+                    audio: None,
                 },
             ),
             (

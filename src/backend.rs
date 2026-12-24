@@ -575,6 +575,8 @@ pub enum Command {
     HangupCall,
     /// Mutes or unmutes the current call's microphone through the engine.
     SetCallMuted(bool),
+    /// Silences the call's speaker here, or lets it play again; the peer is not told.
+    SetCallSpeakerMuted(bool),
     /// Turns the current call's camera on or off.
     SetCallCamera(bool),
     /// Rebinds the current call's microphone; `None` is the system default.
@@ -614,8 +616,10 @@ pub enum Command {
         sender: String,
         receipts: bool,
     },
-    /// Downloads a status picture again from the post's stored protobuf.
-    RetryStatusImage {
+    /// Downloads a status's picture or video from the post's stored
+    /// protobuf: a video once the viewer shows it, either one again after a
+    /// failure.
+    FetchStatusMedia {
         id: String,
     },
     /// Internal: a status we posted went out, under `session`.
@@ -626,8 +630,8 @@ pub enum Command {
         content: Content,
         background: Option<u32>,
     },
-    /// Internal: a status picture finished downloading, or failed, under
-    /// `session`.
+    /// Internal: a status picture or video finished downloading, or failed,
+    /// under `session`.
     StatusDownloaded {
         session: u64,
         id: String,
@@ -683,6 +687,12 @@ pub enum Command {
     /// Internal: the one-time replay of the phone's stars, for those made
     /// before ZapFast followed them, finished.
     StarsRecovered {
+        complete: bool,
+    },
+    /// Internal: the replay of `regular_high` for Muse/WASA bot root secrets
+    /// finished.
+    WasaRootsRecovered {
+        generation: u64,
         complete: bool,
     },
     /// Internal: a favorite from the phone finished downloading.
@@ -832,6 +842,9 @@ pub enum Command {
     },
     /// Where new downloads go; `None` is the cache.
     SetDownloadFolder(Option<std::path::PathBuf>),
+    /// The microphone, speaker and camera picked in Settings, for the calls this account makes
+    /// and answers from now on. A call already up keeps the devices it has.
+    SetPreferredDevices(crate::settings::DevicePreferences),
     /// Whether archived chats stay archived when a new message arrives or is
     /// sent; when not, a new message unarchives the chat here.
     SetKeepChatsArchived(bool),
@@ -1138,6 +1151,8 @@ pub enum Command {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed.
+        changed: bool,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
@@ -1494,10 +1509,14 @@ pub enum Event {
         paths: Vec<PathBuf>,
         documents: bool,
     },
-    /// Live incoming message for desktop notification.
+    /// Live incoming message, for desktop notification when `notify` and
+    /// for ending its sender's typing state either way.
     Incoming {
         chat: ChatId,
         message: Box<Message>,
+        /// Whether it should raise a notification: unread, and not replayed
+        /// during history sync.
+        notify: bool,
     },
     Contacts(Vec<Contact>),
     /// Message search results with their query, newest first.
@@ -1519,6 +1538,9 @@ pub enum Event {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed; a revalidation that keeps the
+        /// same bytes leaves the cached texture alone.
+        changed: bool,
     },
     MessageDeleted {
         chat: ChatId,
@@ -1782,6 +1804,14 @@ pub enum Event {
         failure: ArchiveFailure,
     },
     Error(String),
+    /// WhatsApp refused or replaced this account's connection. Shown like an
+    /// error, and taken back once the account is connected again.
+    ConnectionError(String),
+    /// The phone left the reader's request for older messages unanswered.
+    /// Shown like an error, and taken back by `PhoneAnswered`.
+    PhoneSilent(String),
+    /// The phone answered, or is no longer linked, after a `PhoneSilent`.
+    PhoneAnswered,
     /// A change to a group's name or photo went to WhatsApp (`saving`), or
     /// WhatsApp answered it.
     GroupSaving {

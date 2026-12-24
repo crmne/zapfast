@@ -104,6 +104,7 @@ impl Worker {
                 id,
                 full,
                 path: None,
+                changed: false,
             });
             return;
         };
@@ -123,14 +124,23 @@ impl Worker {
                 match picture.path(full) {
                     Some(direct_path) => download_avatar(picture_url(direct_path), path)
                         .await
-                        .map(Some),
+                        .map(|(path, changed)| Some((path, changed))),
                     None => Ok(None),
                 }
             }
             .await;
             match fetched {
-                Ok(path) => {
-                    let _ = commands.send(Command::AvatarFetched { id, full, path });
+                Ok(found) => {
+                    let (path, changed) = match found {
+                        Some((path, changed)) => (Some(path), changed),
+                        None => (None, false),
+                    };
+                    let _ = commands.send(Command::AvatarFetched {
+                        id,
+                        full,
+                        path,
+                        changed,
+                    });
                 }
                 Err(error) => {
                     log::debug!("no channel picture yet: {error}");

@@ -288,6 +288,25 @@ pub fn paint_selectable(
     }
 }
 
+/// Paints `text` as [`paint_selectable`] does, but without letting it be
+/// selected.
+pub fn paint_unselectable(
+    ui: &egui::Ui,
+    text: &Text,
+    response: &egui::Response,
+    pos: Pos2,
+    fallback: Color32,
+    visible: bool,
+) {
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &text.accessible_text)
+    });
+    if visible {
+        let pos = Pos2::new(snap_to_pixels(pos.x, ui.pixels_per_point()), pos.y);
+        paint(ui, text, pos, fallback);
+    }
+}
+
 /// The web addresses in `text`, each once, in reading order, found the way
 /// a bubble underlines them. Mail addresses are left out: they do not open
 /// in a browser.

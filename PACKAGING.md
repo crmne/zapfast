@@ -12,7 +12,7 @@ configuration from the matching tag to rebuild an older FastsApp release.
 Existing release files keep their original names.
 
 ```sh
-gem install native-packages --version 0.14.1
+gem install native-packages --version 0.17.0
 native-packages validate
 native-packages doctor --target linux-amd64 --target linux-arm64
 native-packages build --release v1.2.3 --target linux-amd64 --target linux-arm64
@@ -31,6 +31,7 @@ Stable tags run the existing native build jobs first. After binaries and
 builds the configured packages, and attaches them to the GitHub release.
 Configured recipes are attached as an archive. Package checksums are separate
 from the original binary checksums. PR validation never publishes.
+Prerelease tags run the same jobs; see [Prereleases](#prereleases).
 
 Review or publish an existing build with the same installed CLI:
 
@@ -73,8 +74,10 @@ versions of each package. The AppImage is attached to the release only, and
 the AUR recipes are separate and unchanged.
 
 The shared workflow publishes them right after attaching the packages to the
-release, for a stable release only and only while the repository variable
-`PUBLISH_HOSTED` is `true`. It needs these repository secrets, the same ones
+release, only while the repository variable `PUBLISH_HOSTED` is `true`: a
+stable release to the stable and the beta channel, a prerelease to the beta
+channel alone (see [Prereleases](#prereleases)). It needs these repository
+secrets, the same ones
 Takt uses; the Takt session that set up the repositories sets them from
 1Password:
 
@@ -86,6 +89,38 @@ Takt uses; the Takt session that set up the repositories sets them from
 The install script, `docs/install` (served at zapfast.rocks/install), adds the
 same repositories: the same URL, prefixes, repository name and key. Change
 them together.
+
+## Prereleases
+
+A tag with a `-` (`v1.2.3-beta.1`, `-alpha.N`, `-rc.N`) runs the same release
+workflow: everything is built, signed and notarized, and the GitHub release
+is published marked as a prerelease, never as the latest release. Its notes
+are `packaging/release-notes/v1.2.3-beta.1.md` if committed, else a one-line
+placeholder. The release is not a draft, because the packaging job downloads
+its files by tag, which a draft does not serve.
+
+Its Linux packages are the DEB, RPM, Arch package and AppImage, built from
+the same `native-packages.yaml`, attached to the prerelease, and the first
+three published to the **beta channel** of the repositories at
+`pkgs.plenty.is`. The beta channel is a repository of its own in each stable
+one's `beta/` folder (`apt/beta`, `rpm/beta`, `arch/beta`), named
+`plenty-beta` and signed by the same key. A prerelease goes there alone; a
+stable release goes to stable and then to beta, so beta always offers the
+newest build of either kind. `beta: true` on `apt`, `dnf` and `pacman` turns
+it on, with `release.prereleases: true`.
+
+Nobody gets a prerelease without asking: the stable repositories, the AUR,
+the Homebrew tap, Flathub, the Nix flake and zapfast.rocks never see one.
+native-packages renders no recipe from `templates` for a prerelease and says
+so in the build's log, and the shared workflow skips the AUR and Homebrew
+steps. `docs/install` adds the stable repositories only.
+
+The repositories are shared with Plenty's other apps. Every app that
+publishes there must use native-packages 0.16.1 or later, or its stable
+release indexes the beta RPMs into the stable repository.
+
+Delete a test prerelease with `gh release delete v1.2.3-beta.1 --cleanup-tag`.
+That leaves its packages in the beta repositories.
 
 ## Automatic macOS notarization
 
@@ -121,10 +156,11 @@ native-packages build \
 Secret configuration applies to future builds. Existing published DMGs retain
 their original signatures; this setup does not replace release assets.
 
-Linux releases build in a Debian 12 container, so the binaries need glibc 2.36
-or newer and the packages install on Debian 12, Ubuntu 22.10 and Fedora 37
-onwards. Ubuntu 22.04 is not supported: its libpipewire is older than the
-0.3.53 fastframe-audio's PipeWire output builds against. native-packages derives the `libc6`/`glibc` floor from the binary; do
+Linux releases build in a Debian 12 container. The binaries need glibc 2.35 or
+newer (the newest symbol they use), and the packages install on Debian 12,
+Ubuntu 22.10 and Fedora 37 onwards. Ubuntu 22.04 has glibc 2.35 but is not
+supported: its libpipewire is older than the 0.3.53 fastframe-audio's PipeWire
+output builds against. native-packages derives the `libc6`/`glibc` floor from the binary; do
 not declare one. DEB/RPM recipes declare runtime-loaded Wayland, X11 and EGL
 libraries as well as ALSA (`libasound2t64 | libasound2`, the package's name
 before and after the 64-bit time transition) and libpipewire
@@ -139,6 +175,14 @@ from the same configuration with `--defer-recipes`, leaving Linux inputs and AUR
 recipe generation to the Linux packaging job after release assets exist.
 
 ## Windows installer
+
+Windows releases statically link the Visual C++ runtime for x64 and ARM64,
+so neither the ZIP nor the per-user MSI needs a separate Redistributable.
+The release build uses `-C target-feature=+crt-static` with an explicit
+`--target` to keep the flag off host proc macros. Before packaging, the
+runtime check rejects normal or delay-loaded Visual C++ runtime DLL imports.
+Validate startup on clean Windows too; the import check does not exercise
+the interface or dynamically loaded libraries.
 
 Windows releases ship the portable zip and a per-user Windows Installer
 package, `zapfast-vX.Y.Z-<target>.msi`, built by native-packages from
@@ -228,26 +272,73 @@ submitting. The manifests use the current Freedesktop 26.08 runtime; the CI buil
 container is 25.08 and installs the runtime and SDK named by the manifest. The GitHub release job includes the bundle
 in `checksums.txt`. No existing release files are replaced by this change.
 
-## Fedora COPR and openSUSE OBS
+## openSUSE OBS
 
 `packaging/rpm/zapfast.spec` builds ZapFast from its release source for the
-[paolino/zapfast](https://copr.fedorainfracloud.org/coprs/paolino/zapfast/) COPR
-and the `home:paolino` OBS project. Fill in `@VERSION@` and `@DATE@` (in RPM
-changelog form, such as `Tue Nov 03 2026`), then build a source RPM and submit
-it. Cargo fetches the locked dependencies during the build, so the COPR project
-has network access turned on for builds. Fedora 44 and newer ship a new enough
-Rust. Submissions are a manual maintainer step that needs a COPR API token:
-`~/.config/copr`, also in 1Password as "Fedora COPR API". It lasts 180 days
-from the COPR API page; the current one expires on 2026-12-03. `copr-cli` is
-not packaged for Arch, so run it from a Fedora container with the config
-mounted read-only.
+`home:paolino` OBS project. Fill in `@VERSION@` and `@DATE@` (in RPM changelog
+form, such as `Tue Nov 03 2026`), then build a source RPM and submit it. Cargo
+fetches the locked dependencies during the build, so the OBS package needs
+network access during builds.
 
 ```sh
 sed -e "s/@VERSION@/X.Y.Z/g" -e "s/@DATE@/$(LC_ALL=C date '+%a %b %d %Y')/" \
   packaging/rpm/zapfast.spec > zapfast.spec
 spectool -g -R zapfast.spec && rpmbuild -bs zapfast.spec
-copr-cli build paolino/zapfast ~/rpmbuild/SRPMS/zapfast-X.Y.Z-1.*.src.rpm
 ```
+
+Fedora users install ZapFast from the RPM repository at `https://pkgs.plenty.is`
+(Package repositories above), which the one-line installer adds to dnf.
+
+## Fedora COPR bridge
+
+The [paolino/zapfast](https://copr.fedorainfracloud.org/coprs/paolino/zapfast/)
+COPR is retired; its last regular build was 0.21.3. One more build, 0.22.1,
+moves its users to `pkgs.plenty.is` on their next `dnf upgrade`. The same spec
+makes it: on Fedora only (`%if 0%{?fedora}`) it adds a `%post` scriptlet,
+`packaging/rpm/copr-bridge.sh`, which
+
+- writes `/etc/yum.repos.d/plenty.repo` and
+  `/etc/pki/rpm-gpg/RPM-GPG-KEY-plenty` exactly as the installer's dnf branch
+  does (`repo_gpgcheck=1`, `gpgkey=` the local key), from text bundled in the
+  script, never from the network;
+- never replaces either file, so a system where the installer ran stays as it
+  is, and adds nothing when another key holds that name;
+- sets `enabled=0` in the COPR's repository file
+  (`_copr:copr.fedorainfracloud.org:paolino:zapfast.repo`, or the older
+  `_copr_paolino-zapfast.repo`), leaving the file in place;
+- never fails the transaction, changes nothing when run again, and does
+  nothing on erase.
+
+The package does not own those files, as the `pkgs.plenty.is` build does not:
+rpm would erase them when that build replaces this one. On Fedora the spec's
+release is `0.1`, below that build's `1`, so `pkgs.plenty.is`'s 0.22.1 replaces
+the bridge as soon as it is published. openSUSE builds are unchanged.
+`packaging/rpm/test-copr-bridge.sh` checks the bundled key's fingerprint and
+runs the scriptlet's cases as root in a throwaway Fedora container:
+
+```sh
+docker run --rm -v "$PWD:/src:ro" fedora:44 sh /src/packaging/rpm/test-copr-bridge.sh
+```
+
+Submitting needs a COPR API token in `~/.config/copr` (also in 1Password as
+"Fedora COPR API"; it lasts 180 days from the COPR API page). `copr-cli` is not
+packaged for Arch, so build the source RPM and submit it from a Fedora
+container with the config mounted read-only, from the `v0.22.1` tag:
+
+```sh
+git fetch origin tag v0.22.1
+git archive --format=tar.gz --prefix=zapfast-0.22.1/ -o zapfast-0.22.1.tar.gz v0.22.1
+docker run --rm -v "$HOME/.config/copr:/root/.config/copr:ro" -v "$PWD:/work" -w /work fedora:44 sh -ec '
+  dnf -y -q install rpm-build copr-cli
+  tar -xzOf zapfast-0.22.1.tar.gz zapfast-0.22.1/packaging/rpm/zapfast.spec |
+    sed -e "s/@VERSION@/0.22.1/g" -e "s/@DATE@/$(LC_ALL=C date "+%a %b %d %Y")/" > zapfast.spec
+  rpmbuild -bs --define "_sourcedir $PWD" --define "_srcrpmdir $PWD" zapfast.spec
+  copr-cli build paolino/zapfast zapfast-0.22.1-0.1.fc44.src.rpm'
+```
+
+`git archive` makes the tag's tree that `Source0` names, without a download.
+The COPR project keeps network access on for builds, since Cargo fetches the
+locked dependencies.
 
 ## winget
 
