@@ -1057,7 +1057,10 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
                 });
                 let selected = app.forward_recipients.contains(&id);
                 let blocked = full && !selected;
-                if ui.is_rect_visible(rect) {
+                super::mirror::row(ui, |ui| {
+                    if !ui.is_rect_visible(rect) {
+                        return;
+                    }
                     if (response.hovered() && !blocked) || selected {
                         super::widgets::dialog_row_highlight(ui, rect, palette.surface_hover);
                     }
@@ -1065,9 +1068,13 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
                         pos2(rect.right() - 18.0, rect.center().y),
                         egui::Vec2::splat(20.0),
                     );
-                    if super::widgets::round_check(
-                        ui, &palette, check, &id, selected, !blocked, &title,
-                    ) {
+                    // Hit, focused and painted where the mirrored row shows it.
+                    let check = super::mirror::place(ui, check);
+                    if super::mirror::kept(ui, || {
+                        super::widgets::round_check(
+                            ui, &palette, check, &id, selected, !blocked, &title,
+                        )
+                    }) {
                         app.actions.push(Action::ToggleForwardRecipient(id.clone()));
                     }
                     let avatar = egui::Rect::from_center_size(
@@ -1101,7 +1108,7 @@ fn forward(app: &mut App, ui: &mut egui::Ui, messages: &[String]) {
                         pos2(rect.left() + 50.0, rect.center().y - line.size().y / 2.0),
                         colour,
                     );
-                }
+                });
                 let response = if blocked {
                     response
                 } else {
@@ -1361,7 +1368,14 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
     // still cannot show scrolls, so the title and the close button stay.
     let width = ui.available_width();
     let columns = if width >= SHORTCUTS_WIDE { 2 } else { 1 };
-    let column = (width - SHORTCUTS_GUTTER * (columns - 1) as f32) / columns as f32;
+    // Mirrored, the keys start on the right, where the scroll bar floats.
+    let bar_room = if super::mirror::rtl(ui.ctx()) {
+        let scroll = ui.spacing().scroll;
+        scroll.bar_width + scroll.bar_outer_margin + 4.0
+    } else {
+        0.0
+    };
+    let column = (width - bar_room - SHORTCUTS_GUTTER * (columns - 1) as f32) / columns as f32;
     let per_column = super::keys::SHORTCUTS.len().div_ceil(columns);
     let height = (ui.ctx().content_rect().height() - 190.0).max(120.0);
     egui::ScrollArea::vertical()
@@ -1370,6 +1384,7 @@ fn shortcuts(app: &mut App, ui: &mut egui::Ui) {
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
+                ui.add_space(bar_room);
                 ui.spacing_mut().item_spacing.x = SHORTCUTS_GUTTER;
                 for rows in super::keys::SHORTCUTS.chunks(per_column) {
                     ui.allocate_ui_with_layout(vec2(column, 0.0), super::mirror::down(ui), |ui| {

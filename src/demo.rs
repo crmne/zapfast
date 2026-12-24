@@ -13929,6 +13929,47 @@ mod tests {
         }
     }
 
+    /// Mirrored, a forward recipient's name starts beside its picture on the
+    /// right.
+    #[test]
+    fn forward_recipients_are_mirrored_for_right_to_left_languages() {
+        use crate::i18n::Locale;
+        for locale in [Locale::English, Locale::Arabic] {
+            let (ctx, drawn) = painted_texts_in(locale, "forward");
+            let row = ctx
+                .data(|data| {
+                    let id = egui::Id::unique(("forward-recipient", SAMPLES[0].id));
+                    data.get_temp::<egui::Rect>(id)
+                })
+                .expect("a recipient's row");
+            // The chat list behind the dialog draws the name too.
+            let name = drawn
+                .iter()
+                .find(|(text, rect)| text == SAMPLES[0].name && row.contains_rect(*rect))
+                .expect("the recipient's name")
+                .1;
+            let start = if locale.rtl() {
+                row.right() - name.right()
+            } else {
+                name.left() - row.left()
+            };
+            assert!(
+                (start - 50.0).abs() < 1.0,
+                "{locale:?}: {name:?} in {row:?}"
+            );
+        }
+    }
+
+    /// Mirrored, the shortcuts' keys stay clear of the scroll bar.
+    #[test]
+    fn mirrored_shortcuts_are_clear_of_the_scroll_bar() {
+        use crate::i18n::{Locale, gettext};
+        let (_, drawn) = painted_texts_in(Locale::Arabic, "shortcuts");
+        let title = painted_rect(&drawn, &gettext(Locale::Arabic, "Keyboard shortcuts"));
+        let keys = painted_rect(&drawn, &crate::ui::keys::label("Ctrl+N"));
+        assert!(keys.right() <= title.right() - 8.0, "{keys:?} {title:?}");
+    }
+
     /// The community overview's header is the chat header's height, and its
     /// contents keep the same room on the left and the right.
     #[test]
