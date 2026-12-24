@@ -1193,6 +1193,11 @@ With several numbers linked, turning a mouse wheel over your picture moves to
 the next or previous number. The bell beside a number in the account switcher
 mutes all of that number's notifications while it stays connected, and leaves
 its unread chats out of the app icon's badge, as a muted chat's are.
+Each number keeps its own theme: the one picked in **Settings > Appearance**
+applies to the number on screen, and switching numbers switches the theme. A
+number linked later starts in the theme on screen, and the lock screen shows
+the theme of the number last on screen. A theme written to `settings.json`
+while ZapFast is closed becomes the theme of the number it opens on.
 To keep messages off the screen, turn off **Show message content in
 notifications** in Settings: notifications then say only "New message".
 To hear less from busy chats, set **Limit repeat notifications** in
