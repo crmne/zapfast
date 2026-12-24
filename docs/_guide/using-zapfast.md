@@ -26,7 +26,10 @@ The emoji picker stays open while you choose emoji and closes when you send
 the text. Its search field finds emoji by name, by shortcode, and by
 English keyword. Press `Ctrl+.` or `Ctrl+;` in the message field (Control on
 macOS too) to open it with its search focused, as in GTK apps; Escape returns to
-the message.
+the message. Typing `:` and at least two letters of a name (`:smi`) suggests
+emoji: arrow keys choose, Enter or Tab inserts, and Escape or a space leaves
+the text as typed. A single letter after the colon suggests nothing, so
+emoticons such as `:D` and `:P` send as typed.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. Right-click in
 the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
