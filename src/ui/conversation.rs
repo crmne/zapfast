@@ -1129,10 +1129,24 @@ fn active_emoji(text: &str, start: Option<usize>, cursor: usize) -> Option<(usiz
         .nth(cursor)
         .map_or(text.len(), |(at, _)| at);
     let query = text.get(after..end)?;
-    query
-        .chars()
-        .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '+'))
-        .then_some((end, query))
+    (emoticon(query).is_some()
+        || query
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '+')))
+    .then_some((end, query))
+}
+
+/// The emoji a classic emoticon stands for, from what follows its `:`.
+/// Letters keep their case: `:D` is a grin, while `:d` starts `:dog:`.
+fn emoticon(query: &str) -> Option<&'static str> {
+    match query {
+        ")" | "-)" => Some("🙂"),
+        "(" | "-(" => Some("🙁"),
+        "D" | "-D" => Some("😃"),
+        "P" | "p" | "-P" | "-p" => Some("😛"),
+        "O" | "-O" => Some("😮"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1181,8 +1195,12 @@ fn emoji_suggestion(emoji: &'static emojis::Emoji) -> EmojiSuggestion {
 /// skin-tone-capable one such as 👍 reports `Some(SkinTone::Default)`.
 fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
     const LIMIT: usize = 6;
+    let emoticon = emoticon(query).and_then(crate::emoji::lookup);
     let query = query.to_lowercase();
     let mut seen = HashSet::new();
+    if let Some(emoticon) = emoticon {
+        seen.insert(emoticon.as_str());
+    }
     if query.is_empty() {
         let recent = app
             .settings
@@ -1204,11 +1222,16 @@ fn emoji_candidates(app: &App, query: &str) -> Vec<EmojiSuggestion> {
         })
         .collect();
     found.sort_by_key(|(score, order, _)| (*score, *order));
-    found
+    emoticon
         .into_iter()
-        .filter(|(_, _, emoji)| seen.insert(emoji.as_str()))
+        .chain(
+            found
+                .into_iter()
+                .map(|(_, _, emoji)| emoji)
+                .filter(|emoji| seen.insert(emoji.as_str())),
+        )
         .take(LIMIT)
-        .map(|(_, _, emoji)| emoji_suggestion(emoji))
+        .map(emoji_suggestion)
         .collect()
 }
 
@@ -15672,6 +15695,25 @@ END:VCARD"
         };
         assert!(offers("pregnant", "🤰"));
         assert!(offers("thumbsup", "👍"));
+    }
+
+    #[test]
+    fn emoticons_suggest_their_emoji_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let (app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let first = |query: &str| emoji_candidates(&app, query).first().map(|s| s.emoji);
+        assert_eq!(first("D"), Some("😃"));
+        assert_eq!(first(")"), Some("🙂"));
+        assert_eq!(first("-("), Some("🙁"));
+        assert_eq!(first("p"), Some("😛"));
+        assert_ne!(first("d"), Some("😃"));
+        let grin = emoji_candidates(&app, "D");
+        assert_eq!(grin.iter().filter(|s| s.emoji == "😃").count(), 1);
+        assert_eq!(active_emoji("hi :)", Some(3), 5), Some((5, ")")));
+        assert_eq!(active_emoji("hi :)!", Some(3), 6), None);
     }
 }
 
