@@ -4318,6 +4318,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 }
                                 Content::Image { caption, .. }
                                 | Content::Video { caption, .. }
+                                | Content::GroupInvitation { caption, .. }
                                 | Content::Document { caption, .. } => caption.as_ref(),
                                 _ => None,
                             };

@@ -21518,6 +21518,27 @@ mod tests {
         render(app, ctx);
     }
 
+    /// A private group invitation that expires in `expires_in` seconds.
+    fn invitation(expires_in: i64) -> Content {
+        Content::GroupInvitation {
+            name: Some("Weekend walkers".into()),
+            caption: Some("Bring *warm* clothes.".into()),
+            expires: Some(crate::util::now() + expires_in),
+            missing_join_fields: false,
+        }
+    }
+
+    /// A screen reader hears an invitation's note as the bubble draws it,
+    /// without the marks that format it.
+    #[test]
+    fn an_invitations_note_is_read_without_its_markup() {
+        let mut on = app_on_attachment(invitation(86_400));
+        on.ctx.enable_accesskit();
+        let label = current_message_label(&mut on).expect("the message is current");
+        assert!(label.contains("Group invite, Weekend walkers"), "{label}");
+        assert!(label.contains("Bring warm clothes."), "{label}");
+    }
+
     /// "Go to replied message" goes where clicking the quote goes, and
     /// the list keeps focus on the replied message.
     #[test]

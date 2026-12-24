@@ -260,10 +260,10 @@ pub fn content_description(locale: Locale, content: &Content, text: &str) -> Str
             address.clone().unwrap_or_default(),
         ]),
         Content::LiveLocation { ended: false, .. } => gettext(locale, "Live location").into_owned(),
-        Content::GroupInvitation { name, caption, .. } => join(vec![
+        Content::GroupInvitation { name, .. } => join(vec![
             gettext(locale, "Group invite").into_owned(),
             name.clone().unwrap_or_default(),
-            caption.clone().unwrap_or_default(),
+            text.to_owned(),
         ]),
         Content::Contact { display_name, .. } => join(vec![
             gettext(locale, "Contact").into_owned(),
