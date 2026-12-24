@@ -37,6 +37,9 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="0.22.2" date="2026-12-23">
+      <url>https://github.com/crmne/zapfast/releases/tag/v0.22.2</url>
+    </release>
     <release version="0.22.1" date="2026-12-13">
       <url>https://github.com/crmne/zapfast/releases/tag/v0.22.1</url>
     </release>

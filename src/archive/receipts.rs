@@ -236,6 +236,16 @@ impl Archive {
         Ok(moved)
     }
 
+    /// Forgets any edit-id alias recorded under `edit`, for when that id is
+    /// archived as its own message.
+    pub fn remove_edit_id(&self, chat: &str, edit: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM edit_ids WHERE chat = ?1 AND edit = ?2",
+            params![chat, edit],
+        )?;
+        Ok(())
+    }
+
     /// Refiles the receipts kept under `edit` under message `id`. Returns
     /// whether there were any.
     fn move_receipts(
