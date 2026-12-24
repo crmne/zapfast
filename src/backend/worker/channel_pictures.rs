@@ -232,6 +232,17 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
+    /// The list that reports a change names the new picture, so the refresh
+    /// downloads that one instead of asking for the metadata again.
+    #[tokio::test]
+    async fn a_changed_channel_picture_uses_the_listed_one() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        for name in ["old", "new"] {
+            worker.channel_pictures_listed(Some(vec![(CHANNEL.into(), picture(name))]));
+        }
+        assert!(!worker.pending_avatars[&(CHANNEL.to_owned(), false)].force);
+    }
+
     #[tokio::test]
     async fn a_changed_channel_picture_drops_the_cached_copy() {
         let (mut worker, events, _, _) = super::super::receipt_tests::worker();
