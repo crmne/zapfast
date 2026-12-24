@@ -4376,6 +4376,12 @@ impl Worker {
             .archive
             .has_statuses_from(&format!("{lid}@lid"))
             .unwrap_or(false);
+        // A receipt filed under the privacy id joins the audience entry under
+        // the number, which can complete a group message's ticks.
+        let received = self
+            .archive
+            .group_messages_received_by(&format!("{lid}@lid"))
+            .unwrap_or_default();
         let changed = match self.archive.put_lid(lid, pn) {
             Ok(changed) => changed,
             Err(error) => {
@@ -4426,6 +4432,16 @@ impl Worker {
                 crate::i18n::gettext(self.locale, "Could not refresh deleted messages")
                     .into_owned(),
             )),
+        }
+        for (group, id) in received {
+            match self.archive.settle_group(&group, &id) {
+                Ok(true) => {
+                    self.emit_message(&group, &id);
+                    self.emit_chat(&group);
+                }
+                Ok(false) => {}
+                Err(error) => log::warn!("could not settle merged group receipts: {error}"),
+            }
         }
         // Receipts filed under the privacy id may name messages archived
         // under the phone number.
@@ -27902,6 +27918,47 @@ mod receipt_tests {
         assert_eq!(worker.me_about, None);
         assert_eq!(worker.archive.meta("me_name").unwrap(), None);
         assert_eq!(worker.archive.meta("me_about").unwrap(), None);
+    }
+
+    #[test]
+    fn learning_a_members_number_settles_the_group_ticks_waiting_for_it() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        let group = "123-456@g.us";
+        let other = "12025550123@s.whatsapp.net";
+        worker.archive.ensure_chat(group, "Group").unwrap();
+        for (id, audience) in [
+            ("one", vec![ME.into(), PEER.into()]),
+            ("two", vec![ME.into(), PEER.into(), other.into()]),
+        ] {
+            worker.store_message(
+                Message {
+                    chat: group.into(),
+                    ..own_message(id, 100)
+                },
+                None,
+                None,
+            );
+            assert!(worker.save_group_recipients(group, id, &audience));
+        }
+        let mut read = receipt(group, &["one", "two"], ReceiptType::Read);
+        read.source.sender = PEER_LID.parse().unwrap();
+        read.source.is_group = true;
+        worker.on_receipt(&read);
+        events.try_iter().for_each(drop);
+
+        worker.learn_lid("167650256810092", "4917663430455");
+
+        let status = |id| worker.archive.message(group, id).unwrap().unwrap().status;
+        assert_eq!(status("one"), Delivery::Read, "its only reader read it");
+        assert_eq!(status("two"), Delivery::Sent, "someone else has not");
+        let told: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::MessageUpdated(message) => Some((message.id, message.status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [("one".to_owned(), Delivery::Read)]);
     }
 
     #[test]
