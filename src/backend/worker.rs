@@ -1569,6 +1569,7 @@ pub async fn run(
     worker.backfill_hd_copies();
     worker.backfill_group_status_mentions();
     worker.backfill_interactive();
+    worker.backfill_bot_replies();
     worker.adopt_broadcast_lists();
     worker.relocate_media();
     discard_attachment_staging(&worker.dirs.media_cache_dir());
@@ -3937,6 +3938,59 @@ impl Worker {
             group_status_mention,
             "group status mentions",
         );
+    }
+
+    /// Recovers previously stored unedited `"Unsupported: Meta AI reply"` rows
+    /// whose protobuf payload is now decodable (#948).
+    pub(super) fn backfill_bot_replies(&mut self) {
+        const KEY: &str = "bot_replies_text";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+            return;
+        }
+        let rows = match self.archive.bot_reply_placeholders() {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("could not read archived bot replies: {error}");
+                return;
+            }
+        };
+        let mut updated = 0;
+        let mut failed = false;
+        for (chat, id, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let base = message.base_message();
+            let Some(mut content) = classify(base) else {
+                continue;
+            };
+            if matches!(content, Content::Unsupported { .. }) {
+                continue;
+            }
+            if let Ok(Some(old)) = self.archive.message(&chat, &id) {
+                content.keep_local_paths(&old.content);
+            }
+            if let Err(error) = self.archive.set_derived(
+                &chat,
+                &id,
+                &content,
+                &self.mentions_of(&recorded_mention_ids(base)),
+                thumbnail_of(base).as_deref(),
+                forwarded_of(base),
+            ) {
+                log::warn!("could not recover an archived bot reply: {error}");
+                failed = true;
+                continue;
+            }
+            updated += 1;
+        }
+        if !failed {
+            let _ = self.archive.set_meta(KEY, "1");
+        }
+        if updated > 0 {
+            log::info!("recovered text for {updated} archived bot replies");
+            self.emit_chats();
+        }
     }
 
     /// Removes, once (`key` records it), the archived unsupported messages
@@ -34177,5 +34231,99 @@ mod extended_poll_tests {
         let mut message = wa::Message::default();
         message.poll_creation_message_v5 = MessageField::some(poll());
         assert!(matches!(classify(&message), Some(Content::Poll { .. })));
+    }
+}
+
+#[cfg(test)]
+mod bot_reply_backfill_tests {
+    use super::receipt_tests::worker;
+    use super::*;
+    use whatsapp_rust::waproto::whatsapp::{AIRichResponseMessage, AIRichResponseUnifiedResponse};
+
+    const BOT: &str = "1807000000000001@bot";
+
+    fn unified_bot_message(text: &str) -> wa::Message {
+        let json = serde_json::json!({
+            "sections": [{
+                "view_model": {
+                    "__typename": "GenAIMarkdownTextUXPrimitive",
+                    "payload": text,
+                }
+            }]
+        });
+        let mut msg = wa::Message::default();
+        msg.rich_response_message = MessageField::some({
+            let mut rich = AIRichResponseMessage::default();
+            rich.unified_response = MessageField::some({
+                let mut u = AIRichResponseUnifiedResponse::default();
+                u.data = Some(serde_json::to_vec(&json).unwrap());
+                u
+            });
+            rich
+        });
+        msg
+    }
+
+    #[test]
+    fn backfill_bot_replies_upgrades_unedited_rows_and_skips_edited_ones() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.ensure_chat(BOT, Some("Muse"));
+
+        let unedited_proto = unified_bot_message("Recovered answer");
+        let legacy_edited_proto = unified_bot_message("Stale original before edit");
+
+        let mk_row = |id: &str, edited: bool| Message {
+            id: id.into(),
+            chat: BOT.into(),
+            sender: BOT.into(),
+            sender_name: Some("Muse".into()),
+            from_me: false,
+            timestamp: 100,
+            content: Content::Unsupported {
+                what: "Meta AI reply".into(),
+            },
+            status: Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            history_order: None,
+            edited,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+
+        worker
+            .archive
+            .insert_message(
+                &mk_row("BOT-UNEDITED", false),
+                Some(&unedited_proto.encode_to_vec()),
+            )
+            .unwrap();
+        worker
+            .archive
+            .insert_message(
+                &mk_row("BOT-EDITED", true),
+                Some(&legacy_edited_proto.encode_to_vec()),
+            )
+            .unwrap();
+
+        worker.backfill_bot_replies();
+
+        let upgraded = worker
+            .archive
+            .message(BOT, "BOT-UNEDITED")
+            .unwrap()
+            .unwrap();
+        assert_eq!(upgraded.content, Content::text("Recovered answer"));
+
+        let skipped = worker.archive.message(BOT, "BOT-EDITED").unwrap().unwrap();
+        assert_eq!(
+            skipped.content,
+            Content::Unsupported {
+                what: "Meta AI reply".into()
+            }
+        );
     }
 }
