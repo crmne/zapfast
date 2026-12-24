@@ -1768,10 +1768,10 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let line = (line_height + COMPOSER_PADDING)
                 .round()
                 .max(COMPOSER_CONTROL);
-            let button_width = if review_send.is_some() { 0.0 } else { line };
+            let button_width = if review_send.is_some() { 0.0 } else { COMPOSER_CONTROL };
             let view_once = app.editing.is_none()
                 && (app.pending_supports_view_once() || app.pending_view_once);
-            let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
+            let view_once_width = if view_once { COMPOSER_CONTROL + COMPOSER_TEXT_GAP } else { 0.0 };
             let field_margin = ((line - line_height) / 2.0).round().max(0.0);
             // The text edit is at least one unrounded font row tall, a
             // fraction above the galley's rounded line. Measured in those rows,
@@ -1807,36 +1807,23 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 vec2(ui.available_width(), row_height),
                 Layout::left_to_right(Align::Max),
                 |ui| {
-                // The plus sits in the field's rounded left end, centred as
-                // the send button is in the right one.
-                ui.add_space((line / 2.0 - PLUS_EDGE / 2.0).max(0.0));
+                ui.spacing_mut().item_spacing.x = COMPOSER_TEXT_GAP;
                 if app.editing.is_none() {
-                    let tools = last_line(ui, line, |ui| theme::icon_button(
+                    let tools = last_line(ui, line, |ui| composer_secondary_button(
                         ui,
-                        Icon::Plus,
-                        22.0,
-                        if app.composer_tools_open {
-                            palette.accent
-                        } else {
-                            palette.secondary
-                        },
-                        palette.text,
+                        &palette,
+                        Icon::ComposerPlus,
+                        app.composer_tools_open,
                         &crate::i18n::gettext(app.locale, "Attach"),
                     ))
                     .tab_stop(Stop::Attach);
                     composer_tools_menu(app, chat, &tools);
-                    // Plus and emoji sit close together, as a pair.
-                    ui.add_space(COMPOSER_PAIR_GAP - ui.spacing().item_spacing.x);
-                    let smile = last_line(ui, line, |ui| theme::icon_button(
+                    ui.add_space(COMPOSER_PAIR_GAP - COMPOSER_TEXT_GAP);
+                    let smile = last_line(ui, line, |ui| composer_secondary_button(
                         ui,
-                        Icon::Smile,
-                        22.0,
-                        if app.picker.is_some() {
-                            palette.accent
-                        } else {
-                            palette.secondary
-                        },
-                        palette.text,
+                        &palette,
+                        Icon::ComposerSticker,
+                        app.picker.is_some(),
                         crate::i18n::gettext(app.locale, "Emoji, GIFs, and stickers").as_ref(),
                     )).tab_stop(Stop::Emoji);
                     app.picker_anchor = Some(smile.rect);
@@ -1846,9 +1833,6 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         }
                         app.actions.push(Action::TogglePicker(PickerTab::Emoji));
                     }
-                    // The text follows the pair as closely as the emoji
-                    // follows the plus (the field's own left margin included).
-                    ui.add_space(COMPOSER_TEXT_GAP - ui.spacing().item_spacing.x - 8.0);
                 }
                 // The send button closes the row, flush with the field's end.
                 let field_width =
@@ -1866,16 +1850,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 )
                 .max(0.0);
                 let bottom = (row_height - text_height - top).max(0.0);
-                Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin {
-                        left: 8,
-                        right: 8,
-                        top: 0,
-                        bottom: 0,
-                    })
+                let edit_inset = if app.editing.is_some() { 8 } else { 0 };
+                Frame::NONE
+                    .inner_margin(Margin::symmetric(edit_inset, 0))
                     .show(ui, |ui| {
-                        ui.set_width((field_width - 16.0).max(0.0));
+                        ui.set_width((field_width - 2.0 * f32::from(edit_inset)).max(0.0));
                         ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // The scroll area clips the text. One as tall as the
@@ -1904,6 +1883,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 // and centres the text in it, which put the draft between
                                 // pixels; the row is sized from the text itself.
                                 ui.spacing_mut().interact_size.y = 0.0;
+                                ui.visuals_mut().text_cursor.stroke = Stroke::new(1.0, palette.accent);
                                 // Keep emoji in the buffer so character offsets match, then
                                 // paint their color bitmaps over the transparent glyphs.
                                 let mut clusters: Vec<(usize, usize, String)> = Vec::new();
@@ -2191,49 +2171,24 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 let ready = !app.composer.trim().is_empty()
                     || !app.pending.is_empty()
                     || (unsent_voice.is_some() && app.editing.is_none());
-                let (fill, hover, icon) = if ready {
-                    (palette.accent, palette.accent_hover, palette.on_accent)
-                } else {
-                    (palette.surface, palette.surface_hover, palette.dim)
-                };
                 if review_send.is_none() {
-                last_line(ui, line, |ui| if !ready && app.editing.is_none() {
-                    // An empty composer changes the send button to record.
-                    if theme::circle_button(
-                        ui,
-                        Icon::Mic,
-                        button_width,
-                        fill,
-                        hover,
-                        palette.secondary,
-                        crate::i18n::gettext(app.locale, "Record a voice message").as_ref(),
-                    )
-                    .tab_stop(Stop::Send)
-                    .clicked()
-                    {
-                        app.actions.push(Action::StartRecording);
-                    }
-                } else {
-                    let icon_kind = if app.editing.is_some() {
-                        Icon::Check
+                    let editing = app.editing.is_some();
+                    let record = !ready && !editing;
+                    let label = crate::i18n::gettext(app.locale, if record {
+                        "Record a voice message"
                     } else {
-                        Icon::Send
-                    };
-                    if theme::circle_button(
-                        ui,
-                        icon_kind,
-                        button_width,
-                        fill,
-                        hover,
-                        icon,
-                        crate::i18n::gettext(app.locale, "Send").as_ref(),
-                    )
-                        .tab_stop(Stop::Send)
-                        .clicked()
-                    {
-                        send_click = true;
+                        "Send"
+                    });
+                    let button = last_line(ui, line, |ui| {
+                        composer_primary_button(ui, &palette, ready, editing, &label)
+                    }).tab_stop(Stop::Send);
+                    if button.clicked() {
+                        if record {
+                            app.actions.push(Action::StartRecording);
+                        } else {
+                            send_click = true;
+                        }
                     }
-                });
                 }
             },
                     );
@@ -2241,6 +2196,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
+            theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
             if (send_key || send_click)
                 && (!app.composer.trim().is_empty() || !app.pending.is_empty())
             {
@@ -2326,27 +2282,21 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
 }
 
 /// Corner radius of the composer's rounded field.
-const COMPOSER_RADIUS: u8 = 24;
+const COMPOSER_RADIUS: u8 = 25;
 /// Padding around the text of a one-line composer row. The row, and the send
 /// and record button, are one text line plus this; the controls are centred
 /// on it.
-const COMPOSER_PADDING: f32 = 14.0;
+const COMPOSER_PADDING: f32 = 20.0;
 /// Height of the plus and emoji buttons: a row is never shorter, or they
 /// would stretch it and pull the text off its centre.
-const COMPOSER_CONTROL: f32 = 36.0;
+const COMPOSER_CONTROL: f32 = 40.0;
 /// Space between the composer's rounded field and the buttons at its ends.
-const COMPOSER_INSET: i8 = 2;
-/// Space between the plus and emoji buttons' hit areas. Each area pads its
-/// 22-point icon by six points a side, so this leaves eight between the
-/// icons, a pair.
-const COMPOSER_PAIR_GAP: f32 = -4.0;
-/// From the emoji button's edge to the text. The plus's glyph leaves more of
-/// its box empty than the round emoji's, so this is wider than the pair's
-/// gap: at it, the text starts as far from the emoji's ink as the emoji
-/// starts from the plus's.
-pub(crate) const COMPOSER_TEXT_GAP: f32 = 6.0;
-/// Width of the plus button: its 22-point icon and `icon_button`'s padding.
-const PLUS_EDGE: f32 = 34.0;
+const COMPOSER_INSET: i8 = 5;
+/// Space between the plus and emoji buttons' hit areas.
+const COMPOSER_PAIR_GAP: f32 = 2.0;
+/// From the emoji button's edge to the text.
+pub(crate) const COMPOSER_TEXT_GAP: f32 = 4.0;
+const COMPOSER_TRANSITION: f32 = 0.150;
 
 /// The message field.
 pub(crate) fn composer_id() -> egui::Id {
@@ -2409,6 +2359,107 @@ fn ink_middle(ui: &egui::Ui, line_height: f32) -> f32 {
 fn last_line<R>(ui: &mut egui::Ui, line: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(vec2(0.0, line), Layout::left_to_right(Align::Center), add)
         .inner
+}
+
+fn composer_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(COMPOSER_CONTROL), Sense::click());
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, COMPOSER_CONTROL / 2.0);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    #[cfg(any(test, feature = "demo"))]
+    super::focus::name_button(ui.ctx(), label, response.id);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
+fn composer_transition(ui: &egui::Ui, id: egui::Id, active: bool) -> f32 {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id, active, COMPOSER_TRANSITION);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn composer_secondary_button(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    icon: Icon,
+    open: bool,
+    label: &str,
+) -> egui::Response {
+    let button = composer_button(ui, label);
+    let hover = composer_transition(ui, button.id.with("hover"), button.hovered() || open);
+    let selected = composer_transition(ui, button.id.with("open"), open);
+    ui.painter().circle_filled(
+        button.rect.center(),
+        COMPOSER_CONTROL / 2.0,
+        palette.text.gamma_multiply(0.08 * hover),
+    );
+    theme::paint_icon(
+        ui,
+        icon,
+        button.rect,
+        24.0,
+        palette.text.lerp_to_gamma(palette.accent, selected),
+    );
+    button
+}
+
+fn composer_primary_button(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    ready: bool,
+    editing: bool,
+    label: &str,
+) -> egui::Response {
+    let button = composer_button(ui, label);
+    let hover = composer_transition(ui, button.id.with("hover"), button.hovered());
+    let send = composer_transition(ui, button.id.with("send"), ready);
+    let filled_mic = if editing { 0.0 } else { (1.0 - send) * hover };
+    let fill = send + filled_mic;
+    let mut accent = palette
+        .accent
+        .lerp_to_gamma(palette.accent_hover, send * hover);
+    // The Figma solid glyphs are dark. Lighten accents that normally take white ink.
+    if !editing && palette.on_accent.r() > 128 {
+        accent = accent.lerp_to_gamma(Color32::WHITE, 0.4);
+    }
+    ui.painter().circle_filled(
+        button.rect.center(),
+        COMPOSER_CONTROL / 2.0,
+        accent.gamma_multiply(fill),
+    );
+    if editing {
+        theme::paint_icon(
+            ui,
+            Icon::Check,
+            button.rect,
+            20.0,
+            palette.text.lerp_to_gamma(palette.on_accent, send),
+        );
+    } else {
+        let mic = Rect::from_center_size(button.rect.center(), vec2(20.0 * 2.0 / 3.0, 20.0));
+        if fill < 1.0 {
+            Icon::ComposerMic
+                .image(palette.text.gamma_multiply(1.0 - fill), 20.0)
+                .paint_at(ui, mic);
+        }
+        if filled_mic > 0.0 {
+            Icon::ComposerMicFilled
+                .image(Color32::WHITE.gamma_multiply(filled_mic), 20.0)
+                .paint_at(ui, mic);
+        }
+        if send > 0.0 {
+            theme::paint_icon(
+                ui,
+                Icon::ComposerSend,
+                button.rect,
+                20.0,
+                Color32::WHITE.gamma_multiply(send),
+            );
+        }
+    }
+    button
 }
 
 /// The rounded field that holds the composer's controls, or the recorder.
