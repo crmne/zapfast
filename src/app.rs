@@ -19888,7 +19888,7 @@ mod tests {
                 _ => unreachable!(),
             }
             let mut reads = 0;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     events: vec![paste_release()],
                     ..Default::default()
@@ -19910,7 +19910,9 @@ mod tests {
                     });
                     assert!(ui.memory(|memory| memory.has_focus(control)), "{state}");
                 },
-            );
+            )
+            .textures_delta
+            .clear();
             assert_eq!(reads, 0, "{state}");
             assert!(app.pending.is_empty(), "{state}");
         }

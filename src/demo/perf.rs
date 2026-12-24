@@ -516,7 +516,7 @@ fn perf_startup() {
         crate::theme::install(&ctx);
         let theme = t.elapsed();
         let t = Instant::now();
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
                 ..Default::default()
@@ -524,7 +524,9 @@ fn perf_startup() {
             |ui| {
                 ui.label("Hello");
             },
-        );
+        )
+        .textures_delta
+        .clear();
         let fonts_first_pass = t.elapsed();
         println!(
             "STARTUP-PIECES\trun={run}\temoji_warm_up_ms={:.2}\tset_font_and_theme_install_ms={:.2}\tfirst_pass_with_fonts_ms={:.2}",

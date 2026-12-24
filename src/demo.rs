@@ -11541,13 +11541,14 @@ mod tests {
         // egui receives the window size in points after applying the zoom.
         let size = egui::vec2(400.0, 300.0) / app.settings.zoom;
         render_sized(&mut app, &ctx, size);
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
             },
             |ui| app.frame_ui(ui),
         );
+        output.textures_delta.clear();
         let warning = crate::ui::dialogs::proxy_skipped_by_calls(app.locale);
         for label in [warning.as_str(), "Decline", "Answer anyway"] {
             assert!(
@@ -30777,7 +30778,7 @@ mod call_surface_tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -30791,8 +30792,10 @@ mod call_surface_tests {
                 app.background_frame(&ctx);
                 app.frame_ui(ui);
             },
-        );
-        let _ = ctx.run_ui(
+        )
+        .textures_delta
+        .clear();
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -30806,7 +30809,9 @@ mod call_surface_tests {
                 app.background_frame(&ctx);
                 app.frame_ui(ui);
             },
-        );
+        )
+        .textures_delta
+        .clear();
         assert!(!app.call_surface_hidden);
         assert!(!app.composer_tools_open);
     }

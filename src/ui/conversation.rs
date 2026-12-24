@@ -14877,7 +14877,7 @@ END:VCARD"
         let mid_y = body.center().y;
         let laid = {
             let mut result = None;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
                     ..Default::default()
@@ -14892,7 +14892,9 @@ END:VCARD"
                     };
                     result = Some(markup::layout(ui, text, &[], &style, body.width() + 2.0));
                 },
-            );
+            )
+            .textures_delta
+            .clear();
             result.unwrap()
         };
         let point_for = |target: Option<&str>| {
@@ -15052,7 +15054,7 @@ END:VCARD"
 
         fn link_point(ctx: &egui::Context, body: Rect, text: &str, target: &str) -> egui::Pos2 {
             let mut laid = None;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0))),
                     ..Default::default()
@@ -15067,7 +15069,9 @@ END:VCARD"
                     };
                     laid = Some(markup::layout(ui, text, &[], &style, body.width() + 2.0));
                 },
-            );
+            )
+            .textures_delta
+            .clear();
             let laid = laid.unwrap();
             let mid_y = body.center().y;
             (0..=(body.width() as i32))
