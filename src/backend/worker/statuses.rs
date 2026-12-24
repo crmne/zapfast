@@ -138,7 +138,10 @@ impl Worker {
             }
             return;
         }
-        if base.reaction_message.is_set() || base.enc_reaction_message.is_set() {
+        if base.reaction_message.is_set()
+            || base.enc_reaction_message.is_set()
+            || self.archive.status_removed(&info.id).unwrap_or(true)
+        {
             return;
         }
         let background = base

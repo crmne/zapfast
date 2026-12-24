@@ -86,7 +86,7 @@ impl Archive {
         expires_at: i64,
         by: &Pinner,
     ) -> Result<bool> {
-        if pinned && self.pin_target_gone(chat, id)? {
+        if pinned && self.message_gone(chat, id)? {
             return Ok(false);
         }
         let changed = self.connection.execute(
@@ -135,9 +135,9 @@ impl Archive {
         Ok(())
     }
 
-    /// Whether a message can no longer carry a pin: the archive keeps a
-    /// deletion barrier for it, or it was revoked for everyone.
-    fn pin_target_gone(&self, chat: &str, id: &str) -> Result<bool> {
+    /// Whether a message can no longer carry a pin or a clip: the archive
+    /// keeps a deletion barrier for it, or it was revoked for everyone.
+    pub(super) fn message_gone(&self, chat: &str, id: &str) -> Result<bool> {
         if self.message_removed(chat, id)? {
             return Ok(true);
         }
@@ -159,7 +159,7 @@ impl Archive {
         let mut ids = HashSet::new();
         for row in rows {
             let id = row?;
-            if ids.len() < MAX_ACTIVE && !self.pin_target_gone(chat, &id)? {
+            if ids.len() < MAX_ACTIVE && !self.message_gone(chat, &id)? {
                 ids.insert(id);
             }
         }

@@ -379,6 +379,10 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The chat WhatsApp sends status updates in, under which the archive keeps
+/// the deletion barriers of those taken back.
+const STATUS_CHAT: &str = "status@broadcast";
+
 /// One copy of a message that a merge meets twice, as stored.
 struct MessageCopy {
     chat: String,
@@ -1558,7 +1562,7 @@ impl Archive {
         sender: &str,
         raw: &[u8],
     ) -> Result<bool> {
-        if self.message_removed(chat, parent)? {
+        if self.message_gone(chat, parent)? {
             return Ok(false);
         }
         self.connection.execute(
@@ -3377,7 +3381,8 @@ impl Archive {
         Ok(changed > 0)
     }
 
-    /// Replaces an edited body and its mention metadata in one write.
+    /// Replaces an edited body and its mention metadata in one write. An edit
+    /// that arrives after the message was deleted for everyone changes nothing.
     pub fn set_edited_content(
         &self,
         chat: &str,
@@ -3386,7 +3391,9 @@ impl Archive {
         mentions: &[crate::model::MentionRef],
     ) -> Result<bool> {
         let changed = self.connection.execute(
-            "UPDATE messages SET content = ?3, mentions = ?4, edited = 1 WHERE chat = ?1 AND id = ?2",
+            "UPDATE messages SET content = ?3, mentions = ?4, edited = 1
+             WHERE chat = ?1 AND id = ?2
+               AND NOT (json_valid(content) AND json_extract(content, '$.kind') = 'revoked')",
             params![
                 chat,
                 id,
@@ -3605,11 +3612,18 @@ impl Archive {
         Ok(())
     }
 
-    /// Forgets one status update.
+    /// Forgets a status update its poster took back, and keeps it out should
+    /// it be delivered again.
     pub fn remove_status(&self, id: &str) -> Result<()> {
-        self.connection
-            .execute("DELETE FROM statuses WHERE id = ?1", params![id])?;
-        Ok(())
+        let transaction = Batch::begin(&self.connection)?;
+        self.delete_message(STATUS_CHAT, id)?;
+        transaction.execute("DELETE FROM statuses WHERE id = ?1", params![id])?;
+        transaction.commit()
+    }
+
+    /// Whether a status update was taken back by its poster.
+    pub fn status_removed(&self, id: &str) -> Result<bool> {
+        self.message_removed(STATUS_CHAT, id)
     }
 
     /// Marks one status update as seen on this device.
@@ -5850,6 +5864,30 @@ pub(crate) mod tests {
                 |row| row.get(0),
             )
             .expect("count")
+    }
+
+    /// The clip travels as a message of its own, so it can arrive again after
+    /// the photo was deleted for everyone.
+    #[test]
+    fn a_deleted_photo_takes_no_clip_back() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "photo", 100, false), None)
+            .unwrap();
+        archive
+            .put_motion_clip(chat, "photo", chat, b"clip")
+            .unwrap();
+        archive
+            .set_content(chat, "photo", &Content::Revoked, false)
+            .unwrap();
+        assert!(
+            !archive
+                .put_motion_clip(chat, "photo", chat, b"clip")
+                .unwrap()
+        );
+        assert_eq!(archive.motion_clip(chat, "photo").unwrap(), None);
     }
 
     #[test]
