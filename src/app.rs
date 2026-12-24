@@ -357,6 +357,12 @@ pub(crate) struct Sweep {
     base: Vec<String>,
 }
 
+/// Whether a message may be forwarded: one that can be selected, unless
+/// it is our own media still on its way.
+pub(crate) fn can_forward(message: &Message) -> bool {
+    can_select(&message.content) && !message.unsent_media()
+}
+
 /// Whether a message can join a selection, matching `Worker::forward_job`.
 pub(crate) fn can_select(content: &Content) -> bool {
     !matches!(
