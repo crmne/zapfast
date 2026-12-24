@@ -1215,6 +1215,12 @@ pub enum Command {
         id: String,
         result: Result<PathBuf, String>,
     },
+    /// Internal: a photo's HD copy failed and its standard copy is fetched.
+    HdPhotoFailed {
+        session: u64,
+        chat: ChatId,
+        id: String,
+    },
     /// Internal motion-clip download result.
     MotionDownloaded {
         chat: ChatId,

@@ -2866,6 +2866,12 @@ impl Archive {
                 "DELETE FROM messages WHERE chat = ?1 AND timestamp <= ?2",
                 params![chat, through],
             )?;
+            // An HD copy without its photo has no time to tell it by.
+            self.connection.execute(
+                "DELETE FROM hd_photos WHERE chat = ?1 AND NOT EXISTS
+                    (SELECT 1 FROM messages m WHERE m.chat = ?1 AND m.id = hd_photos.parent)",
+                params![chat],
+            )?;
             self.connection.execute(
                 "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages
                     WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
@@ -3499,11 +3505,13 @@ impl Archive {
                 "DELETE FROM motion_clips WHERE chat = ?1 AND parent = ?2",
                 params![chat, id],
             )?;
-            batch.execute(
-                "DELETE FROM hd_photos WHERE chat = ?1 AND parent = ?2",
-                params![chat, id],
-            )?;
         }
+        // An HD copy may be here before its photo, which then has no row.
+        batch.execute(
+            "DELETE FROM hd_photos WHERE chat = ?1 AND parent = ?2
+             AND (?3 OR NOT EXISTS (SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2))",
+            params![chat, id, changed > 0],
+        )?;
         batch.commit()?;
         Ok(changed > 0)
     }
@@ -5932,6 +5940,22 @@ pub(crate) mod tests {
         assert_eq!(left, 2);
     }
 
+    fn photo_content() -> Content {
+        Content::Image {
+            motion: None,
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/jpeg".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+        }
+    }
+
     #[test]
     fn hd_photo_lifecycle_guards_removed_revoked_non_image_and_clear() {
         let archive = Archive::in_memory().expect("archive");
@@ -5978,6 +6002,30 @@ pub(crate) mod tests {
             .save_hd_photo(chat, "orphan-1", chat, b"hd-replay")
             .expect("save after delete");
         assert_eq!(hd_count(&archive), before);
+
+        // A revoke lets go of a copy whose photo never arrived.
+        archive
+            .save_hd_photo(chat, "orphan-2", chat, b"hd-orphan")
+            .expect("save orphan");
+        archive
+            .set_content(chat, "orphan-2", &Content::Revoked, false)
+            .expect("revoke orphan");
+        assert_eq!(hd_count(&archive), before);
+
+        // Clearing up to a point does too, and keeps a newer photo's copy.
+        let mut newer = message(chat, "newer", 300, false);
+        newer.content = photo_content();
+        archive.insert_message(&newer, None).expect("insert newer");
+        for parent in ["newer", "orphan-3"] {
+            archive
+                .save_hd_photo(chat, parent, &newer.sender, b"hd")
+                .expect("save");
+        }
+        archive
+            .remove_chat_through(chat, 200, false)
+            .expect("clear through");
+        assert_eq!(hd_count(&archive), 1);
+        assert!(archive.hd_photo_raw(chat, "newer").unwrap().is_some());
 
         // Archive::clear() empties hd_photos.
         assert!(hd_count(&archive) > 0);

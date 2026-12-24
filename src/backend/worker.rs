@@ -2492,6 +2492,7 @@ struct HistoryClip {
 /// An HD dual-upload photo copy from history, filed for its standard photo.
 struct HistoryHdPhoto {
     parent: String,
+    timestamp: i64,
     sender: Option<String>,
     from_me: bool,
     raw: Vec<u8>,
@@ -7798,6 +7799,7 @@ impl Worker {
             let existing = self.archive.chat(&id).ok().flatten();
             if let Some(through) = self.archive.removal_point(&id).ok().flatten() {
                 chat.messages.retain(|message| message.timestamp > through);
+                chat.hd_photos.retain(|hd| hd.timestamp > through);
                 // Nothing newer than the deletion: leave the chat deleted.
                 if existing.is_none() && chat.messages.is_empty() {
                     continue;
@@ -10973,6 +10975,11 @@ impl Worker {
                 }
                 self.hd_photo_upgraded(chat, id, result);
             }
+            Command::HdPhotoFailed { session, chat, id } => {
+                if session == self.account_session {
+                    self.failed_hd_upgrades.insert((chat, id));
+                }
+            }
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
             Command::MotionDownloaded { chat, id, result } => {
                 // The chat may have moved to its phone number meanwhile.
@@ -12653,6 +12660,7 @@ impl Worker {
         // with (#363); the cache keeps names unique by message.
         let own_folder = dir != self.dirs.media_cache_dir();
         let commands = self.commands.clone();
+        let session = self.account_session;
         // A card's picture is small and has no ring of its own.
         let progress = card.is_none().then(|| {
             let (chat, message) = (chat.clone(), id.clone());
@@ -12708,6 +12716,11 @@ impl Worker {
                     Ok(downloaded) => Some(downloaded),
                     Err(error) => {
                         log::debug!("HD photo download failed, falling back to standard: {error}");
+                        let _ = commands.send(Command::HdPhotoFailed {
+                            session,
+                            chat: chat.clone(),
+                            id: id.clone(),
+                        });
                         None
                     }
                 }
@@ -12844,7 +12857,7 @@ impl Worker {
             },
             None => return,
         };
-        if self.hd_upgrades.contains(&key) {
+        if self.hd_upgrades.contains(&key) || self.failed_hd_upgrades.contains(&key) {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -13108,6 +13121,19 @@ impl Worker {
         });
     }
 
+    /// The photo's HD copy when a background upgrade put it in place while
+    /// this standard file was being fetched.
+    fn landed_hd_copy(&self, chat: &str, id: &str, standard: &Path) -> Option<PathBuf> {
+        let Content::Image { media, .. } = self.archive.message(chat, id).ok()??.content else {
+            return None;
+        };
+        media.path.filter(|path| {
+            is_hd_media_path(chat, id, path)
+                && !is_hd_media_path(chat, id, standard)
+                && path.is_file()
+        })
+    }
+
     /// Files the result and releases any picker request that started it.
     fn downloaded(
         &mut self,
@@ -13146,6 +13172,14 @@ impl Worker {
         }
         let transferred = result.is_ok();
         let result = result.and_then(|path| {
+            if card.is_none()
+                && let Some(hd) = self.landed_hd_copy(&chat, &id, &path)
+            {
+                if matches!(self.archive.file_in_use(&path), Ok(false)) {
+                    self.drop_cached_media(std::slice::from_ref(&path));
+                }
+                return Ok(hd);
+            }
             let saved = self
                 .archive
                 .put_media_path_at(&chat, &id, card, Some(&path))
@@ -18246,6 +18280,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
         if let Some((parent, raw)) = hd_photo(base) {
             hd_photos.push(HistoryHdPhoto {
                 parent,
+                timestamp,
                 sender,
                 from_me,
                 raw,
@@ -21632,7 +21667,7 @@ mod tests {
         ];
         worker.apply_history(
             ParsedHistory {
-                chats: vec![parse_conversation(conversation)],
+                chats: vec![parse_conversation(conversation.clone())],
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
@@ -21653,6 +21688,38 @@ mod tests {
             Some("https://mmg.whatsapp.net/hist-hd")
         );
         assert!(worker.archive.message(peer, "hist-p-hd").unwrap().is_none());
+
+        // The same history after the chat was cleared files neither again.
+        worker
+            .archive
+            .remove_chat_through(peer, 1_700_000_200, false)
+            .unwrap();
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parse_conversation(conversation)],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            false,
+        );
+        assert!(worker.archive.message(peer, "hist-p").unwrap().is_none());
+        let mut photo = crate::archive::tests::message(peer, "hist-p", 1_700_000_300, false);
+        photo.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/jpeg".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+        };
+        worker.archive.insert_message(&photo, None).unwrap();
+        assert_eq!(worker.archive.hd_photo_raw(peer, "hist-p").unwrap(), None);
     }
 
     #[test]
@@ -21791,8 +21858,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn older_photos_get_their_stored_hd_copy_after_a_restart() {
+    #[tokio::test]
+    async fn older_photos_get_their_stored_hd_copy_after_a_restart() {
         use wa::message_association::AssociationType;
 
         let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
@@ -21865,6 +21932,35 @@ mod tests {
             "a copy from an unknown privacy id has no photo yet, and a failed one is not asked again"
         );
 
+        // History naming the failed copy again does not ask for it either.
+        worker.pending_hd_upgrades.clear();
+        let (_, again) = hd_photo(&hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("failed"),
+            None,
+            "https://mmg.whatsapp.net/failed",
+        ))
+        .unwrap();
+        worker.file_hd_photo(chat, "failed", chat, &again);
+        assert!(worker.pending_hd_upgrades.is_empty());
+
+        // Nor does a copy that failed while its photo was being downloaded,
+        // unless the failure is another account's.
+        let session = worker.account_session;
+        for (session, left) in [(session.wrapping_add(1), 1), (session, 0)] {
+            worker
+                .handle_command(Command::HdPhotoFailed {
+                    session,
+                    chat: chat.to_owned(),
+                    id: "waiting".to_owned(),
+                })
+                .await;
+            worker.pending_hd_upgrades.clear();
+            worker.queue_stored_hd_upgrades();
+            assert_eq!(worker.pending_hd_upgrades.len(), left);
+        }
+        worker.failed_hd_upgrades.remove(&waiting);
+
         // The privacy id turns out to be the sender's phone number.
         worker
             .archive
@@ -21894,7 +21990,7 @@ mod tests {
         let cache = worker.dirs.media_cache_dir();
         std::fs::create_dir_all(&cache).unwrap();
         let std_path = media_path(&cache, chat, "p1", "image/jpeg", None);
-        let hd_path = media_path(&cache, chat, "p1-hd", "image/jpeg", None);
+        let hd_path = hd_media_path(&cache, chat, "p1", "image/jpeg");
         std::fs::write(&std_path, b"standard-bytes").unwrap();
         std::fs::write(&hd_path, b"hd-bytes").unwrap();
 
@@ -22011,6 +22107,19 @@ mod tests {
             }
             other => panic!("unexpected event {other:?}"),
         }
+
+        // A click on the missing standard file that settles for standard after
+        // the background upgrade landed does not take the HD copy back.
+        std::fs::write(&std_path, b"standard-bytes").unwrap();
+        worker.downloads.insert((chat.into(), "p1".into(), None));
+        worker.downloaded(chat.into(), "p1".into(), None, Ok(std_path.clone()));
+        let hd_path = hd_media_path(&cache, chat, "p1", "image/jpeg");
+        match events.try_recv().expect("Event::Media emitted") {
+            Event::Media { result, .. } => assert_eq!(result, Ok(hd_path.clone())),
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(hd_path.exists());
+        assert!(!std_path.exists(), "the spare standard file is removed");
 
         // When another message (e.g. a forward) shares old_path, upgrading must
         // keep old_path on disk because it is still referenced.
