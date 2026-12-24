@@ -179,6 +179,17 @@ fn mention_starts(text: &str) -> Vec<usize> {
     outside_links(text, |at| boundary_before(text, at))
 }
 
+/// Each `@` of `text` that may name a member: one the composer offers names
+/// after and the message view highlights, so not inside a word or an address.
+pub fn member_starts(text: &str) -> Vec<usize> {
+    outside_links(text, |at| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|prev| !prev.is_alphanumeric())
+    })
+}
+
 /// Each `@` of `text` that `may_start` accepts and that is no part of a web
 /// or mail address: `https://mastodon.social/@all` names a page, not people.
 fn outside_links(text: &str, may_start: impl Fn(usize) -> bool) -> Vec<usize> {

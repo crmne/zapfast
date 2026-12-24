@@ -8427,11 +8427,14 @@ impl App {
         }
         // Preserve mentions in an edited draft that already contains wire
         // tokens, even when it did not originate in this composer session.
+        let starts = crate::mentions::member_starts(&text);
         for id in participants {
             let Some(user) = id.split('@').next().filter(|user| !user.is_empty()) else {
                 continue;
             };
-            if contains_mention_token(&text, user) && !mentions.iter().any(|known| known == &id) {
+            if contains_mention_token(&text, &starts, user)
+                && !mentions.iter().any(|known| known == &id)
+            {
                 mentions.push(id);
             }
         }
@@ -14730,32 +14733,24 @@ fn compose_name(first: &str, last: &str) -> (Option<String>, Option<String>) {
     (Some(full), short)
 }
 
-fn contains_mention_token(text: &str, user: &str) -> bool {
-    let token = format!("@{user}");
-    let mut rest = text;
-    while let Some(at) = rest.find(&token) {
-        let after = &rest[at + token.len()..];
-        if after
-            .chars()
-            .next()
-            .is_none_or(|character| !character.is_ascii_digit())
-        {
-            return true;
-        }
-        rest = &rest[at + 1..];
-    }
-    false
+/// Whether `text` names `user` at one of `starts`, its
+/// [`crate::mentions::member_starts`].
+fn contains_mention_token(text: &str, starts: &[usize], user: &str) -> bool {
+    starts.iter().any(|at| {
+        text[at + 1..]
+            .strip_prefix(user)
+            .is_some_and(|after| !after.starts_with(|next: char| next.is_ascii_digit()))
+    })
 }
 
 fn find_named_mention(text: &str, token: &str) -> Option<usize> {
-    text.match_indices(token).find_map(|(at, _)| {
-        let after = &text[at + token.len()..];
-        after
-            .chars()
-            .next()
-            .is_none_or(|character| !character.is_alphanumeric())
-            .then_some(at)
-    })
+    crate::mentions::member_starts(text)
+        .into_iter()
+        .find(|&at| {
+            text[at..]
+                .strip_prefix(token)
+                .is_some_and(|after| !after.starts_with(char::is_alphanumeric))
+        })
 }
 
 fn mention_refs(ids: &[String]) -> Vec<crate::model::MentionRef> {
@@ -32321,6 +32316,47 @@ mod tests {
 
         assert_eq!(text, "hello @491702222222");
         assert_eq!(mentions, vec![member]);
+    }
+
+    /// The text of the message is the reader's: a name inside an address is
+    /// neither replaced nor a mention, wherever the picked one stands.
+    #[test]
+    fn an_address_keeps_the_name_of_a_picked_member() {
+        let chat_id = "123@g.us";
+        let member = "491702222222@s.whatsapp.net";
+        for (typed, sent, named) in [
+            (
+                "bob@Ada.com then @Ada",
+                "bob@Ada.com then @491702222222",
+                true,
+            ),
+            (
+                "https://example.com/@Ada (@Ada)",
+                "https://example.com/@Ada (@491702222222)",
+                true,
+            ),
+            // The composer offers names after these too.
+            ("hi.@Ada", "hi.@491702222222", true),
+            ("bob@Ada", "bob@Ada", false),
+            (
+                "https://example.com/@491702222222",
+                "https://example.com/@491702222222",
+                false,
+            ),
+            ("me@491702222222", "me@491702222222", false),
+        ] {
+            let mut app = app();
+            let mut chat = Chat::new(chat_id.into(), "Group".into());
+            chat.participants.push(member.into());
+            app.chats.push(chat);
+            app.composer_mentions.push(ComposerMention {
+                id: member.into(),
+                name: "Ada".into(),
+            });
+            let (text, mentions) = app.encode_composer_mentions(chat_id, typed.into());
+            assert_eq!(text, sent);
+            assert_eq!(!mentions.is_empty(), named, "{typed}");
+        }
     }
 
     #[test]
