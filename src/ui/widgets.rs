@@ -770,7 +770,7 @@ pub fn submenu<R>(
             pos2(rect.right() - 16.0, rect.center().y),
             Vec2::splat(14.0),
         );
-        Icon::ChevronRight
+        super::mirror::icon(Icon::ChevronRight, rtl)
             .image(palette.secondary, 14.0)
             .paint_at(ui, chevron);
         let x = rect.left() + 36.0;
@@ -800,7 +800,20 @@ pub fn submenu<R>(
         return None;
     }
     let width = submenu_width(ui, items);
-    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
+    // egui opens a submenu to the right of its row wherever there is room.
+    // Mirrored, it belongs to the left, where the chevron points: egui places
+    // it by the response's `interact_rect` (and hovers by its `rect`), so that
+    // one moves to where opening to the right lands left of the menu.
+    let mut anchor = response.clone();
+    if rtl {
+        let frame = egui::Frame::menu(ui.style()).total_margin().sum().x;
+        let gap = frame / 2.0 + egui::containers::menu::MenuConfig::find(ui).submenu_gap;
+        let left = rect.left() - gap - (width + frame);
+        if left >= ui.ctx().content_rect().left() {
+            anchor.interact_rect = Rect::from_x_y_ranges(left - gap..=left - gap, rect.y_range());
+        }
+    }
+    egui::containers::menu::SubMenu::new().show(ui, &anchor, |ui| {
         ui.set_width(width);
         add_contents(ui)
     })
@@ -2434,9 +2447,15 @@ mod tests {
     /// Opens a submenu of `items` in a window `window` points wide, and
     /// returns its rows' rect with what `menu_width` asks for them.
     fn shown_submenu(items: &[&str], window: f32) -> (Rect, f32) {
+        submenu_beside(items, window, pos2(60.0, 60.0), false)
+    }
+
+    /// [`shown_submenu`] for a menu whose row under the pointer is at `row`,
+    /// in a mirrored interface when `rtl`.
+    fn submenu_beside(items: &[&str], window: f32, row: egui::Pos2, rtl: bool) -> (Rect, f32) {
         let palette = Palette::dark();
         let ctx = egui::Context::default();
-        let row = pos2(60.0, 60.0);
+        super::super::mirror::set_rtl(&ctx, rtl);
         let frame = |events| {
             let mut shown = None;
             let mut expected = 0.0;
@@ -2487,6 +2506,60 @@ mod tests {
             "a submenu for {items:?} is {} points wide, not about {expected}",
             rect.width()
         );
+    }
+
+    /// A submenu opens on the side its row's chevron points to: to the right
+    /// of its menu, or to the left when mirrored, and just as far off. Where
+    /// the left has no room for it, it opens to the right after all.
+    #[test]
+    fn a_submenu_opens_where_the_interface_reads_to() {
+        let items = ["24 hours", "7 days", "30 days"];
+        let row = pos2(600.0, 60.0);
+        // The menu starts 40 points left of that point and is 200 wide.
+        let menu = row.x - 40.0..=row.x + 160.0;
+        let (right, _) = submenu_beside(&items, 1600.0, row, false);
+        let (left, _) = submenu_beside(&items, 1600.0, row, true);
+        let gaps = (right.left() - menu.end(), menu.start() - left.right());
+        assert!((0.0..8.0).contains(&gaps.0), "{right:?} beside {menu:?}");
+        assert!((gaps.0 - gaps.1).abs() < 1.0, "{left:?} and {right:?}");
+        assert_eq!(left.top(), right.top());
+
+        let (rect, _) = submenu_beside(&items, 1600.0, pos2(60.0, 60.0), true);
+        assert!(rect.left() > 60.0, "{rect:?} has no room on the left");
+    }
+
+    /// The chevron of a submenu's row points to where the submenu opens.
+    #[test]
+    fn a_submenus_chevron_points_where_the_interface_reads_to() {
+        for (rtl, expected) in [(false, Icon::ChevronRight), (true, Icon::ChevronLeft)] {
+            let palette = Palette::dark();
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            super::super::mirror::set_rtl(&ctx, rtl);
+            let mut pictures = Vec::new();
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    submenu(ui, &palette, Icon::Pin, "Pin", &[], |_| ());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    expected.image(palette.secondary, 14.0).paint_at(ui, rect);
+                });
+                output.textures_delta.clear();
+                pictures = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(rect) => rect.brush.as_ref(),
+                        _ => None,
+                    })
+                    .map(|brush| brush.fill_texture_id)
+                    .collect();
+            }
+            let [pin, chevron, wanted] = pictures[..] else {
+                panic!("the row's two icons and the one to compare: {pictures:?}");
+            };
+            assert_ne!(pin, chevron);
+            assert_eq!(chevron, wanted, "mirrored: {rtl}");
+        }
     }
 
     /// A label wider than the window, such as a custom sound's long file
