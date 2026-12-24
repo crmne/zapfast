@@ -3410,11 +3410,11 @@ impl Archive {
         rows.collect()
     }
 
-    /// Records whether the phone's address book has the contact saved.
-    pub fn set_contact_saved(&self, id: &str, saved: bool) -> Result<()> {
+    /// Drops a contact's saved name, keeping the name they gave themselves.
+    pub fn forget_contact(&self, id: &str) -> Result<()> {
         self.connection.execute(
-            "UPDATE contacts SET saved = ?2 WHERE id = ?1",
-            params![id, i64::from(saved)],
+            "UPDATE contacts SET saved = 0, full_name = NULL, first_name = NULL WHERE id = ?1",
+            params![id],
         )?;
         Ok(())
     }

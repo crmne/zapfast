@@ -1021,6 +1021,14 @@ pub enum Command {
         first_name: Option<String>,
         to_phone: bool,
     },
+    /// Deletes a contact here and on the phone.
+    RemoveContact(String),
+    /// Internal contact-deletion result.
+    ContactDeleted {
+        generation: u64,
+        id: String,
+        error: Option<String>,
+    },
     /// Internal contact-save result.
     ContactSaved {
         generation: u64,

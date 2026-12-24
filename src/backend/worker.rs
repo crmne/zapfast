@@ -5733,17 +5733,58 @@ impl Worker {
         self.refresh_chat_name(&id);
     }
 
-    /// The phone's address book no longer has this person: they leave a
-    /// status audience made of saved contacts. Their name stays, as the
-    /// chat list still shows it.
+    /// The phone's address book no longer has this person.
     fn on_contact_removed(&mut self, jid: &Jid) {
         let id = self.canonical(jid);
-        if let Some(contact) = self.contacts.get_mut(&id) {
-            contact.saved = false;
+        self.forget_contact(&id);
+    }
+
+    /// Drops a person's saved name: they leave a status audience made of
+    /// saved contacts, and their chat shows their number again.
+    fn forget_contact(&mut self, id: &str) {
+        if let Err(error) = self.archive.forget_contact(id) {
+            log::warn!("could not remove a contact: {error}");
         }
-        if let Err(error) = self.archive.set_contact_saved(&id, false) {
-            log::warn!("could not mark a contact removed: {error}");
+        let Some(contact) = self.contacts.get_mut(id) else {
+            return;
+        };
+        contact.saved = false;
+        contact.full_name = None;
+        contact.first_name = None;
+        let contact = contact.clone();
+        self.emit(Event::Contacts(vec![contact]));
+        self.refresh_chat_name(id);
+    }
+
+    /// Deletes a contact here and on the phone.
+    fn remove_contact(&mut self, id: String) {
+        // The phone already dropped this one, and only its name stayed here.
+        // Until its whole address book was read, that cannot be told.
+        if self.first_names_recovered && self.contacts.get(&id).is_some_and(|known| !known.saved) {
+            self.forget_contact(&id);
+            return;
         }
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&id)) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let commands = self.commands.clone();
+        let generation = self.contact_generation;
+        tokio::spawn(async move {
+            let error = client
+                .chat_actions()
+                .remove_contact(&jid)
+                .await
+                .err()
+                .map(|error| error.to_string());
+            let _ = commands.send(Command::ContactDeleted {
+                generation,
+                id,
+                error,
+            });
+        });
     }
 
     fn on_receipt(&mut self, receipt: &wa_events::Receipt) {
@@ -9508,6 +9549,23 @@ impl Worker {
                 to_phone,
             } => {
                 self.save_contact(id, full_name, first_name, to_phone);
+            }
+            Command::RemoveContact(id) => self.remove_contact(id),
+            Command::ContactDeleted {
+                generation,
+                id,
+                error,
+            } => {
+                if generation != self.contact_generation {
+                    return;
+                }
+                match error {
+                    Some(error) => self.emit(Event::Error(
+                        crate::i18n::gettext(self.locale, "Could not delete contact: {error}")
+                            .replace("{error}", &error),
+                    )),
+                    None => self.forget_contact(&id),
+                }
             }
             Command::ContactSaved {
                 generation,
@@ -17607,7 +17665,49 @@ mod tests {
         assert!(worker.contacts[id].saved, "the cache knows at once");
         worker.on_contact_removed(&id.parse().expect("a jid"));
         assert!(!worker.contacts[id].saved);
-        assert!(!worker.archive.contact(id).unwrap().expect("kept").saved);
+        let stored = worker.archive.contact(id).unwrap().expect("kept");
+        assert!(!stored.saved);
+        assert_eq!(stored.full_name, None, "the saved name goes too");
+        assert_eq!(worker.contacts[id].full_name, None);
+    }
+
+    /// A refused deletion keeps the contact, and an accepted one drops its
+    /// name. A name left over from a contact the phone already deleted goes
+    /// at once, but only when the phone's address book is known.
+    #[tokio::test]
+    async fn deleting_a_contact_forgets_its_name_once_accepted() {
+        let (mut worker, _events, _, _) = super::receipt_tests::worker();
+        let id = "15550000001@s.whatsapp.net";
+        let contact = Contact {
+            id: id.into(),
+            full_name: Some("Fixture".into()),
+            saved: true,
+            ..Contact::default()
+        };
+        worker.archive.upsert_contact(&contact).unwrap();
+        worker.contacts.insert(id.into(), contact);
+        let generation = worker.contact_generation;
+        let deleted = |error: Option<String>| Command::ContactDeleted {
+            generation,
+            id: id.into(),
+            error,
+        };
+        worker.handle_command(deleted(Some("refused".into()))).await;
+        assert!(worker.contacts[id].full_name.is_some());
+        worker.handle_command(deleted(None)).await;
+        assert_eq!(worker.contacts[id].full_name, None);
+
+        worker.contacts.get_mut(id).unwrap().full_name = Some("Fixture".into());
+        worker.first_names_recovered = false;
+        let remove = || Command::RemoveContact(id.into());
+        worker.handle_command(remove()).await;
+        assert!(
+            worker.contacts[id].full_name.is_some(),
+            "the phone may still have them, so it is asked first"
+        );
+        worker.first_names_recovered = true;
+        worker.handle_command(remove()).await;
+        assert_eq!(worker.contacts[id].full_name, None);
     }
 
     /// A reconnect preserves valid lookups belonging to the same account.

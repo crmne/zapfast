@@ -42,6 +42,7 @@ const RESET_LINK_STOP: u8 = 14;
 const VIEW_MEMBERS_STOP: u8 = 15;
 const READ_MORE_STOP: u8 = 16;
 const MEMBER_SEARCH_STOP: u8 = 17;
+const DELETE_CONTACT_STOP: u8 = 18;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -709,6 +710,24 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     ui.add_space(4.0);
     actions(app, ui, shown, mine, editable);
     ui.vertical_centered(|ui| super::blocking::button(app, ui, id, Stop::InfoControl(BLOCK_STOP)));
+    if editable && app.is_saved_contact(id) {
+        ui.vertical_centered(|ui| {
+            let delete = crate::i18n::gettext(app.locale, "Delete contact");
+            let connected = app.is_connected();
+            if ui
+                .add_enabled_ui(connected, |ui| {
+                    theme::soft_button(ui, &palette, Some(Icon::Trash), &delete, false)
+                })
+                .inner
+                .tab_stop(Stop::InfoControl(DELETE_CONTACT_STOP))
+                .clicked()
+            {
+                app.actions.push(Action::ShowDialog(
+                    crate::model::Dialog::ConfirmRemoveContact(id.to_owned()),
+                ));
+            }
+        });
+    }
     let describing = app.group_description_edit.take().filter(|_| group_editable);
     if let Some(mut draft) = describing {
         ui.add_space(8.0);
