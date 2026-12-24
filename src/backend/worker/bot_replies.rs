@@ -201,13 +201,14 @@ fn format_code_block(body: &str) -> Option<String> {
 fn format_table_rows(table: &Json) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     for row in table.get("rows")?.as_list()? {
-        let Some(cells) = row.as_list().or_else(|| {
-            row.get("items")
-                .or_else(|| row.get("cells"))
-                .and_then(Json::as_list)
-        }) else {
-            continue;
-        };
+        let cells = row
+            .as_list()
+            .or_else(|| {
+                row.get("items")
+                    .or_else(|| row.get("cells"))
+                    .and_then(Json::as_list)
+            })
+            .unwrap_or(std::slice::from_ref(row));
         let cells: Vec<String> = cells.iter().map(table_cell).collect();
         if cells.iter().any(|cell| !cell.is_empty()) {
             lines.push(cells.join(" | "));
@@ -298,19 +299,23 @@ fn extract_unified_json(value: &Json, out: &mut Vec<String>) {
         return;
     }
     let table = format_table_rows(value);
-    if table.is_none() {
-        for key in HEADINGS {
-            if let Some(text) = value.get(key).and_then(Json::as_text)
-                && !is_bare_url(text)
-            {
-                push_unique_piece(out, text);
-            }
+    for key in HEADINGS {
+        // The table already starts with its title.
+        if table.is_some() && *key == "title" {
+            continue;
+        }
+        if let Some(text) = value.get(key).and_then(Json::as_text)
+            && !is_bare_url(text)
+        {
+            push_unique_piece(out, text);
         }
     }
     for (key, child) in fields {
         let key = key.as_str();
         match (key, child) {
-            ("rows", _) if table.is_some() => {
+            // Never read again below: nested tables would double the work at
+            // every level.
+            ("rows", Json::List(_)) => {
                 push_unique_piece(out, table.as_deref().unwrap_or_default());
             }
             ("code_blocks", Json::List(blocks)) => {
@@ -342,7 +347,8 @@ fn extract_unified_json(value: &Json, out: &mut Vec<String>) {
     }
 }
 
-/// Every `__typename` in the response once, for the log.
+/// Every `__typename` in the response once, for the log. Whatever does not look
+/// like a type name is left out, as it could be anything.
 fn collect_typenames<'a>(value: &'a Json, out: &mut Vec<&'a str>) {
     match value {
         Json::List(items) => {
@@ -352,6 +358,8 @@ fn collect_typenames<'a>(value: &'a Json, out: &mut Vec<&'a str>) {
         }
         Json::Object(fields) => {
             if let Some(name) = value.get("__typename").and_then(Json::as_text)
+                && name.len() <= 64
+                && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
                 && !out.contains(&name)
             {
                 out.push(name);
@@ -810,5 +818,44 @@ mod tests {
             });
             assert!(matches!(content(&rich), Content::Unsupported { .. }));
         }
+    }
+
+    /// Tables nested in cells are read once each: reading a level twice would
+    /// take longer than anyone waits at this depth.
+    #[test]
+    fn deeply_nested_empty_tables_are_read_once() {
+        let depth = 40;
+        let json = format!(
+            "{}null{}",
+            r#"{"rows":[["#.repeat(depth),
+            "]]}".repeat(depth)
+        );
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(unified(&json));
+        });
+        let parts = finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("read in time");
+        assert!(parts.is_empty());
+    }
+
+    #[test]
+    fn a_unified_table_keeps_its_other_headings_and_loose_rows() {
+        assert_eq!(
+            unified(r#"{"title":"T","heading":"Sizes","rows":[["A",3],{"text":"loose"}]}"#),
+            ["Sizes", "T\nA | 3\nloose"]
+        );
+    }
+
+    #[test]
+    fn only_type_names_reach_the_log() {
+        let json: Json = serde_json::from_str(
+            r#"[{"__typename":"GenAIMap_View"},{"__typename":"call 555 0100"},{"__typename":"x5550100"}]"#,
+        )
+        .unwrap();
+        let mut names = Vec::new();
+        collect_typenames(&json, &mut names);
+        assert_eq!(names, ["GenAIMap_View"]);
     }
 }
