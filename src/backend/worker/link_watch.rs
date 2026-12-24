@@ -7,13 +7,15 @@
 //! finished, so a wedged write silences the keepalive and its dead-socket
 //! watchdog alike: no error, no disconnect, no reconnect (issue #177).
 //!
-//! On Linux and Windows the system says when it woke up (fastframe-power's
-//! `Event::Resumed`, which the app hands every account as
-//! `Command::Resumed`), and the worker reconnects then. The worker's tick
-//! also asks this watch and reconnects through the library when it says so:
+//! On Linux, Windows and macOS the system says when it woke up
+//! (fastframe-power's `Event::Resumed` on Linux and Windows, and
+//! `NSWorkspaceDidWakeNotification` via `crate::macos_power` on macOS, which
+//! the app hands every account as `Command::Resumed`), and the worker
+//! reconnects then. The worker's tick also asks this watch and reconnects
+//! through the library when it says so:
 //!
-//! - Did the machine sleep since the last tick? Only asked on macOS, where
-//!   the wake is not reported yet. The wall clock keeps running through a
+//! - Did the machine sleep since the last tick? Only asked where the system
+//!   does not report the wake. The wall clock keeps running through a
 //!   suspend, while the monotonic clock behind [`Instant`] stops there
 //!   (`CLOCK_UPTIME_RAW`).
 //! - Has nothing at all arrived for longer than a working link allows? The
@@ -70,8 +72,12 @@ impl Default for LinkWatch {
     }
 }
 
-/// Whether fastframe-power reports the wake on this platform.
-const RESUME_REPORTED: bool = cfg!(any(target_os = "linux", target_os = "windows"));
+/// Whether the system reports a wake on this platform.
+const RESUME_REPORTED: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "macos"
+));
 
 impl LinkWatch {
     /// Checks the link at a tick. `frames_received` is the library's
@@ -129,7 +135,7 @@ mod tests {
 
     const TICK: Duration = CHECK_INTERVAL;
 
-    /// A watch that checks the clock, as on macOS.
+    /// A watch that checks the clock, as on a platform without wake events.
     fn watch() -> LinkWatch {
         LinkWatch {
             clock_check: true,
@@ -265,8 +271,9 @@ mod tests {
         assert_eq!(clocks.check(&mut watch, Some(1)), Verdict::Healthy);
     }
 
-    /// Linux and Windows report the wake, so the clock is not asked there:
-    /// a jump of the wall clock (an NTP step, say) is not taken for a sleep.
+    /// Linux, Windows and macOS report the wake, so the clock is not asked
+    /// there: a jump of the wall clock (an NTP step, say) is not taken for a
+    /// sleep.
     #[test]
     fn where_the_wake_is_reported_the_clock_is_not_asked() {
         let mut clocks = Clocks::new();

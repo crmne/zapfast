@@ -236,7 +236,7 @@ fastframe-autostart = { git = "https://github.com/crmne/fastframe", tag = "v0.20
 # One native notification API for delivery, permissions, clicks and withdrawal.
 fastframe-notifications = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Sleep and wake as the system reports them, so the link reconnects after a
-# wake (Linux and Windows).
+# wake (Linux and Windows; macOS uses NSWorkspace in src/macos_power.rs).
 fastframe-power = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # Saves that are never half written: settings and the chosen wallpaper.
 fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
@@ -345,11 +345,11 @@ apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 tray-icon = { version = "0.27", default-features = false }
 # AppKit calls for the application menus and editing commands on the main thread.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSGraphics", "NSResponder", "NSText", "NSView", "NSVisualEffectView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSGraphics", "NSResponder", "NSText", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace"] }
 # Reaches the window behind eframe's view, for the Messages theme's vibrancy.
 raw-window-handle = "0.6"
-# Reads the locale's clock format.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDateFormatter", "NSFormatter", "NSLocale", "NSString"] }
+# Reads the locale's clock format and observes macOS sleep/wake notifications.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDateFormatter", "NSFormatter", "NSLocale", "NSNotification", "NSString"] }
 # The camera for video calls, through AVFoundation.
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-avfoundation"] }
 

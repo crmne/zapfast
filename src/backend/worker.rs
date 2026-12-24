@@ -3190,8 +3190,8 @@ impl Worker {
     }
 
     /// Reconnects a connected link after the machine woke up, as the system
-    /// reports it (fastframe-power's `Resumed`, on Linux and Windows). See
-    /// `link_watch`.
+    /// reports it (fastframe-power's `Resumed` on Linux and Windows, and
+    /// `NSWorkspaceDidWakeNotification` on macOS). See `link_watch`.
     fn resumed(&mut self) {
         let Some(client) = self
             .client
@@ -3205,10 +3205,10 @@ impl Worker {
         tokio::spawn(async move { client.reconnect_immediately().await });
     }
 
-    /// Reconnects a link that the machine slept under (macOS, where the
-    /// system does not report the wake yet), or that has received nothing
-    /// for longer than a working one can, or whose socket was lost without a
-    /// matching disconnect event. See `link_watch`.
+    /// Reconnects a link that the machine slept under (where the system does
+    /// not report the wake), or that has received nothing for longer than a
+    /// working one can, or whose socket was lost without a matching disconnect
+    /// event. See `link_watch`.
     fn watch_link(&mut self) {
         let client = self
             .client

@@ -511,12 +511,39 @@ pub struct UnreadRow {
     pub open: bool,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct PendingSleepSaves {
+    app: Option<(PathBuf, Settings)>,
+    accounts: HashMap<PathBuf, crate::settings::AccountSettings>,
+}
+
+#[cfg(target_os = "macos")]
+impl PendingSleepSaves {
+    fn flush(&mut self, files: &fastframe_file::Writer) {
+        if let Some((path, settings)) = self.app.take()
+            && let Err(error) = settings.save_to(files, &path)
+        {
+            log::warn!("could not save settings before sleep: {error}");
+        }
+        for (path, settings) in self.accounts.drain() {
+            if let Err(error) = settings.save_to(files, &path) {
+                log::warn!("could not save account settings before sleep: {error}");
+            }
+        }
+    }
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
     /// Writes settings and the account roster on a thread of its own, so
     /// a save never stalls the window; flushed at exit and before a suspend.
-    pub files: fastframe_file::Writer,
+    pub files: std::sync::Arc<fastframe_file::Writer>,
+    /// Unsaved debounced settings mirrored for macOS's synchronous
+    /// `NSWorkspaceWillSleepNotification` flush.
+    #[cfg(target_os = "macos")]
+    sleep_saves: std::sync::Arc<std::sync::Mutex<PendingSleepSaves>>,
     /// Reads through the current window's native clipboard when available.
     clipboard_reader: ClipboardReader,
     /// Resolved interface language, from the setting or the system locale.
@@ -1048,6 +1075,10 @@ pub struct App {
     /// Sleep and wake as the system reports them. Tests and demo runs get a
     /// fixed one that reads nothing from the machine.
     power: fastframe_power::Power,
+    /// macOS sleep and wake notifications from `NSWorkspace`. Tests and demo
+    /// runs read none.
+    #[cfg(target_os = "macos")]
+    macos_power: Option<crate::macos_power::Monitor>,
     /// The desktop portal's light or dark preference, which winit does not
     /// report on Linux. Tests and demo runs read none.
     #[cfg(target_os = "linux")]
@@ -1609,6 +1640,15 @@ impl App {
             .ok();
         let power_waker = waker.clone();
         app.power = fastframe_power::Power::spawn(move || power_waker.wake());
+        #[cfg(target_os = "macos")]
+        {
+            let macos_power_waker = waker.clone();
+            let on_sleep = app.sleep_flush();
+            app.macos_power = Some(crate::macos_power::Monitor::spawn(
+                move || macos_power_waker.wake(),
+                on_sleep,
+            ));
+        }
         #[cfg(target_os = "linux")]
         {
             let appearance_waker = waker.clone();
@@ -1777,7 +1817,9 @@ impl App {
             locale,
             settings_dirty: theme_shown,
             last_settings_save: Instant::now(),
-            files: fastframe_file::Writer::new(),
+            files: std::sync::Arc::new(fastframe_file::Writer::new()),
+            #[cfg(target_os = "macos")]
+            sleep_saves: std::sync::Arc::default(),
             clipboard_reader: ClipboardReader::default(),
             roster,
             accounts,
@@ -2019,6 +2061,8 @@ impl App {
             account_wheeled: None,
             tray_colour_checked: None,
             power: fastframe_power::Power::fixed(Default::default()),
+            #[cfg(target_os = "macos")]
+            macos_power: None,
             #[cfg(target_os = "linux")]
             system_appearance: None,
             #[cfg(test)]
@@ -2444,6 +2488,14 @@ impl App {
         let removed = self.accounts[index].id.clone();
         self.forget_call_of(&removed);
         let dirs = self.accounts[index].dirs.clone();
+        #[cfg(target_os = "macos")]
+        {
+            self.sleep_saves
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .accounts
+                .remove(&dirs.settings_file());
+        }
         // The key outlives the archive only by mistake: forget it once the
         // archive is gone, never before.
         let key = crate::archive::archive_key_identity(&dirs.archive_db()).ok();
@@ -8142,6 +8194,14 @@ impl App {
         for account in &mut self.accounts {
             if account.settings_dirty {
                 account.save_settings(&self.files);
+                #[cfg(target_os = "macos")]
+                {
+                    self.sleep_saves
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .accounts
+                        .remove(&account.dirs.settings_file());
+                }
             }
         }
         if let Some(wait) = self.typing_expiry(now) {
@@ -8207,6 +8267,13 @@ impl App {
 
     pub fn mark_settings_dirty(&mut self) {
         self.settings_dirty = true;
+        #[cfg(target_os = "macos")]
+        {
+            self.sleep_saves
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .app = Some((self.dirs.settings_file(), self.settings.clone()));
+        }
     }
 
     /// Hands the devices picked in Settings to everything that opens one: the
@@ -8268,6 +8335,13 @@ impl App {
             .save_to(&self.files, &self.dirs.settings_file())
         {
             log::warn!("could not save settings: {error}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.sleep_saves
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .app = None;
         }
     }
 
@@ -12155,6 +12229,8 @@ impl App {
         self.tick_audio(ctx);
         self.tick_video(ctx);
         self.apply_actions(ctx);
+        #[cfg(target_os = "macos")]
+        self.sync_sleep_saves();
         self.sync_chat_export_permission();
         self.sync_prefetch();
         self.hold_media();
@@ -12180,27 +12256,88 @@ impl App {
     }
 
     /// Answers the system's sleep and wake. Every account reconnects its link
-    /// after a wake (Linux and Windows report it; macOS does not yet, so
-    /// there the worker's link watch notices the sleep on its own). Settings
-    /// waiting for their debounced save are saved before the machine sleeps
-    /// or the session ends.
+    /// after a wake (Linux and Windows via `fastframe-power`, macOS via
+    /// `NSWorkspace` notifications). Settings waiting for their debounced save
+    /// are saved before the machine sleeps or the session ends.
     fn handle_power(&mut self) {
         for event in self.power.events() {
             match event {
                 fastframe_power::Event::Suspending(ack)
                 | fastframe_power::Event::EndingSession(ack) => {
-                    self.save_state();
-                    // Within the time the system waits for the app.
-                    self.files.flush(Duration::from_millis(1500));
+                    self.flush_before_sleep();
                     ack.done();
                 }
                 fastframe_power::Event::Resumed => {
-                    for account in &self.accounts {
-                        account.backend.send(Command::Resumed);
-                    }
+                    self.reconnect_after_wake();
                 }
                 _ => {}
             }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(events) = self
+            .macos_power
+            .as_ref()
+            .map(crate::macos_power::Monitor::poll)
+        {
+            for event in events {
+                match event {
+                    crate::macos_power::Event::Suspending => self.flush_before_sleep(),
+                    crate::macos_power::Event::Resumed => self.reconnect_after_wake(),
+                }
+            }
+        }
+    }
+
+    fn flush_before_sleep(&mut self) {
+        self.save_state();
+        // Within the time the system waits for the app.
+        self.files.flush(Duration::from_millis(1500));
+    }
+
+    /// Mirrors any dirty app or account settings so macOS's synchronous
+    /// `NSWorkspaceWillSleepNotification` handler can flush them directly
+    /// without waiting for another UI frame.
+    #[cfg(target_os = "macos")]
+    fn sync_sleep_saves(&self) {
+        if !self.settings_dirty && !self.accounts.iter().any(|account| account.settings_dirty) {
+            return;
+        }
+        let mut pending = self
+            .sleep_saves
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if self.settings_dirty {
+            pending.app = Some((self.dirs.settings_file(), self.settings.clone()));
+        }
+        for account in &self.accounts {
+            if account.settings_dirty {
+                pending
+                    .accounts
+                    .insert(account.dirs.settings_file(), account.settings.clone());
+            }
+        }
+    }
+
+    /// Flushes any pending debounced settings and in-flight file writes
+    /// synchronously on `NSWorkspaceWillSleepNotification` so macOS holds
+    /// sleep until the disk writes complete.
+    #[cfg(target_os = "macos")]
+    fn sleep_flush(&self) -> impl Fn() + Send + Sync + 'static {
+        let saves = std::sync::Arc::clone(&self.sleep_saves);
+        let files = std::sync::Arc::clone(&self.files);
+        move || {
+            saves
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .flush(&files);
+            // Within the time the system waits for the app.
+            files.flush(Duration::from_millis(1500));
+        }
+    }
+
+    fn reconnect_after_wake(&self) {
+        for account in &self.accounts {
+            account.backend.send(Command::Resumed);
         }
     }
 
@@ -13322,6 +13459,8 @@ impl App {
         self.refresh_all_unread();
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
+        #[cfg(target_os = "macos")]
+        self.sync_sleep_saves();
         // After the view and its actions, so a change this frame starts the
         // pause from now. Nobody types behind the lock screen.
         if !locked && let Some(wait) = self.watch_link_preview(ctx.input(|input| input.time)) {
@@ -13790,6 +13929,14 @@ impl App {
         for account in &mut self.accounts {
             if account.settings_dirty {
                 account.save_settings(&self.files);
+                #[cfg(target_os = "macos")]
+                {
+                    self.sleep_saves
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .accounts
+                        .remove(&account.dirs.settings_file());
+                }
             }
         }
     }
@@ -18741,6 +18888,122 @@ mod tests {
         assert!(commands.try_recv().is_err());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_workspace_notifications_save_on_sleep_and_reconnect_on_wake() {
+        use objc2_app_kit::{NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification};
+        use objc2_foundation::NSNotificationCenter;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+
+        let center = NSNotificationCenter::new();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = Arc::clone(&wakes);
+        app.macos_power = Some(crate::macos_power::Monitor::spawn_on(
+            center.clone(),
+            move || {
+                wakes_cb.fetch_add(1, Ordering::SeqCst);
+            },
+            app.sleep_flush(),
+        ));
+
+        app.settings_dirty = true;
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+        }
+        app.handle_power();
+        assert!(!app.settings_dirty, "saved before sleeping");
+        assert!(commands.try_recv().is_err());
+
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceDidWakeNotification, None);
+        }
+        app.handle_power();
+        assert!(matches!(commands.try_recv(), Ok(Command::Resumed)));
+        assert!(commands.try_recv().is_err(), "once per wake");
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_will_sleep_flushes_pending_settings_before_returning() {
+        use objc2_app_kit::NSWorkspaceWillSleepNotification;
+        use objc2_foundation::NSNotificationCenter;
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let center = NSNotificationCenter::new();
+        app.macos_power = Some(crate::macos_power::Monitor::spawn_on(
+            center.clone(),
+            || {},
+            app.sleep_flush(),
+        ));
+
+        app.settings.check_for_updates = false;
+        app.mark_settings_dirty();
+        app.account_mut().settings.history_prefetch = true;
+        app.account_mut().mark_settings_dirty();
+        app.sync_sleep_saves();
+
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+        }
+
+        // Pending settings must already be on disk before AppKit returns from
+        // the sleep notification, without waiting for `handle_power`.
+        assert!(!Settings::load(&app.dirs.settings_file()).check_for_updates);
+        let account_file = app.account().dirs.settings_file();
+        assert!(crate::settings::AccountSettings::load(&account_file).history_prefetch);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_will_sleep_flushes_account_settings_changed_during_frame_ui() {
+        use objc2_app_kit::NSWorkspaceWillSleepNotification;
+        use objc2_foundation::NSNotificationCenter;
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let center = NSNotificationCenter::new();
+        app.macos_power = Some(crate::macos_power::Monitor::spawn_on(
+            center.clone(),
+            || {},
+            app.sleep_flush(),
+        ));
+
+        // Run background_frame first (as main.rs does), then mutate account
+        // settings through a UI action applied in frame_ui, without calling
+        // `sync_sleep_saves` manually.
+        app.background_frame(&ctx);
+        let account_id = app.account().id.clone();
+        app.actions
+            .push(Action::SetAccountNotifications(account_id, false));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+
+        // SAFETY: Static AppKit notification name posted with no sender object.
+        unsafe {
+            center.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+        }
+
+        let account_file = app.account().dirs.settings_file();
+        assert!(
+            !crate::settings::AccountSettings::load(&account_file).notifications,
+            "account settings changed in frame_ui must be flushed synchronously on sleep"
+        );
+    }
+
     /// A settings save hands its bytes to the file writer and returns while
     /// the disk is still busy, so the window never waits for it.
     #[test]
@@ -18750,13 +19013,15 @@ mod tests {
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = std::sync::Mutex::new(gate);
         let (written, writes) = std::sync::mpsc::channel();
-        app.files = fastframe_file::Writer::with_write(move |path, contents, access| {
-            gate.lock().unwrap().recv().unwrap();
-            written
-                .send((path.to_owned(), contents.to_vec(), access))
-                .unwrap();
-            Ok(())
-        });
+        app.files = std::sync::Arc::new(fastframe_file::Writer::with_write(
+            move |path, contents, access| {
+                gate.lock().unwrap().recv().unwrap();
+                written
+                    .send((path.to_owned(), contents.to_vec(), access))
+                    .unwrap();
+                Ok(())
+            },
+        ));
         app.settings.check_for_updates = false;
         app.save_settings();
         assert!(writes.try_recv().is_err(), "nothing written yet");

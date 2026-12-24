@@ -13,8 +13,9 @@ Switching chats or accounts, closing a chat, or unlinking clears the editor's
 undo history. Saved drafts remain available when you return to their chat.
 
 ZapFast reconnects by itself after a lost connection, within about five
-seconds once it notices. Text refused while offline goes back to its chat's
-composer, unless that chat already has other text there.
+seconds once it notices, and reconnects straight away after your computer wakes
+from sleep on Linux, Windows, and macOS. Text refused while offline goes back
+to its chat's composer, unless that chat already has other text there.
 
 Enter sends and Shift+Enter adds a line. Turn off **Enter sends** in Settings
 to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
