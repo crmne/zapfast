@@ -13761,11 +13761,26 @@ mod tests {
 
     /// Every text a frame of `page` paints, with where it painted it.
     fn painted_texts(page: &str) -> (egui::Context, Vec<(String, egui::Rect)>) {
+        painted_texts_in(crate::i18n::Locale::English, page)
+    }
+
+    /// [`painted_texts`] with the interface in `locale`.
+    fn painted_texts_in(
+        locale: crate::i18n::Locale,
+        page: &str,
+    ) -> (egui::Context, Vec<(String, egui::Rect)>) {
         let mut app = app();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         apply_flags(&mut app, Some(page));
+        app.locale = locale;
         render(&mut app, &ctx);
+        if let Some(popup) = page_popup(page) {
+            egui::Popup::open_id(&ctx, popup);
+            for _ in 0..3 {
+                render(&mut app, &ctx);
+            }
+        }
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -13821,6 +13836,77 @@ mod tests {
             previews[0].1.bottom() < name.top(),
             "only the incoming invite can be opened"
         );
+    }
+
+    /// Where `text` was painted: the one of `drawn` that reads as it.
+    fn painted_rect(drawn: &[(String, egui::Rect)], text: &str) -> egui::Rect {
+        drawn
+            .iter()
+            .find(|(painted, _)| painted == text)
+            .unwrap_or_else(|| panic!("{text:?} is drawn"))
+            .1
+    }
+
+    /// A control's device menu starts its title and its devices on the side
+    /// the interface reads from, with the device in use checked before its
+    /// name. The controls themselves keep their order.
+    #[test]
+    fn a_calls_device_menu_reads_in_the_interface_direction() {
+        use crate::i18n::{Locale, gettext};
+        for locale in [Locale::English, Locale::Arabic, Locale::Hebrew] {
+            for (page, title, first, devices) in [
+                (
+                    "call-mic-menu",
+                    "Microphone",
+                    "System default",
+                    &["Studio Microphone", "Built-in Microphone"][..],
+                ),
+                (
+                    "call-camera-menu",
+                    "Camera",
+                    "First camera",
+                    &["Integrated Camera"][..],
+                ),
+                (
+                    "call-devices",
+                    "Speaker",
+                    "System default",
+                    &["Desk Speakers"][..],
+                ),
+            ] {
+                let (ctx, drawn) = painted_texts_in(locale, page);
+                let title = painted_rect(&drawn, &gettext(locale, title));
+                let rows: Vec<egui::Rect> = std::iter::once(&*gettext(locale, first))
+                    .chain(devices.iter().copied())
+                    .map(|name| painted_rect(&drawn, name))
+                    .collect();
+                assert!(rows.is_sorted_by(|a, b| a.bottom() <= b.top()));
+                let mut starts: Vec<f32> = Vec::new();
+                for row in rows.iter().chain([&title]) {
+                    starts.push(if locale.rtl() {
+                        -row.right()
+                    } else {
+                        row.left()
+                    });
+                }
+                // The names clear the room for the check, so none starts
+                // before the title over them.
+                let title = starts.pop().expect("the title");
+                let near = starts.iter().copied().fold(f32::INFINITY, f32::min);
+                let far = starts.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    title <= near && far <= title + 40.0,
+                    "{locale:?} {page}: the title starts at {title}, the names at {starts:?}"
+                );
+                let button = |tip: &'static str| {
+                    let id = crate::ui::focus::named_button(&ctx, &gettext(locale, tip))
+                        .unwrap_or_else(|| panic!("{tip} is drawn"));
+                    ctx.read_response(id).expect("a response").rect.center().x
+                };
+                let order = ["Choose a microphone", "Choose a camera", "Choose a speaker"];
+                assert!(order.map(button).is_sorted(), "{locale:?} {page}");
+            }
+        }
     }
 
     /// The community overview's header is the chat header's height, and its

@@ -789,7 +789,10 @@ fn device_menu(
         .width(260.0)
         .frame(widgets::menu_frame(palette))
         .show(|ui| {
-            theme::text(ui, title.as_ref(), theme::medium(12.0), palette.secondary);
+            // Over the names, on the side they start from.
+            super::mirror::column(ui, |ui| {
+                theme::text(ui, title.as_ref(), theme::medium(12.0), palette.secondary)
+            });
             let check = |selected: bool| selected.then_some(Icon::Check);
             if widgets::menu_item(ui, palette, check(current.is_none()), &default_label) {
                 actions.push(None);
