@@ -10766,79 +10766,162 @@ fn rich_body(
             markup::paint_selectable(ui, &laid, &response, origin, palette.text, visible);
         }
     }
+    enum InlineLink<'a> {
+        Mention {
+            range: &'a std::ops::Range<usize>,
+            user: &'a str,
+        },
+        Phone {
+            range: &'a std::ops::Range<usize>,
+            phone: &'a str,
+        },
+    }
+    let mut inline_links: Vec<(usize, InlineLink<'_>)> = Vec::new();
+    if visible && !view.selecting {
+        for (range, user) in &laid.mentions {
+            inline_links.push((range.start, InlineLink::Mention { range, user }));
+        }
+    }
+    for (range, url) in &laid.links {
+        if let Some(phone) = url.strip_prefix("tel:") {
+            inline_links.push((range.start, InlineLink::Phone { range, phone }));
+        }
+    }
+    inline_links.sort_by_key(|(start, _)| *start);
     let message_number = crate::i18n::gettext(view.locale, "Message");
     let copy_number = crate::i18n::gettext(view.locale, "Copy number");
     let menu_labels = [message_number.as_ref(), copy_number.as_ref()];
-    for (range, url) in &laid.links {
-        let Some(phone) = url.strip_prefix("tel:") else {
-            continue;
-        };
-        let number = phone.strip_prefix('+').unwrap_or(phone);
-        let copy_text: String = laid
-            .galley
-            .text()
-            .chars()
-            .skip(range.start)
-            .take(range.len())
-            .collect();
-        for (row, bounds) in crate::bidi::char_bounds_by_row(&laid.galley, range.start, range.end) {
-            let link = ui
-                .interact(
-                    bounds.translate(origin.to_vec2()).expand(2.0),
-                    bubble_id(&view.chat.id, &message.id).with((
-                        "phone-link",
-                        range.start,
-                        range.end,
-                        row,
-                    )),
-                    Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            link.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), number)
-            });
-            theme::reveal_focus(&link);
-            let link = focus::phone_link(link);
-            egui::Popup::menu(&link)
-                .id(link.id.with("popup"))
-                .width(widgets::menu_width(ui, &menu_labels, true))
-                .frame(widgets::menu_frame(&view.palette))
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-                .show(|ui| {
-                    #[cfg(test)]
-                    let message_rect =
-                        Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 28.0));
-                    let message_clicked =
-                        widgets::menu_item(ui, &view.palette, None, message_number.as_ref());
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|data| {
-                        data.insert_temp(link.id.with("test-message-action"), message_rect);
-                    });
-                    if message_clicked {
-                        actions.push(Action::NewContact {
-                            phone: phone.to_owned(),
-                            first: String::new(),
-                            last: String::new(),
-                            to_phone: None,
+    for (_, inline_link) in inline_links {
+        match inline_link {
+            InlineLink::Mention { range, user } => {
+                let Some(mention) = message.mentions.iter().find(|mention| mention.user == user)
+                else {
+                    continue;
+                };
+                if !mention.id.split_once('@').is_some_and(|(user, server)| {
+                    matches!(server, "s.whatsapp.net" | "lid")
+                        && !user.is_empty()
+                        && user.bytes().all(|byte| byte.is_ascii_digit())
+                }) {
+                    continue;
+                }
+                let name = (view.mention_names)(&mention.id);
+                let label = format!("@{name}");
+                for (part, (row, bounds)) in
+                    crate::bidi::char_bounds_by_row(&laid.galley, range.start, range.end)
+                        .into_iter()
+                        .enumerate()
+                {
+                    let bounds = bounds.translate(origin.to_vec2());
+                    let link = ui
+                        .interact(
+                            bounds,
+                            id.with(("mention", range.start, row)),
+                            if part == 0 {
+                                Sense::click()
+                            } else {
+                                Sense::CLICK
+                            },
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let link = if part == 0 {
+                        link.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
+                        });
+                        theme::reveal_focus(&link);
+                        theme::focus_outline(ui, link.id, bounds, 3.0);
+                        focus::message_link(link)
+                    } else {
+                        link
+                    };
+                    if link.clicked() {
+                        actions.push(if ui.input(|input| input.modifiers.command) {
+                            Action::SelectMessage(message.id.clone())
+                        } else {
+                            Action::OpenInfo(mention.id.clone())
                         });
                     }
-                    #[cfg(test)]
-                    let copy_rect =
-                        Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 28.0));
-                    let copy_clicked = widgets::menu_item(
-                        ui,
-                        &view.palette,
-                        Some(Icon::Copy),
-                        copy_number.as_ref(),
-                    );
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|data| {
-                        data.insert_temp(link.id.with("test-copy-action"), copy_rect);
+                }
+            }
+            InlineLink::Phone { range, phone } => {
+                let number = phone.strip_prefix('+').unwrap_or(phone);
+                let copy_text: String = laid
+                    .galley
+                    .text()
+                    .chars()
+                    .skip(range.start)
+                    .take(range.len())
+                    .collect();
+                for (row, bounds) in
+                    crate::bidi::char_bounds_by_row(&laid.galley, range.start, range.end)
+                {
+                    let link = ui
+                        .interact(
+                            bounds.translate(origin.to_vec2()).expand(2.0),
+                            bubble_id(&view.chat.id, &message.id).with((
+                                "phone-link",
+                                range.start,
+                                range.end,
+                                row,
+                            )),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    link.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), number)
                     });
-                    if copy_clicked {
-                        actions.push(Action::CopyText(copy_text.clone()));
-                    }
-                });
+                    theme::reveal_focus(&link);
+                    let link = focus::message_link(link);
+                    egui::Popup::menu(&link)
+                        .id(link.id.with("popup"))
+                        .width(widgets::menu_width(ui, &menu_labels, true))
+                        .frame(widgets::menu_frame(&view.palette))
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                        .show(|ui| {
+                            #[cfg(test)]
+                            let message_rect = Rect::from_min_size(
+                                ui.cursor().min,
+                                vec2(ui.available_width(), 28.0),
+                            );
+                            let message_clicked = widgets::menu_item(
+                                ui,
+                                &view.palette,
+                                None,
+                                message_number.as_ref(),
+                            );
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(link.id.with("test-message-action"), message_rect);
+                            });
+                            if message_clicked {
+                                actions.push(Action::NewContact {
+                                    phone: phone.to_owned(),
+                                    first: String::new(),
+                                    last: String::new(),
+                                    to_phone: None,
+                                });
+                            }
+                            #[cfg(test)]
+                            let copy_rect = Rect::from_min_size(
+                                ui.cursor().min,
+                                vec2(ui.available_width(), 28.0),
+                            );
+                            let copy_clicked = widgets::menu_item(
+                                ui,
+                                &view.palette,
+                                Some(Icon::Copy),
+                                copy_number.as_ref(),
+                            );
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(link.id.with("test-copy-action"), copy_rect);
+                            });
+                            if copy_clicked {
+                                actions.push(Action::CopyText(copy_text.clone()));
+                            }
+                        });
+                }
+            }
         }
     }
     if let Some(pos) = response.hover_pos()

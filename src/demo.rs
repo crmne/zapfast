@@ -3478,6 +3478,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     message.status = crate::model::Delivery::Failed;
                 }
             }
+            // Jonas's mention in Rust Berlin, clicked: his contact info beside the group.
+            "mention-info" => {
+                app.open_chat = Some(SAMPLES[1].id.into());
+                app.scroll_to_bottom = true;
+                app.typing.clear();
+                info_sample(app, "491701111111@s.whatsapp.net", InfoView::Overview);
+            }
             "info" | "info-media" | "info-docs" | "info-links" => {
                 let view = match part {
                     "info-media" => InfoView::Media(MediaTab::Media),
@@ -5903,6 +5910,45 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_mention_opens_contact_info() {
+        let mut app = app();
+        let group = SAMPLES[1].id;
+        let contact = "12025550142@s.whatsapp.net";
+        app.open_chat = Some(group.into());
+        let mut row = message(
+            group,
+            "fixture-mention",
+            false,
+            crate::util::now(),
+            Content::text("Hello @12025550142 and @all"),
+        );
+        row.mentions = vec![
+            crate::model::MentionRef {
+                user: "12025550142".into(),
+                id: contact.into(),
+            },
+            crate::mentions::everyone_ref(),
+        ];
+        app.conversations.get_mut(group).unwrap().messages = vec![row];
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let label = format!("@{}", app.mention_name(contact));
+        assert!(
+            !accessible_nodes(&mut app, &ctx, Vec::new())
+                .iter()
+                .any(|(name, role, _)| name == "@all" && *role == egui::accesskit::Role::Button)
+        );
+        click_review_button(&mut app, &ctx, &label);
+        assert_eq!(app.open_chat.as_deref(), Some(group));
+        assert_eq!(
+            app.info.as_ref().map(|info| info.chat.as_str()),
+            Some(contact)
+        );
+    }
+
+    #[test]
     fn phone_number_link_opens_its_actions_from_the_keyboard() {
         let mut app = app();
         app.backend.record_demo_commands();
@@ -5945,7 +5991,7 @@ mod tests {
         let phone_links = crate::ui::focus::stops(&ctx)
             .into_iter()
             .filter_map(|(stop, id)| {
-                matches!(stop, crate::ui::focus::Stop::PhoneLink(_)).then_some(id)
+                matches!(stop, crate::ui::focus::Stop::MessageLink(_)).then_some(id)
             })
             .collect::<Vec<_>>();
         assert!(
@@ -10746,6 +10792,7 @@ mod tests {
             "about",
             "failed",
             "info",
+            "mention-info",
             "info-media",
             "info-docs",
             "info-links",
