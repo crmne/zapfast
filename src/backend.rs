@@ -1146,20 +1146,20 @@ pub enum Command {
         hash: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal profile-picture result.
+    /// Internal profile-picture result: the picture's bytes, or none.
     AvatarFetched {
-        /// The account it was asked for, which may have logged out since.
-        session: u64,
+        /// Which lookup answers, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
-        path: Option<PathBuf>,
-        /// Whether the file on disk changed.
-        changed: bool,
+        force: bool,
+        attempt: u32,
+        picture: Option<Vec<u8>>,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
-        /// The account it was asked for, which may have logged out since.
-        session: u64,
+        /// Which lookup failed, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
         force: bool,

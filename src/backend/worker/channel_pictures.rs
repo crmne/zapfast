@@ -108,10 +108,9 @@ impl Worker {
             });
             return;
         };
-        let path = self.avatar_file(&id, full);
+        let key = (id.clone(), full);
         let commands = self.commands.clone();
-        let session = self.account_session;
-        tokio::spawn(async move {
+        self.start_avatar_lookup(key, |lookup| async move {
             let fetched = async {
                 let picture = match known {
                     Some(picture) => picture,
@@ -123,33 +122,28 @@ impl Worker {
                         .map_err(|error| error.to_string())?,
                 };
                 match picture.path(full) {
-                    Some(direct_path) => {
-                        download_avatar(picture_url(direct_path), path, AVATAR_TIMEOUT)
-                            .await
-                            .map(|(path, changed)| Some((path, changed)))
-                    }
+                    Some(direct_path) => download_avatar(picture_url(direct_path), AVATAR_TIMEOUT)
+                        .await
+                        .map(Some),
                     None => Ok(None),
                 }
             }
             .await;
             match fetched {
-                Ok(found) => {
-                    let (path, changed) = match found {
-                        Some((path, changed)) => (Some(path), changed),
-                        None => (None, false),
-                    };
+                Ok(picture) => {
                     let _ = commands.send(Command::AvatarFetched {
-                        session,
+                        lookup,
                         id,
                         full,
-                        path,
-                        changed,
+                        force,
+                        attempt,
+                        picture,
                     });
                 }
                 Err(error) => {
                     log::debug!("no channel picture yet: {error}");
                     let _ = commands.send(Command::AvatarFailed {
-                        session,
+                        lookup,
                         id,
                         full,
                         force,
