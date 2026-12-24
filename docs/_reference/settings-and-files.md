@@ -288,6 +288,9 @@ Settings opens.
 - **Keep running when the window closes** (Linux and Windows): keep ZapFast
   linked in the tray. With this off ZapFast has no tray icon; an icon already
   there leaves at the next start.
+- **Tray icon** (Linux and Windows): **Colour**, the default, or **White** or
+  **Black** to match your panel or taskbar. The macOS menu bar draws its icon
+  black or white to match itself, so there is nothing to choose there.
 - **Show in the menu bar** (macOS): the menu bar icon. Closing the window
   always keeps ZapFast running in the Dock, which reopens it; **Quit**
   (Command+Q) quits. With this off ZapFast has no menu bar icon; an icon

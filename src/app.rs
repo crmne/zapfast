@@ -1161,8 +1161,6 @@ pub struct App {
     pending_maximize: Option<PendingMaximize>,
     /// When the wheel last switched account.
     account_wheeled: Option<Instant>,
-    /// When the panel's light or dark style was last read.
-    tray_colour_checked: Option<Instant>,
     /// Sleep and wake as the system reports them. Tests and demo runs get a
     /// fixed one that reads nothing from the machine.
     power: fastframe_power::Power,
@@ -1659,18 +1657,21 @@ fn closing_keeps_running(dock: bool, tray_shown: bool, keep_running: bool) -> bo
     dock || (tray_shown && keep_running)
 }
 
-/// How often the panel's light or dark style is read again.
-const TRAY_COLOUR_EVERY: Duration = Duration::from_secs(3);
-
-/// The tray icon's colour on a panel that is dark or light. An unknown panel
-/// keeps the app's own full-colour icon, which reads on either; so does the
-/// macOS menu bar, where it is the template the bar recolours.
-fn tray_colour(panel_dark: Option<bool>) -> fastframe_tray::IconColour {
+/// The tray icon's rendition for the Tray icon setting (#779, #815). The
+/// panel's own colour is not guessed: Linux tells only whether apps are dark,
+/// and a panel often is not what they are. The macOS menu bar keeps the
+/// template image, which it draws black or white to match itself, so the
+/// setting is not offered there.
+fn tray_icon_colour(choice: crate::settings::TrayIcon) -> fastframe_tray::IconColour {
+    use crate::settings::TrayIcon;
     use fastframe_tray::IconColour;
-    match panel_dark {
-        Some(true) => IconColour::White,
-        Some(false) => IconColour::Black,
-        None => IconColour::Original,
+    if cfg!(target_os = "macos") {
+        return IconColour::Original;
+    }
+    match choice {
+        TrayIcon::Colour => IconColour::Original,
+        TrayIcon::White => IconColour::White,
+        TrayIcon::Black => IconColour::Black,
     }
 }
 
@@ -2176,7 +2177,6 @@ impl App {
             wants_focus: false,
             pending_maximize: None,
             account_wheeled: None,
-            tray_colour_checked: None,
             power: fastframe_power::Power::fixed(Default::default()),
             #[cfg(target_os = "linux")]
             system_appearance: None,
@@ -2755,13 +2755,7 @@ impl App {
             .iter()
             .map(|pending| pending.due)
             .min();
-        #[cfg(windows)]
-        let tray_colour = self
-            .tray_colour_checked
-            .map(|checked| checked + TRAY_COLOUR_EVERY);
-        #[cfg(not(windows))]
-        let tray_colour = None;
-        [tray_wait, settings, pending_notifications, tray_colour]
+        [tray_wait, settings, pending_notifications]
             .into_iter()
             .flatten()
             .min()
@@ -2868,7 +2862,6 @@ impl App {
         // back on, not on every frame.
         self.tray_failed = self.tray.is_none();
         self.tray_badge = 0;
-        self.tray_colour_checked = None;
     }
 
     /// Offers "Lock ZapFast" in the tray exactly while an app lock password
@@ -2904,7 +2897,10 @@ impl App {
             tray.set_label(TRAY_QUIT, crate::i18n::gettext(locale, "Quit"));
         }
         self.tray_locale = locale;
-        self.sync_tray_colour(Instant::now());
+        if let Some(tray) = &mut self.tray {
+            // Changes the item only when the setting did.
+            tray.set_icon_colour(tray_icon_colour(self.settings.tray_icon));
+        }
         // The same count as the taskbar's; a new icon only when it shows.
         let count = self.unread_chat_count_everywhere();
         let level = crate::util::tray_badge_level(count);
@@ -2915,47 +2911,6 @@ impl App {
             tray.set_icon(icon, Some(template));
             self.tray_badge = level;
         }
-    }
-
-    /// Keeps the tray icon monochrome against the panel, as the macOS menu
-    /// bar does by itself (#518). Windows has no signal without a window, so
-    /// this asks every few seconds.
-    fn sync_tray_colour(&mut self, now: Instant) {
-        if self
-            .tray_colour_checked
-            .is_some_and(|checked| now.duration_since(checked) < TRAY_COLOUR_EVERY)
-        {
-            return;
-        }
-        self.tray_colour_checked = Some(now);
-        let colour = tray_colour(self.panel_is_dark());
-        if let Some(tray) = &mut self.tray {
-            tray.set_icon_colour(colour);
-        }
-    }
-
-    /// Whether the desktop's panel is dark, where that can be known. GNOME's
-    /// top bar is dark in light mode too; other Linux panels follow the
-    /// desktop's colour scheme.
-    #[cfg(target_os = "linux")]
-    fn panel_is_dark(&self) -> Option<bool> {
-        if fastframe_desktop::is_gnome() {
-            return Some(true);
-        }
-        self.system_appearance.as_ref()?.dark()
-    }
-
-    /// Whether the taskbar is dark, which Windows sets apart from the apps'
-    /// light or dark mode.
-    #[cfg(windows)]
-    fn panel_is_dark(&self) -> Option<bool> {
-        crate::util::windows_taskbar_dark()
-    }
-
-    /// The macOS menu bar recolours its template icon by itself.
-    #[cfg(not(any(target_os = "linux", windows)))]
-    fn panel_is_dark(&self) -> Option<bool> {
-        None
     }
 
     fn handle_control_commands(&mut self) {
@@ -19747,12 +19702,23 @@ mod tests {
         assert!(!super::wants_tray_item(true, true, true));
     }
 
+    /// The Tray icon setting picks the tray's rendition on Linux and
+    /// Windows; the macOS menu bar keeps its template image whatever the
+    /// file says.
     #[test]
-    fn the_tray_icon_is_monochrome_against_a_known_panel() {
+    fn the_tray_icon_setting_picks_the_rendition_except_on_macos() {
+        use crate::settings::TrayIcon;
         use fastframe_tray::IconColour;
-        assert_eq!(super::tray_colour(Some(true)), IconColour::White);
-        assert_eq!(super::tray_colour(Some(false)), IconColour::Black);
-        assert_eq!(super::tray_colour(None), IconColour::Original);
+        let renditions =
+            [TrayIcon::Colour, TrayIcon::White, TrayIcon::Black].map(super::tray_icon_colour);
+        if cfg!(target_os = "macos") {
+            assert_eq!(renditions, [IconColour::Original; 3]);
+        } else {
+            assert_eq!(
+                renditions,
+                [IconColour::Original, IconColour::White, IconColour::Black]
+            );
+        }
     }
 
     #[test]
@@ -22497,23 +22463,11 @@ mod tests {
             assert_eq!(asked.indicator, None, "no busy indicator is drawn");
             asked.delay
         };
-        // Idle asks for nothing, except on Windows, which reads the panel's
-        // colour for the tray icon every few seconds since it sends no signal
-        // for it (#518).
-        let idle = |delay: Option<Duration>| match delay {
-            None => true,
-            Some(delay) => {
-                cfg!(windows) && delay > SETTINGS_SAVE_DELAY && delay <= TRAY_COLOUR_EVERY
-            }
-        };
         // A new context asks for a couple of passes of its own at first.
-        let settled = (0..4).any(|_| idle(tick(&mut app)));
+        let settled = (0..4).any(|_| tick(&mut app).is_none());
         assert!(settled, "nothing due, so the context settles");
         let delay = tick(&mut app);
-        assert!(
-            idle(delay),
-            "nothing due, so no repaint is asked: {delay:?}"
-        );
+        assert_eq!(delay, None, "nothing due, so no repaint is asked");
         app.settings_dirty = true;
         app.last_settings_save = Instant::now();
         let delay = tick(&mut app).expect("the save asked for a repaint");

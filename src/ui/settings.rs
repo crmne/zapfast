@@ -792,6 +792,12 @@ fn sections(app: &App) -> Vec<Section> {
             keyed(translated(locale, "Quit from the tray or with Ctrl+Q.")),
             |settings| &mut settings.keep_running_in_background,
         );
+        // The macOS menu bar already draws its icon black or white to match.
+        system.row(
+            translated(locale, "Tray icon"),
+            translated(locale, "White or black can match your panel or taskbar."),
+            tray_icon_choice,
+        );
     }
     if app.start_with_system.is_some() {
         system.row(
@@ -2087,6 +2093,55 @@ fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
     });
     if response.changed() {
         app.actions.push(Action::SetCustomTitlebar(value));
+    }
+}
+
+/// The Tray icon setting's three buttons, side by side where they fit and
+/// one under another where long labels leave no room.
+fn tray_icon_choice(ui: &mut egui::Ui, app: &mut App) {
+    use crate::settings::TrayIcon;
+    const GAP: f32 = 6.0;
+    let palette = app.palette;
+    let locale = app.locale;
+    let choices = [
+        (
+            TrayIcon::Colour,
+            crate::i18n::pgettext(locale, "tray icon", "Colour"),
+        ),
+        (
+            TrayIcon::White,
+            crate::i18n::pgettext(locale, "tray icon", "White"),
+        ),
+        (
+            TrayIcon::Black,
+            crate::i18n::pgettext(locale, "tray icon", "Black"),
+        ),
+    ];
+    let width = choices
+        .iter()
+        .map(|(_, label)| theme::soft_button_width(ui, label, false))
+        .sum::<f32>()
+        + GAP * (choices.len() - 1) as f32;
+    let mut choose = |ui: &mut egui::Ui, icon: TrayIcon, label: &str| {
+        let chosen = app.settings.tray_icon == icon;
+        if theme::soft_button(ui, &palette, None, label, chosen).clicked() && !chosen {
+            app.settings.tray_icon = icon;
+            app.actions.push(Action::SettingsChanged);
+        }
+    };
+    if ui.available_width() >= width {
+        ui.spacing_mut().item_spacing.x = GAP;
+        // The row is laid out right to left, so the last choice goes first.
+        for (icon, label) in choices.iter().rev() {
+            choose(ui, *icon, label);
+        }
+    } else {
+        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            for (icon, label) in &choices {
+                choose(ui, *icon, label);
+            }
+        });
     }
 }
 
