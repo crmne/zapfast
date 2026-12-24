@@ -890,7 +890,24 @@ fn is_staging(path: &Path) -> bool {
     name.starts_with('.') && name.ends_with(".part")
 }
 
+/// Whether `name` is one [`temporary_attachment_path`] makes:
+/// `.{name}.{16 hex digits}.part`.
+fn is_staging_name(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".part"))
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(name, attempt)| {
+            !name.is_empty()
+                && attempt.len() == 16
+                && attempt
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 /// Removes incomplete, unreferenced downloads left by an interrupted process.
+/// The folder may be one the reader shares with other programs, whose own
+/// `.part` files stay (#1640).
 fn discard_attachment_staging(dir: &Path) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -903,8 +920,7 @@ fn discard_attachment_staging(dir: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.')
-            && name.ends_with(".part")
+        if is_staging_name(&name)
             && entry.path().is_file()
             && let Err(_) = std::fs::remove_file(entry.path())
         {
@@ -21632,6 +21648,34 @@ mod tests {
             .handle_command(Command::SetDownloadFolder(Some(root.path().to_owned())))
             .await;
         assert_eq!(std::fs::read(&partial).unwrap(), b"active");
+    }
+
+    /// The chosen folder may hold other programs' unfinished downloads: only
+    /// names ZapFast itself writes are swept (#1640).
+    #[tokio::test]
+    async fn choosing_a_download_folder_keeps_other_programs_part_files() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let root = tempfile::tempdir().unwrap();
+        let others = [
+            ".holiday-video.mp4.part",
+            ".part",
+            ".0123456789abcdef.part",
+            ".film.mkv.0123456789ABCDEF.part",
+            ".film.mkv.0123456789abcde.part",
+            "film.mkv.0123456789abcdef.part",
+        ];
+        for name in others {
+            std::fs::write(root.path().join(name), b"another program's").unwrap();
+        }
+        let ours = temporary_attachment_path(&root.path().join("photo.jpg"));
+        std::fs::write(&ours, b"left by a crash").unwrap();
+        worker
+            .handle_command(Command::SetDownloadFolder(Some(root.path().to_owned())))
+            .await;
+        for name in others {
+            assert!(root.path().join(name).exists(), "{name} is not ZapFast's");
+        }
+        assert!(!ours.exists(), "ZapFast's own leftover is swept");
     }
 
     /// A local staging failure switches to a writable cache before any network transfer.
