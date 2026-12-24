@@ -3,8 +3,8 @@ msgstr ""
 "Project-Id-Version: ZapFast\n"
 "Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?"
 "template=translation.yml\n"
-"POT-Creation-Date: 2026-12-15 22:32+0200\n"
-"PO-Revision-Date: 2026-12-15 21:35+0200\n"
+"POT-Creation-Date: 2026-12-24 21:05+0000\n"
+"PO-Revision-Date: 2026-12-24 23:12+0200\n"
 "Last-Translator: ZapFast contributors\n"
 "Language-Team: Hebrew\n"
 "Language: he\n"
@@ -52,11 +52,11 @@ msgctxt "application menu"
 msgid "Edit"
 msgstr "עריכה"
 
-#: src/macos.rs:94
+#: src/macos.rs:94 src/ui/image_editor.rs:275
 msgid "Undo"
 msgstr "ביטול הפעולה האחרונה"
 
-#: src/macos.rs:97
+#: src/macos.rs:97 src/ui/image_editor.rs:269
 msgid "Redo"
 msgstr "ביצוע חוזר"
 
@@ -125,46 +125,46 @@ msgstr "קיצורי מקלדת"
 msgid "ZapFast Help"
 msgstr "עזרה עבור ZapFast"
 
-#: src/new_group.rs:190 src/ui/new_group.rs:338
+#: src/new_group.rs:191 src/ui/new_group.rs:338
 msgid "Enter a name for the group."
 msgstr "הזינו שם לקבוצה."
 
-#: src/new_group.rs:192
+#: src/new_group.rs:193
 #, rust-format
 msgid "A group name can have at most {count} characters."
 msgstr "שם קבוצה יכול להכיל {count} תווים לכל היותר."
 
-#: src/new_group.rs:196
+#: src/new_group.rs:197
 msgid "Choose at least one person for the group."
 msgstr "בחרו לפחות אדם אחד לקבוצה."
 
-#: src/new_group.rs:198
+#: src/new_group.rs:199
 msgid "Connect to WhatsApp to create a group."
 msgstr "התחברו לוואטסאפ כדי ליצור קבוצה."
 
-#: src/new_group.rs:201
+#: src/new_group.rs:202
 msgid ""
 "WhatsApp did not answer in time. If the group does not appear shortly, try "
 "again."
 msgstr "וואטסאפ לא השיב בזמן. אם הקבוצה לא תופיע בקרוב, נסו שוב."
 
-#: src/new_group.rs:206
+#: src/new_group.rs:207
 msgid "WhatsApp does not allow this account to create groups right now."
 msgstr "וואטסאפ אינו מאפשר לחשבון הזה ליצור קבוצות כרגע."
 
-#: src/new_group.rs:211
+#: src/new_group.rs:212
 msgid "You have created too many groups recently. Try again later."
 msgstr "נוצרו יותר מדי קבוצות לאחרונה. נסו שוב מאוחר יותר."
 
-#: src/new_group.rs:216
+#: src/new_group.rs:217
 msgid "WhatsApp did not accept this group's name or members."
 msgstr "וואטסאפ לא קיבל את השם או את החברים של הקבוצה הזאת."
 
-#: src/new_group.rs:219
+#: src/new_group.rs:220
 msgid "Could not create the group. Try again."
 msgstr "לא ניתן ליצור את הקבוצה. נסו שוב."
 
-#: src/new_group.rs:258
+#: src/new_group.rs:259
 #, rust-format
 msgid ""
 "{names} could not be added to the group. Their privacy settings may not "
@@ -176,7 +176,7 @@ msgstr ""
 msgid "All"
 msgstr "הכול"
 
-#: src/model.rs:235 src/a11y.rs:697
+#: src/model.rs:235 src/a11y.rs:719
 msgid "Unread"
 msgstr "לא נקראו"
 
@@ -200,168 +200,168 @@ msgstr "ערוצים"
 msgid "Missed"
 msgstr "לא נענו"
 
-#: src/model.rs:1181
+#: src/model.rs:1213
 msgid "Enter a question of up to 255 characters."
 msgstr "הזינו שאלה באורך של עד 255 תווים."
 
-#: src/model.rs:1184
+#: src/model.rs:1216
 msgid "Add 2–12 answers, each with 1–100 characters."
 msgstr "הוסיפו 2–12 תשובות, באורך של 1–100 תווים כל אחת."
 
-#: src/model.rs:1186
+#: src/model.rs:1218
 msgid "Each answer must be different."
 msgstr "כל תשובה חייבת להיות שונה מהאחרות."
 
-#: src/model.rs:1892 src/ui/conversation.rs:2558 src/ui/conversation.rs:9919
-#: src/ui/image_preview.rs:1107 src/ui/info.rs:1749 src/a11y.rs:199
+#: src/model.rs:2056 src/ui/conversation.rs:2578 src/ui/conversation.rs:10029
+#: src/ui/image_preview.rs:1115 src/ui/info.rs:1793 src/a11y.rs:218
 msgid "Photo"
 msgstr "תמונה"
 
-#: src/model.rs:1893 src/ui/conversation.rs:9921 src/ui/conversation.rs:11614
-#: src/ui/image_preview.rs:1105 src/ui/info.rs:1747 src/a11y.rs:211
+#: src/model.rs:2057 src/ui/conversation.rs:10031 src/ui/conversation.rs:11838
+#: src/ui/image_preview.rs:1113 src/ui/info.rs:1791 src/a11y.rs:230
 msgid "Video"
 msgstr "סרטון"
 
-#: src/model.rs:1894 src/ui/picker.rs:143 src/a11y.rs:207
+#: src/model.rs:2058 src/ui/picker.rs:143 src/a11y.rs:226
 msgid "GIF"
 msgstr "GIF"
 
-#: src/model.rs:1895 src/a11y.rs:209
+#: src/model.rs:2059 src/a11y.rs:228
 msgid "Video message"
 msgstr "הודעת וידאו"
 
-#: src/model.rs:1896 src/app.rs:12333 src/a11y.rs:221
+#: src/model.rs:2060 src/app.rs:4315 src/app.rs:12807 src/a11y.rs:240
 msgid "Voice message"
 msgstr "הודעה קולית"
 
-#: src/model.rs:1897 src/ui/conversation.rs:12651 src/backend/worker.rs:8688
-#: src/backend/worker.rs:8927 src/a11y.rs:223
+#: src/model.rs:2061 src/ui/conversation.rs:12910 src/backend/worker.rs:8946
+#: src/backend/worker.rs:9185 src/a11y.rs:242
 msgid "Audio"
 msgstr "אודיו"
 
-#: src/model.rs:1898 src/a11y.rs:228
+#: src/model.rs:2062 src/a11y.rs:210 src/a11y.rs:247
 msgid "Document"
 msgstr "מסמך"
 
-#: src/model.rs:1899 src/a11y.rs:232
+#: src/model.rs:2063 src/a11y.rs:251
 msgid "Sticker"
 msgstr "מדבקה"
 
-#: src/model.rs:1900 src/ui/dialogs.rs:1315 src/a11y.rs:234
+#: src/model.rs:2064 src/ui/dialogs.rs:1429 src/a11y.rs:253
 msgid "Sticker pack"
 msgstr "חבילת מדבקות"
 
-#: src/model.rs:1901 src/ui/conversation.rs:9204 src/a11y.rs:239
+#: src/model.rs:2065 src/ui/conversation.rs:9314 src/a11y.rs:258
 msgid "Location"
 msgstr "מיקום"
 
-#: src/model.rs:1902 src/ui/conversation.rs:9251 src/ui/conversation.rs:9473
-#: src/a11y.rs:243 src/a11y.rs:275
+#: src/model.rs:2066 src/ui/conversation.rs:9361 src/ui/conversation.rs:9583
+#: src/a11y.rs:262 src/a11y.rs:294
 msgid "Live location"
 msgstr "מיקום בזמן אמת"
 
-#: src/model.rs:1903 src/ui/conversation.rs:9249 src/a11y.rs:262
+#: src/model.rs:2067 src/ui/conversation.rs:9359 src/a11y.rs:281
 msgid "Live location ended"
 msgstr "המיקום בזמן אמת הסתיים"
 
-#: src/model.rs:1904 src/a11y.rs:245
+#: src/model.rs:2068 src/a11y.rs:264
 msgid "Contact"
 msgstr "איש קשר"
 
-#: src/model.rs:1905
+#: src/model.rs:2069
 msgid "Poll"
 msgstr "סקר"
 
-#: src/model.rs:1906 src/ui/conversation.rs:8718 src/ui/conversation.rs:9450
-#: src/a11y.rs:267 src/a11y.rs:695
+#: src/model.rs:2070 src/ui/conversation.rs:8813 src/ui/conversation.rs:9560
+#: src/a11y.rs:286 src/a11y.rs:717
 msgid "This message was deleted"
 msgstr "ההודעה הזאת נמחקה"
 
-#: src/model.rs:1907 src/model.rs:4627 src/model.rs:4639
+#: src/model.rs:2071 src/model.rs:5599 src/model.rs:5611
 msgid "Unsupported message"
 msgstr "הודעה שאינה נתמכת"
 
-#: src/model.rs:1908 src/a11y.rs:279
+#: src/model.rs:2072 src/a11y.rs:298
 msgid "View once photo"
 msgstr "תמונה לצפייה חד-פעמית"
 
-#: src/model.rs:1909 src/a11y.rs:280
+#: src/model.rs:2073 src/a11y.rs:299
 msgid "View once video"
 msgstr "סרטון לצפייה חד-פעמית"
 
-#: src/model.rs:1910 src/a11y.rs:281
+#: src/model.rs:2074 src/a11y.rs:300
 msgid "View once voice message"
 msgstr "הודעה קולית לצפייה חד-פעמית"
 
-#: src/model.rs:1911 src/a11y.rs:282
+#: src/model.rs:2075 src/a11y.rs:301
 msgid "View once audio"
 msgstr "אודיו לצפייה חד-פעמית"
 
-#: src/model.rs:1912 src/a11y.rs:287
+#: src/model.rs:2076 src/a11y.rs:306
 msgid "View once message"
 msgstr "הודעה לצפייה חד-פעמית"
 
-#: src/model.rs:1913 src/a11y.rs:288
+#: src/model.rs:2077 src/a11y.rs:307
 msgid "Message on your phone"
 msgstr "הודעה בטלפון שלך"
 
-#: src/model.rs:1914 src/ui/calls.rs:100
+#: src/model.rs:2078 src/ui/calls.rs:100
 msgid "Missed voice call"
 msgstr "שיחה קולית שלא נענתה"
 
-#: src/model.rs:1915 src/ui/calls.rs:101
+#: src/model.rs:2079 src/ui/calls.rs:101
 msgid "Missed video call"
 msgstr "שיחת וידאו שלא נענתה"
 
-#: src/model.rs:1916 src/ui/conversation.rs:689 src/ui/conversation.rs:818
-#: src/ui/conversation.rs:5733 src/ui/calls.rs:104 src/ui/calls.rs:390
+#: src/model.rs:2080 src/ui/conversation.rs:689 src/ui/conversation.rs:818
+#: src/ui/conversation.rs:5775 src/ui/calls.rs:104 src/ui/calls.rs:390
 msgid "Voice call"
 msgstr "שיחה קולית"
 
-#: src/model.rs:1917 src/ui/conversation.rs:690 src/ui/conversation.rs:846
-#: src/ui/conversation.rs:5750 src/ui/calls.rs:105 src/ui/calls.rs:388
+#: src/model.rs:2081 src/ui/conversation.rs:690 src/ui/conversation.rs:846
+#: src/ui/conversation.rs:5792 src/ui/calls.rs:105 src/ui/calls.rs:388
 msgid "Video call"
 msgstr "שיחת וידאו"
 
-#: src/model.rs:1927 src/util.rs:393 src/ui/info.rs:595 src/a11y.rs:265
+#: src/model.rs:2091 src/util.rs:393 src/ui/info.rs:595 src/a11y.rs:284
 msgid "Disappearing messages"
 msgstr "הודעות נעלמות"
 
-#: src/model.rs:1935
+#: src/model.rs:2099
 msgctxt "unsupported message"
 msgid "group invite"
 msgstr "הזמנה לקבוצה"
 
-#: src/model.rs:1936
+#: src/model.rs:2100
 msgctxt "unsupported message"
 msgid "event"
 msgstr "אירוע"
 
-#: src/model.rs:1937
+#: src/model.rs:2101
 msgctxt "unsupported message"
 msgid "product"
 msgstr "מוצר"
 
-#: src/model.rs:1938
+#: src/model.rs:2102
 msgctxt "unsupported message"
 msgid "payment"
 msgstr "תשלום"
 
-#: src/model.rs:1939
+#: src/model.rs:2103
 msgctxt "unsupported message"
 msgid "call"
 msgstr "שיחה"
 
-#: src/model.rs:1940
+#: src/model.rs:2104
 msgctxt "unsupported message"
 msgid "message"
 msgstr "הודעה"
 
-#: src/model.rs:1943
+#: src/model.rs:2107
 msgid "Waiting for this message. Open WhatsApp on your phone"
 msgstr "בהמתנה להודעה הזו. פתחו את וואטסאפ בטלפון"
 
-#: src/model.rs:1945
+#: src/model.rs:2109
 msgid "edited message"
 msgstr "הודעה שנערכה"
 
@@ -609,7 +609,7 @@ msgid "Starred"
 msgstr "מסומנות בכוכב"
 
 #: src/ui/chats.rs:242 src/ui/chats.rs:677 src/ui/chats.rs:1422
-#: src/ui/chats.rs:2456 src/ui/dialogs.rs:360
+#: src/ui/chats.rs:2479 src/ui/dialogs.rs:366
 msgid "Locked chats"
 msgstr "צ'אטים נעולים"
 
@@ -617,23 +617,23 @@ msgstr "צ'אטים נעולים"
 msgid "Archived"
 msgstr "בארכיון"
 
-#: src/ui/chats.rs:293 src/ui/chats.rs:2854 src/ui/keys.rs:1271
+#: src/ui/chats.rs:293 src/ui/chats.rs:2877 src/ui/keys.rs:1332
 #: src/ui/rail.rs:407
 msgid "Calls"
 msgstr "שיחות"
 
-#: src/ui/chats.rs:294 src/ui/updates.rs:326 src/ui/keys.rs:1272
+#: src/ui/chats.rs:294 src/ui/updates.rs:344 src/ui/keys.rs:1333
 #: src/ui/rail.rs:416
 msgid "Updates"
 msgstr "עדכונים"
 
-#: src/ui/chats.rs:295 src/ui/keys.rs:1273 src/ui/rail.rs:431
-#: src/ui/communities.rs:684
+#: src/ui/chats.rs:295 src/ui/keys.rs:1334 src/ui/rail.rs:431
+#: src/ui/communities.rs:692
 msgid "Communities"
 msgstr "קהילות"
 
-#: src/ui/chats.rs:296 src/ui/chats.rs:1539 src/ui/settings.rs:465
-#: src/ui/keys.rs:1270 src/ui/rail.rs:398
+#: src/ui/chats.rs:296 src/ui/chats.rs:1539 src/ui/settings.rs:497
+#: src/ui/keys.rs:1331 src/ui/rail.rs:398
 msgid "Chats"
 msgstr "צ'אטים"
 
@@ -649,7 +649,7 @@ msgstr "שיחה חדשה"
 msgid "Search communities or groups"
 msgstr "חיפוש קהילות או קבוצות"
 
-#: src/ui/chats.rs:349 src/ui/info.rs:1264
+#: src/ui/chats.rs:349 src/ui/info.rs:1319
 msgid "Search name or number"
 msgstr "חיפוש שם או מספר"
 
@@ -657,11 +657,11 @@ msgstr "חיפוש שם או מספר"
 msgid "Search"
 msgstr "חיפוש"
 
-#: src/ui/chats.rs:460 src/ui/dialogs.rs:497
+#: src/ui/chats.rs:460 src/ui/dialogs.rs:503
 msgid "New chat"
 msgstr "צ'אט חדש"
 
-#: src/ui/chats.rs:502 src/ui/updates.rs:952
+#: src/ui/chats.rs:502 src/ui/updates.rs:970
 msgid "New status"
 msgstr "סטטוס חדש"
 
@@ -761,137 +761,137 @@ msgstr "אין תוצאות"
 msgid "Try another name, number, or message text."
 msgstr "נסו שם אחר, מספר אחר או טקסט אחר של הודעה."
 
-#: src/ui/chats.rs:1583
+#: src/ui/chats.rs:1590
 msgid "Messages"
 msgstr "הודעות"
 
-#: src/ui/chats.rs:1589
+#: src/ui/chats.rs:1596
 msgid "Contacts"
 msgstr "אנשי קשר"
 
-#: src/ui/chats.rs:1674 src/ui/conversation.rs:2658 src/ui/conversation.rs:4111
-#: src/ui/conversation.rs:4248 src/ui/conversation.rs:4305
-#: src/ui/conversation.rs:5249 src/ui/conversation.rs:6706
-#: src/ui/conversation.rs:6840 src/ui/conversation.rs:7595 src/ui/call.rs:1011
-#: src/app/calls.rs:135 src/app.rs:3372 src/app.rs:3387 src/app.rs:3443
-#: src/app.rs:3462 src/app.rs:3611 src/app.rs:3700 src/app.rs:8551
-#: src/app.rs:29082 src/ui/image_preview.rs:288 src/ui/image_preview.rs:299
+#: src/ui/chats.rs:1681 src/ui/conversation.rs:2678 src/ui/conversation.rs:4132
+#: src/ui/conversation.rs:4269 src/ui/conversation.rs:4326
+#: src/ui/conversation.rs:5287 src/ui/conversation.rs:6755
+#: src/ui/conversation.rs:6889 src/ui/conversation.rs:7644 src/ui/call.rs:1187
+#: src/app/calls.rs:135 src/app.rs:3510 src/app.rs:3525 src/app.rs:3598
+#: src/app.rs:3617 src/app.rs:3794 src/app.rs:3883 src/app.rs:8862
+#: src/app.rs:30751 src/ui/image_preview.rs:288 src/ui/image_preview.rs:299
 #: src/ui/accounts.rs:36
 msgid "You"
 msgstr "אני"
 
-#: src/ui/chats.rs:1734 src/app.rs:3461
+#: src/ui/chats.rs:1741 src/app.rs:3616
 msgid "Message yourself"
 msgstr "הודעה לעצמי"
 
-#: src/ui/chats.rs:1922 src/ui/conversation.rs:1002
+#: src/ui/chats.rs:1938 src/ui/conversation.rs:1002
 #, rust-format
 msgid "{name} is recording audio…"
 msgstr "{name} בהקלטת הודעה קולית…"
 
-#: src/ui/chats.rs:1925 src/ui/conversation.rs:1010
+#: src/ui/chats.rs:1941 src/ui/conversation.rs:1010
 #, rust-format
 msgid "{name} is typing…"
 msgstr "{name} בהקלדה…"
 
-#: src/ui/chats.rs:1928 src/ui/conversation.rs:1041
+#: src/ui/chats.rs:1944 src/ui/conversation.rs:1041
 msgid "recording audio…"
 msgstr "בהקלטת הודעה קולית…"
 
-#: src/ui/chats.rs:1930 src/ui/conversation.rs:1043
+#: src/ui/chats.rs:1946 src/ui/conversation.rs:1043
 msgid "typing…"
 msgstr "בהקלדה…"
 
-#: src/ui/chats.rs:1942
+#: src/ui/chats.rs:1958
 msgid "Draft:"
 msgstr "טיוטה:"
 
-#: src/ui/chats.rs:2579
+#: src/ui/chats.rs:2602
 msgid "Mark as read"
 msgstr "סימון כנקרא"
 
-#: src/ui/chats.rs:2588
+#: src/ui/chats.rs:2611
 msgid "Mark as unread"
 msgstr "סימון כלא נקרא"
 
-#: src/ui/chats.rs:2594 src/ui/conversation.rs:675 src/ui/info.rs:898
+#: src/ui/chats.rs:2617 src/ui/conversation.rs:675 src/ui/info.rs:898
 msgid "Unpin"
 msgstr "הסרת ההצמדה"
 
-#: src/ui/chats.rs:2596 src/ui/conversation.rs:677
+#: src/ui/chats.rs:2619 src/ui/conversation.rs:677
 msgid "Pin to top"
 msgstr "הצמדה למעלה"
 
-#: src/ui/chats.rs:2610 src/ui/picker.rs:1840
+#: src/ui/chats.rs:2633 src/ui/picker.rs:1840
 msgid "Remove from favorites"
 msgstr "הסרה מהמועדפים"
 
-#: src/ui/chats.rs:2612 src/ui/conversation.rs:7856 src/ui/conversation.rs:8393
-#: src/ui/dialogs.rs:1489 src/ui/picker.rs:1841
+#: src/ui/chats.rs:2635 src/ui/conversation.rs:7936 src/ui/conversation.rs:8477
+#: src/ui/dialogs.rs:1603 src/ui/picker.rs:1841
 msgid "Add to favorites"
 msgstr "הוספה למועדפים"
 
-#: src/ui/chats.rs:2620 src/ui/conversation.rs:680 src/ui/info.rs:908
+#: src/ui/chats.rs:2643 src/ui/conversation.rs:680 src/ui/info.rs:908
 msgid "Unarchive"
 msgstr "הוצאה מהארכיון"
 
-#: src/ui/chats.rs:2622 src/ui/conversation.rs:682 src/ui/info.rs:910
+#: src/ui/chats.rs:2645 src/ui/conversation.rs:682 src/ui/info.rs:910
 msgid "Archive"
 msgstr "העברה לארכיון"
 
-#: src/ui/chats.rs:2630 src/ui/conversation.rs:648 src/ui/dialogs.rs:1855
+#: src/ui/chats.rs:2653 src/ui/conversation.rs:648 src/ui/dialogs.rs:2032
 #: src/ui/info.rs:810
 msgid "Leave channel"
 msgstr "עזיבת הערוץ"
 
-#: src/ui/chats.rs:2632 src/ui/conversation.rs:650 src/ui/dialogs.rs:1857
+#: src/ui/chats.rs:2655 src/ui/conversation.rs:650 src/ui/dialogs.rs:2034
 #: src/ui/info.rs:812
 msgid "Leave group"
 msgstr "עזיבת הקבוצה"
 
-#: src/ui/chats.rs:2647 src/ui/conversation.rs:11986 src/ui/call.rs:518
+#: src/ui/chats.rs:2670 src/ui/conversation.rs:12210 src/ui/call.rs:587
 #: src/ui/info.rs:881
 msgid "Unmute"
 msgstr "ביטול ההשתקה"
 
-#: src/ui/chats.rs:2658
+#: src/ui/chats.rs:2681
 msgid "Unlock chat"
 msgstr "ביטול נעילת הצ'אט"
 
-#: src/ui/chats.rs:2660 src/ui/dialogs.rs:466
+#: src/ui/chats.rs:2683 src/ui/dialogs.rs:472
 msgid "Lock chat"
 msgstr "נעילת הצ'אט"
 
-#: src/ui/chats.rs:2682 src/ui/conversation.rs:686 src/ui/conversation.rs:10704
+#: src/ui/chats.rs:2705 src/ui/conversation.rs:686 src/ui/conversation.rs:10840
 #: src/ui/info.rs:873
 msgid "Copy number"
 msgstr "העתקת המספר"
 
-#: src/ui/chats.rs:2687 src/ui/conversation.rs:673
+#: src/ui/chats.rs:2710 src/ui/conversation.rs:673
 msgid "Info"
 msgstr "פרטים"
 
-#: src/ui/chats.rs:2698 src/ui/chats.rs:3005 src/ui/conversation.rs:685
-#: src/ui/dialogs.rs:1199
+#: src/ui/chats.rs:2721 src/ui/chats.rs:3028 src/ui/conversation.rs:685
+#: src/ui/dialogs.rs:1313
 msgid "Clear chat"
 msgstr "ניקוי הצ'אט"
 
-#: src/ui/chats.rs:2709
+#: src/ui/chats.rs:2732
 msgid "Delete chat"
 msgstr "מחיקת הצ'אט"
 
-#: src/ui/chats.rs:2728
+#: src/ui/chats.rs:2751
 msgid "unread"
 msgstr "לא נקרא"
 
-#: src/ui/chats.rs:2732
+#: src/ui/chats.rs:2755
 #, rust-format
 msgid "{} unread message, mentioned you"
 msgid_plural "{} unread messages, mentioned you"
 msgstr[0] "{} הודעה שלא נקראה, יש אזכור שלך"
 msgstr[1] "{} הודעות שלא נקראו, יש אזכור שלך"
 
-#: src/ui/chats.rs:2738 src/ui/chats.rs:2884 src/ui/conversation.rs:3869
+#: src/ui/chats.rs:2761 src/ui/chats.rs:2907 src/ui/conversation.rs:3890
 #: src/notify.rs:20
 #, rust-format
 msgid "{} unread message"
@@ -899,53 +899,53 @@ msgid_plural "{} unread messages"
 msgstr[0] "{} הודעה שלא נקראה"
 msgstr[1] "{} הודעות שלא נקראו"
 
-#: src/ui/chats.rs:2749
+#: src/ui/chats.rs:2772
 msgid "Default"
 msgstr "ברירת מחדל"
 
-#: src/ui/chats.rs:2750
+#: src/ui/chats.rs:2773
 msgid "System sound"
 msgstr "צליל המערכת"
 
-#: src/ui/chats.rs:2751
+#: src/ui/chats.rs:2774
 msgid "No sound"
 msgstr "בלי צליל"
 
-#: src/ui/chats.rs:2761 src/ui/settings.rs:2101
+#: src/ui/chats.rs:2784 src/ui/settings.rs:2133
 msgid "Custom"
 msgstr "מותאם"
 
-#: src/ui/chats.rs:2766 src/ui/settings.rs:2134
+#: src/ui/chats.rs:2789 src/ui/settings.rs:2166
 msgid "Choose a file…"
 msgstr "בחירת קובץ…"
 
-#: src/ui/chats.rs:2767
+#: src/ui/chats.rs:2790
 msgid "Notification sound"
 msgstr "צליל ההתראה"
 
-#: src/ui/chats.rs:2794
+#: src/ui/chats.rs:2817
 msgid "8 hours"
 msgstr "8 שעות"
 
-#: src/ui/chats.rs:2798
+#: src/ui/chats.rs:2821
 msgid "1 week"
 msgstr "שבוע"
 
-#: src/ui/chats.rs:2801
+#: src/ui/chats.rs:2824
 msgid "Always"
 msgstr "תמיד"
 
-#: src/ui/chats.rs:2803 src/ui/conversation.rs:11988 src/ui/call.rs:525
+#: src/ui/chats.rs:2826 src/ui/conversation.rs:12212 src/ui/call.rs:594
 #: src/ui/info.rs:887
 msgid "Mute"
 msgstr "השתקה"
 
-#: src/ui/chats.rs:2818
+#: src/ui/chats.rs:2841
 #, rust-format
 msgid "Default ({})"
 msgstr "ברירת מחדל ({})"
 
-#: src/ui/chats.rs:2827
+#: src/ui/chats.rs:2850
 msgid "Voice message speed"
 msgstr "מהירות ההשמעה של הודעות קוליות"
 
@@ -986,12 +986,12 @@ msgstr "סגירת הצ'אט"
 msgid "Search messages"
 msgstr "חיפוש בהודעות"
 
-#: src/ui/conversation.rs:728 src/ui/communities.rs:1110
-#: src/ui/communities.rs:1234
+#: src/ui/conversation.rs:728 src/ui/communities.rs:1118
+#: src/ui/communities.rs:1242
 msgid "View community"
 msgstr "הצגת הקהילה"
 
-#: src/ui/conversation.rs:811 src/ui/call.rs:129 src/ui/call.rs:593
+#: src/ui/conversation.rs:811 src/ui/call.rs:147 src/ui/call.rs:662
 msgid "Hang up"
 msgstr "ניתוק"
 
@@ -1010,12 +1010,12 @@ msgstr "{names} ו-{last} בהקלטת הודעה קולית…"
 msgid "{names} and {last} are typing…"
 msgstr "{names} ו-{last} בהקלדה…"
 
-#: src/ui/conversation.rs:1050 src/app.rs:3416 src/ui/communities.rs:84
-#: src/ui/communities.rs:512 src/ui/communities.rs:975
+#: src/ui/conversation.rs:1050 src/app.rs:3551 src/ui/communities.rs:84
+#: src/ui/communities.rs:520 src/ui/communities.rs:983
 msgid "Announcements"
 msgstr "הודעות לקהילה"
 
-#: src/ui/conversation.rs:1065 src/app.rs:3399
+#: src/ui/conversation.rs:1065 src/app.rs:3538
 msgid "Group"
 msgstr "קבוצה"
 
@@ -1048,7 +1048,7 @@ msgstr "מנהלי הקבוצה"
 msgid "Original group message unavailable"
 msgstr "הודעת הקבוצה המקורית אינה זמינה"
 
-#: src/ui/conversation.rs:1694 src/ui/conversation.rs:2686
+#: src/ui/conversation.rs:1694 src/ui/conversation.rs:2706
 msgid "Cancel reply (Esc)"
 msgstr "ביטול התשובה (Esc)"
 
@@ -1097,8 +1097,8 @@ msgstr "רוחב קבוע"
 msgid "Record a voice message"
 msgstr "הקלטת הודעה קולית"
 
-#: src/ui/conversation.rs:2230 src/ui/conversation.rs:12814
-#: src/ui/dialogs.rs:1481 src/ui/locations.rs:87
+#: src/ui/conversation.rs:2230 src/ui/conversation.rs:13213
+#: src/ui/dialogs.rs:1595 src/ui/locations.rs:87
 #: src/ui/attachment_preview.rs:171
 msgid "Send"
 msgstr "שליחה"
@@ -1124,143 +1124,143 @@ msgstr "הסתרת רמזי הקיצורים (ניתן להחזיר אותם מ�
 msgid "All shortcuts ({})"
 msgstr "כל הקיצורים ({})"
 
-#: src/ui/conversation.rs:2438
+#: src/ui/conversation.rs:2458
 msgid "Send files"
 msgstr "שליחת קבצים"
 
-#: src/ui/conversation.rs:2443
+#: src/ui/conversation.rs:2463
 msgid "Take photo"
 msgstr "צילום תמונה"
 
-#: src/ui/conversation.rs:2449
+#: src/ui/conversation.rs:2469
 msgid "Send as document"
 msgstr "שליחה כמסמך"
 
-#: src/ui/conversation.rs:2453 src/ui/locations.rs:16
+#: src/ui/conversation.rs:2473 src/ui/locations.rs:16
 msgid "Send location"
 msgstr "שליחת מיקום"
 
-#: src/ui/conversation.rs:2458 src/ui/polls.rs:16
+#: src/ui/conversation.rs:2478 src/ui/polls.rs:16
 msgid "Create poll"
 msgstr "יצירת סקר"
 
-#: src/ui/conversation.rs:2520
+#: src/ui/conversation.rs:2540
 #, rust-format
 msgid "Voice message ({duration}) not sent"
 msgstr "הודעה קולית ({duration}) לא נשלחה"
 
-#: src/ui/conversation.rs:2522
+#: src/ui/conversation.rs:2542
 msgid "Discard voice message"
 msgstr "מחיקת ההודעה הקולית"
 
-#: src/ui/conversation.rs:2554
+#: src/ui/conversation.rs:2574
 #, rust-format
 msgid "Cancel sending {name}"
 msgstr "ביטול השליחה של {name}"
 
-#: src/ui/conversation.rs:2562
+#: src/ui/conversation.rs:2582
 #, rust-format
 msgid "Sending {name}"
 msgstr "שליחת {name}"
 
-#: src/ui/conversation.rs:2568
+#: src/ui/conversation.rs:2588
 #, rust-format
 msgid "{time} left"
 msgstr "נותרו {time}"
 
-#: src/ui/conversation.rs:2632
+#: src/ui/conversation.rs:2652
 msgid "Editing message"
 msgstr "עריכת הודעה"
 
-#: src/ui/conversation.rs:2643
+#: src/ui/conversation.rs:2663
 msgid "Stop editing (Esc)"
 msgstr "הפסקת העריכה (Esc)"
 
-#: src/ui/conversation.rs:2673
+#: src/ui/conversation.rs:2693
 #, rust-format
 msgid "Replying to {who}"
 msgstr "בתשובה ל-{who}"
 
-#: src/ui/conversation.rs:2712
+#: src/ui/conversation.rs:2732
 msgid "Loading preview…"
 msgstr "טעינת תצוגה מקדימה…"
 
-#: src/ui/conversation.rs:2723
+#: src/ui/conversation.rs:2743
 msgid "Remove link preview"
 msgstr "הסרת התצוגה המקדימה של הקישור"
 
-#: src/ui/conversation.rs:3065
+#: src/ui/conversation.rs:3085
 msgid "You pinned a message"
 msgstr "הצמדת הודעה"
 
-#: src/ui/conversation.rs:3068
+#: src/ui/conversation.rs:3088
 msgid "A message was pinned"
 msgstr "הודעה הוצמדה"
 
-#: src/ui/conversation.rs:3070
+#: src/ui/conversation.rs:3090
 #, rust-format
 msgid "{} pinned a message"
 msgstr "הודעה הוצמדה על ידי {}"
 
-#: src/ui/conversation.rs:4127
+#: src/ui/conversation.rs:4148
 #, rust-format
 msgid "Select message from {sender}, {time}: {summary}"
 msgstr "בחירת ההודעה מ{sender}, {time}: {summary}"
 
-#: src/ui/conversation.rs:4782
+#: src/ui/conversation.rs:4814
 msgid "Newest message"
 msgstr "ההודעה החדשה ביותר"
 
-#: src/ui/conversation.rs:4840
+#: src/ui/conversation.rs:4872
 msgid "Loading older messages from your phone…"
 msgstr "טעינת הודעות ישנות יותר מהטלפון שלך…"
 
-#: src/ui/conversation.rs:4851
+#: src/ui/conversation.rs:4883
 msgid "Loading messages from your phone…"
 msgstr "טעינת הודעות מהטלפון שלך…"
 
-#: src/ui/conversation.rs:4857
+#: src/ui/conversation.rs:4889
 msgid "No messages here yet"
 msgstr "אין כאן עדיין הודעות"
 
-#: src/ui/conversation.rs:5150 src/ui/image_preview.rs:457
+#: src/ui/conversation.rs:5188 src/ui/image_preview.rs:464
 msgid "React"
 msgstr "תגובה"
 
-#: src/ui/conversation.rs:5177 src/ui/conversation.rs:7842
-#: src/ui/conversation.rs:8172 src/ui/image_preview.rs:444
+#: src/ui/conversation.rs:5215 src/ui/conversation.rs:7922
+#: src/ui/conversation.rs:8254 src/ui/image_preview.rs:451
 msgid "Reply"
 msgstr "תשובה"
 
-#: src/ui/conversation.rs:5201 src/ui/conversation.rs:7848
-#: src/ui/conversation.rs:8228 src/ui/dialogs.rs:839 src/ui/dialogs.rs:858
-#: src/ui/image_preview.rs:477
+#: src/ui/conversation.rs:5239 src/ui/conversation.rs:7928
+#: src/ui/conversation.rs:8312 src/ui/dialogs.rs:942 src/ui/dialogs.rs:961
+#: src/ui/image_preview.rs:485
 msgid "Forward"
 msgstr "העברה"
 
-#: src/ui/conversation.rs:5700
+#: src/ui/conversation.rs:5742
 msgid "Group calls happen on the phone"
 msgstr "שיחות קבוצתיות מתקיימות בטלפון"
 
-#: src/ui/conversation.rs:5836
+#: src/ui/conversation.rs:5878
 #, rust-format
 msgid "Playback speed {label}"
 msgstr "מהירות השמעה {label}"
 
-#: src/ui/conversation.rs:7063 src/ui/conversation.rs:7080
+#: src/ui/conversation.rs:7112 src/ui/conversation.rs:7129
 msgid "Forwarded"
 msgstr "הועברה"
 
-#: src/ui/conversation.rs:7153 src/ui/conversation.rs:7423 src/a11y.rs:133
+#: src/ui/conversation.rs:7202 src/ui/conversation.rs:7472 src/a11y.rs:133
 msgid "edited"
 msgstr "נערכה"
 
-#: src/ui/conversation.rs:7166 src/ui/conversation.rs:7260
-#: src/ui/conversation.rs:7433
+#: src/ui/conversation.rs:7215 src/ui/conversation.rs:7309
+#: src/ui/conversation.rs:7482
 msgid "Not sent"
 msgstr "לא נשלחה"
 
-#: src/ui/conversation.rs:7320 src/ui/conversation.rs:7513
+#: src/ui/conversation.rs:7369 src/ui/conversation.rs:7562
 msgid ""
 "This message could not be sent, and ZapFast will not retry it. Send it again "
 "yourself."
@@ -1268,411 +1268,439 @@ msgstr ""
 "לא ניתן היה לשלוח את ההודעה הזאת, ו-ZapFast לא ינסה לשלוח אותה שוב. שלחו "
 "אותה שוב באופן ידני."
 
-#: src/ui/conversation.rs:7382 src/ui/conversation.rs:7864
-#: src/ui/conversation.rs:8479 src/ui/message_info.rs:18
+#: src/ui/conversation.rs:7431 src/ui/conversation.rs:7945
+#: src/ui/conversation.rs:8573 src/ui/message_info.rs:18
 msgid "Message info"
 msgstr "פרטי ההודעה"
 
-#: src/ui/conversation.rs:7681
+#: src/ui/conversation.rs:7736
 msgid "Remove reaction"
 msgstr "הסרת התגובה"
 
-#: src/ui/conversation.rs:7762 src/ui/conversation.rs:8109
+#: src/ui/conversation.rs:7822 src/ui/conversation.rs:8191
 msgid "Remove your reaction"
 msgstr "הסרת התגובה שלך"
 
-#: src/ui/conversation.rs:7764
+#: src/ui/conversation.rs:7824
 #, rust-format
 msgid "React with {emoji}"
 msgstr "תגובה עם {emoji}"
 
-#: src/ui/conversation.rs:7843 src/ui/conversation.rs:8189
+#: src/ui/conversation.rs:7923 src/ui/conversation.rs:8271
 msgid "Reply privately"
 msgstr "תשובה פרטית"
 
-#: src/ui/conversation.rs:7844 src/ui/conversation.rs:8201
+#: src/ui/conversation.rs:7924 src/ui/conversation.rs:8283
 msgid "Star"
 msgstr "סימון בכוכב"
 
-#: src/ui/conversation.rs:7845 src/ui/conversation.rs:8199
+#: src/ui/conversation.rs:7925 src/ui/conversation.rs:8281
 msgid "Unstar"
 msgstr "הסרת סימון הכוכב"
 
-#: src/ui/conversation.rs:7846 src/ui/conversation.rs:8215
+#: src/ui/conversation.rs:7926 src/ui/conversation.rs:8299
 msgid "Pin message"
 msgstr "הצמדת הודעה"
 
-#: src/ui/conversation.rs:7847 src/ui/conversation.rs:8213
+#: src/ui/conversation.rs:7927 src/ui/conversation.rs:8297
 msgid "Unpin message"
 msgstr "הסרת ההצמדה"
 
-#: src/ui/conversation.rs:7849 src/ui/conversation.rs:8240
+#: src/ui/conversation.rs:7929 src/ui/conversation.rs:8324
 msgid "Open in the viewer"
 msgstr "פתיחה במציג"
 
-#: src/ui/conversation.rs:7850 src/ui/conversation.rs:8254
+#: src/ui/conversation.rs:7930 src/ui/conversation.rs:8338
 msgid "Select"
 msgstr "בחירה"
 
-#: src/ui/conversation.rs:7851 src/ui/conversation.rs:8322 src/ui/info.rs:2146
+#: src/ui/conversation.rs:7931 src/ui/conversation.rs:8406 src/ui/info.rs:2190
 msgid "Copy link"
 msgstr "העתקת הקישור"
 
-#: src/ui/conversation.rs:7852 src/ui/conversation.rs:8332
+#: src/ui/conversation.rs:7932 src/ui/conversation.rs:8416
 msgid "Copy text"
 msgstr "העתקת הטקסט"
 
-#: src/ui/conversation.rs:7853 src/ui/conversation.rs:8348
+#: src/ui/conversation.rs:7933 src/ui/conversation.rs:8432
 msgid "Edit"
 msgstr "עריכה"
 
-#: src/ui/conversation.rs:7854 src/ui/conversation.rs:8044
-#: src/ui/conversation.rs:8364 src/ui/conversation.rs:8748
-#: src/ui/conversation.rs:12908
+#: src/ui/conversation.rs:7934 src/ui/conversation.rs:8126
+#: src/ui/conversation.rs:8448 src/ui/conversation.rs:8851
+#: src/ui/conversation.rs:13320
 msgid "Delete for everyone"
 msgstr "מחיקה לכולם"
 
-#: src/ui/conversation.rs:7855 src/ui/conversation.rs:8049
-#: src/ui/conversation.rs:8373 src/ui/conversation.rs:12909
+#: src/ui/conversation.rs:7935 src/ui/conversation.rs:8131
+#: src/ui/conversation.rs:8457 src/ui/conversation.rs:13321
 msgid "Delete for me"
 msgstr "מחיקה אצלי"
 
-#: src/ui/conversation.rs:7857 src/ui/conversation.rs:8402
+#: src/ui/conversation.rs:7937 src/ui/conversation.rs:8486
 msgid "Open in system player"
 msgstr "פתיחה בנגן של המערכת"
 
-#: src/ui/conversation.rs:7858 src/ui/conversation.rs:8404
+#: src/ui/conversation.rs:7938 src/ui/conversation.rs:8488
 #: src/ui/picker.rs:1734
 msgid "Open file"
 msgstr "פתיחת קובץ"
 
-#: src/ui/conversation.rs:7859 src/ui/conversation.rs:8414
-#: src/ui/image_preview.rs:360 src/ui/image_preview.rs:691
+#: src/ui/conversation.rs:7939 src/ui/conversation.rs:8498
+#: src/ui/image_preview.rs:699
 msgid "Copy image"
 msgstr "העתקת התמונה"
 
-#: src/ui/conversation.rs:7860 src/ui/conversation.rs:8423
-#: src/ui/image_preview.rs:502 src/ui/image_preview.rs:692
+#: src/ui/conversation.rs:7940 src/ui/conversation.rs:8508
+msgid "Copy video"
+msgstr "העתקת הסרטון"
+
+#: src/ui/conversation.rs:7941 src/ui/conversation.rs:8517
+#: src/ui/image_preview.rs:510 src/ui/image_preview.rs:700
 msgid "Save as…"
 msgstr "שמירה בשם…"
 
-#: src/ui/conversation.rs:7861 src/ui/conversation.rs:8434
+#: src/ui/conversation.rs:7942 src/ui/conversation.rs:8528
 msgid "Show in folder"
 msgstr "הצגה בתיקייה"
 
-#: src/ui/conversation.rs:7862 src/ui/conversation.rs:8450
-#: src/ui/conversation.rs:9880
+#: src/ui/conversation.rs:7943 src/ui/conversation.rs:8544
+#: src/ui/conversation.rs:9990
 msgid "Downloading…"
 msgstr "בהורדה…"
 
-#: src/ui/conversation.rs:7863 src/ui/conversation.rs:8452
-#: src/ui/conversation.rs:9931 src/ui/conversation.rs:12469
-#: src/ui/image_preview.rs:518 src/ui/image_preview.rs:860
-#: src/ui/image_preview.rs:868 src/ui/image_preview.rs:950
+#: src/ui/conversation.rs:7944 src/ui/conversation.rs:8546
+#: src/ui/conversation.rs:10041 src/ui/conversation.rs:12693
+#: src/ui/image_preview.rs:526 src/ui/image_preview.rs:868
+#: src/ui/image_preview.rs:876 src/ui/image_preview.rs:958
 msgid "Download"
 msgstr "הורדה"
 
-#: src/ui/conversation.rs:7865 src/ui/conversation.rs:8491
+#: src/ui/conversation.rs:7946 src/ui/conversation.rs:8585
 msgid "Reload earlier messages"
 msgstr "טעינה מחדש של הודעות קודמות"
 
-#: src/ui/conversation.rs:7866 src/ui/conversation.rs:8504
+#: src/ui/conversation.rs:7947 src/ui/conversation.rs:8598
 msgid "Copy message ID"
 msgstr "העתקת מזהה ההודעה"
 
-#: src/ui/conversation.rs:8126
+#: src/ui/conversation.rs:8208
 msgid "React with any emoji"
 msgstr "תגובה עם כל אמוג'י"
 
-#: src/ui/conversation.rs:8284 src/ui/conversation.rs:8744
+#: src/ui/conversation.rs:8368 src/ui/conversation.rs:8847
 #, rust-format
 msgid "{option}, unavailable: {reason}"
 msgstr "האפשרות {option} אינה זמינה: {reason}"
 
-#: src/ui/conversation.rs:8547
+#: src/ui/conversation.rs:8641
 #, rust-format
 msgid "Card {number}: {button}"
 msgstr "כרטיס {number}: {button}"
 
-#: src/ui/conversation.rs:8589
+#: src/ui/conversation.rs:8683
 msgid "Go to replied message"
 msgstr "מעבר להודעה שהתשובה מתייחסת אליה"
 
-#: src/ui/conversation.rs:8600
+#: src/ui/conversation.rs:8694
 #, rust-format
 msgid "Info about {name}"
 msgstr "פרטים על {name}"
 
-#: src/ui/conversation.rs:8717
+#: src/ui/conversation.rs:8812
 msgid "Only messages you sent"
 msgstr "רק הודעות שנשלחו ממך"
 
-#: src/ui/conversation.rs:8719
+#: src/ui/conversation.rs:8814
+msgid "It has not been sent yet"
+msgstr "ההודעה עדיין לא נשלחה"
+
+#: src/ui/conversation.rs:8815
 msgid "The time limit has passed"
 msgstr "חלון הזמן עבר"
 
-#: src/ui/conversation.rs:9054
+#: src/ui/conversation.rs:9177
 msgid "Interactive message"
 msgstr "הודעה אינטראקטיבית"
 
-#: src/ui/conversation.rs:9261
+#: src/ui/conversation.rs:9371
 #, rust-format
 msgid "Updated {time}"
 msgstr "עודכן {time}"
 
-#: src/ui/conversation.rs:9276 src/ui/conversation.rs:9481
+#: src/ui/conversation.rs:9386 src/ui/conversation.rs:9591
 msgid "Open WhatsApp on your phone to follow it."
 msgstr "פתחו את וואטסאפ בטלפון שלך כדי לעקוב אחריו."
 
-#: src/ui/conversation.rs:9328
+#: src/ui/conversation.rs:9438
 msgid "Chat"
 msgstr "התחלת צ'אט"
 
-#: src/ui/conversation.rs:9343
+#: src/ui/conversation.rs:9453
 msgid "Add"
 msgstr "הוספה"
 
-#: src/ui/conversation.rs:9379
+#: src/ui/conversation.rs:9489
 #, rust-format
 msgid "{} sticker"
 msgid_plural "{} stickers"
 msgstr[0] "{} מדבקה"
 msgstr[1] "{} מדבקות"
 
-#: src/ui/conversation.rs:9392
+#: src/ui/conversation.rs:9502
 msgid "View stickers"
 msgstr "הצגת המדבקות"
 
-#: src/ui/conversation.rs:9499
+#: src/ui/conversation.rs:9609
 msgid "View once photo. For your privacy, it opens only on your phone."
 msgstr "תמונה לצפייה חד-פעמית. לשם הפרטיות שלך, היא נפתחת רק בטלפון שלך."
 
-#: src/ui/conversation.rs:9503
+#: src/ui/conversation.rs:9613
 msgid "View once video. For your privacy, it opens only on your phone."
 msgstr "סרטון לצפייה חד-פעמית. לשם הפרטיות שלך, הוא נפתח רק בטלפון שלך."
 
-#: src/ui/conversation.rs:9507
+#: src/ui/conversation.rs:9617
 msgid "View once voice message. For your privacy, it opens only on your phone."
 msgstr "הודעה קולית לצפייה חד-פעמית. לשם הפרטיות שלך, היא נפתחת רק בטלפון שלך."
 
-#: src/ui/conversation.rs:9511
+#: src/ui/conversation.rs:9621
 msgid "View once audio. For your privacy, it opens only on your phone."
 msgstr "אודיו לצפייה חד-פעמית. לשם הפרטיות שלך, הוא נפתח רק בטלפון שלך."
 
-#: src/ui/conversation.rs:9515
+#: src/ui/conversation.rs:9625
 msgid "View once message. For your privacy, it opens only on your phone."
 msgstr "הודעה לצפייה חד-פעמית. לשם הפרטיות שלך, היא נפתחת רק בטלפון שלך."
 
-#: src/ui/conversation.rs:9517
+#: src/ui/conversation.rs:9627
 msgid "This message can only be seen on your phone."
 msgstr "את ההודעה הזאת ניתן לראות רק בטלפון שלך."
 
-#: src/ui/conversation.rs:9541
+#: src/ui/conversation.rs:9651
 #, rust-format
 msgid "Unsupported: {what}"
 msgstr "לא נתמך: {what}"
 
-#: src/ui/conversation.rs:9737
+#: src/ui/conversation.rs:9847
 msgid "Previous card"
 msgstr "הכרטיס הקודם"
 
-#: src/ui/conversation.rs:9739
+#: src/ui/conversation.rs:9849
 msgid "Next card"
 msgstr "הכרטיס הבא"
 
-#: src/ui/conversation.rs:9862
+#: src/ui/conversation.rs:9972
 msgid "Save all…"
 msgstr "שמירת הכול…"
 
-#: src/ui/conversation.rs:9882
+#: src/ui/conversation.rs:9992
 msgid "Download all"
 msgstr "הורדת הכול"
 
-#: src/ui/conversation.rs:9924 src/ui/settings.rs:944 src/notify.rs:581
+#: src/ui/conversation.rs:10034 src/ui/settings.rs:976 src/notify.rs:581
 msgid "Open"
 msgstr "פתיחה"
 
-#: src/ui/conversation.rs:9926
+#: src/ui/conversation.rs:10036
 msgid "Downloading"
 msgstr "בהורדה"
 
-#: src/ui/conversation.rs:9929
+#: src/ui/conversation.rs:10039
 #, rust-format
 msgid "Failed: {error}"
 msgstr "הפעולה נכשלה: {error}"
 
-#: src/ui/conversation.rs:10025 src/ui/conversation.rs:10206
+#: src/ui/conversation.rs:10135 src/ui/conversation.rs:10316
 #, rust-format
 msgid "{error} · Click to retry."
 msgstr "{error} · לחצו כדי לנסות שוב."
 
-#: src/ui/conversation.rs:10102
+#: src/ui/conversation.rs:10212
 msgid "Open card image"
 msgstr "פתיחת תמונת הכרטיס"
 
-#: src/ui/conversation.rs:10104
+#: src/ui/conversation.rs:10214
 msgid "Retry card image download"
 msgstr "ניסיון חוזר להורדת תמונת הכרטיס"
 
-#: src/ui/conversation.rs:10107
+#: src/ui/conversation.rs:10217
 msgid "Downloading card image"
 msgstr "הורדת תמונת הכרטיס מתבצעת"
 
-#: src/ui/conversation.rs:10109
+#: src/ui/conversation.rs:10219
 msgid "Download card image"
 msgstr "הורדת תמונת הכרטיס"
 
-#: src/ui/conversation.rs:10166 src/ui/conversation.rs:11295
+#: src/ui/conversation.rs:10276 src/ui/conversation.rs:11519
 msgid "Could not display this picture. Click to open it."
 msgstr "לא ניתן להציג את התמונה הזאת. לחצו כדי לפתוח אותה."
 
-#: src/ui/conversation.rs:10184 src/ui/conversation.rs:11346
+#: src/ui/conversation.rs:10294 src/ui/conversation.rs:11570
 msgid "Download failed. Click to retry."
 msgstr "ההורדה נכשלה. לחצו כדי לנסות שוב."
 
-#: src/ui/conversation.rs:10331 src/ui/dialogs.rs:233
+#: src/ui/conversation.rs:10441 src/ui/dialogs.rs:239
 msgid "Sending reply…"
 msgstr "שליחת התשובה…"
 
-#: src/ui/conversation.rs:10332 src/ui/dialogs.rs:235
+#: src/ui/conversation.rs:10442 src/ui/dialogs.rs:241
 msgid "Connect to WhatsApp to reply"
 msgstr "התחברו לוואטסאפ כדי להשיב"
 
-#: src/ui/conversation.rs:10333
+#: src/ui/conversation.rs:10443
 msgid "This conversation is read-only"
 msgstr "השיחה הזאת היא לקריאה בלבד"
 
-#: src/ui/conversation.rs:10334
+#: src/ui/conversation.rs:10444
 msgid "Reply options are for the recipient"
 msgstr "אפשרויות התשובה מיועדות לצד המקבל"
 
-#: src/ui/conversation.rs:10335
+#: src/ui/conversation.rs:10445
 msgid "Open this option in WhatsApp Web or on your phone"
 msgstr "פתחו את האפשרות הזאת בוואטסאפ ווב או בטלפון שלך"
 
-#: src/ui/conversation.rs:10513
+#: src/ui/conversation.rs:10623
 #, rust-format
 msgid "Send reply: {label}"
 msgstr "שליחת תשובה: {label}"
 
-#: src/ui/conversation.rs:10517 src/ui/login.rs:307
+#: src/ui/conversation.rs:10627 src/ui/login.rs:307
 msgid "Copy code"
 msgstr "העתקת הקוד"
 
-#: src/ui/conversation.rs:10532
+#: src/ui/conversation.rs:10642
 msgid "More content in WhatsApp Web or on your phone"
 msgstr "תוכן נוסף בוואטסאפ ווב או בטלפון שלך"
 
-#: src/ui/conversation.rs:10703 src/ui/dialogs.rs:2152 src/ui/info.rs:838
+#: src/ui/conversation.rs:10839 src/ui/dialogs.rs:2329 src/ui/info.rs:838
 msgid "Message"
 msgstr "שליחת הודעה"
 
-#: src/ui/conversation.rs:10808
+#: src/ui/conversation.rs:11005
 #, rust-format
 msgid "{} page"
 msgid_plural "{} pages"
 msgstr[0] "{} עמוד"
 msgstr[1] "{} עמודים"
 
-#: src/ui/conversation.rs:10980 src/ui/locations.rs:52
+#: src/ui/conversation.rs:11204 src/ui/locations.rs:52
 msgid "Open in a map"
 msgstr "פתיחה במפה"
 
-#: src/ui/conversation.rs:11542
+#: src/ui/conversation.rs:11766
 msgid "Stop the sticker's sound"
 msgstr "עצירת צליל המדבקה"
 
-#: src/ui/conversation.rs:11544
+#: src/ui/conversation.rs:11768
 msgid "Play the sticker's sound"
 msgstr "השמעת צליל המדבקה"
 
-#: src/ui/conversation.rs:11921 src/ui/conversation.rs:12485
+#: src/ui/conversation.rs:12145 src/ui/conversation.rs:12709
 #: src/ui/voice_bar.rs:48
 msgid "Pause"
 msgstr "השהיה"
 
-#: src/ui/conversation.rs:11923 src/ui/conversation.rs:12487
-#: src/ui/settings.rs:2117 src/ui/voice_bar.rs:50
+#: src/ui/conversation.rs:12147 src/ui/conversation.rs:12711
+#: src/ui/settings.rs:2149 src/ui/voice_bar.rs:50
 msgid "Play"
 msgstr "הפעלה"
 
-#: src/ui/conversation.rs:11953
+#: src/ui/conversation.rs:12177
 msgid "Back to the message (Esc)"
 msgstr "חזרה להודעה (Esc)"
 
-#: src/ui/conversation.rs:11955
+#: src/ui/conversation.rs:12179
 msgid "Fill the window"
 msgstr "מילוי החלון"
 
-#: src/ui/conversation.rs:12321 src/ui/conversation.rs:12609
+#: src/ui/conversation.rs:12545 src/ui/conversation.rs:12833
 #, rust-format
 msgid "{error}. Click to retry."
 msgstr "{error}. לחצו כדי לנסות שוב."
 
-#: src/ui/conversation.rs:12690
+#: src/ui/conversation.rs:12892 src/ui/message_info.rs:193
+msgid "Played"
+msgstr "הושמעה"
+
+#: src/ui/conversation.rs:12949
 msgid "Preparing playback speed"
 msgstr "הכנת מהירות ההשמעה"
 
-#: src/ui/conversation.rs:12694
+#: src/ui/conversation.rs:12953
 msgid "Playback speed. Right-click for every speed."
 msgstr "מהירות ההשמעה. לחצו לחיצה ימנית להצגת כל המהירויות."
 
-#: src/ui/conversation.rs:12767
+#: src/ui/conversation.rs:13037
 msgid "Discard"
 msgstr "מחיקת ההקלטה"
 
-#: src/ui/conversation.rs:12855
+#: src/ui/conversation.rs:13046
+msgid "Pause playback"
+msgstr "השהיית ההשמעה"
+
+#: src/ui/conversation.rs:13048
+msgid "Play recording"
+msgstr "השמעת ההקלטה"
+
+#: src/ui/conversation.rs:13168
+msgid "Resume recording"
+msgstr "המשך ההקלטה"
+
+#: src/ui/conversation.rs:13198
+msgid "Pause recording"
+msgstr "השהיית ההקלטה"
+
+#: src/ui/conversation.rs:13254
 msgid "Cancel selection"
 msgstr "ביטול הבחירה"
 
-#: src/ui/conversation.rs:12864 src/ui/new_group.rs:101
+#: src/ui/conversation.rs:13263 src/ui/new_group.rs:101
 #, rust-format
 msgid "{count} selected"
 msgid_plural "{count} selected"
 msgstr[0] "בחירה: {count}"
 msgstr[1] "בחירה: {count}"
 
-#: src/ui/conversation.rs:12878
+#: src/ui/conversation.rs:13285
 msgid "Forward…"
 msgstr "העברה…"
 
-#: src/ui/conversation.rs:12894
+#: src/ui/conversation.rs:13301
 msgid "Delete…"
 msgstr "מחיקה…"
 
-#: src/ui/conversation.rs:15530
+#: src/ui/conversation.rs:16178
 msgid "View once"
 msgstr "צפייה חד-פעמית"
 
-#: src/ui/conversation.rs:15559
+#: src/ui/conversation.rs:16207
 msgid "The recipient can open this photo only once, on their phone."
 msgstr "אפשר לפתוח את התמונה הזאת פעם אחת בלבד, בטלפון שאליו היא נשלחת."
 
-#: src/ui/dialogs.rs:187
+#: src/ui/dialogs.rs:193
 msgid "Choose an option"
 msgstr "בחרו אפשרות"
 
-#: src/ui/dialogs.rs:206 src/ui/dialogs.rs:955 src/ui/dialogs.rs:1299
-#: src/ui/dialogs.rs:1351 src/ui/locations.rs:27 src/ui/updates.rs:369
+#: src/ui/dialogs.rs:212 src/ui/dialogs.rs:1069 src/ui/dialogs.rs:1413
+#: src/ui/dialogs.rs:1465 src/ui/locations.rs:27 src/ui/updates.rs:387
 #: src/ui/message_info.rs:29 src/ui/labels.rs:221 src/ui/info.rs:340
 #: src/ui/mod.rs:1017 src/ui/new_group.rs:59 src/ui/polls.rs:27
 #: src/ui/polls.rs:467 src/ui/blocking.rs:197
 msgid "Close"
 msgstr "סגירה"
 
-#: src/ui/dialogs.rs:217
+#: src/ui/dialogs.rs:223
 msgid "This list is no longer available."
 msgstr "הרשימה הזאת אינה זמינה יותר."
 
-#: src/ui/dialogs.rs:231
+#: src/ui/dialogs.rs:237
 msgid "This list can no longer receive replies."
 msgstr "הרשימה הזאת אינה יכולה לקבל תשובות יותר."
 
-#: src/ui/dialogs.rs:358
+#: src/ui/dialogs.rs:364
 msgid "Set up locked chats"
 msgstr "הגדרת צ'אטים נעולים"
 
-#: src/ui/dialogs.rs:366
+#: src/ui/dialogs.rs:372
 msgid ""
 "Choose a local code to open the Locked tab. It is separate from your phone's "
 "code. This hides chats in ZapFast, it does not add another encryption layer."
@@ -1680,7 +1708,7 @@ msgstr ""
 "בחרו קוד מקומי לפתיחת הטאב נעולים. הוא נפרד מהקוד שבטלפון שלך. הקוד מסתיר "
 "צ'אטים ב-ZapFast, ואינו מוסיף שכבת הצפנה נוספת."
 
-#: src/ui/dialogs.rs:371
+#: src/ui/dialogs.rs:377
 msgid ""
 "Enter your local ZapFast code. Leaving the Locked tab or closing the window "
 "locks it again."
@@ -1688,40 +1716,40 @@ msgstr ""
 "הזינו את הקוד המקומי שלך ב-ZapFast. יציאה מהטאב נעולים או סגירת החלון נועלות "
 "אותו מחדש."
 
-#: src/ui/dialogs.rs:382
+#: src/ui/dialogs.rs:388
 msgid "Local code"
 msgstr "קוד מקומי"
 
-#: src/ui/dialogs.rs:394
+#: src/ui/dialogs.rs:400
 msgid "Confirm code"
 msgstr "אישור הקוד"
 
-#: src/ui/dialogs.rs:406
+#: src/ui/dialogs.rs:412
 msgid "That code did not match. Try again."
 msgstr "הקוד אינו תואם. נסו שוב."
 
-#: src/ui/dialogs.rs:415
+#: src/ui/dialogs.rs:421
 msgid "Set code and open"
 msgstr "הגדרת קוד ופתיחה"
 
-#: src/ui/dialogs.rs:417
+#: src/ui/dialogs.rs:423
 msgid "Open locked chats"
 msgstr "פתיחת הצ'אטים הנעולים"
 
-#: src/ui/dialogs.rs:428 src/ui/dialogs.rs:480 src/ui/dialogs.rs:1280
-#: src/ui/dialogs.rs:1496 src/ui/dialogs.rs:1699 src/ui/dialogs.rs:1819
-#: src/ui/dialogs.rs:1885 src/ui/dialogs.rs:1976 src/ui/dialogs.rs:2163
-#: src/ui/locations.rs:82 src/ui/settings.rs:1133 src/ui/settings.rs:1888
-#: src/ui/lock.rs:142 src/ui/accounts.rs:380 src/ui/info.rs:2601
+#: src/ui/dialogs.rs:434 src/ui/dialogs.rs:486 src/ui/dialogs.rs:1394
+#: src/ui/dialogs.rs:1610 src/ui/dialogs.rs:1813 src/ui/dialogs.rs:1996
+#: src/ui/dialogs.rs:2062 src/ui/dialogs.rs:2153 src/ui/dialogs.rs:2340
+#: src/ui/locations.rs:82 src/ui/settings.rs:1165 src/ui/settings.rs:1920
+#: src/ui/lock.rs:142 src/ui/accounts.rs:380 src/ui/info.rs:2645
 #: src/ui/polls.rs:153 src/ui/chat_export.rs:59
 msgid "Cancel"
 msgstr "ביטול"
 
-#: src/ui/dialogs.rs:451
+#: src/ui/dialogs.rs:457
 msgid "Lock this chat?"
 msgstr "לנעול את הצ'אט הזה?"
 
-#: src/ui/dialogs.rs:457
+#: src/ui/dialogs.rs:463
 msgid ""
 "This moves the chat to the Locked tab, hiding it from the normal chat list, "
 "search, unread badges, and notifications. The lock status also syncs to your "
@@ -1731,92 +1759,92 @@ msgstr ""
 "ממחווני ההודעות שלא נקראו ומההתראות. מצב הנעילה יסונכרן גם לטלפון שלך. כדי "
 "לקרוא את הצ'אט, פתחו את הלשונית \"נעולים\" באמצעות קוד ZapFast מקומי נפרד."
 
-#: src/ui/dialogs.rs:499 src/ui/new_group.rs:164
+#: src/ui/dialogs.rs:505 src/ui/new_group.rs:164
 msgid "Search contacts"
 msgstr "חיפוש באנשי הקשר"
 
-#: src/ui/dialogs.rs:554 src/ui/new_group.rs:365
+#: src/ui/dialogs.rs:560 src/ui/new_group.rs:365
 msgid "New group"
 msgstr "קבוצה חדשה"
 
-#: src/ui/dialogs.rs:558
+#: src/ui/dialogs.rs:564
 msgid "Add contact"
 msgstr "הוספת איש קשר"
 
-#: src/ui/dialogs.rs:571 src/ui/calls.rs:618 src/ui/info.rs:1302
+#: src/ui/dialogs.rs:577 src/ui/calls.rs:618 src/ui/info.rs:1346
 #: src/ui/new_group.rs:204
 msgid "No matching contacts"
 msgstr "אין אנשי קשר תואמים"
 
-#: src/ui/dialogs.rs:632
+#: src/ui/dialogs.rs:728
 msgid "Forward message"
 msgstr "העברת הודעה"
 
-#: src/ui/dialogs.rs:636
+#: src/ui/dialogs.rs:732
 #, rust-format
 msgid "Forward {count} message"
 msgid_plural "Forward {count} messages"
 msgstr[0] "העברת {count} הודעה"
 msgstr[1] "העברת {count} הודעות"
 
-#: src/ui/dialogs.rs:661
+#: src/ui/dialogs.rs:757
 msgid "Forward to these chats?"
 msgstr "להעביר לצ'אטים האלה?"
 
-#: src/ui/dialogs.rs:696 src/ui/keys.rs:1254
+#: src/ui/dialogs.rs:792 src/ui/keys.rs:1315
 msgid "Search chats"
 msgstr "חיפוש צ'אטים"
 
-#: src/ui/dialogs.rs:805
+#: src/ui/dialogs.rs:908
 msgid "No writable chats found"
 msgstr "לא נמצאו צ'אטים שניתן לשלוח בהם הודעות"
 
-#: src/ui/dialogs.rs:829 src/ui/info.rs:338 src/ui/info.rs:1238
-#: src/ui/info.rs:1581 src/ui/info.rs:2229 src/ui/new_group.rs:37
+#: src/ui/dialogs.rs:932 src/ui/info.rs:338 src/ui/info.rs:1293
+#: src/ui/info.rs:1625 src/ui/info.rs:2273 src/ui/new_group.rs:37
 #: src/ui/new_group.rs:349
 msgid "Back"
 msgstr "חזרה"
 
-#: src/ui/dialogs.rs:853
+#: src/ui/dialogs.rs:956
 msgid "Review recipients"
 msgstr "בדיקת הנמענים"
 
-#: src/ui/dialogs.rs:876
+#: src/ui/dialogs.rs:979
 #, rust-format
 msgid "{count} recipient selected"
 msgid_plural "{count} recipients selected"
 msgstr[0] "יעדי העברה שנבחרו: {count}"
 msgstr[1] "יעדי העברה שנבחרו: {count}"
 
-#: src/ui/dialogs.rs:900
+#: src/ui/dialogs.rs:1003
 msgid "Messages forwarded many times can be sent to one chat at a time"
 msgstr "הודעות שהועברו פעמים רבות ניתן לשלוח לצ'אט אחד בכל פעם"
 
-#: src/ui/dialogs.rs:908
+#: src/ui/dialogs.rs:1011
 #, rust-format
 msgid "You can forward to up to {count} chat"
 msgid_plural "You can forward to up to {count} chats"
 msgstr[0] "ניתן להעביר לעד {count} צ'אט"
 msgstr[1] "ניתן להעביר לעד {count} צ'אטים"
 
-#: src/ui/dialogs.rs:1021 src/ui/settings.rs:958 src/ui/settings.rs:1966
+#: src/ui/dialogs.rs:1135 src/ui/settings.rs:990 src/ui/settings.rs:1998
 msgid "Keyboard shortcuts"
 msgstr "קיצורי מקלדת"
 
-#: src/ui/dialogs.rs:1079
+#: src/ui/dialogs.rs:1193
 msgid "Show shortcut hints under the message box"
 msgstr "הצגת רמזי הקיצורים מתחת לתיבת ההודעה"
 
-#: src/ui/dialogs.rs:1089 src/ui/settings.rs:954 src/ui/settings.rs:1977
+#: src/ui/dialogs.rs:1203 src/ui/settings.rs:986 src/ui/settings.rs:2009
 msgid "About"
 msgstr "אודות"
 
-#: src/ui/dialogs.rs:1095
+#: src/ui/dialogs.rs:1209
 #, rust-format
 msgid "Version {version}"
 msgstr "גרסה {version}"
 
-#: src/ui/dialogs.rs:1105
+#: src/ui/dialogs.rs:1219
 msgid ""
 "A native WhatsApp client built with Rust, egui, fastframe and whatsapp-rust. "
 "Messages are end-to-end encrypted on this device."
@@ -1824,7 +1852,7 @@ msgstr ""
 "לקוח וואטסאפ נייטיבי שנבנה באמצעות Rust, egui, fastframe ו-whatsapp-rust. "
 "ההודעות מוצפנות מקצה לקצה במכשיר הזה."
 
-#: src/ui/dialogs.rs:1114
+#: src/ui/dialogs.rs:1228
 msgid ""
 "This is an unofficial client. Using it may be against WhatsApp's terms of "
 "service and could get an account suspended."
@@ -1832,22 +1860,22 @@ msgstr ""
 "זהו לקוח לא רשמי. השימוש בו עשוי לעמוד בניגוד לתנאי השימוש של וואטסאפ, ועלול "
 "להוביל להשעיית חשבון."
 
-#: src/ui/dialogs.rs:1123 src/ui/settings.rs:959 src/ui/settings.rs:1988
+#: src/ui/dialogs.rs:1237 src/ui/settings.rs:991 src/ui/settings.rs:2020
 msgid "Source code"
 msgstr "קוד המקור"
 
-#: src/ui/dialogs.rs:1155
+#: src/ui/dialogs.rs:1269
 #, rust-format
 msgid "{count} selected message"
 msgid_plural "{count} selected messages"
 msgstr[0] "{count} הודעה נבחרה"
 msgstr[1] "{count} הודעות נבחרו"
 
-#: src/ui/dialogs.rs:1165 src/ui/dialogs.rs:1186
+#: src/ui/dialogs.rs:1279 src/ui/dialogs.rs:1300
 msgid "this chat"
 msgstr "הצ'אט הזה"
 
-#: src/ui/dialogs.rs:1170
+#: src/ui/dialogs.rs:1284
 #, rust-format
 msgid ""
 "This deletes your chat with {name}, including all messages, on this computer "
@@ -1856,15 +1884,15 @@ msgstr ""
 "הצ'אט עם {name} יימחק מהמחשב הזה ומהטלפון שלך, כולל כל ההודעות. לא ניתן לבטל "
 "את המחיקה."
 
-#: src/ui/dialogs.rs:1176
+#: src/ui/dialogs.rs:1290
 msgid "Delete chat?"
 msgstr "למחוק את הצ'אט?"
 
-#: src/ui/dialogs.rs:1178 src/ui/dialogs.rs:1590
+#: src/ui/dialogs.rs:1292 src/ui/dialogs.rs:1704
 msgid "Delete"
 msgstr "מחיקה"
 
-#: src/ui/dialogs.rs:1191
+#: src/ui/dialogs.rs:1305
 #, rust-format
 msgid ""
 "This clears every message in your chat with {name}, including downloaded "
@@ -1874,74 +1902,74 @@ msgstr ""
 "כל ההודעות בצ'אט עם {name}, כולל קובצי מדיה שהורדו, יימחקו מהמחשב הזה "
 "ומהטלפון שלך. הצ'אט עצמו יישאר. לא ניתן לבטל את המחיקה."
 
-#: src/ui/dialogs.rs:1197
+#: src/ui/dialogs.rs:1311
 msgid "Clear chat?"
 msgstr "לנקות את הצ'אט?"
 
-#: src/ui/dialogs.rs:1213 src/ui/dialogs.rs:1225
+#: src/ui/dialogs.rs:1327 src/ui/dialogs.rs:1339
 msgid "Group invite"
 msgstr "הזמנה לקבוצה"
 
-#: src/ui/dialogs.rs:1217
+#: src/ui/dialogs.rs:1331
 msgid "Looking up the group…"
 msgstr "חיפוש הקבוצה…"
 
-#: src/ui/dialogs.rs:1234 src/ui/info.rs:560 src/ui/communities.rs:29
+#: src/ui/dialogs.rs:1348 src/ui/info.rs:560 src/ui/communities.rs:29
 #, rust-format
 msgid "{} member"
 msgid_plural "{} members"
 msgstr[0] "מספר המשתתפים: {}"
 msgstr[1] "מספר המשתתפים: {}"
 
-#: src/ui/dialogs.rs:1252
+#: src/ui/dialogs.rs:1366
 msgid "An admin must approve your request before you join."
 msgstr "כדי להצטרף, נדרש אישור של מנהלי הקבוצה לבקשה שלך."
 
-#: src/ui/dialogs.rs:1262
+#: src/ui/dialogs.rs:1376
 msgid "Open chat"
 msgstr "פתיחת הצ'אט"
 
-#: src/ui/dialogs.rs:1263
+#: src/ui/dialogs.rs:1377
 msgid "Request to join"
 msgstr "בקשה להצטרף"
 
-#: src/ui/dialogs.rs:1264
+#: src/ui/dialogs.rs:1378
 msgid "Join group"
 msgstr "הצטרפות לקבוצה"
 
-#: src/ui/dialogs.rs:1267 src/ui/communities.rs:857
+#: src/ui/dialogs.rs:1381 src/ui/communities.rs:865
 msgid "Joining…"
 msgstr "הצטרפות…"
 
-#: src/ui/dialogs.rs:1320
+#: src/ui/dialogs.rs:1434
 msgid "Downloading the pack…"
 msgstr "הורדת החבילה…"
 
-#: src/ui/dialogs.rs:1344
+#: src/ui/dialogs.rs:1458
 msgid "Add to my stickers"
 msgstr "הוספה למדבקות שלי"
 
-#: src/ui/dialogs.rs:1368 src/backend/worker.rs:9099
+#: src/ui/dialogs.rs:1482 src/backend/worker.rs:9359
 msgid "Make a sticker"
 msgstr "יצירת מדבקה"
 
-#: src/ui/dialogs.rs:1432
+#: src/ui/dialogs.rs:1546
 msgid "Size"
 msgstr "גודל"
 
-#: src/ui/dialogs.rs:1447
+#: src/ui/dialogs.rs:1561
 msgid "Keep the transparent background"
 msgstr "שמירת הרקע השקוף"
 
-#: src/ui/dialogs.rs:1464
+#: src/ui/dialogs.rs:1578
 msgid "Emojis that describe it, like 😂 or ❤️"
 msgstr "אמוג'ים שמתארים אותה, כמו 😂 או ❤️"
 
-#: src/ui/dialogs.rs:1510
+#: src/ui/dialogs.rs:1624
 msgid "Start over?"
 msgstr "להתחיל מחדש?"
 
-#: src/ui/dialogs.rs:1514
+#: src/ui/dialogs.rs:1628
 msgid ""
 "ZapFast keeps your unreadable archive as a separate file, creates a new one, "
 "and asks you to link again. Linking again brings back recent history from "
@@ -1952,7 +1980,7 @@ msgstr ""
 "קישור מחדש מחזיר את ההיסטוריה מהתקופה האחרונה מהטלפון שלך. לאחר מכן הסירו את "
 "רשומת ZapFast הישנה תחת מכשירים מקושרים בטלפון שלך."
 
-#: src/ui/dialogs.rs:1518
+#: src/ui/dialogs.rs:1632
 msgid ""
 "If you can restore the original keyring instead, choose Cancel and Try "
 "again: nothing is lost that way."
@@ -1960,11 +1988,11 @@ msgstr ""
 "אם אפשר לשחזר את צרור המפתחות המקורי, בחרו \"ביטול\" ואז \"ניסיון חוזר\". כך "
 "לא יאבד דבר."
 
-#: src/ui/dialogs.rs:1521
+#: src/ui/dialogs.rs:1635
 msgid "Start over"
 msgstr "התחלה מחדש"
 
-#: src/ui/dialogs.rs:1529
+#: src/ui/dialogs.rs:1643
 msgid ""
 "This removes the message from your phone and linked devices. Other people "
 "keep their copy. Connect to WhatsApp to delete it. This cannot be undone."
@@ -1972,7 +2000,7 @@ msgstr ""
 "ההודעה תימחק מהטלפון שלך ומהמכשירים המקושרים. העותקים אצל שאר הצדדים בשיחה "
 "יישארו. כדי למחוק את ההודעה, התחברו לוואטסאפ. לא ניתן לבטל את המחיקה."
 
-#: src/ui/dialogs.rs:1530
+#: src/ui/dialogs.rs:1644
 msgid ""
 "Everyone in this chat will see \"This message was deleted\" instead. It "
 "cannot be undone."
@@ -1980,7 +2008,7 @@ msgstr ""
 "כל המשתתפים בצ'אט הזה יראו במקומה \"ההודעה הזאת נמחקה\". לא ניתן לבטל את "
 "הפעולה."
 
-#: src/ui/dialogs.rs:1531
+#: src/ui/dialogs.rs:1645
 msgid ""
 "This removes these messages from your phone and linked devices. Other people "
 "keep their copy. Connect to WhatsApp to delete them. This cannot be undone."
@@ -1988,7 +2016,7 @@ msgstr ""
 "ההודעות האלה יימחקו מהטלפון שלך ומהמכשירים המקושרים. העותקים אצל שאר הצדדים "
 "בשיחה יישארו. כדי למחוק את ההודעות, התחברו לוואטסאפ. לא ניתן לבטל את המחיקה."
 
-#: src/ui/dialogs.rs:1532
+#: src/ui/dialogs.rs:1646
 #, rust-format
 msgid ""
 "Everyone in this chat will see \"This message was deleted\" in place of the "
@@ -2003,15 +2031,15 @@ msgstr[1] ""
 "כל המשתתפים בצ'אט הזה יראו \"ההודעה הזאת נמחקה\" במקום ההודעות שנבחרו. לא "
 "ניתן לבטל את הפעולה."
 
-#: src/ui/dialogs.rs:1560
+#: src/ui/dialogs.rs:1674
 msgid "Delete for everyone?"
 msgstr "למחוק לכולם?"
 
-#: src/ui/dialogs.rs:1562
+#: src/ui/dialogs.rs:1676
 msgid "Delete for me?"
 msgstr "למחוק אצלי?"
 
-#: src/ui/dialogs.rs:1604
+#: src/ui/dialogs.rs:1718
 #, rust-format
 msgid ""
 "This deletes \"{name}\" and its stickers from this computer. To use it "
@@ -2020,34 +2048,34 @@ msgstr ""
 "חבילת המדבקות \"{name}\" והמדבקות שבה יימחקו מהמחשב הזה. כדי להשתמש בחבילה "
 "שוב, ייבאו אותה מחדש."
 
-#: src/ui/dialogs.rs:1610
+#: src/ui/dialogs.rs:1724
 msgid "Remove sticker pack?"
 msgstr "להסיר את חבילת המדבקות?"
 
-#: src/ui/dialogs.rs:1612 src/ui/dialogs.rs:1670 src/ui/dialogs.rs:1807
+#: src/ui/dialogs.rs:1726 src/ui/dialogs.rs:1784 src/ui/dialogs.rs:1984
 msgid "Remove"
 msgstr "הסרה"
 
-#: src/ui/dialogs.rs:1622 src/ui/lock.rs:123
+#: src/ui/dialogs.rs:1736 src/ui/lock.rs:123
 msgid "Unlink this computer?"
 msgstr "לבטל את הקישור של המחשב הזה?"
 
-#: src/ui/dialogs.rs:1625
+#: src/ui/dialogs.rs:1739
 msgid ""
 "This removes the device from WhatsApp and deletes the chats stored here. You "
 "can link again with a new code."
 msgstr ""
 "המכשיר יוסר מוואטסאפ והצ'אטים השמורים כאן יימחקו. אפשר לקשר מחדש עם קוד חדש."
 
-#: src/ui/dialogs.rs:1627 src/ui/lock.rs:139
+#: src/ui/dialogs.rs:1741 src/ui/lock.rs:139
 msgid "Unlink"
 msgstr "ביטול הקישור"
 
-#: src/ui/dialogs.rs:1643
+#: src/ui/dialogs.rs:1757
 msgid "Clear the media cache?"
 msgstr "לנקות את מטמון המדיה?"
 
-#: src/ui/dialogs.rs:1647
+#: src/ui/dialogs.rs:1761
 #, rust-format
 msgid ""
 "This deletes the photos, videos, stickers and files {account} downloaded to "
@@ -2058,19 +2086,19 @@ msgstr ""
 "ההודעות יישארו. הקבצים המצורפים יורדו שוב בפתיחה כל עוד הם עדיין זמינים "
 "בוואטסאפ."
 
-#: src/ui/dialogs.rs:1652
+#: src/ui/dialogs.rs:1766
 msgid "Files in a download folder you chose are kept."
 msgstr "קבצים בתיקיית הורדות שנבחרה נשמרים."
 
-#: src/ui/dialogs.rs:1655 src/ui/settings.rs:544 src/ui/widgets.rs:1228
+#: src/ui/dialogs.rs:1769 src/ui/settings.rs:576 src/ui/widgets.rs:1240
 msgid "Clear"
 msgstr "ניקוי"
 
-#: src/ui/dialogs.rs:1665
+#: src/ui/dialogs.rs:1779
 msgid "Remove this account?"
 msgstr "להסיר את החשבון הזה?"
 
-#: src/ui/dialogs.rs:1668
+#: src/ui/dialogs.rs:1782
 msgid ""
 "This unlinks the number on this computer and deletes its local chats. Other "
 "accounts stay."
@@ -2078,11 +2106,11 @@ msgstr ""
 "הקישור של המספר למחשב הזה יבוטל, והצ'אטים המקומיים המשויכים אליו יימחקו. "
 "החשבונות האחרים יישארו."
 
-#: src/ui/dialogs.rs:1727
+#: src/ui/dialogs.rs:1841
 msgid "Reset the invite link?"
 msgstr "לאפס את קישור ההזמנה?"
 
-#: src/ui/dialogs.rs:1733
+#: src/ui/dialogs.rs:1847
 msgid ""
 "The current link will stop working, and nobody can join with it any more. A "
 "new link replaces it."
@@ -2090,66 +2118,82 @@ msgstr ""
 "הקישור הנוכחי יפסיק לעבוד, ולא תהיה עוד אפשרות להצטרף דרכו. קישור חדש יחליף "
 "אותו."
 
-#: src/ui/dialogs.rs:1742 src/ui/info.rs:2161
+#: src/ui/dialogs.rs:1856 src/ui/info.rs:2205
 msgid "Reset link"
 msgstr "איפוס הקישור"
 
-#: src/ui/dialogs.rs:1755
+#: src/ui/dialogs.rs:1867
+msgid ""
+"Calls don't use your proxy. WhatsApp's call servers will see this computer's "
+"address."
+msgstr ""
+"שיחות אינן עוברות דרך הפרוקסי שלך. שרתי השיחות של וואטסאפ יראו את הכתובת של "
+"המחשב הזה."
+
+#: src/ui/dialogs.rs:1886
+msgid "Call without the proxy?"
+msgstr "להתקשר בלי הפרוקסי?"
+
+#: src/ui/dialogs.rs:1898
+msgid "Call anyway"
+msgstr "להתקשר בכל זאת"
+
+#: src/ui/dialogs.rs:1919
 msgid "Join the call?"
 msgstr "להצטרף לשיחה?"
 
-#: src/ui/dialogs.rs:1760
+#: src/ui/dialogs.rs:1924
 msgid ""
 "This link joins a video call. Your microphone and camera turn on as you join."
 msgstr ""
 "הקישור הזה מאפשר הצטרפות לשיחת וידאו. המיקרופון והמצלמה יופעלו עם ההצטרפות."
 
-#: src/ui/dialogs.rs:1765
+#: src/ui/dialogs.rs:1929
 msgid "This link joins a voice call. Your microphone turns on as you join."
 msgstr "הקישור הזה מאפשר הצטרפות לשיחה קולית. המיקרופון יופעל עם ההצטרפות."
 
-#: src/ui/dialogs.rs:1773 src/ui/communities.rs:859 src/ui/communities.rs:1041
-#: src/ui/communities.rs:1214
+#: src/ui/dialogs.rs:1946 src/ui/communities.rs:867 src/ui/communities.rs:1049
+#: src/ui/communities.rs:1222
 msgid "Join"
 msgstr "הצטרפות"
 
-#: src/ui/dialogs.rs:1790
+#: src/ui/dialogs.rs:1967
 msgid "Remove from the group?"
 msgstr "להסיר מהקבוצה?"
 
-#: src/ui/dialogs.rs:1796
+#: src/ui/dialogs.rs:1973
 #, rust-format
 msgid ""
 "{name} will no longer receive messages from {group}. You can add them again "
 "later."
 msgstr "הודעות מ-{group} לא יגיעו יותר אל {name}. אפשר להוסיף שוב בהמשך."
 
-#: src/ui/dialogs.rs:1839
+#: src/ui/dialogs.rs:2016
 msgid "Leave this channel?"
 msgstr "לעזוב את הערוץ הזה?"
 
-#: src/ui/dialogs.rs:1841
+#: src/ui/dialogs.rs:2018
 msgid "Leave this group?"
 msgstr "לעזוב את הקבוצה הזאת?"
 
-#: src/ui/dialogs.rs:1848
+#: src/ui/dialogs.rs:2025
 msgid ""
 "You will not receive new messages. The local history stays on this computer."
 msgstr "הודעות חדשות לא יתקבלו יותר. ההיסטוריה המקומית נשארת במחשב הזה."
 
-#: src/ui/dialogs.rs:1868
+#: src/ui/dialogs.rs:2045
 msgid "Leave channel and archive"
 msgstr "עזיבת הערוץ והעברה לארכיון"
 
-#: src/ui/dialogs.rs:1870
+#: src/ui/dialogs.rs:2047
 msgid "Leave group and archive"
 msgstr "עזיבת הקבוצה והעברה לארכיון"
 
-#: src/ui/dialogs.rs:1901
+#: src/ui/dialogs.rs:2078
 msgid "Link with a phone number"
 msgstr "קישור באמצעות מספר טלפון"
 
-#: src/ui/dialogs.rs:1907
+#: src/ui/dialogs.rs:2084
 msgid ""
 "Enter the WhatsApp phone number with its country code. Do not include a plus "
 "sign or leading zero. You will get a code to enter on the phone."
@@ -2157,19 +2201,19 @@ msgstr ""
 "הזינו את מספר הטלפון של וואטסאפ עם קוד המדינה, בלי סימן פלוס ובלי אפס מוביל. "
 "יישלח קוד להזנה בטלפון."
 
-#: src/ui/dialogs.rs:1956
+#: src/ui/dialogs.rs:2133
 msgid "Enter the whole number, starting with the country code"
 msgstr "הזינו את המספר כולו, החל בקוד המדינה"
 
-#: src/ui/dialogs.rs:1963
+#: src/ui/dialogs.rs:2140
 msgid "Get a code"
 msgstr "קבלת קוד"
 
-#: src/ui/dialogs.rs:1989
+#: src/ui/dialogs.rs:2166
 msgid "New contact"
 msgstr "איש קשר חדש"
 
-#: src/ui/dialogs.rs:1994
+#: src/ui/dialogs.rs:2171
 msgid ""
 "Enter a phone number with its country code. Add a name to save the contact, "
 "or leave it blank to message the number without saving it. WhatsApp uses the "
@@ -2179,29 +2223,29 @@ msgstr ""
 "את השדה ריק כדי לשלוח הודעה למספר בלי לשמור אותו. וואטסאפ משתמש בשם הפרטי "
 "כשם התצוגה."
 
-#: src/ui/dialogs.rs:2053 src/ui/info.rs:512
+#: src/ui/dialogs.rs:2230 src/ui/info.rs:512
 msgid "First name"
 msgstr "שם פרטי"
 
-#: src/ui/dialogs.rs:2054 src/ui/info.rs:513
+#: src/ui/dialogs.rs:2231 src/ui/info.rs:513
 msgid "Surname"
 msgstr "שם משפחה"
 
-#: src/ui/dialogs.rs:2115
+#: src/ui/dialogs.rs:2292
 msgid "Also save to your phone's contacts"
 msgstr "שמירה גם באנשי הקשר של הטלפון"
 
-#: src/ui/dialogs.rs:2125 src/ui/dialogs.rs:2134
+#: src/ui/dialogs.rs:2302 src/ui/dialogs.rs:2311
 msgid "Checking the number…"
 msgstr "בדיקת המספר…"
 
-#: src/ui/dialogs.rs:2138
+#: src/ui/dialogs.rs:2315
 msgid ""
 "Enter a phone number with its country code, using only digits, spaces, "
 "hyphens and brackets"
 msgstr "הזינו מספר טלפון עם קוד המדינה, בספרות, רווחים, מקפים וסוגריים בלבד"
 
-#: src/ui/dialogs.rs:2144
+#: src/ui/dialogs.rs:2321
 msgid "Save contact"
 msgstr "שמירת איש הקשר"
 
@@ -2224,7 +2268,7 @@ msgstr "זה אינו מיקום."
 msgid "Back (Esc)"
 msgstr "חזרה (Esc)"
 
-#: src/ui/settings.rs:272 src/ui/keys.rs:1333
+#: src/ui/settings.rs:272 src/ui/keys.rs:1394
 msgid "Settings"
 msgstr "הגדרות"
 
@@ -2237,11 +2281,19 @@ msgstr "אין הגדרות שתואמות ל\"{query}\"."
 msgid "Search settings"
 msgstr "חיפוש בהגדרות"
 
-#: src/ui/settings.rs:346 src/ui/settings.rs:2445
+#: src/ui/settings.rs:350
+msgid "Follow system uses your Omarchy colours."
+msgstr "במצב \"לפי הגדרות המערכת\" נעשה שימוש בצבעי Omarchy שלך."
+
+#: src/ui/settings.rs:358
+msgid "Each account keeps its own theme."
+msgstr "לכל חשבון ערכת נושא משלו."
+
+#: src/ui/settings.rs:379 src/ui/settings.rs:2477
 msgid "Loading local themes…"
 msgstr "טעינת ערכות נושא מקומיות…"
 
-#: src/ui/settings.rs:349
+#: src/ui/settings.rs:382
 msgid ""
 "The selected theme is unavailable. Keeping the last usable appearance. See "
 "the log for details."
@@ -2249,11 +2301,11 @@ msgstr ""
 "ערכת הנושא שנבחרה אינה זמינה. נשמר המראה האחרון שניתן להשתמש בו. עיינו ביומן "
 "לפרטים."
 
-#: src/ui/settings.rs:353
+#: src/ui/settings.rs:386
 msgid "The themes folder could not be read. See the log for details."
 msgstr "לא ניתן לקרוא את תיקיית ערכות הנושא. עיינו ביומן לפרטים."
 
-#: src/ui/settings.rs:357
+#: src/ui/settings.rs:390
 msgid ""
 "The themes folder has more than 512 entries. Keep fewer files there to list "
 "the custom palettes."
@@ -2261,7 +2313,7 @@ msgstr ""
 "בתיקיית ערכות הנושא יש יותר מ-512 פריטים. השאירו בה פחות קבצים כדי להציג את "
 "לוחות הצבעים המותאמים אישית."
 
-#: src/ui/settings.rs:361
+#: src/ui/settings.rs:394
 msgid ""
 "Only 128 custom palettes can be listed. Keep fewer JSON files in the themes "
 "folder to see the rest."
@@ -2269,7 +2321,7 @@ msgstr ""
 "ניתן להציג רק 128 לוחות צבעים מותאמים אישית. השאירו פחות קובצי JSON בתיקיית "
 "ערכות הנושא כדי לראות את השאר."
 
-#: src/ui/settings.rs:365
+#: src/ui/settings.rs:398
 msgid ""
 "The Omarchy palette could not be loaded. Keeping the last usable appearance. "
 "See the log for details."
@@ -2277,93 +2329,89 @@ msgstr ""
 "לא ניתן לטעון את לוח הצבעים של Omarchy. נשמר המראה האחרון שניתן להשתמש בו. "
 "עיינו ביומן לפרטים."
 
-#: src/ui/settings.rs:369
+#: src/ui/settings.rs:402
 msgid ""
 "Custom themes could not be loaded. Run zapfast reload-themes to try again."
 msgstr ""
 "לא ניתן לטעון ערכות נושא מותאמות אישית. הפעילו את הפקודה zapfast reload-"
 "themes כדי לנסות שוב."
 
-#: src/ui/settings.rs:379
+#: src/ui/settings.rs:412
 msgid "Appearance"
 msgstr "מראה"
 
-#: src/ui/settings.rs:386
-msgid "Follow system uses your Omarchy colours."
-msgstr "במצב \"לפי הגדרות המערכת\" נעשה שימוש בצבעי Omarchy שלך."
-
-#: src/ui/settings.rs:390 src/ui/settings.rs:1211
+#: src/ui/settings.rs:422 src/ui/settings.rs:1243
 msgid "Theme"
 msgstr "ערכת נושא"
 
-#: src/ui/settings.rs:392
+#: src/ui/settings.rs:424
 msgid "Font"
 msgstr "גופן"
 
-#: src/ui/settings.rs:395
+#: src/ui/settings.rs:427
 msgid ""
 "System is your desktop's interface font. Inter looks the same on every "
 "computer."
 msgstr "גופן המערכת הוא גופן הממשק של שולחן העבודה. Inter נראה זהה בכל מחשב."
 
-#: src/ui/settings.rs:400
+#: src/ui/settings.rs:432
 msgid "Wallpaper"
 msgstr "טפט"
 
-#: src/ui/settings.rs:404 src/app.rs:4127 src/ui/image_preview.rs:277
+#: src/ui/settings.rs:436 src/app.rs:4328 src/ui/image_preview.rs:277
 msgid "Image"
 msgstr "תמונה"
 
-#: src/ui/settings.rs:414
+#: src/ui/settings.rs:446
 msgid "Zoom"
 msgstr "זום"
 
-#: src/ui/settings.rs:417
+#: src/ui/settings.rs:449
 msgid "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it."
 msgstr "Ctrl+Plus ו-Ctrl+Minus עובדים בכל מקום, ו-Ctrl+0 מאפס."
 
-#: src/ui/settings.rs:426
+#: src/ui/settings.rs:458
 msgid "Larger"
 msgstr "גדול יותר"
 
-#: src/ui/settings.rs:444
+#: src/ui/settings.rs:476
 msgid "Smaller"
 msgstr "קטן יותר"
 
-#: src/ui/settings.rs:452
+#: src/ui/settings.rs:484
 msgid "Language"
 msgstr "שפה"
 
-#: src/ui/settings.rs:456 src/ui/settings.rs:2007
+#: src/ui/settings.rs:488 src/ui/settings.rs:2039
 msgid "Custom title bar"
 msgstr "שורת כותרת מותאמת"
 
-#: src/ui/settings.rs:459
+#: src/ui/settings.rs:491
 msgid ""
 "Draw ZapFast's own title bar and window buttons instead of the desktop's."
 msgstr "הצגת שורת הכותרת וכפתורי החלון של ZapFast במקום אלה של שולחן העבודה."
 
-#: src/ui/settings.rs:467
+#: src/ui/settings.rs:499
 msgid "Enter sends"
 msgstr "Enter שולח"
 
-#: src/ui/settings.rs:468
+#: src/ui/settings.rs:500
 msgid "When off, Ctrl+Enter sends."
 msgstr "כשכבוי, Ctrl+Enter שולח."
 
-#: src/ui/settings.rs:472
+#: src/ui/settings.rs:504
 msgid "Download files automatically"
 msgstr "הורדת קבצים אוטומטית"
 
-#: src/ui/settings.rs:475
+#: src/ui/settings.rs:507
 msgid "Files up to 64 MiB download as they come into view."
 msgstr "קבצים בגודל עד 64 MiB יורדים כשהם מופיעים בתצוגה."
 
-#: src/ui/settings.rs:480
+#: src/ui/settings.rs:512
 msgid "Fetch older history"
 msgstr "שליפת היסטוריה קודמת"
 
-#: src/ui/settings.rs:483
+#: src/ui/settings.rs:515
 msgid ""
 "Asks your phone in the background for older messages in the open, pinned and "
 "ten most recent chats."
@@ -2371,61 +2419,61 @@ msgstr ""
 "מבקש מהטלפון שלך ברקע הודעות קודמות בצ'אט הפתוח, בצ'אטים המוצמדים ובעשרה "
 "האחרונים."
 
-#: src/ui/settings.rs:490
+#: src/ui/settings.rs:522
 msgid "Pause other media while recording or playing"
 msgstr "השהיית מדיה אחרת בזמן הקלטה או השמעה"
 
-#: src/ui/settings.rs:491
+#: src/ui/settings.rs:523
 msgid "Music and videos in other apps resume afterwards."
 msgstr "מוזיקה וסרטונים באפליקציות אחרות ימשיכו לאחר מכן."
 
-#: src/ui/settings.rs:496 src/ui/settings.rs:505
+#: src/ui/settings.rs:528 src/ui/settings.rs:537
 msgid "Keep chats archived"
 msgstr "השארת צ'אטים בארכיון"
 
-#: src/ui/settings.rs:499
+#: src/ui/settings.rs:531
 msgid "When off, a new message brings an archived chat back to the list."
 msgstr "כשכבוי, הודעה חדשה מחזירה צ'אט מהארכיון לרשימה."
 
-#: src/ui/settings.rs:520
+#: src/ui/settings.rs:552
 msgid "Locked chats code"
 msgstr "קוד לצ'אטים נעולים"
 
-#: src/ui/settings.rs:523
+#: src/ui/settings.rs:555
 msgid ""
 "Opens the Locked tab on this computer. It hides chats, it does not encrypt "
 "them."
 msgstr "פותח את הטאב נעולים במחשב הזה. הוא מסתיר צ'אטים, אינו מצפין אותם."
 
-#: src/ui/settings.rs:535
+#: src/ui/settings.rs:567
 msgid "Secret code"
 msgstr "קוד סודי"
 
-#: src/ui/settings.rs:554 src/ui/settings.rs:2382
+#: src/ui/settings.rs:586 src/ui/settings.rs:2414
 msgid "Notifications"
 msgstr "התראות"
 
-#: src/ui/settings.rs:556
+#: src/ui/settings.rs:588
 msgid "Desktop notifications"
 msgstr "התראות שולחן עבודה"
 
-#: src/ui/settings.rs:559
+#: src/ui/settings.rs:591
 msgid "For chats you are not looking at. Muted chats stay quiet."
 msgstr "לצ'אטים שאינך צופה בהם. צ'אטים מושתקים נשארים שקטים."
 
-#: src/ui/settings.rs:566
+#: src/ui/settings.rs:598
 msgid "Show message content in notifications"
 msgstr "הצגת תוכן ההודעה בהתראות"
 
-#: src/ui/settings.rs:567
+#: src/ui/settings.rs:599
 msgid "When off, they say only “New message”."
 msgstr "כשכבוי, נכתב בהן רק \"הודעה חדשה\"."
 
-#: src/ui/settings.rs:572
+#: src/ui/settings.rs:604
 msgid "Limit repeat notifications"
 msgstr "הגבלת התראות חוזרות"
 
-#: src/ui/settings.rs:575
+#: src/ui/settings.rs:607
 msgid ""
 "After one notification, a chat stays quiet for 10 minutes. Opening the chat "
 "resets this. In groups, mentions and replies to you still notify."
@@ -2433,31 +2481,31 @@ msgstr ""
 "אחרי התראה אחת, צ'אט נשאר שקט ל-10 דקות. פתיחת הצ'אט מאפסת זאת. בקבוצות, "
 "אזכורים ותשובות אליך עדיין מתריעים."
 
-#: src/ui/settings.rs:601 src/ui/settings.rs:2389
+#: src/ui/settings.rs:633 src/ui/settings.rs:2421
 msgid "Play sounds for group messages"
 msgstr "השמעת צלילים להודעות בקבוצות"
 
-#: src/ui/settings.rs:604
+#: src/ui/settings.rs:636
 msgid "When off, only mentions and replies to you make a sound."
 msgstr "כשכבוי, רק אזכורים ותשובות אליך משמיעים צליל."
 
-#: src/ui/settings.rs:612
+#: src/ui/settings.rs:644
 msgid "Audio and video"
 msgstr "שמע ווידאו"
 
-#: src/ui/settings.rs:614 src/ui/call.rs:635
+#: src/ui/settings.rs:646 src/ui/call.rs:704
 msgid "Microphone"
 msgstr "מיקרופון"
 
-#: src/ui/settings.rs:615
+#: src/ui/settings.rs:647
 msgid "For voice messages and calls."
 msgstr "להודעות קוליות ולשיחות."
 
-#: src/ui/settings.rs:619 src/ui/call.rs:651
+#: src/ui/settings.rs:651 src/ui/call.rs:720
 msgid "Speaker"
 msgstr "רמקול"
 
-#: src/ui/settings.rs:622
+#: src/ui/settings.rs:654
 msgid ""
 "For voice messages, videos, sounds and calls. A sound already playing "
 "finishes where it started."
@@ -2465,102 +2513,102 @@ msgstr ""
 "להודעות קוליות, לסרטונים, לצלילים ולשיחות. צליל שכבר מתנגן ימשיך להתנגן עד "
 "סופו בהתקן שבו התחיל."
 
-#: src/ui/settings.rs:627 src/ui/call.rs:641
+#: src/ui/settings.rs:659 src/ui/call.rs:710
 msgid "Camera"
 msgstr "מצלמה"
 
-#: src/ui/settings.rs:628
+#: src/ui/settings.rs:660
 msgid "For video calls."
 msgstr "לשיחות וידאו."
 
-#: src/ui/settings.rs:632
+#: src/ui/settings.rs:664
 msgid "Privacy"
 msgstr "פרטיות"
 
-#: src/ui/settings.rs:634
+#: src/ui/settings.rs:666
 msgid "Off for your account, so only groups get them."
 msgstr "כבוי בחשבון שלך, ולכן רק קבוצות מקבלות אותם."
 
-#: src/ui/settings.rs:636
+#: src/ui/settings.rs:668
 msgid "Let people see when you read their messages."
 msgstr "עם הפעלת האפשרות, אפשר לראות בצד השולח מתי קראת את ההודעות."
 
-#: src/ui/settings.rs:639
+#: src/ui/settings.rs:671
 msgid "Send read receipts"
 msgstr "שליחת אישורי קריאה"
 
-#: src/ui/settings.rs:644
+#: src/ui/settings.rs:676
 msgid "Show when you are typing"
 msgstr "הצגת חיווי הקלדה לאחרים"
 
-#: src/ui/settings.rs:650 src/ui/blocking.rs:106
+#: src/ui/settings.rs:682 src/ui/blocking.rs:106
 msgid "Blocked contacts"
 msgstr "אנשי קשר חסומים"
 
-#: src/ui/settings.rs:656
+#: src/ui/settings.rs:688
 msgid "Manage"
 msgstr "ניהול"
 
-#: src/ui/settings.rs:672
+#: src/ui/settings.rs:704
 msgid ""
 "Could not load your account privacy. Trying again when ZapFast reconnects."
 msgstr ""
 "לא ניתן לטעון את הגדרות הפרטיות של החשבון. ניסיון חוזר כש-ZapFast יתחבר מחדש."
 
-#: src/ui/settings.rs:677
+#: src/ui/settings.rs:709
 msgid "Connect to WhatsApp to change your account privacy."
 msgstr "התחברו לוואטסאפ כדי לשנות את הגדרות הפרטיות של החשבון."
 
-#: src/ui/settings.rs:682
+#: src/ui/settings.rs:714
 msgid "Loading your account privacy…"
 msgstr "טעינת הגדרות הפרטיות של החשבון…"
 
-#: src/ui/settings.rs:707
+#: src/ui/settings.rs:739
 msgid "Change who is excluded on your phone."
 msgstr "את רשימת ההחרגות אפשר לשנות בטלפון שלך."
 
-#: src/ui/settings.rs:725 src/ui/settings.rs:1251
+#: src/ui/settings.rs:757 src/ui/settings.rs:1283
 msgid "System"
 msgstr "מערכת"
 
-#: src/ui/settings.rs:730
+#: src/ui/settings.rs:762
 msgid "Show in the menu bar"
 msgstr "הצגה בשורת התפריטים"
 
-#: src/ui/settings.rs:733
+#: src/ui/settings.rs:765
 msgid "Closing the window keeps ZapFast in the Dock. Quit with Ctrl+Q."
 msgstr ""
 "סגירת החלון משאירה את ZapFast ב-Dock. ליציאה מהאפליקציה, לחצו על Ctrl+Q."
 
-#: src/ui/settings.rs:739
+#: src/ui/settings.rs:771
 msgid "Keep running when the window closes"
 msgstr "המשך פעולה כשהחלון נסגר"
 
-#: src/ui/settings.rs:740
+#: src/ui/settings.rs:772
 msgid "Quit from the tray or with Ctrl+Q."
 msgstr "צאו מ-ZapFast דרך מגש המערכת או באמצעות Ctrl+Q."
 
-#: src/ui/settings.rs:746 src/ui/settings.rs:754
+#: src/ui/settings.rs:778 src/ui/settings.rs:786
 msgid "Start at login"
 msgstr "הפעלה בכניסה למערכת"
 
-#: src/ui/settings.rs:747
+#: src/ui/settings.rs:779
 msgid "Starts in the tray, without a window."
 msgstr "נפתח במגש המערכת, בלי חלון."
 
-#: src/ui/settings.rs:770
+#: src/ui/settings.rs:802
 msgid "Check for updates"
 msgstr "בדיקת עדכונים"
 
-#: src/ui/settings.rs:773
+#: src/ui/settings.rs:805
 msgid "Asks GitHub once a day, sending only the ZapFast version."
 msgstr "שואל את GitHub פעם ביום, ושולח רק את גרסת ZapFast."
 
-#: src/ui/settings.rs:778
+#: src/ui/settings.rs:810
 msgid "Download updates automatically"
 msgstr "הורדת עדכונים אוטומטית"
 
-#: src/ui/settings.rs:781
+#: src/ui/settings.rs:813
 msgid ""
 "You still choose when to restart. Package managers and Flatpak update "
 "ZapFast themselves."
@@ -2568,125 +2616,125 @@ msgstr ""
 "הבחירה מתי להפעיל מחדש נשארת אצלך. מנהלי חבילות ו-Flatpak מעדכנים את ZapFast "
 "בעצמם."
 
-#: src/ui/settings.rs:794
+#: src/ui/settings.rs:826
 #, rust-format
 msgid "Using {proxy} from the environment."
 msgstr "נעשה שימוש ב-{proxy} מהסביבה."
 
-#: src/ui/settings.rs:802
+#: src/ui/settings.rs:834
 msgid "For WhatsApp, media, and updates. Empty uses ALL_PROXY or HTTPS_PROXY."
 msgstr ""
 "לוואטסאפ, למדיה ולעדכונים. כשהשדה ריק, נעשה שימוש ב-ALL_PROXY או "
 "ב-HTTPS_PROXY."
 
-#: src/ui/settings.rs:805
+#: src/ui/settings.rs:837
 msgid "Proxy"
 msgstr "פרוקסי"
 
-#: src/ui/settings.rs:825
+#: src/ui/settings.rs:857
 msgid "GIPHY API key"
 msgstr "מפתח API של GIPHY"
 
-#: src/ui/settings.rs:829
+#: src/ui/settings.rs:861
 msgid "For GIF search. Replaces the key this build includes."
 msgstr "לחיפוש GIF. מחליף את המפתח שכלול בבנייה הזאת."
 
-#: src/ui/settings.rs:834
+#: src/ui/settings.rs:866
 msgid "For GIF search. Get a free key at developers.giphy.com."
 msgstr "לחיפוש GIF. ניתן לקבל מפתח חינמי ב-developers.giphy.com."
 
-#: src/ui/settings.rs:850 src/ui/settings.rs:2461 src/ui/settings.rs:2467
+#: src/ui/settings.rs:882 src/ui/settings.rs:2523 src/ui/settings.rs:2529
 msgid "Account"
 msgstr "חשבון"
 
-#: src/ui/settings.rs:853 src/ui/settings.rs:1796
+#: src/ui/settings.rs:885 src/ui/settings.rs:1828
 msgid "Your name"
 msgstr "השם שלך"
 
-#: src/ui/settings.rs:855 src/ui/settings.rs:1804
+#: src/ui/settings.rs:887 src/ui/settings.rs:1836
 msgctxt "profile"
 msgid "About"
 msgstr "תיאור הפרופיל"
 
-#: src/ui/settings.rs:858 src/ui/settings.rs:1773
+#: src/ui/settings.rs:890 src/ui/settings.rs:1805
 msgid "Change profile picture"
 msgstr "שינוי תמונת הפרופיל"
 
-#: src/ui/settings.rs:859 src/ui/settings.rs:1722 src/ui/settings.rs:2463
+#: src/ui/settings.rs:891 src/ui/settings.rs:1754 src/ui/settings.rs:2525
 msgid "Unlink this computer"
 msgstr "ביטול הקישור של המחשב הזה"
 
-#: src/ui/settings.rs:860 src/ui/settings.rs:1729 src/ui/accounts.rs:172
+#: src/ui/settings.rs:892 src/ui/settings.rs:1761 src/ui/accounts.rs:172
 msgid "Add account"
 msgstr "הוספת חשבון"
 
-#: src/ui/settings.rs:861 src/ui/settings.rs:1716 src/ui/accounts.rs:384
+#: src/ui/settings.rs:893 src/ui/settings.rs:1748 src/ui/accounts.rs:384
 msgid "Remove this account"
 msgstr "הסרת החשבון הזה"
 
-#: src/ui/settings.rs:866
+#: src/ui/settings.rs:898
 msgid "Files"
 msgstr "קבצים"
 
-#: src/ui/settings.rs:869
+#: src/ui/settings.rs:901
 msgid "Open folder"
 msgstr "פתיחת התיקייה"
 
-#: src/ui/settings.rs:871
+#: src/ui/settings.rs:903
 msgid "Message archive"
 msgstr "ארכיון ההודעות"
 
-#: src/ui/settings.rs:889
+#: src/ui/settings.rs:921
 msgid "Downloads"
 msgstr "הורדות"
 
-#: src/ui/settings.rs:902
+#: src/ui/settings.rs:934
 msgid "Change…"
 msgstr "שינוי…"
 
-#: src/ui/settings.rs:914
+#: src/ui/settings.rs:946
 msgid "Use default"
 msgstr "שימוש בברירת המחדל"
 
-#: src/ui/settings.rs:925 src/ui/settings.rs:1546
+#: src/ui/settings.rs:957 src/ui/settings.rs:1578
 msgid "Storage used"
 msgstr "שטח אחסון בשימוש"
 
-#: src/ui/settings.rs:926
+#: src/ui/settings.rs:958
 msgid "Media cache"
 msgstr "מטמון מדיה"
 
-#: src/ui/settings.rs:927 src/ui/settings.rs:1600 src/backend/worker.rs:8726
-#: src/backend/worker.rs:8750 src/backend/worker.rs:8838
+#: src/ui/settings.rs:959 src/ui/settings.rs:1632 src/backend/worker.rs:8984
+#: src/backend/worker.rs:9008 src/backend/worker.rs:9096
 #: src/backend/worker/new_group.rs:30 src/backend/worker/statuses.rs:537
 msgid "Images"
 msgstr "תמונות"
 
-#: src/ui/settings.rs:928 src/ui/settings.rs:1606
+#: src/ui/settings.rs:960 src/ui/settings.rs:1638
 msgid "Videos and GIFs"
 msgstr "סרטונים ו-GIF"
 
-#: src/ui/settings.rs:929 src/ui/settings.rs:1612 src/ui/picker.rs:144
+#: src/ui/settings.rs:961 src/ui/settings.rs:1644 src/ui/picker.rs:144
 msgid "Stickers"
 msgstr "מדבקות"
 
-#: src/ui/settings.rs:930 src/ui/settings.rs:1618
+#: src/ui/settings.rs:962 src/ui/settings.rs:1650
 msgid "Other"
 msgstr "אחר"
 
-#: src/ui/settings.rs:931 src/ui/settings.rs:1552
+#: src/ui/settings.rs:963 src/ui/settings.rs:1584
 msgid "Clear…"
 msgstr "ניקוי…"
 
-#: src/ui/settings.rs:937
+#: src/ui/settings.rs:969
 msgid "Log"
 msgstr "יומן"
 
-#: src/ui/settings.rs:985 src/ui/settings.rs:1012
+#: src/ui/settings.rs:1017 src/ui/settings.rs:1044
 msgid "App lock"
 msgstr "נעילת האפליקציה"
 
-#: src/ui/settings.rs:988
+#: src/ui/settings.rs:1020
 msgid ""
 "Asks for a password at start and after a while unused. It keeps people using "
 "this computer out of your chats and encrypts nothing more. A forgotten "
@@ -2696,125 +2744,125 @@ msgstr ""
 "ZapFast במחשב הזה. נעילת האפליקציה אינה מוסיפה הצפנה. במקרה של סיסמה שנשכחה, "
 "צריך לבטל את הקישור."
 
-#: src/ui/settings.rs:995
+#: src/ui/settings.rs:1027
 msgid "Turn off…"
 msgstr "כיבוי…"
 
-#: src/ui/settings.rs:996
+#: src/ui/settings.rs:1028
 msgid "Change password…"
 msgstr "שינוי הסיסמה…"
 
-#: src/ui/settings.rs:999
+#: src/ui/settings.rs:1031
 msgid "Set password…"
 msgstr "הגדרת סיסמה…"
 
-#: src/ui/settings.rs:1013 src/ui/settings.rs:1020
+#: src/ui/settings.rs:1045 src/ui/settings.rs:1052
 msgid "Lock after"
 msgstr "נעילה אחרי"
 
-#: src/ui/settings.rs:1023
+#: src/ui/settings.rs:1055
 msgid ""
 "Time without using ZapFast, also counted while it is in the tray. "
 "Ctrl+Shift+L locks it at once."
 msgstr ""
 "זמן ללא שימוש ב-ZapFast, שנמנה גם כשהוא במגש המערכת. Ctrl+Shift+L נועל מיד."
 
-#: src/ui/settings.rs:1065
+#: src/ui/settings.rs:1097
 msgid "Set an app lock password"
 msgstr "הגדרת סיסמה לנעילת האפליקציה"
 
-#: src/ui/settings.rs:1066
+#: src/ui/settings.rs:1098
 msgid "Change the app lock password"
 msgstr "שינוי הסיסמה של נעילת האפליקציה"
 
-#: src/ui/settings.rs:1067
+#: src/ui/settings.rs:1099
 msgid "Turn off the app lock"
 msgstr "כיבוי נעילת האפליקציה"
 
-#: src/ui/settings.rs:1077
+#: src/ui/settings.rs:1109
 msgid "Current password"
 msgstr "הסיסמה הנוכחית"
 
-#: src/ui/settings.rs:1084
+#: src/ui/settings.rs:1116
 #, rust-format
 msgid "New password, at least {count} characters"
 msgstr "סיסמה חדשה, {count} תווים לפחות"
 
-#: src/ui/settings.rs:1089
+#: src/ui/settings.rs:1121
 msgid "Type the new password again"
 msgstr "הקלידו שוב את הסיסמה החדשה"
 
-#: src/ui/settings.rs:1113
+#: src/ui/settings.rs:1145
 #, rust-format
 msgid "The password needs at least {count} characters."
 msgstr "הסיסמה צריכה להיות באורך {count} תווים לפחות."
 
-#: src/ui/settings.rs:1115
+#: src/ui/settings.rs:1147
 msgid "The two new passwords are different."
 msgstr "שתי הסיסמאות החדשות שונות זו מזו."
 
-#: src/ui/settings.rs:1116 src/ui/lock.rs:85
+#: src/ui/settings.rs:1148 src/ui/lock.rs:85
 msgid "Wrong password. Try again."
 msgstr "סיסמה שגויה. נסו שוב."
 
-#: src/ui/settings.rs:1123
+#: src/ui/settings.rs:1155
 msgid "Turn on"
 msgstr "הפעלה"
 
-#: src/ui/settings.rs:1124
+#: src/ui/settings.rs:1156
 msgid "Change password"
 msgstr "שינוי הסיסמה"
 
-#: src/ui/settings.rs:1125
+#: src/ui/settings.rs:1157
 msgid "Turn off"
 msgstr "כיבוי"
 
-#: src/ui/settings.rs:1220
+#: src/ui/settings.rs:1252
 msgid "Open themes folder"
 msgstr "פתיחת תיקיית ערכות הנושא"
 
-#: src/ui/settings.rs:1231
+#: src/ui/settings.rs:1263
 msgid "How to make a theme"
 msgstr "איך יוצרים ערכת נושא"
 
-#: src/ui/settings.rs:1272 src/ui/settings.rs:1281
+#: src/ui/settings.rs:1304 src/ui/settings.rs:1313
 msgid "Auto"
 msgstr "אוטומטי"
 
-#: src/ui/settings.rs:1336
+#: src/ui/settings.rs:1368
 msgid "Back to settings"
 msgstr "חזרה להגדרות"
 
-#: src/ui/settings.rs:1344
+#: src/ui/settings.rs:1376
 msgid "Set chat wallpaper"
 msgstr "הגדרת טפט לצ'אט"
 
-#: src/ui/settings.rs:1371
+#: src/ui/settings.rs:1403
 msgid "Add doodles"
 msgstr "הוספת שרבוטים"
 
-#: src/ui/settings.rs:1375
+#: src/ui/settings.rs:1407
 msgid "Show the default doodles over the selected colour."
 msgstr "הצגת השרבוטים שהם ברירת המחדל מעל הצבע הנבחר."
 
-#: src/ui/settings.rs:1432
+#: src/ui/settings.rs:1464
 msgid "Wallpaper preview"
 msgstr "תצוגה מקדימה של הטפט"
 
-#: src/ui/settings.rs:1459
+#: src/ui/settings.rs:1491
 msgid "Choose image…"
 msgstr "בחירת תמונה…"
 
-#: src/ui/settings.rs:1460
+#: src/ui/settings.rs:1492
 msgid "Remove image"
 msgstr "הסרת התמונה"
 
-#: src/ui/settings.rs:1488
+#: src/ui/settings.rs:1520
 msgctxt "wallpaper colour"
 msgid "Theme"
 msgstr "ערכת נושא"
 
-#: src/ui/settings.rs:1581
+#: src/ui/settings.rs:1613
 #, rust-format
 msgid ""
 "Photos, videos, stickers and files {account} downloaded to this computer. "
@@ -2824,75 +2872,75 @@ msgstr ""
 "תמונות, סרטונים, מדבקות וקבצים שהורדו למחשב הזה בחשבון {account}. ההודעות "
 "נשארות לאחר הניקוי. קבצים מצורפים יורדים שוב בפתיחתם."
 
-#: src/ui/settings.rs:1812
+#: src/ui/settings.rs:1844
 msgid "Linked device"
 msgstr "מכשיר מקושר"
 
-#: src/ui/settings.rs:1828
+#: src/ui/settings.rs:1860
 msgid "Edit your name and About"
 msgstr "עריכת השם ותיאור הפרופיל שלך"
 
-#: src/ui/settings.rs:1878
+#: src/ui/settings.rs:1910
 msgid "Save"
 msgstr "שמירה"
 
-#: src/ui/settings.rs:1945
+#: src/ui/settings.rs:1977
 msgid "A native WhatsApp client built with Rust, egui, and whatsapp-rust."
 msgstr "לקוח וואטסאפ נייטיבי שנבנה עם Rust, ‏egui ו-whatsapp-rust."
 
-#: src/ui/settings.rs:1956
+#: src/ui/settings.rs:1988
 #, rust-format
 msgid "Update to {version}"
 msgstr "עדכון ל-{version}"
 
-#: src/ui/settings.rs:2073
+#: src/ui/settings.rs:2105
 msgid "Mention sound"
 msgstr "צליל אזכור"
 
-#: src/ui/settings.rs:2074
+#: src/ui/settings.rs:2106
 msgid "When a group mentions you or replies to you."
 msgstr "כשקבוצה מאזכרת אותך או משיבה לך."
 
-#: src/ui/settings.rs:2077
+#: src/ui/settings.rs:2109
 msgid "Message sound"
 msgstr "צליל הודעה"
 
-#: src/ui/settings.rs:2094
+#: src/ui/settings.rs:2126
 msgid "Pidgin alert"
 msgstr "התראת Pidgin"
 
-#: src/ui/settings.rs:2095 src/ui/settings.rs:2257 src/ui/call.rs:636
-#: src/ui/call.rs:652
+#: src/ui/settings.rs:2127 src/ui/settings.rs:2289 src/ui/call.rs:705
+#: src/ui/call.rs:721
 msgid "System default"
 msgstr "ברירת המחדל של המערכת"
 
 #. Translators: no notification sound.
-#: src/ui/settings.rs:2097
+#: src/ui/settings.rs:2129
 msgctxt "sound"
 msgid "None"
 msgstr "ללא"
 
-#: src/ui/settings.rs:2247
+#: src/ui/settings.rs:2279
 msgid "not connected"
 msgstr "ללא חיבור"
 
-#: src/ui/settings.rs:2255 src/ui/call.rs:642
+#: src/ui/settings.rs:2287 src/ui/call.rs:711
 msgid "First camera"
 msgstr "המצלמה הראשונה"
 
-#: src/ui/updates.rs:25
+#: src/ui/updates.rs:25 src/ui/image_editor.rs:652
 msgid "Green"
 msgstr "ירוק"
 
-#: src/ui/updates.rs:26
+#: src/ui/updates.rs:26 src/ui/image_editor.rs:653
 msgid "Blue"
 msgstr "כחול"
 
-#: src/ui/updates.rs:27
+#: src/ui/updates.rs:27 src/ui/image_editor.rs:654
 msgid "Purple"
 msgstr "סגול"
 
-#: src/ui/updates.rs:28
+#: src/ui/updates.rs:28 src/ui/image_editor.rs:650
 msgid "Red"
 msgstr "אדום"
 
@@ -2912,261 +2960,269 @@ msgstr "צבע"
 msgid "My status"
 msgstr "הסטטוס שלי"
 
-#: src/ui/updates.rs:154
+#: src/ui/updates.rs:172
 msgid "No updates"
 msgstr "אין עדכונים"
 
-#: src/ui/updates.rs:157
+#: src/ui/updates.rs:175
 msgid ""
 "Status updates from your contacts, and the ones you post, appear here for 24 "
 "hours."
 msgstr "עדכוני סטטוס מאנשי הקשר שלך ואלו שפרסמת יופיעו כאן למשך 24 שעות."
 
-#: src/ui/updates.rs:162 src/ui/calls.rs:213 src/ui/message_info.rs:94
+#: src/ui/updates.rs:180 src/ui/calls.rs:213 src/ui/message_info.rs:94
 msgid "Loading…"
 msgstr "בטעינה…"
 
-#: src/ui/updates.rs:163
+#: src/ui/updates.rs:181
 msgid "Reading this account's status updates."
 msgstr "טעינת עדכוני הסטטוס של החשבון הזה."
 
-#: src/ui/updates.rs:191
+#: src/ui/updates.rs:209
 msgid "1 update"
 msgstr "עדכון אחד"
 
-#: src/ui/updates.rs:193
+#: src/ui/updates.rs:211
 #, rust-format
 msgid "{count} updates"
 msgstr "{count} עדכונים"
 
-#: src/ui/updates.rs:199
+#: src/ui/updates.rs:217
 #, rust-format
 msgid "{count} new"
 msgstr "{count} חדשים"
 
-#: src/ui/updates.rs:329
+#: src/ui/updates.rs:347
 msgid "Click a person to see their status. Updates disappear after 24 hours."
 msgstr "לחצו על שם ברשימה כדי לראות את הסטטוס. עדכונים נעלמים אחרי 24 שעות."
 
-#: src/ui/updates.rs:523
+#: src/ui/updates.rs:541
 msgid "Previous"
 msgstr "העדכון הקודם"
 
-#: src/ui/updates.rs:533 src/ui/new_group.rs:113
+#: src/ui/updates.rs:551 src/ui/new_group.rs:113
 msgid "Next"
 msgstr "הבא"
 
-#: src/ui/updates.rs:639
+#: src/ui/updates.rs:657
 msgid "Downloading the picture…"
 msgstr "הורדת התמונה…"
 
-#: src/ui/updates.rs:640
+#: src/ui/updates.rs:658
 msgid "Could not download the picture"
 msgstr "לא ניתן להוריד את התמונה"
 
-#: src/ui/updates.rs:641 src/ui/updates.rs:707 src/ui/info.rs:1567
-#: src/ui/info.rs:2136 src/ui/login.rs:136 src/ui/blocking.rs:133
+#: src/ui/updates.rs:659 src/ui/updates.rs:725 src/ui/info.rs:1611
+#: src/ui/info.rs:2180 src/ui/login.rs:136 src/ui/blocking.rs:133
 msgid "Try again"
 msgstr "ניסיון חוזר"
 
-#: src/ui/updates.rs:705
+#: src/ui/updates.rs:723
 msgid "Downloading the video…"
 msgstr "הורדת הסרטון…"
 
-#: src/ui/updates.rs:706
+#: src/ui/updates.rs:724
 msgid "Could not download the video"
 msgstr "לא ניתן להוריד את הסרטון"
 
-#: src/ui/updates.rs:891 src/ui/image_preview.rs:948
+#: src/ui/updates.rs:909 src/ui/image_preview.rs:956
 msgid "Play or pause the video"
 msgstr "הפעלה או השהיה של הסרטון"
 
-#: src/ui/updates.rs:980
+#: src/ui/updates.rs:998
 msgid "Remove the picture"
 msgstr "הסרת התמונה"
 
-#: src/ui/updates.rs:995 src/ui/updates.rs:1050
+#: src/ui/updates.rs:1013 src/ui/updates.rs:1068
 msgid "Post"
 msgstr "פרסום"
 
-#: src/ui/updates.rs:1008
+#: src/ui/updates.rs:1026
 msgid "Caption"
 msgstr "כיתוב"
 
-#: src/ui/updates.rs:1022
+#: src/ui/updates.rs:1040
 msgid "Type a status"
 msgstr "הקלידו סטטוס"
 
-#: src/ui/updates.rs:1065
+#: src/ui/updates.rs:1083
 msgid "Add a picture"
 msgstr "הוספת תמונה"
 
-#: src/ui/call.rs:142
+#: src/ui/call.rs:159
 msgid "Return to the call"
 msgstr "חזרה לשיחה"
 
-#: src/ui/call.rs:218
+#: src/ui/call.rs:287
 msgid "Wants to switch to video: turn on your camera to answer"
 msgstr "בקשה למעבר לווידאו: הפעילו את המצלמה כדי לענות"
 
-#: src/ui/call.rs:228
+#: src/ui/call.rs:297
 msgid "Their camera is off"
 msgstr "המצלמה של הצד השני כבויה"
 
-#: src/ui/call.rs:305
+#: src/ui/call.rs:374
 msgid "Hide the call screen"
 msgstr "הסתרת מסך השיחה"
 
-#: src/ui/call.rs:314
+#: src/ui/call.rs:383
 msgid "Exit full screen"
 msgstr "יציאה ממסך מלא"
 
-#: src/ui/call.rs:316
+#: src/ui/call.rs:385
 msgid "Full screen"
 msgstr "מסך מלא"
 
-#: src/ui/call.rs:372 src/ui/call.rs:378 src/ui/call.rs:383
+#: src/ui/call.rs:441 src/ui/call.rs:447 src/ui/call.rs:452
 msgid "Connecting…"
 msgstr "בהתחברות…"
 
-#: src/ui/call.rs:374
+#: src/ui/call.rs:443
 msgid "Calling…"
 msgstr "חיוג…"
 
-#: src/ui/call.rs:376
+#: src/ui/call.rs:445
 msgid "Ringing…"
 msgstr "מצלצל…"
 
-#: src/ui/call.rs:387 src/ui/call.rs:395
+#: src/ui/call.rs:456 src/ui/call.rs:464
 msgid "Call ended"
 msgstr "השיחה הסתיימה"
 
-#: src/ui/call.rs:396
+#: src/ui/call.rs:465
 msgid "Missed call"
 msgstr "שיחה שלא נענתה"
 
-#: src/ui/call.rs:397 src/ui/calls.rs:121
+#: src/ui/call.rs:466 src/ui/calls.rs:121
 msgid "Declined"
 msgstr "נדחתה"
 
-#: src/ui/call.rs:398 src/ui/calls.rs:123
+#: src/ui/call.rs:467 src/ui/calls.rs:123
 msgid "Busy"
 msgstr "תפוס"
 
-#: src/ui/call.rs:399 src/ui/call.rs:404 src/ui/calls.rs:124
+#: src/ui/call.rs:468 src/ui/call.rs:473 src/ui/calls.rs:124
 msgid "Could not connect"
 msgstr "לא ניתן להתחבר"
 
-#: src/ui/call.rs:400 src/ui/calls.rs:125
+#: src/ui/call.rs:469 src/ui/calls.rs:125
 msgid "No answer"
 msgstr "אין מענה"
 
-#: src/ui/call.rs:402 src/ui/calls.rs:126 src/app.rs:5818
+#: src/ui/call.rs:471 src/ui/calls.rs:126 src/app.rs:6064
 msgid "Connection lost"
 msgstr "החיבור אבד"
 
-#: src/ui/call.rs:406 src/ui/calls.rs:120
+#: src/ui/call.rs:475 src/ui/calls.rs:120
 msgid "Answered on another device"
 msgstr "נענתה במכשיר אחר"
 
-#: src/ui/call.rs:409 src/ui/calls.rs:122
+#: src/ui/call.rs:478 src/ui/calls.rs:122
 msgid "Declined on another device"
 msgstr "נדחתה במכשיר אחר"
 
-#: src/ui/call.rs:430
+#: src/ui/call.rs:499
 #, rust-format
 msgid "Microphone “{name}” is not available; using the system default"
 msgstr "המיקרופון \"{name}\" אינו זמין. נעשה שימוש בברירת המחדל של המערכת"
 
-#: src/ui/call.rs:434
+#: src/ui/call.rs:503
 #, rust-format
 msgid "Speaker “{name}” is not available; using the system default"
 msgstr "הרמקול \"{name}\" אינו זמין. נעשה שימוש בברירת המחדל של המערכת"
 
-#: src/ui/call.rs:436
+#: src/ui/call.rs:505
 #, rust-format
 msgid "Camera “{name}” is not available"
 msgstr "המצלמה \"{name}\" אינה זמינה"
 
-#: src/ui/call.rs:459
+#: src/ui/call.rs:528
 msgid "No audio is arriving from this call"
 msgstr "לא מגיע אודיו מהשיחה הזאת"
 
-#: src/ui/call.rs:461
+#: src/ui/call.rs:530
 msgid "This call's audio cannot be decoded"
 msgstr "לא ניתן לפענח את האודיו של השיחה הזאת"
 
-#: src/ui/call.rs:469
+#: src/ui/call.rs:538
 msgid "The other side's audio is not getting through"
 msgstr "האודיו של הצד השני אינו עובר"
 
-#: src/ui/call.rs:541
+#: src/ui/call.rs:610
 msgid "Start video"
 msgstr "התחלת וידאו"
 
-#: src/ui/call.rs:548
+#: src/ui/call.rs:617
 msgid "Turn the camera off"
 msgstr "כיבוי המצלמה"
 
-#: src/ui/call.rs:555
+#: src/ui/call.rs:624
 msgid "Turn the camera on"
 msgstr "הפעלת המצלמה"
 
-#: src/ui/call.rs:574
+#: src/ui/call.rs:643
 msgid "Turn the speaker on"
 msgstr "הפעלת הרמקול"
 
-#: src/ui/call.rs:581
+#: src/ui/call.rs:650
 msgid "Turn the speaker off"
 msgstr "כיבוי הרמקול"
 
-#: src/ui/call.rs:661
+#: src/ui/call.rs:730
 msgid "Choose a microphone"
 msgstr "בחירת מיקרופון"
 
-#: src/ui/call.rs:662
+#: src/ui/call.rs:731
 msgid "Choose a speaker"
 msgstr "בחירת רמקול"
 
-#: src/ui/call.rs:663
+#: src/ui/call.rs:732
 msgid "Choose a camera"
 msgstr "בחירת מצלמה"
 
-#: src/ui/call.rs:735
+#: src/ui/call.rs:804
 msgid "Incoming voice call"
 msgstr "שיחה קולית נכנסת"
 
-#: src/ui/call.rs:736
+#: src/ui/call.rs:805
 msgid "Incoming video call"
 msgstr "שיחת וידאו נכנסת"
 
-#: src/ui/call.rs:738
+#: src/ui/call.rs:807
 #, rust-format
 msgid "Group voice call from {name}"
 msgstr "שיחה קולית קבוצתית מ{name}"
 
-#: src/ui/call.rs:741
+#: src/ui/call.rs:810
 #, rust-format
 msgid "Group video call from {name}"
 msgstr "שיחת וידאו קבוצתית מ{name}"
 
-#: src/ui/call.rs:743
+#: src/ui/call.rs:812
 msgid "Incoming group voice call"
 msgstr "שיחה קולית קבוצתית נכנסת"
 
-#: src/ui/call.rs:744
+#: src/ui/call.rs:813
 msgid "Incoming group video call"
 msgstr "שיחת וידאו קבוצתית נכנסת"
 
-#: src/ui/call.rs:783
+#: src/ui/call.rs:906 src/ui/call.rs:971
 msgid "Decline"
 msgstr "דחייה"
 
-#: src/ui/call.rs:797
+#: src/ui/call.rs:920
 msgid "Accept"
 msgstr "מענה"
 
-#: src/ui/call.rs:1234
+#: src/ui/call.rs:957
+msgid "Answer without the proxy?"
+msgstr "לענות בלי הפרוקסי?"
+
+#: src/ui/call.rs:975
+msgid "Answer anyway"
+msgstr "לענות בכל זאת"
+
+#: src/ui/call.rs:1410
 msgid "Invited"
 msgstr "נשלחה הזמנה"
 
@@ -3250,23 +3306,23 @@ msgid ""
 msgstr ""
 "התקשרו לאדם אחד בשיחה קולית או בווידאו, או בחרו שיחה ברשימה כדי לראות אותה."
 
-#: src/app/calls.rs:116 src/app.rs:12330 src/ui/blocking.rs:67
+#: src/app/calls.rs:116 src/app.rs:12804 src/ui/blocking.rs:67
 msgid "Locked chat"
 msgstr "צ'אט נעול"
 
-#: src/app/calls.rs:385 src/blocking.rs:34
+#: src/app/calls.rs:427 src/app/calls.rs:778 src/blocking.rs:34
 msgid "Unblock this contact to call them."
 msgstr "בטלו את החסימה של איש הקשר הזה כדי להתקשר."
 
-#: src/app/calls.rs:413 src/app/calls.rs:695
+#: src/app/calls.rs:468 src/app/calls.rs:753 src/app/calls.rs:771
 msgid "Hang up the current call first"
 msgstr "נתקו קודם את השיחה הנוכחית"
 
-#: src/app/calls.rs:518 src/app/calls.rs:587
+#: src/app/calls.rs:576 src/app/calls.rs:645
 msgid "Incoming call"
 msgstr "שיחה נכנסת"
 
-#: src/app/calls.rs:629
+#: src/app/calls.rs:687
 #, rust-format
 msgid ""
 "{caller} is calling {group}. ZapFast can't join group calls yet: answer on "
@@ -3275,7 +3331,7 @@ msgstr ""
 "שיחה מ-{caller} ל-{group}. ZapFast עדיין אינו יכול להצטרף לשיחות קבוצתיות: "
 "ענו בטלפון שלך."
 
-#: src/app/calls.rs:637
+#: src/app/calls.rs:695
 #, rust-format
 msgid ""
 "{caller} is calling you and others. ZapFast can't join group calls yet: "
@@ -3285,12 +3341,12 @@ msgstr ""
 "קבוצתיות: ענו בטלפון שלך."
 
 #. Translators: {name} is replaced by the author's name, shown as a link.
-#: src/ui/widgets.rs:1256
+#: src/ui/widgets.rs:1268
 #, rust-format
 msgid "Built with love by {name}"
 msgstr "נבנה באהבה על ידי {name}"
 
-#: src/ui/widgets.rs:1857 src/ui/widgets.rs:2880
+#: src/ui/widgets.rs:1869 src/ui/widgets.rs:2892
 #, rust-format
 msgid "{} unread chat"
 msgid_plural "{} unread chats"
@@ -3300,10 +3356,6 @@ msgstr[1] "{} צ'אטים שלא נקראו"
 #: src/ui/message_info.rs:45
 msgid "This message is no longer available."
 msgstr "ההודעה הזאת אינה זמינה יותר."
-
-#: src/ui/message_info.rs:193
-msgid "Played"
-msgstr "הושמעה"
 
 #: src/ui/message_info.rs:195
 msgid "Read"
@@ -3352,106 +3404,106 @@ msgstr[1] "נותרו: {}"
 msgid "No one yet"
 msgstr "עדיין אין"
 
-#: src/app.rs:30 src/backend/worker.rs:357
+#: src/app.rs:30 src/backend/worker.rs:361
 msgid "No longer available on WhatsApp's servers"
 msgstr "הקובץ כבר אינו זמין בשרתי וואטסאפ"
 
-#: src/app.rs:1144
+#: src/app.rs:1176
 msgid "Could not check the number. Please try again."
 msgstr "לא ניתן לבדוק את המספר. נסו שוב."
 
-#: src/app.rs:1148
+#: src/app.rs:1180
 msgid "This number is not on WhatsApp"
 msgstr "המספר הזה אינו בוואטסאפ"
 
-#: src/app.rs:1151 src/backend/worker.rs:2513 src/backend/worker.rs:2794
-#: src/backend/worker.rs:2920 src/backend/worker.rs:4372
-#: src/backend/worker.rs:8066 src/backend/worker.rs:11077
-#: src/backend/worker.rs:11083 src/backend/worker.rs:11537
-#: src/backend/worker.rs:11856 src/backend/worker.rs:12500
-#: src/backend/worker.rs:12877 src/backend/worker.rs:13496
-#: src/backend/worker.rs:13525 src/backend/worker.rs:13584
-#: src/backend/worker.rs:19843 src/backend/worker/interactive/replies.rs:242
+#: src/app.rs:1183 src/backend/worker.rs:2595 src/backend/worker.rs:2882
+#: src/backend/worker.rs:3008 src/backend/worker.rs:4493
+#: src/backend/worker.rs:8313 src/backend/worker.rs:11365
+#: src/backend/worker.rs:11371 src/backend/worker.rs:11846
+#: src/backend/worker.rs:12166 src/backend/worker.rs:12844
+#: src/backend/worker.rs:13243 src/backend/worker.rs:13889
+#: src/backend/worker.rs:13940 src/backend/worker.rs:13999
+#: src/backend/worker.rs:20695 src/backend/worker/interactive/replies.rs:242
 #: src/backend/worker/polls.rs:409 src/backend/worker/polls.rs:442
 #: src/backend/worker/polls.rs:471 src/backend/worker/statuses.rs:359
-#: src/backend/worker/stickers.rs:1097
+#: src/backend/worker/stickers.rs:1111
 msgid "Not connected to WhatsApp"
 msgstr "לא מחובר לוואטסאפ"
 
-#: src/app.rs:1154 src/app.rs:10280
+#: src/app.rs:1186 src/app.rs:10649
 msgid "Enter a valid international phone number"
 msgstr "הזינו מספר טלפון בינלאומי תקין"
 
-#: src/app.rs:1451 src/app.rs:2599 src/app.rs:21339
+#: src/app.rs:1499 src/app.rs:2735 src/app.rs:22266
 msgid "Show or hide ZapFast"
 msgstr "הצגה או הסתרה של ZapFast"
 
-#: src/app.rs:1452 src/app.rs:2601 src/app.rs:21343
+#: src/app.rs:1500 src/app.rs:2737 src/app.rs:22270
 msgid "Lock ZapFast"
 msgstr "נעילת ZapFast"
 
-#: src/app.rs:1454 src/app.rs:2602 src/app.rs:21349 src/ui/keys.rs:1348
+#: src/app.rs:1502 src/app.rs:2738 src/app.rs:22276 src/ui/keys.rs:1409
 msgid "Quit"
 msgstr "יציאה"
 
-#: src/app.rs:2241 src/app.rs:2252
+#: src/app.rs:2375 src/app.rs:2386
 #, rust-format
 msgid "Could not add an account: {error}"
 msgstr "לא ניתן להוסיף חשבון: {error}"
 
-#: src/app.rs:2347
+#: src/app.rs:2483
 msgid "Could not delete the removed account's files"
 msgstr "לא ניתן למחוק את הקבצים של החשבון שהוסר"
 
-#: src/app.rs:3342
+#: src/app.rs:3480
 #, rust-format
 msgid "A label named “{name}” already exists."
 msgstr "תווית בשם \"{name}\" כבר קיימת."
 
-#: src/app.rs:3442
+#: src/app.rs:3565 src/app.rs:3644 src/app.rs:3667
+msgid "AI assistant"
+msgstr "עוזר בינה מלאכותית"
+
+#: src/app.rs:3567 src/app.rs:3646 src/app.rs:3771 src/app.rs:3846
+msgid "Unknown"
+msgstr "לא מזוהה"
+
+#: src/app.rs:3597
 #, rust-format
 msgid "{name} (You)"
 msgstr "{name} (אני)"
 
-#: src/app.rs:3510
-msgid "AI assistant"
-msgstr "עוזר בינה מלאכותית"
-
-#: src/app.rs:3512 src/app.rs:3588 src/app.rs:3663
-msgid "Unknown"
-msgstr "לא מזוהה"
-
-#: src/app.rs:4282
+#: src/app.rs:4483
 msgid "Media cache cleared"
 msgstr "מטמון המדיה נוקה"
 
-#: src/app.rs:4451
+#: src/app.rs:4654
 #, rust-format
 msgid "Could not refresh communities: {error}"
 msgstr "רענון הקהילות נכשל: {error}"
 
-#: src/app.rs:4467
+#: src/app.rs:4670
 msgid "Joined community group."
 msgstr "ההצטרפות לקבוצה בקהילה הושלמה."
 
-#: src/app.rs:4518
+#: src/app.rs:4721
 msgctxt "message status"
 msgid "Starred"
 msgstr "ההודעה סומנה בכוכב"
 
-#: src/app.rs:4521
+#: src/app.rs:4724
 msgid "Star removed"
 msgstr "סימון הכוכב הוסר"
 
-#: src/app.rs:4557
+#: src/app.rs:4760
 msgid "Pinned for 7 days"
 msgstr "הוצמדה ל-7 ימים"
 
-#: src/app.rs:4559
+#: src/app.rs:4762
 msgid "Pin removed"
 msgstr "ההצמדה הוסרה"
 
-#: src/app.rs:4865
+#: src/app.rs:5069
 #, rust-format
 msgid ""
 "Saved {path}. Messages: {messages}; attachments: {files}; unavailable: "
@@ -3460,40 +3512,40 @@ msgstr ""
 "נשמר ב-{path}. הודעות: {messages}; קבצים מצורפים: {files}; לא זמינים: "
 "{missing}."
 
-#: src/app.rs:5242
+#: src/app.rs:5458
 msgid "History loaded"
 msgstr "היסטוריית הצ'אט נטענה"
 
-#: src/app.rs:5247
+#: src/app.rs:5463
 msgid "Loading chat history"
 msgstr "טעינת היסטוריית הצ'אט"
 
-#: src/app.rs:5341
+#: src/app.rs:5557
 msgid "Could not use this image"
 msgstr "לא ניתן להשתמש בתמונה הזאת"
 
-#: src/app.rs:5379
+#: src/app.rs:5595
 msgid "Request sent. An admin must approve it before you join."
 msgstr "הבקשה נשלחה. כדי להצטרף, נדרש אישור של מנהלי הקבוצה."
 
-#: src/app.rs:5400
+#: src/app.rs:5616
 msgid "Could not use this picture."
 msgstr "לא ניתן להשתמש בתמונה הזאת."
 
-#: src/app.rs:5600
+#: src/app.rs:5840
 #, rust-format
 msgid "ZapFast {} is available"
 msgstr "גרסה {} של ZapFast זמינה"
 
-#: src/app.rs:5653 src/app.rs:11503 src/backend/worker.rs:9005
+#: src/app.rs:5899 src/app.rs:11902 src/backend/worker.rs:9265
 msgid "This file is no longer on this computer. Download it again."
 msgstr "הקובץ הזה אינו נמצא יותר במחשב הזה. הורידו אותו שוב."
 
-#: src/app.rs:5657 src/app.rs:10147
+#: src/app.rs:5903 src/app.rs:10514
 msgid "This chat already has three pinned messages"
 msgstr "בצ'אט הזה יש כבר שלוש הודעות מוצמדות"
 
-#: src/app.rs:5662
+#: src/app.rs:5908
 msgid ""
 "WhatsApp hasn't turned on group calls from a computer for your account yet. "
 "Ask someone in the group to call it, and answer here."
@@ -3501,68 +3553,68 @@ msgstr ""
 "וואטסאפ עדיין לא הפעיל שיחות קבוצתיות ממחשב בחשבון שלך. בקשו בקבוצה להתחיל "
 "שיחה, וענו לה כאן."
 
-#: src/app.rs:5667 src/app.rs:9073
+#: src/app.rs:5913 src/app.rs:9389
 msgid "ZapFast can't join group calls yet: open the link on your phone."
 msgstr ""
 "ZapFast עדיין אינו יכול להצטרף לשיחות קבוצתיות: פתחו את הקישור בטלפון שלך."
 
-#: src/app.rs:5673
+#: src/app.rs:5919
 msgid "Connect to WhatsApp to change disappearing messages."
 msgstr "התחברו לוואטסאפ כדי לשנות הודעות נעלמות."
 
-#: src/app.rs:5679
+#: src/app.rs:5925
 msgid "Could not change disappearing messages."
 msgstr "לא ניתן לשנות הודעות נעלמות."
 
-#: src/app.rs:5684
+#: src/app.rs:5930
 msgid "Only admins can change disappearing messages."
 msgstr "רק מנהלים יכולים לשנות הודעות נעלמות."
 
-#: src/app.rs:5721
+#: src/app.rs:5967
 msgid "Connect to WhatsApp to archive this chat"
 msgstr "התחברו לוואטסאפ כדי להעביר את הצ'אט הזה לארכיון"
 
-#: src/app.rs:5725
+#: src/app.rs:5971
 msgid "Connect to WhatsApp to unarchive this chat"
 msgstr "התחברו לוואטסאפ כדי להוציא את הצ'אט הזה מהארכיון"
 
-#: src/app.rs:5728
+#: src/app.rs:5974
 msgid "Could not read this chat. Try again"
 msgstr "לא ניתן לקרוא את הצ'אט הזה. נסו שוב"
 
-#: src/app.rs:5732
+#: src/app.rs:5978
 msgid "Could not confirm archiving on WhatsApp. Try again"
 msgstr "לא ניתן לאשר את ההעברה לארכיון בוואטסאפ. נסו שוב"
 
-#: src/app.rs:5736
+#: src/app.rs:5982
 msgid "Could not confirm unarchiving on WhatsApp. Try again"
 msgstr "לא ניתן לאשר את ההוצאה מהארכיון בוואטסאפ. נסו שוב"
 
-#: src/app.rs:5740
+#: src/app.rs:5986
 msgid "WhatsApp updated this chat, but ZapFast could not save the change"
 msgstr "וואטסאפ עדכן את הצ'אט הזה, אבל ZapFast לא הצליח לשמור את השינוי"
 
-#: src/app.rs:5828
+#: src/app.rs:6074
 msgid "Connecting"
 msgstr "בהתחברות"
 
-#: src/app.rs:5846
+#: src/app.rs:6093
 msgid "Back online"
 msgstr "החיבור חודש"
 
-#: src/app.rs:5943
+#: src/app.rs:6191
 msgid "This device was unlinked from your phone"
 msgstr "הקישור של המכשיר הזה לטלפון שלך בוטל"
 
-#: src/app.rs:6591 src/app.rs:8280 src/blocking.rs:31
+#: src/app.rs:6862 src/app.rs:8589 src/blocking.rs:31
 msgid "Unblock this contact to send messages."
 msgstr "בטלו את החסימה של איש הקשר הזה כדי לשלוח הודעות."
 
-#: src/app.rs:6595
+#: src/app.rs:6866
 msgid "Not sent: ZapFast is not connected to WhatsApp."
 msgstr "ההודעה לא נשלחה: ZapFast אינו מחובר לוואטסאפ."
 
-#: src/app.rs:6599
+#: src/app.rs:6870
 msgid ""
 "Not sent: the message you’re replying to isn’t available on this computer. "
 "Cancel the reply to send without a quote."
@@ -3570,138 +3622,151 @@ msgstr ""
 "ההודעה לא נשלחה: ההודעה שהתשובה מתייחסת אליה אינה זמינה במחשב הזה. בטלו את "
 "התשובה כדי לשלוח בלי ציטוט."
 
-#: src/app.rs:6603 src/app.rs:7672
+#: src/app.rs:6874 src/app.rs:7946
 msgid "Not sent: view-once mode is available for one photo at a time."
 msgstr "ההודעה לא נשלחה: מצב צפייה חד-פעמית זמין לתמונה אחת בכל פעם."
 
-#: src/app.rs:7618 src/app.rs:7775
+#: src/app.rs:7898 src/app.rs:8077
 msgid "Open a chat first"
 msgstr "פתחו קודם צ'אט"
 
-#: src/app.rs:7785
+#: src/app.rs:7957
+msgid ""
+"Not sent: the edited picture is still being saved. Try again in a moment."
+msgstr "ההודעה לא נשלחה: התמונה הערוכה עדיין נשמרת. נסו שוב בעוד רגע."
+
+#: src/app.rs:7966
+msgid ""
+"Not sent: the changes to a picture could not be saved. Edit it again to save "
+"or discard them."
+msgstr ""
+"ההודעה לא נשלחה: לא ניתן לשמור את השינויים בתמונה. ערכו אותה שוב כדי לשמור "
+"או לבטל אותם."
+
+#: src/app.rs:8087
 #, rust-format
 msgid "Sending {} file…"
 msgid_plural "Sending {} files…"
 msgstr[0] "שליחת קובץ ({})…"
 msgstr[1] "שליחת {} קבצים…"
 
-#: src/app.rs:8705
+#: src/app.rs:9016
 msgid "History is already being requested for this chat"
 msgstr "כבר נשלחה בקשה להיסטוריה של הצ'אט הזה"
 
-#: src/app.rs:8717
+#: src/app.rs:9028
 msgid "Requesting earlier messages from your phone"
 msgstr "בקשת הודעות קודמות מהטלפון שלך"
 
-#: src/app.rs:8770 src/backend/worker.rs:133 src/backend/worker.rs:19778
+#: src/app.rs:9081 src/backend/worker.rs:134 src/backend/worker.rs:20630
 msgid "This attachment is larger than the 64 MiB automatic download limit"
 msgstr "גודל הקובץ המצורף חורג ממגבלת ההורדה האוטומטית של 64 MiB"
 
-#: src/app.rs:8821
+#: src/app.rs:9132
 msgid "ZapFast could not display this file"
 msgstr "לא ניתן להציג את הקובץ הזה ב-ZapFast"
 
-#: src/app.rs:9062
+#: src/app.rs:9373
 msgid "The folder is unavailable"
 msgstr "התיקייה אינה זמינה"
 
-#: src/app.rs:9088
+#: src/app.rs:9404
 msgid "This link type cannot be opened from ZapFast"
 msgstr "אי אפשר לפתוח קישור מהסוג הזה דרך ZapFast"
 
-#: src/app.rs:9104
+#: src/app.rs:9435 src/app.rs:13844
 msgid "Copied"
 msgstr "הועתק ללוח"
 
-#: src/app.rs:9261
+#: src/app.rs:9595
 msgid "A selected chat is no longer writable"
 msgstr "אחד הצ'אטים שנבחרו אינו ניתן לכתיבה יותר"
 
-#: src/app.rs:9883 src/backend/worker.rs:9165
+#: src/app.rs:10250 src/backend/worker.rs:9425
 msgid "Added to favorites"
 msgstr "נוספה למועדפים"
 
-#: src/app.rs:9960
+#: src/app.rs:10327
 msgid "Sending the sticker pack…"
 msgstr "שליחת חבילת המדבקות…"
 
-#: src/app.rs:10025
+#: src/app.rs:10392
 msgid "Sending GIF…"
 msgstr "שליחת GIF…"
 
-#: src/app.rs:10462 src/ui/labels.rs:244
+#: src/app.rs:10831 src/ui/labels.rs:244
 #, rust-format
 msgid "You have {limit} labels, the most ZapFast keeps."
 msgstr "יש לך {limit} תוויות, המספר המרבי ש-ZapFast שומר."
 
-#: src/app.rs:10641
+#: src/app.rs:11024
 msgid "No chat open"
 msgstr "אין צ'אט פתוח"
 
-#: src/app.rs:10669
+#: src/app.rs:11052
 msgid "Loading the replied message"
 msgstr "טעינת ההודעה שהתשובה מתייחסת אליה"
 
-#: src/app.rs:10990
+#: src/app.rs:11379
 msgid "Invite link copied"
 msgstr "קישור ההזמנה הועתק"
 
-#: src/app.rs:11129
+#: src/app.rs:11519
 msgid "Enter the phone number with its country code, using digits only"
 msgstr "הזינו מספר טלפון עם קוד המדינה בספרות בלבד"
 
 #. Translators: an announcement from an account that is not on screen:
 #. the account's name, then what it announced.
-#: src/app.rs:11291
+#: src/app.rs:11690
 #, rust-format
 msgid "{}: {}"
 msgstr "{}: {}"
 
-#: src/app.rs:11401
+#: src/app.rs:11800
 msgid "The old link no longer works. Here is a new one."
 msgstr "הקישור הישן אינו עובד יותר. הנה אחד חדש."
 
-#: src/app.rs:11443
+#: src/app.rs:11842
 #, rust-format
 msgid "{count} person added to the group"
 msgid_plural "{count} people added to the group"
 msgstr[0] "נוספו לקבוצה: {count}"
 msgstr[1] "נוספו לקבוצה: {count}"
 
-#: src/app.rs:11545
+#: src/app.rs:11944
 msgid "For safety, open this file yourself from its folder"
 msgstr "מטעמי בטיחות, פתחו את הקובץ ישירות מהתיקייה שלו"
 
-#: src/app.rs:11772
+#: src/app.rs:12223
 msgid "Allow ZapFast in System Settings, under Login Items."
 msgstr "אפשרו ל-ZapFast לפעול בקטע \"פריטי התחברות\" שבהגדרות המערכת."
 
-#: src/app.rs:11781
+#: src/app.rs:12232
 #, rust-format
 msgid "Could not change the login item: {error}"
 msgstr "לא ניתן לשנות את פריט ההתחברות: {error}"
 
-#: src/app.rs:11935
+#: src/app.rs:12396
 msgid "App lock password saved"
 msgstr "הסיסמה לנעילת האפליקציה נשמרה"
 
-#: src/app.rs:11943
+#: src/app.rs:12404
 msgid "App lock turned off"
 msgstr "נעילת האפליקציה כובתה"
 
-#: src/app.rs:12090
+#: src/app.rs:12561
 msgid "This video opens in your system player"
 msgstr "הסרטון הזה נפתח בנגן של המערכת"
 
-#: src/app.rs:12527 src/app.rs:12587
+#: src/app.rs:13001 src/app.rs:13061
 msgid "Replied message not found"
 msgstr "ההודעה שהתשובה מתייחסת אליה לא נמצאה"
 
-#: src/app.rs:13327
+#: src/app.rs:13859
 msgid "Copied image"
 msgstr "התמונה הועתקה"
 
-#: src/app.rs:13330 src/app.rs:13335
+#: src/app.rs:13862 src/app.rs:13867
 msgid "Failed to copy image"
 msgstr "העתקת התמונה נכשלה"
 
@@ -4039,39 +4104,39 @@ msgstr "החודש הבא"
 msgid "Previous month"
 msgstr "החודש הקודם"
 
-#: src/ui/keys.rs:1256
+#: src/ui/keys.rs:1317
 msgid "Search the open chat or the settings"
 msgstr "חיפוש בצ'אט הפתוח או בהגדרות"
 
-#: src/ui/keys.rs:1260
+#: src/ui/keys.rs:1321
 msgid "Walk the open chat's search results and jump to one"
 msgstr "מעבר בין תוצאות החיפוש בצ'אט הפתוח ודילוג לתוצאה"
 
-#: src/ui/keys.rs:1262
+#: src/ui/keys.rs:1323
 msgid "Focus the message input"
 msgstr "העברת המיקוד לשדה כתיבת ההודעה"
 
-#: src/ui/keys.rs:1263
+#: src/ui/keys.rs:1324
 msgid "Previous / next chat"
 msgstr "הצ'אט הקודם / הבא"
 
-#: src/ui/keys.rs:1265
+#: src/ui/keys.rs:1326
 msgid "Previous / next chat, as in WhatsApp"
 msgstr "הצ'אט הקודם / הבא, כמו בוואטסאפ"
 
-#: src/ui/keys.rs:1268
+#: src/ui/keys.rs:1329
 msgid "Open a chat by its position in the chat list"
 msgstr "פתיחת צ'אט לפי מיקומו ברשימת הצ'אטים"
 
-#: src/ui/keys.rs:1276
+#: src/ui/keys.rs:1337
 msgid "Edit the previous message (when the input is empty)"
 msgstr "עריכת ההודעה הקודמת (כששדה הכתיבה ריק)"
 
-#: src/ui/keys.rs:1278
+#: src/ui/keys.rs:1339
 msgid "Send (Shift+Enter for a new line)"
 msgstr "שליחה (Shift+Enter לשורה חדשה)"
 
-#: src/ui/keys.rs:1282
+#: src/ui/keys.rs:1343
 msgid ""
 "Dismiss the current action, close the chat, or return from search, Calls, "
 "Starred or Archived"
@@ -4079,103 +4144,103 @@ msgstr ""
 "ביטול הפעולה הנוכחית, סגירת הצ'אט או חזרה מחיפוש, משיחות, מהודעות מסומנות "
 "בכוכב או מהארכיון"
 
-#: src/ui/keys.rs:1285
+#: src/ui/keys.rs:1346
 msgid "New chat or message yourself"
 msgstr "צ'אט חדש או שליחת הודעה לעצמך"
 
-#: src/ui/keys.rs:1287
+#: src/ui/keys.rs:1348
 msgid "Archive or unarchive the open chat"
 msgstr "העברת הצ'אט הפתוח לארכיון או הוצאתו ממנו"
 
-#: src/ui/keys.rs:1289
+#: src/ui/keys.rs:1350
 msgid "Switch to the next linked number"
 msgstr "מעבר למספר המקושר הבא"
 
-#: src/ui/keys.rs:1291
+#: src/ui/keys.rs:1352
 msgid "Paste text, or stage a picture from the clipboard"
 msgstr "הדבקת טקסט או הכנת תמונה מלוח ההעתקה לשליחה"
 
-#: src/ui/keys.rs:1293
+#: src/ui/keys.rs:1354
 msgid "Copy the selected messages"
 msgstr "העתקת ההודעות שנבחרו"
 
-#: src/ui/keys.rs:1294
+#: src/ui/keys.rs:1355
 msgid "Collapse or expand the chat list"
 msgstr "כיווץ או הרחבה של רשימת הצ'אטים"
 
-#: src/ui/keys.rs:1297
+#: src/ui/keys.rs:1358
 msgid "Jump to the newest message (when the input is empty)"
 msgstr "דילוג להודעה החדשה ביותר (כששדה הכתיבה ריק)"
 
-#: src/ui/keys.rs:1299
+#: src/ui/keys.rs:1360
 msgid "Go to the message list"
 msgstr "מעבר לרשימת ההודעות"
 
-#: src/ui/keys.rs:1301
+#: src/ui/keys.rs:1362
 msgid "Move through messages (in the message list)"
 msgstr "מעבר בין הודעות (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1304
+#: src/ui/keys.rs:1365
 msgid "Message menu (in the message list)"
 msgstr "תפריט ההודעה (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1307
+#: src/ui/keys.rs:1368
 msgid "Reply to the message (in the message list)"
 msgstr "תשובה להודעה (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1310
+#: src/ui/keys.rs:1371
 msgid "React to the message (in the message list)"
 msgstr "הוספת תגובה להודעה (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1313
+#: src/ui/keys.rs:1374
 msgid "Copy the message (in the message list)"
 msgstr "העתקת ההודעה (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1316
+#: src/ui/keys.rs:1377
 msgid "Forward the message (in the message list)"
 msgstr "העברת ההודעה (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1319
+#: src/ui/keys.rs:1380
 msgid "Delete the message for me (in the message list)"
 msgstr "מחיקת ההודעה אצלי (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1323
+#: src/ui/keys.rs:1384
 msgid "Delete the message for everyone (in the message list)"
 msgstr "מחיקת ההודעה אצל כולם (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1326
+#: src/ui/keys.rs:1387
 msgid "Go to the replied message (in the message list)"
 msgstr "מעבר להודעה שעליה ניתנה התשובה (ברשימת ההודעות)"
 
-#: src/ui/keys.rs:1328
+#: src/ui/keys.rs:1389
 msgid "Scroll the open chat by a page"
 msgstr "גלילה של עמוד בצ'אט הפתוח"
 
-#: src/ui/keys.rs:1331
+#: src/ui/keys.rs:1392
 msgid "Top / bottom of the open chat (when the input is empty)"
 msgstr "מעבר לראש הצ'אט הפתוח / לתחתיתו (כששדה הכתיבה ריק)"
 
-#: src/ui/keys.rs:1334
+#: src/ui/keys.rs:1395
 msgid "Zoom in / out"
 msgstr "הגדלת / הקטנת התצוגה"
 
-#: src/ui/keys.rs:1335
+#: src/ui/keys.rs:1396
 msgid "Reset zoom"
 msgstr "איפוס הזום"
 
-#: src/ui/keys.rs:1337
+#: src/ui/keys.rs:1398
 msgid "Previous / next item in the media viewer"
 msgstr "הפריט הקודם / הבא במציג המדיה"
 
-#: src/ui/keys.rs:1340
+#: src/ui/keys.rs:1401
 msgid "Keyboard shortcuts (? when not typing)"
 msgstr "קיצורי מקלדת (? כשלא מקלידים)"
 
-#: src/ui/keys.rs:1343
+#: src/ui/keys.rs:1404
 msgid "Lock ZapFast (with an app lock password)"
 msgstr "נעילת ZapFast (כשמוגדרת סיסמה לנעילת האפליקציה)"
 
-#: src/ui/keys.rs:1346
+#: src/ui/keys.rs:1407
 msgid "Close the window (ZapFast remains in the tray)"
 msgstr "סגירת החלון (ZapFast נשאר במגש המערכת)"
 
@@ -4252,71 +4317,119 @@ msgctxt "privacy"
 msgid "Silence unknown callers"
 msgstr "השתקת מתקשרים לא מזוהים"
 
-#: src/ui/image_editor.rs:129
+#: src/ui/image_editor.rs:188
 msgid "Cancel (Esc)"
 msgstr "ביטול (Esc)"
 
-#: src/ui/image_editor.rs:142
-msgid "Keep this crop"
-msgstr "שמירת החיתוך הזה"
+#: src/ui/image_editor.rs:201
+msgid "Keep changes"
+msgstr "שמירת השינויים"
 
-#: src/ui/image_editor.rs:164
+#: src/ui/image_editor.rs:236
 msgid "Reset"
 msgstr "איפוס"
 
-#: src/ui/image_editor.rs:168
+#: src/ui/image_editor.rs:243
 msgid "Turn right"
 msgstr "סיבוב ימינה"
 
-#: src/ui/image_editor.rs:181
+#: src/ui/image_editor.rs:248
 msgid "Turn left"
 msgstr "סיבוב שמאלה"
 
-#: src/ui/image_preview.rs:339
+#: src/ui/image_editor.rs:623
+msgid "Crop"
+msgstr "חיתוך"
+
+#: src/ui/image_editor.rs:624
+msgid "Pen"
+msgstr "עט"
+
+#: src/ui/image_editor.rs:627
+msgid "Highlighter"
+msgstr "מרקר"
+
+#: src/ui/image_editor.rs:629
+msgid "Arrow"
+msgstr "חץ"
+
+#: src/ui/image_editor.rs:630
+msgid "Rectangle"
+msgstr "מלבן"
+
+#: src/ui/image_editor.rs:631
+msgid "Pixelate"
+msgstr "פיקסול"
+
+#: src/ui/image_editor.rs:651
+msgid "Yellow"
+msgstr "צהוב"
+
+#: src/ui/image_editor.rs:655
+msgid "White"
+msgstr "לבן"
+
+#: src/ui/image_editor.rs:656
+msgid "Black"
+msgstr "שחור"
+
+#: src/ui/image_editor.rs:678
+msgid "Thin line"
+msgstr "קו דק"
+
+#: src/ui/image_editor.rs:683
+msgid "Medium line"
+msgstr "קו בינוני"
+
+#: src/ui/image_editor.rs:688
+msgid "Thick line"
+msgstr "קו עבה"
+
+#: src/ui/image_preview.rs:345
 msgid "Close preview (Esc)"
 msgstr "סגירת התצוגה המקדימה (Esc)"
 
-#: src/ui/image_preview.rs:352 src/ui/image_preview.rs:693
+#: src/ui/image_preview.rs:358 src/ui/image_preview.rs:701
 msgid "Open in another app"
 msgstr "פתיחה באפליקציה אחרת"
 
-#: src/ui/image_preview.rs:394
+#: src/ui/image_preview.rs:401
 msgid "Zoom in"
 msgstr "התקרבות"
 
-#: src/ui/image_preview.rs:404
+#: src/ui/image_preview.rs:411
 msgid "Fit"
 msgstr "התאמה"
 
-#: src/ui/image_preview.rs:405
+#: src/ui/image_preview.rs:412
 msgid "Show at original size"
 msgstr "הצגה בגודל המקורי"
 
-#: src/ui/image_preview.rs:411
+#: src/ui/image_preview.rs:418
 msgid "Fit to the window (0)"
 msgstr "התאמה לחלון (0)"
 
-#: src/ui/image_preview.rs:427
+#: src/ui/image_preview.rs:434
 msgid "Zoom out"
 msgstr "התרחקות"
 
-#: src/ui/image_preview.rs:539
+#: src/ui/image_preview.rs:547
 msgid "Show in the chat"
 msgstr "הצגה בצ'אט"
 
-#: src/ui/image_preview.rs:594
+#: src/ui/image_preview.rs:602
 msgid "Show the photo"
 msgstr "הצגת התמונה"
 
-#: src/ui/image_preview.rs:598
+#: src/ui/image_preview.rs:606
 msgid "Play motion photo"
 msgstr "הפעלת התמונה הנעה"
 
-#: src/ui/image_preview.rs:783
+#: src/ui/image_preview.rs:791
 msgid "This image could not be displayed in ZapFast."
 msgstr "לא ניתן להציג את התמונה הזאת ב-ZapFast."
 
-#: src/ui/image_preview.rs:786
+#: src/ui/image_preview.rs:794
 msgid "Open externally"
 msgstr "פתיחה באפליקציה חיצונית"
 
@@ -4407,7 +4520,7 @@ msgstr "הודעות ישירות"
 msgid "Direct messages and groups"
 msgstr "הודעות ישירות וקבוצות"
 
-#: src/main.rs:569
+#: src/main.rs:571
 msgid ""
 "ZapFast could not start because the graphics driver does not offer OpenGL "
 "2.1 or newer, which ZapFast needs to draw its window.\n"
@@ -4423,11 +4536,11 @@ msgstr ""
 "ההתקן Microsoft Basic Display Adapter, חלק מהמכונות הווירטואליות וחלק "
 "מחיבורי שולחן העבודה המרוחק אינם מספקים תמיכה שמישה ב-OpenGL."
 
-#: src/main.rs:573
+#: src/main.rs:575
 msgid "ZapFast could not start."
 msgstr "לא ניתן להפעיל את ZapFast."
 
-#: src/main.rs:580
+#: src/main.rs:582
 #, rust-format
 msgid ""
 "{summary}\n"
@@ -4442,139 +4555,143 @@ msgstr ""
 "\n"
 "ייתכן שיש מידע נוסף ביומן: {log}"
 
-#: src/account.rs:432
+#: src/account.rs:439
 #, rust-format
 msgid "Account {id}"
 msgstr "חשבון {id}"
 
-#: src/backend/worker.rs:146
+#: src/backend/worker.rs:147
 msgid "Could not encode the sticker"
 msgstr "לא ניתן לקודד את המדבקה"
 
-#: src/backend/worker.rs:149
+#: src/backend/worker.rs:150
 msgid "This picture could not be read"
 msgstr "לא ניתן לקרוא את התמונה הזאת"
 
-#: src/backend/worker.rs:151 src/backend/worker.rs:19857
+#: src/backend/worker.rs:153
+msgid "This picture is too large to draw on"
+msgstr "התמונה הזאת גדולה מדי לציור עליה"
+
+#: src/backend/worker.rs:155 src/backend/worker.rs:20709
 msgid "A pack needs a name"
 msgstr "נדרש שם לחבילה"
 
-#: src/backend/worker.rs:153
+#: src/backend/worker.rs:157
 msgid "Missing pack_id. Copy the full signal.art link"
 msgstr "חסר pack_id. העתיקו את הקישור המלא של signal.art"
 
-#: src/backend/worker.rs:157
+#: src/backend/worker.rs:161
 msgid "Missing or invalid pack_key. Copy the full signal.art link"
 msgstr "הערך pack_key חסר או לא תקין. העתיקו את הקישור המלא של signal.art"
 
-#: src/backend/worker.rs:160
+#: src/backend/worker.rs:164
 msgid "The sticker data is incomplete"
 msgstr "נתוני המדבקה אינם שלמים"
 
-#: src/backend/worker.rs:163
+#: src/backend/worker.rs:167
 msgid "Could not derive the sticker key"
 msgstr "לא ניתן לגזור את מפתח המדבקה"
 
-#: src/backend/worker.rs:166
+#: src/backend/worker.rs:170
 msgid "The key does not match this pack"
 msgstr "המפתח אינו תואם לחבילה הזאת"
 
-#: src/backend/worker.rs:169
+#: src/backend/worker.rs:173
 msgid "Could not decrypt the sticker pack"
 msgstr "לא ניתן לפענח את חבילת המדבקות"
 
-#: src/backend/worker.rs:172
+#: src/backend/worker.rs:176
 msgid "The sticker manifest is incomplete"
 msgstr "קובץ המניפסט של המדבקות אינו שלם"
 
-#: src/backend/worker.rs:175
+#: src/backend/worker.rs:179
 msgid "The sticker manifest contains an invalid number"
 msgstr "קובץ המניפסט של המדבקות מכיל מספר לא תקין"
 
-#: src/backend/worker.rs:178
+#: src/backend/worker.rs:182
 msgid "The sticker manifest contains an unknown field"
 msgstr "קובץ המניפסט של המדבקות מכיל שדה לא מוכר"
 
-#: src/backend/worker.rs:181
+#: src/backend/worker.rs:185
 msgid "This pack contains no stickers"
 msgstr "החבילה הזאת אינה מכילה מדבקות"
 
-#: src/backend/worker.rs:184
+#: src/backend/worker.rs:188
 msgid "No stickers could be read from this pack"
 msgstr "לא ניתן לקרוא אף מדבקה מהחבילה הזאת"
 
-#: src/backend/worker.rs:187
+#: src/backend/worker.rs:191
 msgid "Too many sticker packs have this name"
 msgstr "ליותר מדי חבילות מדבקות יש אותו שם"
 
-#: src/backend/worker.rs:192 src/backend/worker.rs:19614
+#: src/backend/worker.rs:196 src/backend/worker.rs:20466
 #, rust-format
 msgid "This picture could not be read: {error}"
 msgstr "לא ניתן לקרוא את התמונה הזאת: {error}"
 
-#: src/backend/worker.rs:196
+#: src/backend/worker.rs:200
 #, rust-format
 msgid "Could not write the picture: {error}"
 msgstr "לא ניתן לכתוב את התמונה: {error}"
 
-#: src/backend/worker.rs:200 src/backend/worker.rs:19861
+#: src/backend/worker.rs:204 src/backend/worker.rs:20713
 #, rust-format
 msgid "Could not open the file: {error}"
 msgstr "לא ניתן לפתוח את הקובץ: {error}"
 
-#: src/backend/worker.rs:204
+#: src/backend/worker.rs:208
 #, rust-format
 msgid "This file is not a sticker archive: {error}"
 msgstr "הקובץ הזה אינו ארכיון מדבקות: {error}"
 
-#: src/backend/worker.rs:208
+#: src/backend/worker.rs:212
 #, rust-format
 msgid "This is not a sticker pack: {error}"
 msgstr "זאת אינה חבילת מדבקות: {error}"
 
-#: src/backend/worker.rs:212
+#: src/backend/worker.rs:216
 #, rust-format
 msgid "Could not write the sticker pack: {error}"
 msgstr "לא ניתן לכתוב את חבילת המדבקות: {error}"
 
-#: src/backend/worker.rs:216
+#: src/backend/worker.rs:220
 #, rust-format
 msgid "Could not create the pack folder: {error}"
 msgstr "לא ניתן ליצור את תיקיית החבילה: {error}"
 
-#: src/backend/worker.rs:222
+#: src/backend/worker.rs:226
 #, rust-format
 msgid "Could not read the Signal certificate: {error}"
 msgstr "לא ניתן לקרוא את האישור של Signal: {error}"
 
-#: src/backend/worker.rs:227
+#: src/backend/worker.rs:231
 #, rust-format
 msgid "signal.art request failed: {error}"
 msgstr "הבקשה ל-signal.art נכשלה: {error}"
 
-#: src/backend/worker.rs:233
+#: src/backend/worker.rs:237
 #, rust-format
 msgid "Could not read the signal.art response: {error}"
 msgstr "לא ניתן לקרוא את המענה מ-signal.art: {error}"
 
-#: src/backend/worker.rs:254
+#: src/backend/worker.rs:258
 msgid "Archive has no parent directory"
 msgstr "לארכיון אין תיקיית אב"
 
-#: src/backend/worker.rs:258 src/backend/worker.rs:19873
+#: src/backend/worker.rs:262 src/backend/worker.rs:20725
 msgid "The OS keyring could not open ZapFast's archive key"
 msgstr ""
 "לא ניתן לפתוח את מפתח הארכיון של ZapFast באמצעות צרור המפתחות של מערכת ההפעלה"
 
-#: src/backend/worker.rs:262 src/backend/worker.rs:19876
+#: src/backend/worker.rs:266 src/backend/worker.rs:20728
 msgid "Unlock your OS keyring and restart ZapFast"
 msgstr "בטלו את נעילת צרור המפתחות של מערכת ההפעלה והפעילו מחדש את ZapFast"
 
-#: src/backend/worker.rs:266
+#: src/backend/worker.rs:270
 msgid "The archive key in the OS keyring is invalid"
 msgstr "מפתח הארכיון שבצרור המפתחות של מערכת ההפעלה אינו תקין"
 
-#: src/backend/worker.rs:271
+#: src/backend/worker.rs:275
 msgid ""
 "The archive is encrypted but its OS keyring key is missing. Restore the "
 "original keyring; the archive has not been changed"
@@ -4582,155 +4699,155 @@ msgstr ""
 "הארכיון מוצפן, אך המפתח שלו חסר בצרור המפתחות של מערכת ההפעלה. שחזרו את צרור "
 "המפתחות המקורי. הארכיון לא השתנה"
 
-#: src/backend/worker.rs:277
+#: src/backend/worker.rs:281
 msgid ""
 "Windows Credential Manager is full. Remove entries you no longer need in "
 "Credential Manager and try again"
 msgstr ""
 "מנהל האישורים של Windows מלא. הסירו בו רשומות שכבר אין בהן צורך ונסו שוב"
 
-#: src/backend/worker.rs:282
+#: src/backend/worker.rs:286
 msgid "Could not generate an archive key"
 msgstr "לא ניתן ליצור מפתח לארכיון"
 
-#: src/backend/worker.rs:286
+#: src/backend/worker.rs:290
 msgid "Could not save the archive key in the OS keyring"
 msgstr "לא ניתן לשמור את מפתח הארכיון בצרור המפתחות של מערכת ההפעלה"
 
-#: src/backend/worker.rs:290
+#: src/backend/worker.rs:294
 msgid "Could not verify the saved archive key"
 msgstr "לא ניתן לאמת את מפתח הארכיון שנשמר"
 
-#: src/backend/worker.rs:294
+#: src/backend/worker.rs:298
 msgid "The OS keyring did not retain the archive key"
 msgstr "צרור המפתחות של מערכת ההפעלה לא שמר את מפתח הארכיון"
 
-#: src/backend/worker.rs:298
+#: src/backend/worker.rs:302
 msgid "This build does not support encrypted archives"
 msgstr "הבנייה הזאת אינה תומכת בארכיונים מוצפנים"
 
-#: src/backend/worker.rs:302
+#: src/backend/worker.rs:306
 msgid "The archive could not be unlocked with its OS keyring key"
 msgstr ""
 "לא ניתן לבטל את נעילת הארכיון באמצעות המפתח שלו מצרור המפתחות של מערכת ההפעלה"
 
-#: src/backend/worker.rs:306
+#: src/backend/worker.rs:310
 msgid "Close other programs using the archive before migrating it"
 msgstr "סגרו תוכניות אחרות שמשתמשות בארכיון לפני הסבתו"
 
-#: src/backend/worker.rs:309
+#: src/backend/worker.rs:313
 msgid "Archive path is not UTF-8"
 msgstr "נתיב הארכיון אינו בקידוד UTF-8"
 
-#: src/backend/worker.rs:313
+#: src/backend/worker.rs:317
 msgid "The encrypted archive failed its integrity check"
 msgstr "בדיקת השלמות של הארכיון המוצפן נכשלה"
 
-#: src/backend/worker.rs:317
+#: src/backend/worker.rs:321
 msgid "Could not replace the archive with its encrypted copy"
 msgstr "לא ניתן להחליף את הארכיון בעותק המוצפן שלו"
 
-#: src/backend/worker.rs:321
+#: src/backend/worker.rs:325
 msgid "Could not verify the copied archive key"
 msgstr "לא ניתן לאמת את מפתח הארכיון שהועתק"
 
-#: src/backend/worker.rs:325
+#: src/backend/worker.rs:329
 msgid "The OS keyring did not retain the copied archive key"
 msgstr "צרור המפתחות של מערכת ההפעלה לא שמר את מפתח הארכיון שהועתק"
 
-#: src/backend/worker.rs:343 src/backend/worker.rs:19772
+#: src/backend/worker.rs:347 src/backend/worker.rs:20624
 msgid "Download timed out"
 msgstr "תם הזמן הקצוב להורדה"
 
-#: src/backend/worker.rs:345
+#: src/backend/worker.rs:349
 msgid "This attachment is no longer in the archive"
 msgstr "הקובץ המצורף הזה כבר אינו בארכיון"
 
-#: src/backend/worker.rs:350
+#: src/backend/worker.rs:354
 msgid ""
 "Could not record the downloaded file in the archive. The file has been kept"
 msgstr "לא ניתן לתעד את הקובץ שהורד בארכיון. הקובץ נשמר"
 
-#: src/backend/worker.rs:354
+#: src/backend/worker.rs:358
 msgid "Could not create a unique attachment staging file"
 msgstr "לא ניתן ליצור קובץ ביניים ייחודי לקובץ המצורף"
 
-#: src/backend/worker.rs:361
+#: src/backend/worker.rs:365
 msgid "Still fetching from your phone. Try again in a moment"
 msgstr "השליפה מהטלפון שלך עדיין מתבצעת. נסו שוב בעוד רגע"
 
-#: src/backend/worker.rs:363
+#: src/backend/worker.rs:367
 msgid "Upload cancelled"
 msgstr "ההעלאה בוטלה"
 
-#: src/backend/worker.rs:365
+#: src/backend/worker.rs:369
 msgid "The application is shutting down"
 msgstr "האפליקציה נסגרת"
 
-#: src/backend/worker.rs:368
+#: src/backend/worker.rs:372
 msgid "Could not save the group message recipients"
 msgstr "לא ניתן לשמור את נמעני ההודעה הקבוצתית"
 
-#: src/backend/worker.rs:371
+#: src/backend/worker.rs:375
 msgid "Clipboard image data is invalid"
 msgstr "נתוני התמונה שבלוח ההעתקה אינם תקינים"
 
-#: src/backend/worker.rs:374
+#: src/backend/worker.rs:378
 msgid "View once is only available for photos"
 msgstr "צפייה חד-פעמית זמינה רק לתמונות"
 
-#: src/backend/worker.rs:377
+#: src/backend/worker.rs:381
 msgid "Could not attach the reply context"
 msgstr "לא ניתן לצרף את ההקשר של התשובה"
 
-#: src/backend/worker.rs:1229
+#: src/backend/worker.rs:1235
 msgid "Archive unlock worker failed"
 msgstr "תהליך ביטול הנעילה של הארכיון נכשל"
 
-#: src/backend/worker.rs:1251
+#: src/backend/worker.rs:1257
 #, rust-format
 msgid "Could not set the old archive aside: {error}"
 msgstr "לא ניתן להעביר את הארכיון הישן למיקום אחר: {error}"
 
-#: src/backend/worker.rs:1731
+#: src/backend/worker.rs:1787
 msgid "This link was reset or you are not allowed to join."
 msgstr "הקישור הזה אופס או שאין לך הרשאה להצטרף."
 
-#: src/backend/worker.rs:1736
+#: src/backend/worker.rs:1792
 msgid "This invite link is invalid or has been reset."
 msgstr "קישור ההזמנה הזה אינו תקין או אופס."
 
-#: src/backend/worker.rs:1738
+#: src/backend/worker.rs:1794
 msgid "This invite link has expired."
 msgstr "תוקף קישור ההזמנה הזה פג."
 
-#: src/backend/worker.rs:1740
+#: src/backend/worker.rs:1796
 msgid "You are already in this group."
 msgstr "כבר הצטרפת לקבוצה הזאת."
 
-#: src/backend/worker.rs:1742
+#: src/backend/worker.rs:1798
 msgid "This group is full."
 msgstr "הקבוצה הזאת מלאה."
 
-#: src/backend/worker.rs:1746
+#: src/backend/worker.rs:1802
 msgid "WhatsApp could not open this invite link. Try again later."
 msgstr "וואטסאפ לא הצליח לפתוח את קישור ההזמנה הזה. נסו שוב מאוחר יותר."
 
-#: src/backend/worker.rs:2527
+#: src/backend/worker.rs:2609
 msgid "This message is not on this computer"
 msgstr "ההודעה הזאת אינה במחשב הזה"
 
-#: src/backend/worker.rs:3799
+#: src/backend/worker.rs:3887
 #, rust-format
 msgid "Could not open the device store: {error}"
 msgstr "לא ניתן לפתוח את מאגר המכשיר: {error}"
 
-#: src/backend/worker.rs:3850
+#: src/backend/worker.rs:3946
 #, rust-format
 msgid "Could not start WhatsApp: {error}"
 msgstr "לא ניתן להפעיל את וואטסאפ: {error}"
 
-#: src/backend/worker.rs:4085
+#: src/backend/worker.rs:4181
 msgid ""
 "Couldn't confirm which chats are locked on your phone yet. Chats locked "
 "there may appear until they sync."
@@ -4738,386 +4855,386 @@ msgstr ""
 "עדיין לא ניתן לאמת אילו צ'אטים נעולים בטלפון שלך. צ'אטים שנעולים שם עשויים "
 "להופיע עד לסנכרונם."
 
-#: src/backend/worker.rs:4191
+#: src/backend/worker.rs:4297
 msgid "Could not refresh deleted messages"
 msgstr "לא ניתן לרענן את ההודעות שנמחקו"
 
-#: src/backend/worker.rs:4822
+#: src/backend/worker.rs:4943
 #, rust-format
 msgid "Could not link by phone number: {}"
 msgstr "לא ניתן לקשר באמצעות מספר טלפון: {}"
 
-#: src/backend/worker.rs:4974
+#: src/backend/worker.rs:5100
 #, rust-format
 msgid "WhatsApp connection failed ({:?}){detail}"
 msgstr "החיבור לוואטסאפ נכשל ({:?}){detail}"
 
-#: src/backend/worker.rs:4987
+#: src/backend/worker.rs:5113
 msgid "Another WhatsApp Web session replaced this one"
 msgstr "חיבור אחר של וואטסאפ ווב החליף את החיבור הזה"
 
-#: src/backend/worker.rs:4996
+#: src/backend/worker.rs:5122
 #, rust-format
 msgid "WhatsApp has temporarily blocked this account ({:?})"
 msgstr "וואטסאפ חסם זמנית את החשבון הזה ({:?})"
 
-#: src/backend/worker.rs:5005
+#: src/backend/worker.rs:5131
 msgid "WhatsApp rejected this version of ZapFast. Update the app"
 msgstr "וואטסאפ דחה את הגרסה הזאת של ZapFast. עדכנו את האפליקציה"
 
-#: src/backend/worker.rs:5381
+#: src/backend/worker.rs:5510
 msgid "Connect to WhatsApp to change your profile."
 msgstr "התחברו לוואטסאפ כדי לשנות את הפרופיל שלך."
 
-#: src/backend/worker.rs:5404
+#: src/backend/worker.rs:5533
 #, rust-format
 msgid "Could not change your name: {error}"
 msgstr "לא ניתן לשנות את השם שלך: {error}"
 
-#: src/backend/worker.rs:5416
+#: src/backend/worker.rs:5545
 #, rust-format
 msgid "Could not change your About: {error}"
 msgstr "לא ניתן לשנות את תיאור הפרופיל שלך: {error}"
 
-#: src/backend/worker.rs:7101
+#: src/backend/worker.rs:7329
 #, rust-format
 msgid "Could not read part of the chat history: {error}"
 msgstr "לא ניתן לקרוא חלק מהיסטוריית הצ'אט: {error}"
 
-#: src/backend/worker.rs:7815
+#: src/backend/worker.rs:8062
 msgid "Your phone did not send older messages. Check that it is online"
 msgstr "הטלפון שלך לא שלח הודעות קודמות. ודאו שהוא מחובר לאינטרנט"
 
-#: src/backend/worker.rs:7877
+#: src/backend/worker.rs:8124
 msgid "This message is no longer in the archive"
 msgstr "ההודעה הזאת כבר אינה בארכיון"
 
-#: src/backend/worker.rs:7952
+#: src/backend/worker.rs:8199
 #, rust-format
 msgid "Could not request older messages from your phone: {error}"
 msgstr "לא ניתן לבקש הודעות קודמות מהטלפון שלך: {error}"
 
-#: src/backend/worker.rs:8127 src/backend/worker.rs:11195
+#: src/backend/worker.rs:8374 src/backend/worker.rs:11483
 msgid "This conversation is read-only in ZapFast"
 msgstr "הצ'אט הזה זמין לקריאה בלבד ב-ZapFast"
 
-#: src/backend/worker.rs:8528
+#: src/backend/worker.rs:8775
 msgid "Could not confirm the deletion. It will be retried after reconnecting"
 msgstr "לא ניתן לאשר את המחיקה. יתבצע ניסיון חוזר לאחר ההתחברות מחדש"
 
-#: src/backend/worker.rs:8540
+#: src/backend/worker.rs:8787
 msgid "Send to WhatsApp"
 msgstr "שליחה לוואטסאפ"
 
-#: src/backend/worker.rs:8686 src/backend/worker.rs:8925
+#: src/backend/worker.rs:8944 src/backend/worker.rs:9183
 msgid "Choose a notification sound"
 msgstr "בחירת צליל התראה"
 
-#: src/backend/worker.rs:8707
+#: src/backend/worker.rs:8965
 msgid "Choose a folder for downloads"
 msgstr "בחירת תיקייה להורדות"
 
-#: src/backend/worker.rs:8724
+#: src/backend/worker.rs:8982
 msgid "Choose a wallpaper image"
 msgstr "בחירת תמונת טפט"
 
-#: src/backend/worker.rs:8748
+#: src/backend/worker.rs:9006
 msgid "Choose a profile picture"
 msgstr "בחירת תמונת פרופיל"
 
-#: src/backend/worker.rs:8763 src/backend/worker.rs:8854
+#: src/backend/worker.rs:9021 src/backend/worker.rs:9112
 #, rust-format
 msgid "Could not use this picture: {error}"
 msgstr "לא ניתן להשתמש בתמונה הזאת: {error}"
 
-#: src/backend/worker.rs:8776
+#: src/backend/worker.rs:9034
 msgid "Connect to WhatsApp to change your profile picture."
 msgstr "התחברו לוואטסאפ כדי לשנות את תמונת הפרופיל שלך."
 
-#: src/backend/worker.rs:8799
+#: src/backend/worker.rs:9057
 #, rust-format
 msgid "Could not change your profile picture: {error}"
 msgstr "לא ניתן לשנות את תמונת הפרופיל שלך: {error}"
 
-#: src/backend/worker.rs:8836 src/backend/worker/new_group.rs:28
+#: src/backend/worker.rs:9094 src/backend/worker/new_group.rs:28
 msgid "Choose a group photo"
 msgstr "בחירת תמונה לקבוצה"
 
-#: src/backend/worker.rs:8944
+#: src/backend/worker.rs:9203
 msgid "Save attachment"
 msgstr "שמירת קובץ מצורף"
 
-#: src/backend/worker.rs:8957
+#: src/backend/worker.rs:9217
 #, rust-format
 msgid "Saved {}"
 msgstr "נשמר {}"
 
-#: src/backend/worker.rs:8970
+#: src/backend/worker.rs:9230
 #, rust-format
 msgid "Could not save the attachment: {error}"
 msgstr "לא ניתן לשמור את הקובץ המצורף: {error}"
 
-#: src/backend/worker.rs:9035
+#: src/backend/worker.rs:9296
 msgid "Save album"
 msgstr "שמירת אלבום"
 
-#: src/backend/worker.rs:9053
+#: src/backend/worker.rs:9313
 #, rust-format
 msgid "Saved {saved} album attachments"
 msgstr "נשמרו {saved} קבצים מצורפים מהאלבום"
 
-#: src/backend/worker.rs:9061
+#: src/backend/worker.rs:9321
 #, rust-format
 msgid "{saved} saved; {failed} could not be saved: {names}"
 msgstr "נשמרו {saved}. לא ניתן לשמור {failed}: {names}"
 
-#: src/backend/worker.rs:9101
+#: src/backend/worker.rs:9361
 msgid "Pictures"
 msgstr "תמונות"
 
-#: src/backend/worker.rs:9169
+#: src/backend/worker.rs:9429
 #, rust-format
 msgid "Could not make the sticker: {error}"
 msgstr "לא ניתן ליצור את המדבקה: {error}"
 
-#: src/backend/worker.rs:9228
+#: src/backend/worker.rs:9490
 msgid "Add a sticker pack"
 msgstr "הוספת חבילת מדבקות"
 
-#: src/backend/worker.rs:9230
+#: src/backend/worker.rs:9492
 msgid "Sticker packs"
 msgstr "חבילות מדבקות"
 
-#: src/backend/worker.rs:9262
+#: src/backend/worker.rs:9524
 #, rust-format
 msgid "Could not save contact: {error}"
 msgstr "לא ניתן לשמור את פרטי הקשר: {error}"
 
-#: src/backend/worker.rs:9285
+#: src/backend/worker.rs:9547
 #, rust-format
 msgid "Added {name} to contacts"
 msgstr "הוספת {name} לאנשי הקשר הושלמה"
 
-#: src/backend/worker.rs:9384 src/backend/worker/stickers.rs:1082
+#: src/backend/worker.rs:9646 src/backend/worker/stickers.rs:1096
 #, rust-format
 msgid "Added sticker pack \"{name}\""
 msgstr "חבילת המדבקות \"{name}\" נוספה"
 
-#: src/backend/worker.rs:9390 src/backend/worker/stickers.rs:1087
+#: src/backend/worker.rs:9652 src/backend/worker/stickers.rs:1101
 #, rust-format
 msgid "Could not add sticker pack: {error}"
 msgstr "לא ניתן להוסיף את חבילת המדבקות: {error}"
 
-#: src/backend/worker.rs:9472
+#: src/backend/worker.rs:9734
 msgid "Could not update privacy settings."
 msgstr "לא ניתן לעדכן את הגדרות הפרטיות."
 
-#: src/backend/worker.rs:9485 src/backend/worker.rs:9519
+#: src/backend/worker.rs:9747 src/backend/worker.rs:9781
 #: src/backend/worker/calls.rs:267 src/backend/worker/calls.rs:342
 #: src/backend/worker/calls.rs:425
 msgid "ZapFast is not connected to WhatsApp"
 msgstr "ZapFast אינו מחובר לוואטסאפ"
 
-#: src/backend/worker.rs:9644
+#: src/backend/worker.rs:9906
 #, rust-format
 msgid "Could not create the pack: {error}"
 msgstr "לא ניתן ליצור את החבילה: {error}"
 
-#: src/backend/worker.rs:9728
+#: src/backend/worker.rs:9990
 msgid "Connect to WhatsApp to delete this chat"
 msgstr "התחברו לוואטסאפ כדי למחוק את הצ'אט הזה"
 
-#: src/backend/worker.rs:9766
+#: src/backend/worker.rs:10028
 msgid "The phone did not delete this chat. Try again when connected"
 msgstr "הטלפון לא מחק את הצ'אט הזה. נסו שוב כשיש חיבור"
 
-#: src/backend/worker.rs:9779
+#: src/backend/worker.rs:10041
 msgid "Connect to WhatsApp to clear this chat"
 msgstr "התחברו לוואטסאפ כדי לנקות את הצ'אט הזה"
 
-#: src/backend/worker.rs:9793
+#: src/backend/worker.rs:10055
 msgid "Could not read this chat's messages. Try again"
 msgstr "לא ניתן לקרוא את ההודעות בצ'אט הזה. נסו שוב"
 
-#: src/backend/worker.rs:9831
+#: src/backend/worker.rs:10093
 msgid "The phone cleared this chat, but ZapFast could not clear it here"
 msgstr "הטלפון ניקה את הצ'אט הזה, אך ZapFast לא הצליח לנקות אותו כאן"
 
-#: src/backend/worker.rs:9841
+#: src/backend/worker.rs:10103
 msgid "The phone did not clear this chat. Try again when connected"
 msgstr "הטלפון לא ניקה את הצ'אט הזה. נסו שוב כשיש חיבור"
 
-#: src/backend/worker.rs:10006 src/backend/worker.rs:19582
+#: src/backend/worker.rs:10268 src/backend/worker.rs:20434
 msgid "Not connected to WhatsApp yet"
 msgstr "עדיין אין חיבור לוואטסאפ"
 
-#: src/backend/worker.rs:10038
+#: src/backend/worker.rs:10300
 #, rust-format
 msgid "Could not link by phone number: {error}"
 msgstr "לא ניתן לקשר באמצעות מספר טלפון: {error}"
 
-#: src/backend/worker.rs:10143
+#: src/backend/worker.rs:10423 src/backend/worker/stickers.rs:1347
 #, rust-format
 msgid "Message not sent: {error}"
 msgstr "ההודעה לא נשלחה: {error}"
 
-#: src/backend/worker.rs:10407
+#: src/backend/worker.rs:10695
 #, rust-format
 msgid "A group name can have at most {} characters."
 msgstr "שם קבוצה יכול להכיל {} תווים לכל היותר."
 
-#: src/backend/worker.rs:10416
+#: src/backend/worker.rs:10704
 msgid "Connect to WhatsApp to change the group's name."
 msgstr "התחברו לוואטסאפ כדי לשנות את שם הקבוצה."
 
-#: src/backend/worker.rs:10466
+#: src/backend/worker.rs:10754
 #, rust-format
 msgid "A group description can have at most {} characters."
 msgstr "תיאור קבוצה יכול להכיל {} תווים לכל היותר."
 
-#: src/backend/worker.rs:10480
+#: src/backend/worker.rs:10768
 msgid "Connect to WhatsApp to change the group's description."
 msgstr "התחברו לוואטסאפ כדי לשנות את תיאור הקבוצה."
 
-#: src/backend/worker.rs:10518
+#: src/backend/worker.rs:10806
 msgid "Connect to WhatsApp to change the group's photo."
 msgstr "התחברו לוואטסאפ כדי לשנות את תמונת הקבוצה."
 
-#: src/backend/worker.rs:10613
+#: src/backend/worker.rs:10901
 msgid "Could not rename the group."
 msgstr "לא ניתן לשנות את שם הקבוצה."
 
-#: src/backend/worker.rs:10617
+#: src/backend/worker.rs:10905
 msgid "Could not change the group's description."
 msgstr "לא ניתן לשנות את תיאור הקבוצה."
 
-#: src/backend/worker.rs:10621
+#: src/backend/worker.rs:10909
 msgid "Could not change the group's photo."
 msgstr "לא ניתן לשנות את תמונת הקבוצה."
 
-#: src/backend/worker.rs:10625
+#: src/backend/worker.rs:10913
 msgid "Could not remove the group's photo."
 msgstr "לא ניתן להסיר את תמונת הקבוצה."
 
-#: src/backend/worker.rs:10655 src/backend/worker.rs:10682
+#: src/backend/worker.rs:10943 src/backend/worker.rs:10970
 msgid "Could not leave the channel."
 msgstr "לא ניתן לעזוב את הערוץ."
 
-#: src/backend/worker.rs:10657 src/backend/worker.rs:10684
+#: src/backend/worker.rs:10945 src/backend/worker.rs:10972
 msgid "Could not leave the group."
 msgstr "לא ניתן לעזוב את הקבוצה."
 
-#: src/backend/worker.rs:11056
+#: src/backend/worker.rs:11344
 msgid "Messages forwarded many times can be forwarded to only one chat"
 msgstr "הודעות שהועברו פעמים רבות אפשר להעביר לצ'אט אחד בלבד"
 
-#: src/backend/worker.rs:11062
+#: src/backend/worker.rs:11350
 #, rust-format
 msgid "Messages can be forwarded to up to {limit} chats at once"
 msgstr "אפשר להעביר הודעות לעד {limit} צ'אטים בבת אחת"
 
-#: src/backend/worker.rs:11245
+#: src/backend/worker.rs:11533
 msgid ""
 "Not connected to WhatsApp: the rest of the forwarded messages were not sent"
 msgstr "אין חיבור לוואטסאפ: שאר ההודעות להעברה לא נשלחו"
 
-#: src/backend/worker.rs:11261 src/backend/worker.rs:12462
-#: src/backend/worker.rs:13600
+#: src/backend/worker.rs:11549 src/backend/worker.rs:12806
+#: src/backend/worker.rs:14015
 msgid "This message is not stored on this computer"
 msgstr "ההודעה הזאת אינה שמורה במחשב הזה"
 
-#: src/backend/worker.rs:11276
+#: src/backend/worker.rs:11565
 msgid "This message cannot be forwarded"
 msgstr "לא ניתן להעביר את ההודעה הזאת"
 
-#: src/backend/worker.rs:11284
+#: src/backend/worker.rs:11573
 msgid "The original message data is not available to forward"
 msgstr "נתוני ההודעה המקורית אינם זמינים להעברה"
 
-#: src/backend/worker.rs:11292
+#: src/backend/worker.rs:11581
 msgid "The original message data could not be read"
 msgstr "לא ניתן לקרוא את נתוני ההודעה המקורית"
 
-#: src/backend/worker.rs:11548
+#: src/backend/worker.rs:11857
 msgid "Attachment download keys are missing"
 msgstr "חסרים מפתחות להורדת הקובץ המצורף"
 
-#: src/backend/worker.rs:11568
+#: src/backend/worker.rs:11870
 msgid "This card has no downloadable image"
 msgstr "בכרטיס הזה אין תמונה שניתן להוריד"
 
-#: src/backend/worker.rs:11620
+#: src/backend/worker.rs:11921
 msgid "This message has no downloadable file"
 msgstr "בהודעה הזאת אין קובץ שניתן להוריד"
 
-#: src/backend/worker.rs:11857
+#: src/backend/worker.rs:12167
 msgid "The clip has not arrived"
 msgstr "קטע המדיה עדיין לא הגיע"
 
-#: src/backend/worker.rs:12381 src/backend/worker.rs:12397
+#: src/backend/worker.rs:12725 src/backend/worker.rs:12741
 #, rust-format
 msgid "Could not search: {error}"
 msgstr "לא ניתן לחפש: {error}"
 
-#: src/backend/worker.rs:12429 src/backend/worker.rs:12488
+#: src/backend/worker.rs:12773 src/backend/worker.rs:12832
 #, rust-format
 msgid "Could not read the chat: {error}"
 msgstr "לא ניתן לקרוא את הצ'אט: {error}"
 
-#: src/backend/worker.rs:12510
+#: src/backend/worker.rs:12854
 msgid "Could not prepare the message edit"
 msgstr "הכנת ההודעה הערוכה נכשלה"
 
-#: src/backend/worker.rs:12541
+#: src/backend/worker.rs:12885
 #, rust-format
 msgid "Could not send the edit: {error}"
 msgstr "לא ניתן לשלוח את העריכה: {error}"
 
-#: src/backend/worker.rs:12642
+#: src/backend/worker.rs:12986
 msgid "Could not read the message's deletion state"
 msgstr "לא ניתן לקרוא את מצב המחיקה של ההודעה"
 
-#: src/backend/worker.rs:12651
+#: src/backend/worker.rs:12995
 msgid "Connect to WhatsApp to delete this message"
 msgstr "התחברו לוואטסאפ כדי למחוק את ההודעה הזאת"
 
-#: src/backend/worker.rs:12661
+#: src/backend/worker.rs:13005
 msgid "Could not clear the pending deletion"
 msgstr "לא ניתן להסיר את בקשת המחיקה מרשימת הבקשות הממתינות"
 
-#: src/backend/worker.rs:12669
+#: src/backend/worker.rs:13013
 msgid "Could not read the message to delete"
 msgstr "לא ניתן לקרוא את ההודעה המיועדת למחיקה"
 
-#: src/backend/worker.rs:12678
+#: src/backend/worker.rs:13022
 msgid "Could not identify the message to delete"
 msgstr "לא ניתן לזהות את ההודעה המיועדת למחיקה"
 
-#: src/backend/worker.rs:12691
+#: src/backend/worker.rs:13035
 msgid "Could not identify the account for this deletion"
 msgstr "לא ניתן לזהות את החשבון עבור המחיקה הזאת"
 
-#: src/backend/worker.rs:12703
+#: src/backend/worker.rs:13047
 msgid "Could not save the pending deletion"
 msgstr "לא ניתן לשמור את המחיקה הממתינה"
 
-#: src/backend/worker.rs:12754
+#: src/backend/worker.rs:13098
 msgid "Could not recover pending deletions"
 msgstr "לא ניתן לשחזר מחיקות ממתינות"
 
-#: src/backend/worker.rs:12772
+#: src/backend/worker.rs:13116
 msgid "Could not recover confirmed deletions"
 msgstr "לא ניתן לשחזר מחיקות שאושרו"
 
-#: src/backend/worker.rs:12810
+#: src/backend/worker.rs:13176
 msgid "Could not identify the account for the confirmed deletion"
 msgstr "לא ניתן לזהות את החשבון עבור המחיקה שאושרה"
 
-#: src/backend/worker.rs:12824
+#: src/backend/worker.rs:13190
 msgid "Could not save the confirmed deletion for local recovery"
 msgstr "לא ניתן לשמור את המחיקה שאושרה לצורך שחזור מקומי"
 
-#: src/backend/worker.rs:12868
+#: src/backend/worker.rs:13234
 msgid ""
 "WhatsApp accepted the deletion, but ZapFast could not remove its copy. Local "
 "cleanup is saved for restart or reconnect"
@@ -5125,64 +5242,63 @@ msgstr ""
 "וואטסאפ אישר את המחיקה, אך ZapFast לא הצליח להסיר את העותק שלו. הניקוי "
 "המקומי נשמר לביצוע בהפעלה מחדש או בהתחברות מחדש"
 
-#: src/backend/worker.rs:12896
+#: src/backend/worker.rs:13262 src/backend/worker.rs:13296
 #, rust-format
 msgid "Could not delete the message for everyone: {error}"
 msgstr "לא ניתן למחוק את ההודעה לכולם: {error}"
 
-#: src/backend/worker.rs:13132
+#: src/backend/worker.rs:13549
 #, rust-format
 msgid "Could not send the file: {error}"
 msgstr "לא ניתן לשלוח את הקובץ: {error}"
 
-#: src/backend/worker.rs:13245
+#: src/backend/worker.rs:13662
 #, rust-format
 msgid "Could not send the picture: {error}"
 msgstr "לא ניתן לשלוח את התמונה: {error}"
 
-#: src/backend/worker.rs:13312
+#: src/backend/worker.rs:13729
 #, rust-format
 msgid "Could not send the voice message: {error}"
 msgstr "לא ניתן לשלוח את ההודעה הקולית: {error}"
 
-#: src/backend/worker.rs:13401
-#, rust-format
-msgid "Could not send the sticker: {error}"
-msgstr "לא ניתן לשלוח את המדבקה: {error}"
-
-#: src/backend/worker.rs:13467
+#: src/backend/worker.rs:13829
 #, rust-format
 msgid "Could not send the GIF: {error}"
 msgstr "לא ניתן לשלוח את ה-GIF: {error}"
 
-#: src/backend/worker.rs:13502
+#: src/backend/worker.rs:13894
 msgid "Could not encode the attachment"
 msgstr "לא ניתן לקודד את הקובץ המצורף"
 
-#: src/backend/worker.rs:15056
+#: src/backend/worker.rs:13905
+msgid "Could not save the message, so it was not sent"
+msgstr "לא ניתן לשמור את ההודעה, ולכן היא לא נשלחה"
+
+#: src/backend/worker.rs:15696
 msgid "Only admins can change this group's name and photo."
 msgstr "רק מנהלי הקבוצה יכולים לשנות את השם והתמונה של הקבוצה הזאת."
 
-#: src/backend/worker.rs:15542
+#: src/backend/worker.rs:16153
 msgid "GIF search needs a GIPHY API key."
 msgstr "לחיפוש GIF נדרש מפתח API של GIPHY."
 
-#: src/backend/worker.rs:15565 src/backend/worker.rs:15579
+#: src/backend/worker.rs:16176 src/backend/worker.rs:16190
 #, rust-format
 msgid "GIPHY request failed: {error}"
 msgstr "הבקשה ל-GIPHY נכשלה: {error}"
 
-#: src/backend/worker.rs:15572
+#: src/backend/worker.rs:16183
 #, rust-format
 msgid "GIPHY rejected the API key (error {code})."
 msgstr "GIPHY דחה את מפתח ה-API (שגיאה {code})."
 
-#: src/backend/worker.rs:15586
+#: src/backend/worker.rs:16197
 #, rust-format
 msgid "Invalid GIPHY response: {error}"
 msgstr "המענה מ-GIPHY אינו תקין: {error}"
 
-#: src/backend/worker.rs:15596
+#: src/backend/worker.rs:16207
 #, rust-format
 msgid "GIPHY: {message}"
 msgstr "GIPHY: {message}"
@@ -5206,7 +5322,7 @@ msgstr "לא ניתן להצטרף לשיחה דרך הקישור: {error}"
 msgid "The call could not be answered: {error}"
 msgstr "לא ניתן לענות לשיחה: {error}"
 
-#: src/backend/worker/calls.rs:1497
+#: src/backend/worker/calls.rs:1542
 #, rust-format
 msgid "The call could not be started: {detail}"
 msgstr "לא ניתן להתחיל את השיחה: {detail}"
@@ -5342,40 +5458,45 @@ msgstr "רשימת הצפייה בסטטוס שלך כוללת פרטי קשר �
 msgid "Choose a picture for your status"
 msgstr "בחירת תמונה לסטטוס שלך"
 
-#: src/backend/worker/stickers.rs:93
+#: src/backend/worker/stickers.rs:95
 msgid "This pack has no stickers"
 msgstr "אין מדבקות בחבילה הזאת"
 
-#: src/backend/worker/stickers.rs:101
+#: src/backend/worker/stickers.rs:103
 msgid "Could not draw the pack's cover"
 msgstr "לא ניתן ליצור את תמונת השער של החבילה"
 
-#: src/backend/worker/stickers.rs:137
+#: src/backend/worker/stickers.rs:139
 msgid "Could not build the pack message"
 msgstr "לא ניתן להכין את ההודעה עם חבילת המדבקות"
 
-#: src/backend/worker/stickers.rs:473
+#: src/backend/worker/stickers.rs:487
 #, rust-format
 msgid "Could not add to favorites: {error}"
 msgstr "לא ניתן להוסיף למועדפים: {error}"
 
-#: src/backend/worker/stickers.rs:982
+#: src/backend/worker/stickers.rs:996
 msgid "This sticker pack is no longer available"
 msgstr "חבילת המדבקות הזאת כבר אינה זמינה"
 
-#: src/backend/worker/stickers.rs:1013
+#: src/backend/worker/stickers.rs:1027
 msgid "Connect to WhatsApp to open this sticker pack"
 msgstr "התחברו לוואטסאפ כדי לפתוח את חבילת המדבקות הזאת"
 
-#: src/backend/worker/stickers.rs:1033
+#: src/backend/worker/stickers.rs:1047
 #, rust-format
 msgid "Could not download the sticker pack: {error}"
 msgstr "הורדת חבילת המדבקות נכשלה: {error}"
 
-#: src/backend/worker/stickers.rs:1138
+#: src/backend/worker/stickers.rs:1152
 #, rust-format
 msgid "Could not send the sticker pack: {error}"
 msgstr "שליחת חבילת המדבקות נכשלה: {error}"
+
+#: src/backend/worker/stickers.rs:1370
+#, rust-format
+msgid "Could not send the sticker: {error}"
+msgstr "לא ניתן לשלוח את המדבקה: {error}"
 
 #: src/opener.rs:83
 #, rust-format
@@ -5439,11 +5560,11 @@ msgstr "הצגת התמונה"
 msgid "Edit group name"
 msgstr "עריכת שם הקבוצה"
 
-#: src/ui/info.rs:527 src/ui/info.rs:2676
+#: src/ui/info.rs:527 src/ui/info.rs:2720
 msgid "Save name (Enter)"
 msgstr "שמירת השם (Enter)"
 
-#: src/ui/info.rs:552 src/ui/info.rs:689 src/ui/info.rs:2285
+#: src/ui/info.rs:552 src/ui/info.rs:689 src/ui/info.rs:2329
 msgid "Saving…"
 msgstr "בשמירה…"
 
@@ -5472,7 +5593,7 @@ msgstr "עריכת תיאור הקבוצה"
 msgid "Read more"
 msgstr "המשך קריאה"
 
-#: src/ui/info.rs:795 src/ui/info.rs:2230
+#: src/ui/info.rs:795 src/ui/info.rs:2274
 msgid "Group permissions"
 msgstr "הרשאות הקבוצה"
 
@@ -5488,147 +5609,147 @@ msgstr "הוספה לאנשי הקשר"
 msgid "Pin"
 msgstr "הצמדה"
 
-#: src/ui/info.rs:1062
+#: src/ui/info.rs:1117
 #, rust-format
 msgid "Options for {name}"
 msgstr "אפשרויות עבור {name}"
 
-#: src/ui/info.rs:1112
+#: src/ui/info.rs:1167
 msgid "Group admin"
 msgstr "הרשאת ניהול"
 
-#: src/ui/info.rs:1174
+#: src/ui/info.rs:1228
 #, rust-format
 msgid "Members ({})"
 msgstr "משתתפים ({})"
 
-#: src/ui/info.rs:1178 src/ui/new_group.rs:149
+#: src/ui/info.rs:1233 src/ui/new_group.rs:149
 msgid "Add members"
 msgstr "הוספת משתתפים"
 
-#: src/ui/info.rs:1205 src/ui/info.rs:1430
+#: src/ui/info.rs:1260 src/ui/info.rs:1474
 #, rust-format
 msgid "View all ({} more)"
 msgid_plural "View all ({} more)"
 msgstr[0] "הצגת הכול (עוד {})"
 msgstr[1] "הצגת הכול (עוד {})"
 
-#: src/ui/info.rs:1239
+#: src/ui/info.rs:1294
 msgid "Members"
 msgstr "משתתפים"
 
-#: src/ui/info.rs:1358
+#: src/ui/info.rs:1402
 #, rust-format
 msgid "{} group in common"
 msgid_plural "{} groups in common"
 msgstr[0] "{} קבוצה משותפת"
 msgstr[1] "{} קבוצות משותפות"
 
-#: src/ui/info.rs:1506
+#: src/ui/info.rs:1550
 #, rust-format
 msgid "{}+"
 msgstr "{}+"
 
-#: src/ui/info.rs:1559
+#: src/ui/info.rs:1603
 msgid "Could not list the media."
 msgstr "לא ניתן להציג את רשימת המדיה."
 
-#: src/ui/info.rs:1679
+#: src/ui/info.rs:1723
 msgid "No media"
 msgstr "אין מדיה"
 
-#: src/ui/info.rs:1682
+#: src/ui/info.rs:1726
 msgid "Photos and videos shared in this chat will show here."
 msgstr "תמונות וסרטונים שישותפו בצ'אט הזה יוצגו כאן."
 
-#: src/ui/info.rs:1856
+#: src/ui/info.rs:1900
 msgid "No documents"
 msgstr "אין מסמכים"
 
-#: src/ui/info.rs:1857
+#: src/ui/info.rs:1901
 msgid "Files shared in this chat will show here."
 msgstr "קבצים שישותפו בצ'אט הזה יוצגו כאן."
 
-#: src/ui/info.rs:1897
+#: src/ui/info.rs:1941
 msgid "No links"
 msgstr "אין קישורים"
 
-#: src/ui/info.rs:1898
+#: src/ui/info.rs:1942
 msgid "Links shared in this chat will show here."
 msgstr "קישורים שישותפו בצ'אט הזה יוצגו כאן."
 
-#: src/ui/info.rs:1971
+#: src/ui/info.rs:2015
 msgid "Only the newest items are listed."
 msgstr "רק הפריטים החדשים ביותר מוצגים."
 
-#: src/ui/info.rs:1987
+#: src/ui/info.rs:2031
 msgctxt "info tab"
 msgid "Media"
 msgstr "מדיה"
 
-#: src/ui/info.rs:1988
+#: src/ui/info.rs:2032
 msgctxt "info tab"
 msgid "Docs"
 msgstr "מסמכים"
 
-#: src/ui/info.rs:1989
+#: src/ui/info.rs:2033
 msgctxt "info tab"
 msgid "Links"
 msgstr "קישורים"
 
-#: src/ui/info.rs:2099
+#: src/ui/info.rs:2143
 msgid "Invite via link"
 msgstr "הזמנה באמצעות קישור"
 
-#: src/ui/info.rs:2109
+#: src/ui/info.rs:2153
 msgid "Getting the link…"
 msgstr "בקשת קישור ההזמנה…"
 
-#: src/ui/info.rs:2209
+#: src/ui/info.rs:2253
 msgid "Make group admin"
 msgstr "מתן הרשאת ניהול בקבוצה"
 
-#: src/ui/info.rs:2213
+#: src/ui/info.rs:2257
 msgid "Dismiss as admin"
 msgstr "הסרת הרשאת ניהול בקבוצה"
 
-#: src/ui/info.rs:2217
+#: src/ui/info.rs:2261
 msgid "Remove from group"
 msgstr "הסרה מהקבוצה"
 
-#: src/ui/info.rs:2269
+#: src/ui/info.rs:2313
 msgid "Admins can:"
 msgstr "מנהלים יכולים:"
 
-#: src/ui/info.rs:2271
+#: src/ui/info.rs:2315
 msgid "Members can:"
 msgstr "חברים יכולים:"
 
-#: src/ui/info.rs:2446
+#: src/ui/info.rs:2490
 msgid "Change group photo"
 msgstr "שינוי תמונת הקבוצה"
 
-#: src/ui/info.rs:2453 src/ui/new_group.rs:381
+#: src/ui/info.rs:2497 src/ui/new_group.rs:381
 msgid "Change photo"
 msgstr "שינוי התמונה"
 
-#: src/ui/info.rs:2454 src/ui/new_group.rs:382
+#: src/ui/info.rs:2498 src/ui/new_group.rs:382
 msgid "Remove photo"
 msgstr "הסרת התמונה"
 
-#: src/ui/info.rs:2550
+#: src/ui/info.rs:2594
 msgid "Group description"
 msgstr "תיאור הקבוצה"
 
-#: src/ui/info.rs:2589
+#: src/ui/info.rs:2633
 msgid "Save description"
 msgstr "שמירת התיאור"
 
-#: src/ui/info.rs:2633
+#: src/ui/info.rs:2677
 msgid "Group name"
 msgstr "שם הקבוצה"
 
-#: src/ui/info.rs:2688
+#: src/ui/info.rs:2732
 msgid "Cancel (Escape)"
 msgstr "ביטול (Escape)"
 
@@ -6129,51 +6250,51 @@ msgid_plural "{count} videos"
 msgstr[0] "{count} סרטון"
 msgstr[1] "{count} סרטונים"
 
-#: src/a11y.rs:253
+#: src/a11y.rs:272
 #, rust-format
 msgid "Poll: {question}, {count} option"
 msgid_plural "Poll: {question}, {count} options"
 msgstr[0] "סקר: {question}, {count} אפשרות"
 msgstr[1] "סקר: {question}, {count} אפשרויות"
 
-#: src/a11y.rs:269
+#: src/a11y.rs:288
 #, rust-format
 msgid "Unsupported message ({what})"
 msgstr "הודעה שאינה נתמכת ({what})"
 
-#: src/a11y.rs:339
+#: src/a11y.rs:361
 msgid "downloading"
 msgstr "בהורדה"
 
-#: src/a11y.rs:343
+#: src/a11y.rs:365
 msgid "download failed"
 msgstr "ההורדה נכשלה"
 
-#: src/a11y.rs:348
+#: src/a11y.rs:370
 msgid "not downloaded"
 msgstr "הקובץ לא הורד"
 
-#: src/a11y.rs:357
+#: src/a11y.rs:379
 msgid "sending"
 msgstr "בשליחה"
 
-#: src/a11y.rs:358
+#: src/a11y.rs:380
 msgid "sent"
 msgstr "נשלחה"
 
-#: src/a11y.rs:359
+#: src/a11y.rs:381
 msgid "delivered"
 msgstr "נמסרה"
 
-#: src/a11y.rs:360
+#: src/a11y.rs:382
 msgid "read"
 msgstr "נקראה"
 
-#: src/a11y.rs:361
+#: src/a11y.rs:383
 msgid "played"
 msgstr "הושמעה"
 
-#: src/a11y.rs:362
+#: src/a11y.rs:384
 msgid "not sent"
 msgstr "לא נשלחה"
 
@@ -6297,73 +6418,73 @@ msgid_plural "{} groups"
 msgstr[0] "{} קבוצה"
 msgstr[1] "{} קבוצות"
 
-#: src/ui/communities.rs:151
+#: src/ui/communities.rs:159
 msgid "Loading communities"
 msgstr "טעינת הקהילות"
 
-#: src/ui/communities.rs:152
+#: src/ui/communities.rs:160
 msgid "Fetching your WhatsApp Communities and subgroups…"
 msgstr "טעינת הקהילות והקבוצות שלך מוואטסאפ…"
 
-#: src/ui/communities.rs:159
+#: src/ui/communities.rs:167
 msgid "No communities yet"
 msgstr "אין קהילות עדיין"
 
-#: src/ui/communities.rs:162
+#: src/ui/communities.rs:170
 msgid "Communities you participate in on WhatsApp appear here."
 msgstr "קהילות שהצטרפת אליהן בוואטסאפ יופיעו כאן."
 
-#: src/ui/communities.rs:191
+#: src/ui/communities.rs:199
 msgid "No matching communities"
 msgstr "לא נמצאו קהילות מתאימות"
 
-#: src/ui/communities.rs:192
+#: src/ui/communities.rs:200
 msgid "Try another community or group name."
 msgstr "נסו לחפש שם אחר של קהילה או קבוצה."
 
-#: src/ui/communities.rs:379 src/ui/communities.rs:695
-#: src/ui/communities.rs:952 src/ui/communities.rs:1132
+#: src/ui/communities.rs:387 src/ui/communities.rs:703
+#: src/ui/communities.rs:960 src/ui/communities.rs:1140
 msgid "Community"
 msgstr "קהילה"
 
-#: src/ui/communities.rs:455
+#: src/ui/communities.rs:463
 msgid "View all"
 msgstr "הצגת הכול"
 
-#: src/ui/communities.rs:526 src/ui/communities.rs:528
-#: src/ui/communities.rs:1074
+#: src/ui/communities.rs:534 src/ui/communities.rs:536
+#: src/ui/communities.rs:1082
 msgid "Not joined"
 msgstr "לא הצטרפת"
 
-#: src/ui/communities.rs:611
+#: src/ui/communities.rs:619
 msgid "Back to communities"
 msgstr "חזרה לקהילות"
 
-#: src/ui/communities.rs:687
+#: src/ui/communities.rs:695
 msgid "Choose a community on the left to inspect its announcements and groups."
 msgstr "בחרו קהילה בצד שמאל כדי לראות את ההודעות לקהילה ואת הקבוצות שלה."
 
-#: src/ui/communities.rs:728 src/ui/communities.rs:1177
+#: src/ui/communities.rs:736 src/ui/communities.rs:1185
 msgid "Open Announcements"
 msgstr "פתיחת ההודעות לקהילה"
 
-#: src/ui/communities.rs:744
+#: src/ui/communities.rs:752
 msgid "Refreshing…"
 msgstr "ברענון…"
 
-#: src/ui/communities.rs:746
+#: src/ui/communities.rs:754
 msgid "Refresh"
 msgstr "רענון"
 
-#: src/ui/communities.rs:797
+#: src/ui/communities.rs:805
 msgid "Groups you're in"
 msgstr "קבוצות שהצטרפת אליהן"
 
-#: src/ui/communities.rs:811
+#: src/ui/communities.rs:819
 msgid "Groups you can join"
 msgstr "קבוצות שאפשר להצטרף אליהן"
 
-#: src/ui/communities.rs:1205
+#: src/ui/communities.rs:1213
 msgid "Other groups"
 msgstr "קבוצות נוספות"
 
