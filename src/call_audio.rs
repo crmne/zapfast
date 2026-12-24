@@ -1981,6 +1981,12 @@ mod tests {
             .filter(|three| three.iter().all(|s| s.unsigned_abs() >= i16::MAX as u16))
             .count();
         assert_eq!(flat, 0, "peaks cut off");
+        let loudness = |samples: &[i16]| {
+            let sum: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+            (sum / samples.len() as f64).sqrt()
+        };
+        let kept = loudness(&out[RATE as usize..]) / loudness(&tone);
+        assert!((0.7..=1.2).contains(&kept), "kept {kept} of the voice");
     }
 
     /// A quiet, speech-like voice comes out louder once the level has settled, without being
