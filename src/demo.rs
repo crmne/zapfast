@@ -27050,12 +27050,23 @@ mod tests {
                     // Beside the name, the pencil after it keeps its room up
                     // to the button's own edge: `soft_button` draws 12 points
                     // of padding and a 15-point icon with a 6-point gap before
-                    // its label.
-                    let edge = button.left() - (12.0 + 15.0 + 6.0);
-                    if button.y_range().intersects(named.y_range()) {
+                    // its label. Mirrored, the pencil and the buttons are on
+                    // the name's left. A button is taller than its label, and
+                    // the label may sit just under the name's line.
+                    let room = 12.0 + 15.0 + 6.0;
+                    if button
+                        .expand2(egui::vec2(0.0, 8.0))
+                        .y_range()
+                        .intersects(named.y_range())
+                    {
+                        let free = if locale.rtl() {
+                            named.left() - (button.right() + room)
+                        } else {
+                            button.left() - room - named.right()
+                        };
                         assert!(
-                            edge >= named.right() + crate::ui::settings::ACCOUNT_PENCIL_ROOM,
-                            "{locale:?} at {width}: {label:?} from {edge} leaves the pencil after {named:?} no room"
+                            free >= crate::ui::settings::ACCOUNT_PENCIL_ROOM,
+                            "{locale:?} at {width}: {label:?} at {button:?} leaves the pencil after {named:?} no room"
                         );
                     }
                 }
