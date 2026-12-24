@@ -12989,7 +12989,7 @@ impl App {
         if locked {
             // Files dropped or pasted on the lock screen go nowhere.
             self.dropping = false;
-            self.paste_keys = PasteKeys::default();
+            ctx.input(|input| self.paste_keys.read(input));
         } else {
             self.scrolling.apply(ctx);
             self.route_scroll(ctx);
@@ -13013,8 +13013,9 @@ impl App {
                 self.take_drops_and_pastes(ctx);
             } else {
                 self.dropping = false;
-                // Keys let go here are never read, so none may stay held.
-                self.paste_keys = PasteKeys::default();
+                // Still followed, so keys let go here do not stay held and
+                // one held throughout does not paste again on its release.
+                ctx.input(|input| self.paste_keys.read(input));
             }
         }
         self.refresh_all_unread();
@@ -19702,10 +19703,16 @@ mod tests {
     }
 
     /// A Shift+Insert let go behind the camera or the lock screen is not
-    /// still held afterwards: the next paste is a new one (#1615).
+    /// still held afterwards: the next paste is a new one. One held until
+    /// they are gone has already pasted (#1615).
     #[test]
-    fn keys_released_while_pastes_are_blocked_do_not_stay_held() {
-        for blocker in ["camera", "lock"] {
+    fn paste_keys_are_followed_while_pastes_are_blocked() {
+        for (blocker, released) in [
+            ("camera", true),
+            ("lock", true),
+            ("camera", false),
+            ("lock", false),
+        ] {
             let (mut app, ctx) = clipboard_app();
             let frame = |app: &mut App, events: Vec<egui::Event>| {
                 let mut output = ctx.run_ui(
@@ -19731,15 +19738,25 @@ mod tests {
                 }
                 _ => app.app_lock.lock(),
             }
-            frame(
-                &mut app,
-                vec![
-                    insert_key(false, egui::Modifiers::SHIFT),
-                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-                ],
-            );
+            let release = vec![
+                insert_key(false, egui::Modifiers::SHIFT),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ];
+            let blocked = if released {
+                release.clone()
+            } else {
+                Vec::new()
+            };
+            frame(&mut app, blocked);
             app.camera = None;
             app.app_lock.release();
+
+            if !released {
+                assert!(
+                    !paste_request(&mut app.paste_keys, &ctx, 8.0, release),
+                    "{blocker}"
+                );
+            }
 
             // The Edit menu's paste brings no modifier of its own.
             let request = paste_request(
