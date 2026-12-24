@@ -1957,10 +1957,10 @@ mod tests {
         assert!(samples.windows(2).all(|pair| pair[1] >= pair[0]));
     }
 
-    /// Part of a chunk waits for the rest, and a full-scale voice stays whole: the limiter turns it
-    /// down rather than cutting its peaks off.
+    /// Part of a chunk waits for the rest, and a full-scale voice stays whole once the limiter has
+    /// caught it: it turns the voice down rather than cutting its peaks off.
     #[test]
-    fn the_voice_level_carries_partial_chunks_and_never_clips() {
+    fn the_voice_level_carries_partial_chunks_and_limits_a_loud_voice() {
         let mut level = chain::VoiceLevel::new();
         assert!(level.process(&[1_000; 100]).is_empty());
         assert_eq!(level.process(&[1_000; 220]).len(), 320);
