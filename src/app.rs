@@ -190,10 +190,119 @@ const VOICE_FETCH_HOLD: Duration = Duration::from_secs(10);
 /// check runs here, not in the per-frame lookups, so repaints never wait on it.
 pub(crate) const PICTURE_CHECK: Duration = Duration::from_secs(5);
 
+fn next_messages_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Message list that stamps a globally unique monotonic revision on every
+/// construction and mutable borrow, so a [`Conversation`]'s cached scroll
+/// index validates in O(1) without scanning the history.
+#[derive(Debug)]
+pub struct Messages {
+    items: Vec<Message>,
+    revision: u64,
+}
+
+impl Messages {
+    /// Returns the revision stamped on the latest construction or mutable borrow.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+impl Default for Messages {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            revision: next_messages_revision(),
+        }
+    }
+}
+
+impl Clone for Messages {
+    fn clone(&self) -> Self {
+        Self {
+            items: self.items.clone(),
+            revision: next_messages_revision(),
+        }
+    }
+}
+
+impl std::ops::Deref for Messages {
+    type Target = Vec<Message>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
+impl std::ops::DerefMut for Messages {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = next_messages_revision();
+        &mut self.items
+    }
+}
+
+impl From<Vec<Message>> for Messages {
+    fn from(items: Vec<Message>) -> Self {
+        Self {
+            items,
+            revision: next_messages_revision(),
+        }
+    }
+}
+
+impl<const N: usize> From<[Message; N]> for Messages {
+    fn from(items: [Message; N]) -> Self {
+        Self::from(items.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl FromIterator<Message> for Messages {
+    fn from_iter<T: IntoIterator<Item = Message>>(iter: T) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl IntoIterator for Messages {
+    type Item = Message;
+    type IntoIter = std::vec::IntoIter<Message>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Messages {
+    type Item = &'a Message;
+    type IntoIter = std::slice::Iter<'a, Message>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Messages {
+    type Item = &'a mut Message;
+    type IntoIter = std::slice::IterMut<'a, Message>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.revision = next_messages_revision();
+        self.items.iter_mut()
+    }
+}
+
+impl AsRef<[Message]> for Messages {
+    fn as_ref(&self) -> &[Message] {
+        &self.items
+    }
+}
+
 /// Loaded chat history and paging state.
 #[derive(Default)]
 pub struct Conversation {
-    pub messages: Vec<Message>,
+    pub messages: Messages,
     /// Whether the local archive has no earlier messages.
     pub complete: bool,
     pub loading_older: bool,
@@ -215,6 +324,9 @@ pub struct Conversation {
     /// The height each row last took, keyed by message id, so the transcript
     /// can skip rows far from the viewport instead of laying them out.
     pub(crate) rows: HashMap<String, RowHeight>,
+    /// Precomputed local days and album layout for `messages`, validated in
+    /// O(1) against `messages.revision()` and the active local time zone.
+    pub(crate) scroll_index: Option<crate::ui::conversation::ScrollIndex>,
     /// The keyboard page, Home, or End scroll under way in the message list.
     pub(crate) key_scroll: Option<KeyScroll>,
     /// The message that was first when older history was asked for, so the
@@ -14708,7 +14820,7 @@ mod tests {
         app.conversations.insert(
             chat.into(),
             Conversation {
-                messages: vec![first, second],
+                messages: vec![first, second].into(),
                 requested: true,
                 ..Default::default()
             },
@@ -20826,7 +20938,7 @@ mod tests {
         app.conversations.insert(
             "chat".into(),
             Conversation {
-                messages: rows,
+                messages: rows.into(),
                 ..Default::default()
             },
         );
@@ -20839,7 +20951,7 @@ mod tests {
         app.conversations.insert(
             "other".into(),
             Conversation {
-                messages: vec![other],
+                messages: vec![other].into(),
                 ..Default::default()
             },
         );
@@ -24401,7 +24513,8 @@ mod tests {
                 note: false,
             },
             ..message(chat, "clip", 1)
-        }];
+        }]
+        .into();
         let bubble = app.video.side();
         let expand = || Action::ExpandVideo {
             message: "clip".into(),
@@ -24488,7 +24601,8 @@ mod tests {
                 }),
             },
             ..message(chat, "photo", 1)
-        }];
+        }]
+        .into();
         let play = || Action::ExpandVideo {
             message: "photo".into(),
             path: clip.clone(),
@@ -26797,7 +26911,7 @@ mod tests {
         app.conversations.insert(
             group.into(),
             Conversation {
-                messages: vec![original],
+                messages: vec![original].into(),
                 requested: true,
                 ..Default::default()
             },
@@ -27077,7 +27191,7 @@ mod tests {
             app.conversations.insert(
                 group.into(),
                 Conversation {
-                    messages: vec![original],
+                    messages: vec![original].into(),
                     ..Default::default()
                 },
             );
@@ -27200,7 +27314,7 @@ mod tests {
         app.conversations.insert(
             group.into(),
             Conversation {
-                messages: vec![original],
+                messages: vec![original].into(),
                 requested: true,
                 ..Default::default()
             },
@@ -27368,7 +27482,7 @@ mod tests {
         app.conversations.insert(
             chat.into(),
             Conversation {
-                messages: vec![message(chat, "here", 10)],
+                messages: vec![message(chat, "here", 10)].into(),
                 ..Default::default()
             },
         );
@@ -27746,7 +27860,7 @@ mod tests {
                 Conversation {
                     requested: true,
                     complete: true,
-                    messages: vec![message(chat, "old", 10)],
+                    messages: vec![message(chat, "old", 10)].into(),
                     ..Default::default()
                 },
             );
@@ -27781,7 +27895,7 @@ mod tests {
         let conversation = Conversation {
             requested: true,
             complete: true,
-            messages: vec![message(chat, "old", 10)],
+            messages: vec![message(chat, "old", 10)].into(),
             ..Default::default()
         };
         app.conversations.insert(chat.into(), conversation);
@@ -27915,7 +28029,7 @@ mod tests {
         let conversation = Conversation {
             requested: true,
             complete: true,
-            messages: vec![message(chat, "hit", 10)],
+            messages: vec![message(chat, "hit", 10)].into(),
             ..Default::default()
         };
         app.conversations.insert(chat.into(), conversation);
@@ -28575,7 +28689,7 @@ mod tests {
             Conversation {
                 requested: true,
                 complete: true,
-                messages: vec![picture("photo", 10)],
+                messages: vec![picture("photo", 10)].into(),
                 ..Default::default()
             },
         );
@@ -28909,7 +29023,7 @@ mod tests {
             Conversation {
                 requested: true,
                 complete: true,
-                messages: vec![picture.clone()],
+                messages: vec![picture.clone()].into(),
                 ..Default::default()
             },
         );
@@ -29969,7 +30083,7 @@ mod tests {
             audio: Some(Default::default()),
         };
         app.conversations.entry(chat.into()).or_default().messages =
-            vec![sticker, message(chat, "voice", 2)];
+            vec![sticker, message(chat, "voice", 2)].into();
         assert_eq!(app.voice_speed_for(Some("sticker")), 1.0);
         assert_eq!(app.voice_speed_for(Some("voice")), 2.0);
     }
@@ -30004,7 +30118,8 @@ mod tests {
         app.conversations.entry(chat.into()).or_default().messages = vec![
             audio_sticker(chat, "sticker", None),
             message(chat, "video", 2),
-        ];
+        ]
+        .into();
         app.apply(
             Action::ToggleMotion {
                 chat: chat.into(),

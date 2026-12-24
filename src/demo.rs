@@ -1374,7 +1374,7 @@ fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
             status: last.status,
         });
     }
-    app.conversations.get_mut(chat).unwrap().messages = rows;
+    app.conversations.get_mut(chat).unwrap().messages = rows.into();
     app.open_chat = Some(chat.into());
     app.typing.clear();
     app.scroll_to_bottom = true;
@@ -1422,7 +1422,7 @@ fn meta_ai_sample(app: &mut App) {
         status: reply.status,
     });
     app.chats.insert(0, chat);
-    app.conversations.entry(id.into()).or_default().messages = vec![question, reply];
+    app.conversations.entry(id.into()).or_default().messages = vec![question, reply].into();
     app.open_chat = Some(id.into());
 }
 
@@ -1554,7 +1554,7 @@ fn interactive_sample(app: &mut App, with_image: bool) {
             status: last.status,
         });
     }
-    app.conversations.get_mut(id).unwrap().messages = messages;
+    app.conversations.get_mut(id).unwrap().messages = messages.into();
     app.open_chat = Some(id.into());
     app.typing.clear();
     app.scroll_to_bottom = true;
@@ -2119,7 +2119,7 @@ fn photos_sample(app: &mut App) {
             "photos-forwarded-in" | "photos-forwarded-out" | "photos-in"
         );
     }
-    app.conversations.entry(id.into()).or_default().messages = rows;
+    app.conversations.entry(id.into()).or_default().messages = rows.into();
     app.open_chat = Some(id.into());
     app.scroll_to_bottom = true;
 }
@@ -2201,7 +2201,7 @@ fn bubbles_sample(app: &mut App) {
         row.timestamp = now - 1200 + index as i64 * 60;
     }
     let conversation = app.conversations.entry(id.into()).or_default();
-    conversation.messages = rows;
+    conversation.messages = rows.into();
     conversation.complete = true;
     app.open_chat = Some(id.into());
     app.typing.clear();
@@ -2233,7 +2233,8 @@ fn motion_sample(app: &mut App, playing: bool) {
         false,
         crate::util::now() - 60,
         photo,
-    )];
+    )]
+    .into();
     app.open_chat = Some(id.into());
     app.motion_playing = playing.then(|| (id.into(), "demo-motion".into()));
 }
@@ -2279,7 +2280,7 @@ fn video_sample(app: &mut App, play: Option<&str>) {
         row.thumbnail = Some(stock::thumbnail(stock::LAUNCH));
         row.timestamp = now - 300 + index as i64 * 100;
     }
-    app.conversations.entry(id.into()).or_default().messages = rows;
+    app.conversations.entry(id.into()).or_default().messages = rows.into();
     app.open_chat = Some(id.into());
     // Screenshots stay quiet.
     app.video.silence();
@@ -2357,7 +2358,7 @@ fn info_sample(app: &mut App, chat: &str, view: InfoView) {
     let rows = app
         .conversations
         .get(chat)
-        .map(|conversation| conversation.messages.clone())
+        .map(|conversation| conversation.messages.to_vec())
         .unwrap_or_default();
     app.info = Some(InfoPanel {
         chat: chat.to_owned(),
@@ -2792,7 +2793,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     false,
                     crate::util::now(),
                     Content::text("A synthetic announcement from a read-only channel."),
-                )];
+                )]
+                .into();
                 app.open_chat = Some(id.into());
             }
             "meta-ai" => meta_ai_sample(app),
@@ -3065,7 +3067,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     });
                     messages.push(reply);
                 }
-                app.conversations.get_mut(chat).unwrap().messages = messages;
+                app.conversations.get_mut(chat).unwrap().messages = messages.into();
                 app.open_chat = Some(chat.into());
                 app.reply_to = Some("arabic-original".into());
                 app.typing.clear();
@@ -3129,7 +3131,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         last.full = "٤٥".into();
                     }
                 }
-                app.conversations.get_mut(id).expect("demo group").messages = messages;
+                app.conversations.get_mut(id).expect("demo group").messages = messages.into();
                 app.composer = "١٢:٣٠".into();
                 app.open_chat = Some(id.into());
                 app.typing.clear();
@@ -3179,7 +3181,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.conversations.insert(
                     ME.into(),
                     Conversation {
-                        messages,
+                        messages: messages.into(),
                         complete: true,
                         requested: true,
                         phone_exhausted: true,
@@ -4154,7 +4156,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.conversations.insert(
                     ME.into(),
                     Conversation {
-                        messages,
+                        messages: messages.into(),
                         complete: true,
                         requested: true,
                         phone_exhausted: true,
@@ -4566,7 +4568,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     .iter()
                     .flat_map(crate::model::MediaItem::of_message)
                     .collect();
-                app.conversations.get_mut(&chat).unwrap().messages = rows;
+                app.conversations.get_mut(&chat).unwrap().messages = rows.into();
                 app.viewer_media_chat = Some(chat.clone());
                 app.image_preview = Some(crate::image_preview::PreviewState::new(
                     selected,
@@ -14842,7 +14844,8 @@ mod tests {
                         voice_note: note,
                         waveform: demo_waveform(),
                     },
-                )];
+                )]
+                .into();
                 render(&mut app, &ctx);
                 let rect = ctx
                     .data(|data| {
@@ -14916,7 +14919,7 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        app.conversations.get_mut(&chat).unwrap().messages = messages;
+        app.conversations.get_mut(&chat).unwrap().messages = messages.into();
         app.actions
             .push(crate::model::Action::OpenChat(chat.clone()));
         for _ in 0..3 {
@@ -14984,7 +14987,8 @@ mod tests {
                         preview: None,
                     },
                 ),
-            ];
+            ]
+            .into();
             render_sized(&mut app, &ctx, egui::vec2(660.0, 800.0));
             let viewport = app
                 .selection_view
@@ -15041,7 +15045,7 @@ mod tests {
             },
         );
         clip.thumbnail = Some(poster);
-        app.conversations.get_mut(&chat).unwrap().messages = vec![clip];
+        app.conversations.get_mut(&chat).unwrap().messages = vec![clip].into();
         let bubble = crate::ui::conversation::bubble_id(&chat, "tall-video").with("rect");
         // A picture paints as a rectangle filled with its texture. The
         // poster is the one painted inside the bubble with only part of its
@@ -15102,7 +15106,8 @@ mod tests {
                     media: picture,
                     motion: None,
                 },
-            )];
+            )]
+            .into();
             render(&mut app, &ctx);
             let shapes = frame_sized(&mut app, &ctx, 780.0, vec![]);
             let rect = ctx
@@ -15153,7 +15158,8 @@ mod tests {
                 voice_note: true,
                 waveform: demo_waveform(),
             },
-        )];
+        )]
+        .into();
         render(&mut app, &ctx);
         let click = |app: &mut App, id: egui::Id, button: egui::PointerButton| {
             let pos = ctx
@@ -15213,7 +15219,8 @@ mod tests {
                 voice_note: true,
                 waveform: demo_waveform(),
             },
-        )];
+        )]
+        .into();
         render(&mut app, &ctx);
         let click = |app: &mut App, id: egui::Id, button: egui::PointerButton| {
             let pos = ctx
@@ -20642,7 +20649,7 @@ mod tests {
                     message.id = id.into();
                     message
                 })
-                .to_vec();
+                .into();
             app.selection = Some((chat.clone(), vec!["pdf-1".into()]));
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -21356,7 +21363,8 @@ mod tests {
                     caption: None,
                     media: photo,
                 },
-            )];
+            )]
+            .into();
             app.open_message_menu = Some((chat.clone(), "copy-photo".into()));
             render(&mut app, &ctx);
             let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
@@ -21692,7 +21700,8 @@ mod tests {
             false,
             100,
             Content::text("Forward me"),
-        )];
+        )]
+        .into();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         for _ in 0..3 {
@@ -21820,7 +21829,8 @@ mod tests {
             false,
             100,
             Content::text("Double-click me"),
-        )];
+        )]
+        .into();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         for _ in 0..3 {
@@ -24554,7 +24564,8 @@ mod tests {
             false,
             1_700_000_000,
             Content::text("A forgiving selection target"),
-        )];
+        )]
+        .into();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         render(&mut app, &ctx);
@@ -24631,7 +24642,7 @@ mod tests {
             1_700_000_000,
             Content::text("https://example.com/"),
         );
-        app.conversations.get_mut(&chat).unwrap().messages = vec![row];
+        app.conversations.get_mut(&chat).unwrap().messages = vec![row].into();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         app.backend.record_demo_commands();
@@ -24728,7 +24739,8 @@ mod tests {
                     Content::text("Original text"),
                 ),
                 row,
-            ];
+            ]
+            .into();
             let ctx = egui::Context::default();
             app.attach(&ctx);
             for _ in 0..3 {
@@ -24795,7 +24807,8 @@ mod tests {
             message(&chat, "left", false, 100, Content::text("Left first")),
             message(&chat, "right", true, 200, Content::text("Right second")),
             message(&chat, "last", false, 300, Content::text("Left last")),
-        ];
+        ]
+        .into();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         render(&mut app, &ctx);
@@ -24870,7 +24883,8 @@ mod tests {
         app.conversations.get_mut(&chat).unwrap().messages = vec![
             message(&chat, "text", false, 100, Content::text("Double-click me")),
             message(&chat, "gone", false, 200, Content::Revoked),
-        ];
+        ]
+        .into();
         let ctx = egui::Context::default();
         app.attach(&ctx);
         for _ in 0..3 {
@@ -26046,7 +26060,7 @@ mod tests {
             app.conversations.insert(
                 chat.clone(),
                 crate::app::Conversation {
-                    messages: vec![reply],
+                    messages: vec![reply].into(),
                     requested: true,
                     complete: true,
                     ..Default::default()
@@ -26725,7 +26739,7 @@ mod tests {
             Content::text("A synthetic message"),
         );
         row.sender = sender.into();
-        app.conversations.get_mut(&group).unwrap().messages = vec![row];
+        app.conversations.get_mut(&group).unwrap().messages = vec![row].into();
         app.open_chat = Some(group.clone());
         app.settings.show_shortcut_hints = false;
         app.focus_composer = true;
@@ -28670,7 +28684,7 @@ mod tests {
                 )
             })
             .collect();
-        app.conversations.entry(chat).or_default().messages = rows;
+        app.conversations.entry(chat).or_default().messages = rows.into();
 
         render(&mut app, &ctx);
 
@@ -28714,7 +28728,7 @@ mod tests {
                 row
             })
             .collect();
-        app.conversations.entry(chat.clone()).or_default().messages = rows;
+        app.conversations.entry(chat.clone()).or_default().messages = rows.into();
 
         render(&mut app, &ctx);
 
