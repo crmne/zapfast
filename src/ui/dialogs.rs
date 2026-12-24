@@ -2517,13 +2517,12 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
             && ui.input(|input| input.key_pressed(egui::Key::Enter));
     ui.add_space(4.0);
     // As on the phone, each contact chooses; the choice starts the next one.
+    let to_phone = crate::i18n::gettext(app.locale, "Also save to your phone's contacts");
     ui.add_enabled(
         named,
-        egui::Checkbox::new(
-            &mut app.new_contact_to_phone,
-            crate::i18n::gettext(app.locale, "Also save to your phone's contacts"),
-        ),
-    );
+        egui::Checkbox::new(&mut app.new_contact_to_phone, crate::bidi::atom(&*to_phone)),
+    )
+    .bidi_name(&to_phone);
     let to_phone = Some(app.new_contact_to_phone);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
