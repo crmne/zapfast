@@ -1237,6 +1237,9 @@ the theme of the number last on screen. A theme written to `settings.json`
 while ZapFast is closed becomes the theme of the number it opens on.
 To keep messages off the screen, turn off **Show message content in
 notifications** in Settings: notifications then say only "New message".
+Messages that arrive within 5 seconds of a chat's notification make no new
+notification or sound, so a burst of messages announces itself once; in a group,
+a mention of you or a reply to you still notifies at once.
 To hear less from busy chats, set **Limit repeat notifications** in
 **Settings > Notifications** to direct messages, groups, or both: a chat then
 sends one notification, then stays quiet for 10 minutes or until you read it,
