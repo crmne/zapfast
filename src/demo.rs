@@ -12187,6 +12187,8 @@ mod tests {
             ("crop", wide),
             ("picture-marks", wide),
             ("picture-marks", narrow),
+            ("camera", wide),
+            ("camera", narrow),
         ];
         for footprint in footprints {
             for (page, size) in pages {
