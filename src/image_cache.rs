@@ -122,6 +122,13 @@ pub(crate) fn is_resident(ctx: &egui::Context, uri: &str) -> bool {
         })
 }
 
+/// Decoded bytes the image under `uri` is weighed at, if it is resident.
+pub(crate) fn resident_bytes(ctx: &egui::Context, uri: &str) -> Option<usize> {
+    let registry = ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))?;
+    let entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+    entries.get(uri).map(Entry::cost)
+}
+
 /// Whether `uri` is currently tracked as resident under
 /// [`egui::TextureOptions::default()`], without updating its recency or
 /// triggering a load.

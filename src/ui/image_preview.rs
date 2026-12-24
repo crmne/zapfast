@@ -884,6 +884,13 @@ fn prefetch_neighbors(
         return;
     }
 
+    // A phone's full photo fills the image budget alone: anything loaded
+    // beside it would be decoded only for the next sweep to throw it away.
+    let shown = preview
+        .path()
+        .and_then(|path| crate::image_cache::resident_bytes(ctx, &crate::util::image_uri(path)))
+        .unwrap_or(0);
+    let budget = PREFETCH_BUDGET.min(crate::image_cache::BUDGET.saturating_sub(shown));
     let mut planned_bytes = 0usize;
     let mut pending = Vec::new();
     for (uri, bytes) in candidates {
@@ -893,7 +900,7 @@ fn prefetch_neighbors(
         let Some(next_total) = planned_bytes.checked_add(bytes) else {
             continue;
         };
-        if next_total > PREFETCH_BUDGET {
+        if next_total > budget {
             continue;
         }
         planned_bytes = next_total;
@@ -2927,6 +2934,53 @@ mod tests {
             crate::image_cache::is_resident(&ctx, &crate::util::image_uri(&huge_header)),
             "re-probing replaced file must admit newly small replacement"
         );
+    }
+
+    /// Beside a photo that takes the whole image budget itself, a neighbour is
+    /// not decoded: the next sweep would only throw it away again.
+    #[test]
+    fn neighbor_prefetch_leaves_room_for_the_photo_on_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let shown = dir.path().join("shown.png");
+        let next = dir.path().join("next.png");
+        for path in [&shown, &next] {
+            image::RgbImage::from_pixel(32, 24, image::Rgb([10, 20, 30]))
+                .save(path)
+                .unwrap();
+        }
+        let item = |id: &str, path: &Path| MediaItem {
+            id: id.into(),
+            card: None,
+            timestamp: 0,
+            video: false,
+            path: Some(path.to_path_buf()),
+            thumbnail: None,
+            sender: String::new(),
+            sender_name: None,
+        };
+        let album = [item("m-shown", &shown), item("m-next", &next)];
+        for (bytes, prefetched) in [
+            (crate::image_cache::BUDGET, false),
+            (crate::image_cache::BUDGET / 2, true),
+        ] {
+            let ctx = egui::Context::default();
+            crate::bounded_image::install(&ctx);
+            let uri = crate::util::image_uri(&shown);
+            crate::image_cache::touch_with_options(&ctx, &uri, VIEWER_TEXTURE_OPTIONS);
+            crate::image_cache::sized(&ctx, &uri, bytes);
+            let mut preview =
+                PreviewState::new(Some(shown.clone()), "chat".into(), "m-shown".into());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !preview.prefetch_state().is_done() {
+                assert!(std::time::Instant::now() < deadline, "prefetch never ended");
+                prefetch_neighbors(&ctx, &mut preview, &album, Some(0));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(
+                crate::image_cache::is_resident(&ctx, &crate::util::image_uri(&next)),
+                prefetched
+            );
+        }
     }
 
     #[test]
