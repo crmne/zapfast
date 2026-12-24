@@ -5133,7 +5133,7 @@ fn phone_history_link(
 /// Live chat activity with stacked avatars, typing dots, and a recording icon.
 fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, ChatActivity)]) {
     let palette = view.palette;
-    ui.horizontal(|ui| {
+    super::mirror::horizontal(ui, view.locale.rtl(), |ui| {
         if shows_sender_pictures(view.chat) {
             let count = typers.len().min(3);
             let step = SENDER_AVATAR * 0.6;
@@ -5182,7 +5182,7 @@ fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, 
                 // a control's height and the bubble to twice a message's (#830).
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), line),
-                    Layout::left_to_right(Align::Center),
+                    super::mirror::start_to_end(view.locale.rtl(), Align::Center),
                     |ui| {
                         ui.set_min_height(line);
                         if recording {
@@ -5696,7 +5696,7 @@ fn bubble(
                         let mut on_tile = ui.new_child(
                             egui::UiBuilder::new()
                                 .max_rect(tile.shrink(TILE_REACTION_INSET))
-                                .layout(Layout::left_to_right(Align::Max)),
+                                .layout(super::mirror::start_to_end(view.locale.rtl(), Align::Max)),
                         );
                         reactions(&mut on_tile, view, member, actions);
                     }
@@ -7961,10 +7961,13 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
         .frame(widgets::menu_frame(&palette))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            let rtl = view.locale.rtl();
+            // Mirrored, the first chip is the rightmost, as in the chat list's
+            // filters.
             egui::ScrollArea::horizontal()
                 .id_salt("reaction-summary")
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    super::mirror::horizontal(ui, rtl, |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let own = own_reaction(message);
                         for (emoji, people) in &groups {
@@ -7997,7 +8000,12 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                 .show(ui, |ui| {
                     for (emoji, people) in &groups {
                         for reaction in people {
-                            ui.horizontal(|ui| {
+                            super::mirror::horizontal(ui, rtl, |ui| {
+                                // Mirrored, the row starts beside the scroll
+                                // bar and ends clear of it.
+                                if rtl {
+                                    ui.add_space(bar_room);
+                                }
                                 let who = name(reaction);
                                 let id = if reaction.from_me {
                                     view.me.unwrap_or(&reaction.sender)
@@ -8042,9 +8050,11 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
                                 }
                                 if mixed {
                                     ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        super::mirror::end_to_start(rtl, Align::Center),
                                         |ui| {
-                                            ui.add_space(bar_room);
+                                            if !rtl {
+                                                ui.add_space(bar_room);
+                                            }
                                             let drawn = widgets::rich_text(
                                                 ui,
                                                 emoji,
@@ -13580,7 +13590,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
     // microphone records again.
     ui.allocate_ui_with_layout(
         vec2(ui.available_width().max(0.0), row_height),
-        egui::Layout::left_to_right(egui::Align::Center),
+        super::mirror::start_to_end(locale.rtl(), Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if theme::circle_button(
@@ -13728,10 +13738,15 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::ResumeRecording);
                 }
             } else {
-                // Recent audio levels, newest on the right against pause.
+                // Recent audio levels, newest at the end against pause.
                 let shown = &levels[levels.len().saturating_sub(count)..];
                 for (index, level) in shown.iter().enumerate() {
-                    let x = rect.right() - (shown.len() - index) as f32 * pitch + 1.0;
+                    let from_end = (shown.len() - index) as f32 * pitch - 1.0;
+                    let x = if locale.rtl() {
+                        rect.left() + from_end
+                    } else {
+                        rect.right() - from_end
+                    };
                     ui.painter().rect_filled(
                         Rect::from_center_size(
                             egui::pos2(x, rect.center().y),

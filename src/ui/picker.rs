@@ -871,9 +871,14 @@ fn emoji_grid(
                         vec2(ui.available_width(), row_height),
                         Sense::hover(),
                     );
+                    let (x, anchor) = if app.locale.rtl() {
+                        (rect.right() - 10.0, Align2::RIGHT_BOTTOM)
+                    } else {
+                        (rect.left() + 4.0, Align2::LEFT_BOTTOM)
+                    };
                     ui.painter().bidi_text(
-                        pos2(rect.left() + 4.0, rect.bottom() - 8.0),
-                        Align2::LEFT_BOTTOM,
+                        pos2(x, rect.bottom() - 8.0),
+                        anchor,
                         section_name(app.locale, label).as_ref(),
                         theme::semibold(12.5),
                         palette.secondary,

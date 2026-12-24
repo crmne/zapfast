@@ -13970,6 +13970,124 @@ mod tests {
         assert!(keys.right() <= title.right() - 8.0, "{keys:?} {title:?}");
     }
 
+    /// How far from the reading start of a 1180-point window `rect` begins.
+    fn from_reading_start(locale: crate::i18n::Locale, rect: egui::Rect) -> f32 {
+        if locale.rtl() {
+            1180.0 - rect.right()
+        } else {
+            rect.left()
+        }
+    }
+
+    /// The dots of someone typing hug the side received messages are on, in a
+    /// bubble no wider than they need.
+    #[test]
+    fn the_typing_bubble_is_on_the_received_side() {
+        use crate::i18n::Locale;
+        let chat = SAMPLES[1].id;
+        let bubble = |locale| {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some("group-info"));
+            app.locale = locale;
+            render(&mut app, &ctx);
+            render(&mut app, &ctx);
+            let id = crate::ui::conversation::typing_bubble_id(chat);
+            ctx.data(|data| data.get_temp::<egui::Rect>(id))
+                .expect("the typing bubble")
+        };
+        let english = bubble(Locale::English);
+        let arabic = bubble(Locale::Arabic);
+        assert!((arabic.width() - english.width()).abs() < 1.0, "{arabic:?}");
+        let (start, end) = (
+            from_reading_start(Locale::English, english),
+            from_reading_start(Locale::Arabic, arabic),
+        );
+        assert!((start - end).abs() < 2.0, "{english:?} {arabic:?}");
+    }
+
+    /// The recording strip, the running call's strip, the notices and the
+    /// linking steps each start on the side the interface reads from.
+    #[test]
+    fn strips_and_steps_start_on_the_reading_side() {
+        use crate::i18n::{Locale, gettext};
+        for locale in [Locale::English, Locale::Arabic, Locale::Hebrew] {
+            let (ctx, _) = painted_texts_in(locale, "recording");
+            let x = |tip: &'static str| {
+                let id = crate::ui::focus::named_button(&ctx, &gettext(locale, tip))
+                    .unwrap_or_else(|| panic!("{tip} is drawn"));
+                from_reading_start(locale, ctx.read_response(id).expect("a response").rect)
+            };
+            assert!(x("Discard") < x("Send"), "{locale:?} recording");
+
+            let (_, drawn) = painted_texts_in(locale, "call-strip");
+            let button = painted_rect(&drawn, &gettext(locale, "Return to the call"));
+            let name = drawn
+                .iter()
+                .find(|(text, rect)| {
+                    text == SAMPLES[0].name && rect.y_range().contains(button.center().y)
+                })
+                .expect("the strip's name")
+                .1;
+            assert!(
+                from_reading_start(locale, name) < from_reading_start(locale, button),
+                "{locale:?} call strip"
+            );
+
+            let (_, drawn) = painted_texts_in(locale, "toasts");
+            let toast = painted_rect(&drawn, "History loaded");
+            assert!(
+                from_reading_start(locale, toast) > 590.0,
+                "{locale:?}: {toast:?}"
+            );
+
+            let (_, drawn) = painted_texts_in(locale, "login");
+            let step = painted_rect(&drawn, &gettext(locale, "Open WhatsApp on your phone"));
+            let number = painted_rect(&drawn, "1.");
+            assert!(
+                from_reading_start(locale, number) < from_reading_start(locale, step),
+                "{locale:?}: {number:?} {step:?}"
+            );
+        }
+    }
+
+    /// The reaction list's chips start on the reading side and each row's
+    /// emoji ends on the other; the calendar's weeks run the same way, and the
+    /// emoji picker's headings line up with its search field's hint.
+    #[test]
+    fn popups_read_in_the_interface_direction() {
+        use crate::i18n::{Locale, gettext};
+        for locale in [Locale::English, Locale::Arabic] {
+            let (ctx, _) = painted_texts_in(locale, "reaction-list");
+            let chat = SAMPLES[1].id;
+            let chip = |emoji| {
+                let id = crate::ui::conversation::reaction_chip_id(chat, "group-photo", emoji);
+                from_reading_start(locale, ctx.read_response(id).expect("a chip").rect)
+            };
+            assert!(chip("🔥") < chip("🏆"), "{locale:?}");
+            let id = crate::ui::conversation::reaction_list_emoji_id(chat, "group-photo");
+            let emoji = ctx
+                .data(|data| data.get_temp::<Vec<egui::Rect>>(id))
+                .expect("the rows' emoji");
+            assert!(from_reading_start(locale, emoji[0]) > chip("🔥") + 150.0);
+
+            let (_, drawn) = painted_texts_in(locale, "chat-search-day");
+            let headings = crate::util::weekday_headings(locale);
+            let day = |at: usize| from_reading_start(locale, painted_rect(&drawn, &headings[at]));
+            assert!(day(0) < day(2), "{locale:?} calendar");
+
+            let (_, drawn) = painted_texts_in(locale, "picker");
+            let heading = painted_rect(&drawn, &gettext(locale, "Smileys & Emotion"));
+            let hint = painted_rect(&drawn, &gettext(locale, "Search emoji"));
+            let apart = from_reading_start(locale, hint) - from_reading_start(locale, heading);
+            assert!(
+                (0.0..60.0).contains(&apart),
+                "{locale:?}: {heading:?} {hint:?}"
+            );
+        }
+    }
+
     /// The community overview's header is the chat header's height, and its
     /// contents keep the same room on the left and the right.
     #[test]

@@ -142,7 +142,9 @@ pub fn paint_card_badge(
             pill.left().to_bits(),
             pill.top().to_bits(),
         ));
-        ui.interact(pill, id, Sense::hover()).bidi_hover_text(name);
+        // Hovered where a mirrored row shows it.
+        ui.interact(super::mirror::place(ui, pill), id, Sense::hover())
+            .bidi_hover_text(name);
     }
     width
 }

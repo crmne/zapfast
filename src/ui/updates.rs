@@ -407,13 +407,14 @@ fn header(
                             ui.add_space(4.0);
                         }
                         let width = ui.available_width().max(1.0);
+                        let start = if rtl { Align::Max } else { Align::Min };
                         ui.allocate_ui_with_layout(
                             vec2(width, 40.0),
                             match subtitle {
                                 // The name and the line under it align with
                                 // the picture's edges, as the chat header's.
-                                Some(_) => Layout::top_down(Align::Min),
-                                None => Layout::left_to_right(Align::Center),
+                                Some(_) => super::mirror::down(ui),
+                                None => super::mirror::from_start(ui, Align::Center),
                             },
                             |ui| match subtitle {
                                 Some(subtitle) => {
@@ -423,7 +424,7 @@ fn header(
                                         theme::semibold(15.0),
                                         palette.text,
                                     );
-                                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                                    ui.with_layout(Layout::bottom_up(start), |ui| {
                                         widgets::rich_text(
                                             ui,
                                             subtitle,

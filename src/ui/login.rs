@@ -227,7 +227,7 @@ fn qr_view(app: &mut App, ui: &mut egui::Ui, code: &str) {
     let step3 = crate::i18n::gettext(locale, "Tap Link a device and point the phone at this code");
     let steps = [&step1, &step2, &step3];
     for (index, step) in steps.iter().enumerate() {
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, locale.rtl(), |ui| {
             ui.add_space(12.0);
             theme::text(
                 ui,
@@ -286,7 +286,7 @@ fn pair_code_view(app: &mut App, ui: &mut egui::Ui, code: &str, phone: Option<&s
     );
     let steps = [&step1, &step2, &step3];
     for (index, step) in steps.iter().enumerate() {
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, locale.rtl(), |ui| {
             ui.add_space(12.0);
             theme::text(
                 ui,

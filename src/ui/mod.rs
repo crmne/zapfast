@@ -740,8 +740,14 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
         .map_or(20.0, |composer| {
             ctx.content_rect().bottom() - composer.top() + 12.0
         });
+    // Over the conversation, never the chat list: mirrored, it is on the left.
+    let (corner, offset) = if app.locale.rtl() {
+        (Align2::LEFT_BOTTOM, vec2(20.0, -bottom))
+    } else {
+        (Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom))
+    };
     egui::Area::new(egui::Id::unique("toasts"))
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom))
+        .anchor(corner, offset)
         .order(egui::Order::Tooltip)
         .interactable(has_error)
         .show(ctx, |ui| {
@@ -788,7 +794,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                             usize::MAX,
                         );
                         ui.set_width(laid.size().x + 26.0 + buttons);
-                        ui.horizontal(|ui| {
+                        mirror::horizontal(ui, app.locale.rtl(), |ui| {
                             ui.set_min_height(text.size().y.max(26.0));
                             let (icon, color) = if error {
                                 (Icon::CircleAlert, palette.danger)
@@ -804,38 +810,35 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                 data.insert_temp(toast_close_id(index).with("text"), rect);
                             });
                             if error {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let close = theme::icon_button(
-                                            ui,
-                                            Icon::X,
-                                            14.0,
-                                            palette.secondary,
-                                            palette.text,
-                                            &crate::i18n::gettext(app.locale, "Dismiss"),
-                                        );
-                                        // Store the rect for interaction tests.
-                                        ui.ctx().data_mut(|data| {
-                                            data.insert_temp(toast_close_id(index), close.rect)
-                                        });
-                                        if close.clicked() {
-                                            actions.push(Action::DismissToast(index));
-                                        }
-                                        if theme::icon_button(
-                                            ui,
-                                            Icon::Copy,
-                                            14.0,
-                                            palette.secondary,
-                                            palette.text,
-                                            &crate::i18n::gettext(app.locale, "Copy this message"),
-                                        )
-                                        .clicked()
-                                        {
-                                            actions.push(Action::CopyText(toast.message.clone()));
-                                        }
-                                    },
-                                );
+                                ui.with_layout(mirror::from_end(ui, egui::Align::Center), |ui| {
+                                    let close = theme::icon_button(
+                                        ui,
+                                        Icon::X,
+                                        14.0,
+                                        palette.secondary,
+                                        palette.text,
+                                        &crate::i18n::gettext(app.locale, "Dismiss"),
+                                    );
+                                    // Store the rect for interaction tests.
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(toast_close_id(index), close.rect)
+                                    });
+                                    if close.clicked() {
+                                        actions.push(Action::DismissToast(index));
+                                    }
+                                    if theme::icon_button(
+                                        ui,
+                                        Icon::Copy,
+                                        14.0,
+                                        palette.secondary,
+                                        palette.text,
+                                        &crate::i18n::gettext(app.locale, "Copy this message"),
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(Action::CopyText(toast.message.clone()));
+                                    }
+                                });
                             }
                         });
                     });

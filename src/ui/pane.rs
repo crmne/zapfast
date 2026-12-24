@@ -507,7 +507,8 @@ fn month_header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let month = app.chat_search_month;
     let current = util::today();
     let latest = (month.year(), month.month()) >= (current.year(), current.month());
-    ui.horizontal(|ui| {
+    let rtl = app.locale.rtl();
+    super::mirror::horizontal(ui, rtl, |ui| {
         theme::text(
             ui,
             util::month_heading(app.locale, month),
@@ -519,7 +520,7 @@ fn month_header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             if !latest
                 && theme::icon_button(
                     ui,
-                    Icon::ChevronRight,
+                    super::mirror::icon(Icon::ChevronRight, rtl),
                     16.0,
                     palette.secondary,
                     palette.text,
@@ -531,7 +532,7 @@ fn month_header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             }
             if theme::icon_button(
                 ui,
-                Icon::ChevronLeft,
+                super::mirror::icon(Icon::ChevronLeft, rtl),
                 16.0,
                 palette.secondary,
                 palette.text,
@@ -552,14 +553,16 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let head = 18.0;
     let height = head + 4.0 + CELL * 6.0;
     let (rect, _) = ui.allocate_exact_size(vec2(block, height), Sense::hover());
-    let left = rect.left();
     let top = rect.top() + head + 4.0;
+    // The week runs in the reading direction: Monday on the right, mirrored.
+    let rtl = app.locale.rtl();
+    let column = |day: usize| {
+        let day = if rtl { 6 - day } else { day };
+        rect.left() + CELL * day as f32 + CELL / 2.0
+    };
     for (offset, name) in util::weekday_headings(app.locale).iter().enumerate() {
         ui.painter().bidi_text(
-            pos2(
-                left + CELL * offset as f32 + CELL / 2.0,
-                rect.top() + head / 2.0,
-            ),
+            pos2(column(offset), rect.top() + head / 2.0),
             Align2::CENTER_CENTER,
             name,
             theme::regular(11.0),
@@ -575,7 +578,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         let index = lead + usize::try_from(day - 1).unwrap_or(0);
         let cell = Rect::from_center_size(
             pos2(
-                left + CELL * (index % 7) as f32 + CELL / 2.0,
+                column(index % 7),
                 top + CELL * (index / 7) as f32 + CELL / 2.0,
             ),
             Vec2::splat(CELL),
