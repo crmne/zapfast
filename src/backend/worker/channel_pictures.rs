@@ -149,6 +149,8 @@ impl Worker {
                         full,
                         force,
                         attempt,
+                        // Not a profile-picture lookup, so it paces none.
+                        limited: false,
                     });
                 }
             }

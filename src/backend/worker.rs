@@ -1441,6 +1441,8 @@ pub async fn run(
         older_warned: HashSet::new(),
         phone_silence_shown: false,
         pending_avatars: HashMap::new(),
+        avatar_lookups: HashSet::new(),
+        avatar_pace: Default::default(),
         channel_pictures: Default::default(),
         sticker_fetches: HashSet::new(),
         sticker_downloads: HashSet::new(),
@@ -1911,8 +1913,14 @@ enum AwaitingAck {
     Timer(disappearing::TimerAck),
 }
 
-/// A profile-picture lookup waiting for the connection, and how it must be
-/// retried.
+/// Profile-picture lookups in flight at once. The chat list asks for every
+/// row's picture together, and WhatsApp answers a burst with `429`.
+const AVATARS_IN_FLIGHT: usize = 4;
+/// How long a profile-picture lookup may hold its place among those.
+const AVATAR_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A profile-picture lookup waiting for the connection or its turn, and how
+/// it must be retried.
 #[derive(Clone, Copy, Default)]
 struct PendingAvatar {
     /// Failures since the picture was last asked for.
@@ -2113,6 +2121,10 @@ struct Worker {
     phone_silence_shown: bool,
     /// Deferred profile-picture requests and how to retry them.
     pending_avatars: HashMap<(String, bool), PendingAvatar>,
+    /// Profile-picture lookups in flight.
+    avatar_lookups: HashSet<(String, bool)>,
+    /// Holds every profile-picture lookup back after a rate limit.
+    avatar_pace: sticker_pace::Pace,
     /// Followed channels' pictures, which no profile-picture lookup finds.
     channel_pictures: channel_pictures::ChannelPictures,
     /// Active recent-sticker downloads by hash.
@@ -5603,6 +5615,8 @@ impl Worker {
         // No phone is linked to be silent any more.
         self.retract_phone_silence();
         self.pending_avatars.clear();
+        self.avatar_lookups.clear();
+        self.avatar_pace = Default::default();
         // A star request belongs to the account that just left. A task that
         // finishes after logout must not write the next account, whose
         // generations start over.
@@ -10403,18 +10417,26 @@ impl Worker {
                 full,
                 path,
                 changed,
-            } => self.emit(Event::Avatar {
-                id,
-                full,
-                path,
-                changed,
-            }),
+            } => {
+                self.avatar_lookups.remove(&(id.clone(), full));
+                self.emit(Event::Avatar {
+                    id,
+                    full,
+                    path,
+                    changed,
+                });
+                self.start_waiting_avatars();
+            }
             Command::AvatarFailed {
                 id,
                 full,
                 force,
                 attempt,
-            } => self.avatar_failed(id, full, force, attempt),
+                limited,
+            } => {
+                self.avatar_failed(id, full, force, attempt, limited);
+                self.start_waiting_avatars();
+            }
             Command::LearnNumbers(numbers) => {
                 for (lid, pn) in numbers {
                     self.learn_lid(&lid, &pn);
@@ -12492,18 +12514,22 @@ impl Worker {
             .client
             .as_ref()
             .is_some_and(|client| client.is_socket_connected());
-        let Some(client) = self.client.clone().filter(|_| connected) else {
-            // Defer profile-picture lookup until connected, keeping a forced
-            // lookup forced and its failure count across the wait.
-            let pending = self.pending_avatars.entry((id, full)).or_default();
+        let key = (id.clone(), full);
+        let admitted = connected && self.avatar_admitted(&key, Instant::now());
+        let Some(client) = self.client.clone().filter(|_| admitted) else {
+            // Defer profile-picture lookup until connected and its turn,
+            // keeping a forced lookup forced and its failure count across the
+            // wait.
+            let pending = self.pending_avatars.entry(key).or_default();
             pending.attempts = pending.attempts.max(attempt);
             pending.force |= force;
             return;
         };
+        self.avatar_lookups.insert(key);
         let commands = self.commands.clone();
         let community = self.archive.is_community(&id);
         tokio::spawn(async move {
-            let fetched = async {
+            let fetched = tokio::time::timeout(AVATAR_TIMEOUT, async {
                 let mut picture = None;
                 let mut failed = false;
                 'lookup: for jid in &candidates {
@@ -12534,6 +12560,11 @@ impl Worker {
                             Ok(None) => {}
                             Err(error) => {
                                 log::debug!("picture lookup failed: {error}");
+                                let error = error.to_string();
+                                // Asking for the other size would be refused too.
+                                if sticker_pace::rate_limited(&error) {
+                                    return Err(error);
+                                }
                                 failed = true;
                             }
                         }
@@ -12549,8 +12580,9 @@ impl Worker {
                 download_avatar(picture.url, path)
                     .await
                     .map(|(path, changed)| Some((path, changed)))
-            }
-            .await;
+            })
+            .await
+            .unwrap_or_else(|_| Err("timed out".to_owned()));
             match fetched {
                 Ok(found) => {
                     let (path, changed) = match found {
@@ -12571,42 +12603,85 @@ impl Worker {
                         full,
                         force,
                         attempt,
+                        limited: sticker_pace::rate_limited(&error),
                     });
                 }
             }
         });
     }
 
+    /// Whether a profile-picture lookup may start now: not while another asks
+    /// for the same picture, enough are in flight, or WhatsApp asked to wait.
+    fn avatar_admitted(&self, key: &(String, bool), now: Instant) -> bool {
+        self.avatar_lookups.len() < AVATARS_IN_FLIGHT
+            && !self.avatar_lookups.contains(key)
+            && self.avatar_pace.open(now)
+    }
+
     /// Records a failed lookup. The count is kept across retries, so the
     /// fallback in [`Self::retry_pending_avatars`] is reached and the asking
-    /// stops.
-    fn avatar_failed(&mut self, id: String, full: bool, force: bool, attempt: u32) {
-        let pending = self.pending_avatars.entry((id, full)).or_default();
-        pending.attempts = pending.attempts.max(attempt + 1);
+    /// stops. A rate limit says nothing about the picture, so it holds every
+    /// lookup back instead of counting.
+    fn avatar_failed(&mut self, id: String, full: bool, force: bool, attempt: u32, limited: bool) {
+        let key = (id, full);
+        self.avatar_lookups.remove(&key);
+        let now = Instant::now();
+        // Lookups refused together are one refusal.
+        if limited && self.avatar_pace.open(now) {
+            log::warn!("profile pictures paused: the server asked to slow down");
+            self.avatar_pace.limited(now);
+        }
+        let failures = if limited { attempt } else { attempt + 1 };
+        let pending = self.pending_avatars.entry(key).or_default();
+        pending.attempts = pending.attempts.max(failures);
         pending.force |= force;
     }
 
     /// Retries deferred or failed profile-picture requests.
     fn retry_avatars(&mut self) {
-        if !self
-            .client
+        if self.avatars_connected() {
+            self.retry_pending_avatars();
+        }
+    }
+
+    /// Gives the places finished lookups left to pictures still waiting for
+    /// their first. Failed ones wait for the clock's next tick.
+    fn start_waiting_avatars(&mut self) {
+        if self.avatars_connected() {
+            self.ask_pending_avatars(|pending| pending.attempts == 0);
+        }
+    }
+
+    fn avatars_connected(&self) -> bool {
+        self.client
             .as_ref()
             .is_some_and(|client| client.is_socket_connected())
-        {
-            return;
-        }
-        self.retry_pending_avatars();
     }
 
     /// Asks again for every picture held for the connection, once the link
     /// is up.
     fn retry_pending_avatars(&mut self) {
-        let due: Vec<(String, bool)> = self.pending_avatars.keys().cloned().collect();
-        for (id, full) in due {
-            let pending = self
-                .pending_avatars
-                .remove(&(id.clone(), full))
-                .unwrap_or_default();
+        self.ask_pending_avatars(|_| true);
+    }
+
+    fn ask_pending_avatars(&mut self, wanted: impl Fn(&PendingAvatar) -> bool) {
+        let now = Instant::now();
+        let mut due: Vec<(String, bool)> = self
+            .pending_avatars
+            .iter()
+            .filter(|(_, pending)| wanted(pending))
+            .map(|(key, _)| key.clone())
+            .collect();
+        // The list's small pictures come before the full ones.
+        due.sort_by_key(|(_, full)| *full);
+        for key in due {
+            // Channels' pictures come from the media servers, not a lookup.
+            let paced = !key.0.ends_with("@newsletter");
+            if paced && !self.avatar_admitted(&key, now) {
+                continue;
+            }
+            let pending = self.pending_avatars.remove(&key).unwrap_or_default();
+            let (id, full) = key;
             if pending.attempts >= 3 {
                 let path = last_avatar(&self.avatar_file(&id, full));
                 self.emit(Event::Avatar {
@@ -23617,6 +23692,8 @@ mod receipt_tests {
             older_warned: HashSet::new(),
             phone_silence_shown: false,
             pending_avatars: HashMap::new(),
+            avatar_lookups: HashSet::new(),
+            avatar_pace: Default::default(),
             channel_pictures: Default::default(),
             sticker_fetches: HashSet::new(),
             sticker_downloads: HashSet::new(),
@@ -28359,6 +28436,7 @@ mod receipt_tests {
                     full: false,
                     force: true,
                     attempt,
+                    limited: false,
                 })
                 .await;
             worker.retry_pending_avatars();
@@ -28423,6 +28501,45 @@ mod receipt_tests {
             "different bytes changed"
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    }
+
+    /// The chat list asks for every row's picture at once; only a few lookups
+    /// go out together, and never two for the same picture.
+    #[test]
+    fn only_a_few_avatar_lookups_run_at_once() {
+        let (mut worker, _events, _, _) = worker();
+        let now = Instant::now();
+        let key = |n: usize| (format!("{n}@s.whatsapp.net"), false);
+        for n in 0..AVATARS_IN_FLIGHT {
+            assert!(worker.avatar_admitted(&key(n), now));
+            worker.avatar_lookups.insert(key(n));
+            assert!(!worker.avatar_admitted(&key(n), now), "never twice");
+        }
+        assert!(!worker.avatar_admitted(&key(99), now));
+        worker.avatar_failed(key(0).0, false, false, 0, false);
+        assert!(worker.avatar_admitted(&key(99), now), "its place is free");
+    }
+
+    /// A rate limit holds every lookup back and uses up no try, so pictures
+    /// are not given up on for asking too fast.
+    #[test]
+    fn a_rate_limited_avatar_lookup_waits_without_using_up_a_try() {
+        let (mut worker, events, _, _) = worker();
+        let other = ("other@s.whatsapp.net".to_owned(), false);
+        for _ in 0..AVATARS_IN_FLIGHT {
+            worker.avatar_failed(PEER.to_owned(), false, true, 2, true);
+        }
+        let now = Instant::now();
+        assert!(!worker.avatar_admitted(&other, now));
+        assert!(
+            worker.avatar_admitted(&other, now + Duration::from_secs(30)),
+            "refused together, they pause once"
+        );
+        worker.retry_pending_avatars();
+        let pending = worker.pending_avatars[&(PEER.to_owned(), false)];
+        assert_eq!(pending.attempts, 2);
+        assert!(pending.force);
+        assert!(events.try_recv().is_err(), "nothing is given up");
     }
 
     /// A picture past its freshness shows while it is looked up again, and

@@ -1161,6 +1161,8 @@ pub enum Command {
         force: bool,
         /// The failed attempt's number, which the retry counts.
         attempt: u32,
+        /// WhatsApp refused it for asking too fast.
+        limited: bool,
     },
     /// Internal account about-text result.
     MeInfo {
