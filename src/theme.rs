@@ -317,10 +317,6 @@ impl Palette {
         Stroke::new(1.0, self.text.gamma_multiply(0.08))
     }
 
-    /// The palette for a message bubble's contents. Secondary and dim text,
-    /// and the read ticks, move toward the text colour just far enough to
-    /// stay readable on the bubble: a grey that reads on the panel can vanish
-    /// on the outgoing bubble. Works for custom themes as well.
     /// The colour of focus outlines: the theme's `focus`, or its accent.
     pub fn focus(&self) -> Color32 {
         self.focus.unwrap_or(self.accent)
@@ -337,6 +333,10 @@ impl Palette {
         }
     }
 
+    /// The palette for a message bubble's contents. Secondary and dim text,
+    /// and the read ticks, move toward the text colour just far enough to
+    /// stay readable on the bubble: a grey that reads on the panel can vanish
+    /// on the outgoing bubble. Works for custom themes as well.
     pub fn on_bubble(&self, own: bool) -> Self {
         let fill = if own { self.bubble_out } else { self.bubble_in };
         // Buttons and icons inside a bubble tint it with the accent, which in
