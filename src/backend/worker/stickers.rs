@@ -304,6 +304,18 @@ async fn push_favorite(client: &Client, push: FavoritePush) -> Result<Vec<u8>, S
     Ok(encoded)
 }
 
+/// An archived sticker's sound under its picture's hash, when it carries one.
+fn archived_sound(
+    sticker: &crate::archive::ArchivedSticker,
+) -> Option<(String, wa::message::AudioMessage)> {
+    let message = wa::Message::decode_from_slice(sticker.raw.as_deref()?).ok()?;
+    let base = message.base_message();
+    Some((
+        sticker_of(base).and_then(|sticker| sticker_hash(sticker.file_sha256.as_deref(), None))?,
+        sticker_audio_of(base)?.clone(),
+    ))
+}
+
 /// A chat sticker's content hash, so copies from different messages count
 /// once, or its path when the message carries no hash.
 fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
@@ -347,14 +359,24 @@ impl Worker {
             }
         }
         self.sticker_sounds.clear();
+        // Sounds of rows no tile shows are a fallback only: the sticker the
+        // picker displays keeps its own sound, and a hidden or removed copy
+        // lends one only when the displayed copy has none.
+        let mut withheld: Vec<(String, wa::message::AudioMessage)> = Vec::new();
         match self.archive.recent_stickers(80, true) {
             Ok(rows) => {
                 for sticker in rows {
-                    self.keep_sticker_sound(&sticker);
                     let hash = archived_hash(&sticker);
                     // Audio and Lottie stickers were once known by their file
                     // here, and removed from Recent under it.
                     let file = sticker.path.display().to_string();
+                    let tile_shows_it = !hidden(&file, sticker.last_used)
+                        && (listed.contains_key(&hash) || !hidden(&hash, sticker.last_used));
+                    if tile_shows_it {
+                        self.keep_sticker_sound(&sticker);
+                    } else {
+                        withheld.extend(archived_sound(&sticker));
+                    }
                     if hidden(&file, sticker.last_used) {
                         continue;
                     }
@@ -405,6 +427,9 @@ impl Worker {
                 }
             }
         };
+        for (hash, audio) in withheld {
+            self.sticker_sounds.entry(hash).or_insert(audio);
+        }
         let listed: Vec<PathBuf> = favorites
             .iter()
             .chain(&recent)
@@ -426,21 +451,8 @@ impl Worker {
     /// Rows come newest first, so the newest sound of a picture is kept, and
     /// a copy sent without sound never hides it.
     fn keep_sticker_sound(&mut self, sticker: &crate::archive::ArchivedSticker) {
-        let Some(message) = sticker
-            .raw
-            .as_deref()
-            .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
-        else {
-            return;
-        };
-        let base = message.base_message();
-        if let (Some(audio), Some(hash)) = (
-            sticker_audio_of(base),
-            sticker_of(base).and_then(|sticker| sticker_hash(sticker.file_sha256.as_deref(), None)),
-        ) {
-            self.sticker_sounds
-                .entry(hash)
-                .or_insert_with(|| audio.clone());
+        if let Some((hash, audio)) = archived_sound(sticker) {
+            self.sticker_sounds.entry(hash).or_insert(audio);
         }
     }
 
@@ -1523,6 +1535,89 @@ mod tests {
         assert!(recent(&mut worker).is_empty());
         send(&worker, "s2", 300);
         assert_eq!(recent(&mut worker), std::slice::from_ref(&path));
+    }
+
+    /// The sticker the picker shows keeps its own sound: a copy hidden by
+    /// its removal from Recent lends a sound only when the displayed copy
+    /// has none, never instead of it.
+    #[tokio::test]
+    async fn the_displayed_stickers_sound_wins_over_a_removed_copys() {
+        use crate::model::{Content, Media, MediaState};
+        use sha2::{Digest, Sha256};
+        let (mut worker, root, _bot, _commands, _events) = picker_worker().await;
+        worker.privacy_ready = true;
+        let bytes = b"loud";
+        let sent_path = root.path().join("sent.webp");
+        std::fs::write(&sent_path, bytes).unwrap();
+        let recv_path = root.path().join("recv.webp");
+        std::fs::write(&recv_path, bytes).unwrap();
+        let audio_sticker = |worker: &Worker,
+                             chat: &str,
+                             id: &str,
+                             at: i64,
+                             from_me: bool,
+                             path: PathBuf,
+                             sound: &str| {
+            let mut message = crate::archive::tests::message(chat, id, at, from_me);
+            message.content = Content::Sticker {
+                media: Media {
+                    mime: "image/webp".into(),
+                    size: 4,
+                    width: Some(512),
+                    height: Some(512),
+                    album: None,
+                    path: Some(path),
+                    state: MediaState::Idle,
+                },
+                animated: false,
+                audio: Some(Default::default()),
+            };
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.mimetype = Some("image/webp".into());
+            sticker.file_sha256 = Some(Sha256::digest(bytes).to_vec());
+            let mut audio = wa::message::AudioMessage::default();
+            audio.mimetype = Some(format!("audio/ogg; id={sound}"));
+            sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+                audio,
+            )));
+            let mut nested = wa::Message::default();
+            nested.sticker_message = MessageField::some(sticker);
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(nested);
+            let mut raw = wa::Message::default();
+            raw.audio_sticker_message = MessageField::some(wrapper);
+            worker
+                .archive
+                .insert_message(&message, Some(&raw.encode_to_vec()))
+                .expect("inserted");
+        };
+        // The hidden own-send is the newer row, so its sound would be the
+        // one kept if removal made no difference.
+        audio_sticker(
+            &worker,
+            "a@s.whatsapp.net",
+            "own",
+            300,
+            true,
+            sent_path.clone(),
+            "A",
+        );
+        worker
+            .archive
+            .remove_recent_sticker(&sent_path.display().to_string(), 400)
+            .unwrap();
+        audio_sticker(
+            &worker,
+            "b@s.whatsapp.net",
+            "got",
+            100,
+            false,
+            recv_path.clone(),
+            "B",
+        );
+        worker.emit_stickers();
+        let sound = worker.sticker_sound(&recv_path).expect("sound");
+        assert_eq!(sound.mimetype.as_deref(), Some("audio/ogg; id=B"));
     }
 
     /// Opening the picker once started every missing chat sticker at once,
