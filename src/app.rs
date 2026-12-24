@@ -3737,7 +3737,7 @@ impl App {
         self.chats
             .iter()
             .filter(|chat| {
-                !chat.archived && !chat.locked && chat.unread > 0 && self.chat_wears(chat, id)
+                !chat.archived && !chat.locked && chat.looks_unread() && self.chat_wears(chat, id)
             })
             .count()
     }
@@ -4532,11 +4532,11 @@ impl App {
         rows
     }
 
-    /// Archived chats with unread messages, for the Archived chip.
+    /// Archived chats that look unread, for the Archived badge.
     pub fn archived_unread(&self) -> usize {
         self.chats
             .iter()
-            .filter(|chat| chat.archived && !chat.locked && chat.unread > 0)
+            .filter(|chat| chat.archived && !chat.locked && chat.looks_unread())
             .count()
     }
 
@@ -23413,6 +23413,8 @@ mod tests {
             2,
             "unread chats, as the other chips count; archived and locked ones stay out"
         );
+        app.chats[3].marked_unread = true;
+        assert_eq!(app.label_unread("label-1"), 3, "marked unread counts too");
         assert!(app.chat_wears(&app.chats[1], "label-2"));
         assert!(!app.chat_wears(&app.chats[2], "label-1"));
     }
@@ -31075,6 +31077,10 @@ mod tests {
         app.apply(Action::ShowArchived(true), &ctx);
         assert_eq!(names(&app), ["Old"]);
         assert_eq!(app.archived_unread(), 1);
+        app.chats[2].unread = 0;
+        assert_eq!(app.archived_unread(), 0);
+        app.chats[2].marked_unread = true;
+        assert_eq!(app.archived_unread(), 1, "marked unread without a message");
         app.apply(Action::SetChatFilter(ChatFilter::All), &ctx);
         assert!(!app.show_archived, "choosing a filter leaves the archive");
         assert_eq!(names(&app), ["Ada"]);
