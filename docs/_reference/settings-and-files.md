@@ -311,6 +311,8 @@ Settings opens.
   General > Login Items, which macOS may ask you to allow there; inside a
   Flatpak the desktop's background portal asks first.
 - **Check for updates**: ask GitHub once a day whether a newer release exists.
+- **Check for updates now**: **Check now** asks at once, even with automatic
+  checks off, and the line beside it shows the result.
 - **Download updates automatically**: download and verify a new release in the
   background; restarting stays your choice. Package managers and Flatpak update
   ZapFast themselves.

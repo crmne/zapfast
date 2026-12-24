@@ -53,6 +53,29 @@ fn translated(locale: Locale, source: &'static str) -> Text {
     }
 }
 
+/// How the last check for a newer release went, in a sentence.
+fn update_status(app: &App) -> Text {
+    use crate::updates::CheckState;
+    let locale = app.locale;
+    let filled = |source, value: &str| {
+        let text = translated(locale, source);
+        Text {
+            shown: text.shown.replace("{}", value).into(),
+            source: text.source.replace("{}", value).into(),
+        }
+    };
+    match (&app.update_check, &app.update) {
+        (CheckState::Checking, _) => translated(locale, "Checking…"),
+        (CheckState::Failed(error), _) => filled("Could not check: {}", error),
+        (_, Some(release)) => filled("ZapFast {} is available", &release.version),
+        (CheckState::Checked, None) => filled(
+            "ZapFast {} is the newest version",
+            env!("CARGO_PKG_VERSION"),
+        ),
+        (CheckState::Unchecked, None) => filled("You have ZapFast {}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 /// The words a settings row is found by: its title and description, and for
 /// rows that draw themselves, the labels of what they contain.
 #[derive(Debug, Default)]
@@ -831,6 +854,22 @@ fn sections(app: &App) -> Vec<Section> {
             "Asks GitHub once a day, sending only the ZapFast version.",
         ),
         |settings| &mut settings.check_for_updates,
+    );
+    system.row(
+        translated(locale, "Check for updates now"),
+        update_status(app),
+        move |ui, app| {
+            let checking = app.update_check == crate::updates::CheckState::Checking;
+            let label = crate::i18n::gettext(locale, "Check now");
+            let clicked = ui
+                .add_enabled_ui(!checking, |ui| {
+                    theme::pill_button(ui, &app.palette, &label, false).clicked()
+                })
+                .inner;
+            if clicked {
+                app.actions.push(Action::CheckForUpdates);
+            }
+        },
     );
     system.toggle(
         translated(locale, "Download updates automatically"),
