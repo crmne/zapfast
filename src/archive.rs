@@ -1760,6 +1760,9 @@ impl Archive {
              FROM chats WHERE id = ?1",
             params![lid_chat, phone_chat],
         )?;
+        // Before the messages move: each chat counts its newest ones, which are
+        // the other chat's as well when both ids carried them.
+        let unread = self.unread_of_both(&lid_chat, &phone_chat)?;
         let copies = self.duplicate_copies(&lid_chat, &phone_chat)?;
         transaction.execute(
             "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
@@ -1853,7 +1856,7 @@ impl Archive {
             "UPDATE chats SET
                 name = CASE WHEN name = '' OR name = ?2 THEN (SELECT name FROM chats WHERE id = ?1) ELSE name END,
                 last_activity = MAX(last_activity, (SELECT last_activity FROM chats WHERE id = ?1)),
-                unread = MAX(unread, (SELECT unread FROM chats WHERE id = ?1)),
+                unread = MAX(unread, (SELECT unread FROM chats WHERE id = ?1), ?5),
                 read_through = CASE WHEN read_through IS NULL THEN (SELECT read_through FROM chats WHERE id = ?1)
                     WHEN (SELECT read_through FROM chats WHERE id = ?1) IS NULL THEN read_through
                     ELSE MAX(read_through, (SELECT read_through FROM chats WHERE id = ?1)) END,
@@ -1877,7 +1880,7 @@ impl Archive {
                 voice_speed = COALESCE(voice_speed, (SELECT voice_speed FROM chats WHERE id = ?1)),
                 history_start = MAX(history_start, COALESCE((SELECT history_start FROM chats WHERE id = ?1), 0))
              WHERE id = ?4 AND EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
-            params![lid_chat, pn, phone_chat, phone_chat],
+            params![lid_chat, pn, phone_chat, phone_chat, unread],
         )?;
         // A mute saved for the removed chat outlives the merge. The privacy id
         // may have recreated the row unmuted, so restore it unless the merged
@@ -1898,6 +1901,28 @@ impl Archive {
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
         Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
+    }
+
+    /// How many distinct messages the unread counts of `from` and `to` cover,
+    /// past the read position of either and `to`'s removal point.
+    fn unread_of_both(&self, from: &str, to: &str) -> Result<i64> {
+        const NEWEST_UNREAD: &str = "SELECT id, timestamp FROM messages
+             WHERE chat = {chat} AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             LIMIT COALESCE((SELECT unread FROM chats WHERE id = {chat}), 0)";
+        self.connection.query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT id) FROM
+                 (SELECT * FROM ({}) UNION ALL SELECT * FROM ({}))
+                 WHERE timestamp > MAX(
+                    COALESCE((SELECT MAX(read_through) FROM chats WHERE id IN (?1, ?2)), -1),
+                    COALESCE((SELECT through FROM chat_removals WHERE chat = ?2), -1))",
+                NEWEST_UNREAD.replace("{chat}", "?1"),
+                NEWEST_UNREAD.replace("{chat}", "?2"),
+            ),
+            params![from, to],
+            |row| row.get(0),
+        )
     }
 
     /// Both copies of each message that merging `from` into `to` meets and

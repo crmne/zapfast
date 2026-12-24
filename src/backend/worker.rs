@@ -28011,6 +28011,41 @@ mod receipt_tests {
     }
 
     #[test]
+    fn learning_a_number_counts_the_unread_messages_of_both_chats() {
+        let theirs = |chat: &str, id: &str, at| Message {
+            chat: chat.into(),
+            ..incoming(id, at)
+        };
+        let merged = |worker: &mut Worker| {
+            worker.learn_lid("167650256810092", "4917663430455");
+            worker.archive.chat(PEER).unwrap().unwrap().unread
+        };
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        for (chat, id, at) in [(PEER, "a", 100), (PEER_LID, "b", 110), (PEER_LID, "c", 120)] {
+            worker.store_message(theirs(chat, id, at), None, None);
+        }
+        assert_eq!(merged(&mut worker), 3);
+
+        // The same messages under both ids count once.
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        for chat in [PEER, PEER_LID] {
+            for (id, at) in [("a", 100), ("b", 110)] {
+                worker.store_message(theirs(chat, id, at), None, None);
+            }
+        }
+        assert_eq!(merged(&mut worker), 2);
+
+        // What was read under one id is not counted again from before it.
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker.store_message(theirs(PEER_LID, "a", 100), None, None);
+        worker.store_message(theirs(PEER, "b", 110), None, None);
+        worker.archive.mark_read(PEER).unwrap();
+        worker.store_message(theirs(PEER, "c", 120), None, None);
+        assert_eq!(merged(&mut worker), 1);
+    }
+
+    #[test]
     fn unknown_or_disabled_account_privacy_never_permits_receipts() {
         use whatsapp_rust::wacore::iq::privacy::{
             PrivacyCategory, PrivacySetting, PrivacySettingsResponse, PrivacyValue,
