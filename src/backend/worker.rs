@@ -16144,6 +16144,11 @@ fn avatar_lookup_due(age: Option<Duration>, force: bool) -> bool {
     force || age.is_none_or(|age| age >= AVATAR_FRESH)
 }
 
+fn avatar_request_error(error: reqwest::Error) -> String {
+    // The caller logs failures, and the URL can contain a signed query.
+    error.without_url().to_string()
+}
+
 async fn download_avatar(
     url: String,
     path: PathBuf,
@@ -16172,7 +16177,7 @@ async fn download_avatar(
         let response = request
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(|error| error.to_string())?;
+            .map_err(avatar_request_error)?;
 
         crate::enterprise_ca::read_small_http_body(response).map_err(|error| error.to_string())
     })
@@ -29725,6 +29730,26 @@ mod receipt_tests {
             shown.contains(&Some(path)),
             "the cached picture is shown for the fallback"
         );
+    }
+
+    #[test]
+    fn avatar_request_error_omits_signed_url() {
+        use reqwest::ResponseBuilderExt;
+
+        let url = "https://example.invalid/avatar?sig=test-signature";
+        let response = http::Response::builder()
+            .status(403)
+            .url(url.parse().unwrap())
+            .body("")
+            .unwrap();
+        let error = reqwest::blocking::Response::from(response)
+            .error_for_status()
+            .unwrap_err();
+        assert_eq!(error.url().unwrap().as_str(), url);
+        let message = avatar_request_error(error);
+        assert!(message.contains("403"));
+        assert!(!message.contains("example.invalid"));
+        assert!(!message.contains("test-signature"));
     }
 
     /// A downloaded picture is written only when its bytes changed; identical
