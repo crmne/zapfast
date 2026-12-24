@@ -1725,6 +1725,7 @@ pub(super) fn contact_row(app: &mut App, ui: &mut egui::Ui, id: &str, selected: 
     let detail = crate::model::phone_of(id).map(crate::util::phone);
     if person_row(app, ui, id, &name, detail.as_deref(), selected).clicked() {
         app.actions.push(Action::StartChat {
+            account: None,
             id: id.to_owned(),
             name,
             dismiss_dialog: true,

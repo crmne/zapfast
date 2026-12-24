@@ -885,6 +885,9 @@ struct MenuRow {
     id: egui::Id,
     /// The letter its label starts with, folded as [`fold_letter`] folds.
     letter: Option<char>,
+    /// Its full label, so a row can be found again by what it says
+    /// when its id changed between passes.
+    label: String,
 }
 
 /// The rows that take focus in the menus drawn so far in this pass, in the
@@ -912,6 +915,7 @@ fn note_menu_row(ui: &Ui, id: egui::Id, label: &str) {
         layer: ui.layer_id(),
         id,
         letter: first_letter(label),
+        label: label.to_owned(),
     };
     ui.ctx().data_mut(|data| {
         let rows = data.get_temp_mut_or_default::<MenuRows>(menu_rows_id());
@@ -940,6 +944,54 @@ fn last_menu_rows(ctx: &egui::Context) -> Vec<MenuRow> {
             }
         })
         .unwrap_or_default()
+}
+
+/// The label and occurrence number (among rows sharing it) of the
+/// menu row `id` was in the pass before this one, if it was a menu
+/// row in `layer`: how a caller remembers which row had focus before
+/// a pass that may redraw it under a new id.
+pub(crate) fn last_menu_row_label(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    id: egui::Id,
+) -> Option<(String, usize)> {
+    let rows = last_menu_rows(ctx);
+    let at = rows.iter().position(|row| row.id == id)?;
+    let row = &rows[at];
+    if row.layer != layer {
+        return None;
+    }
+    let occurrence = rows[..at]
+        .iter()
+        .filter(|other| other.layer == layer && other.label == row.label)
+        .count();
+    Some((row.label.clone(), occurrence))
+}
+
+/// The id of the `occurrence`-th row labelled `label` among the rows
+/// drawn in this pass, if there is one.
+pub(crate) fn menu_row_id_for_label(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    label: &str,
+    occurrence: usize,
+) -> Option<egui::Id> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<MenuRows>(menu_rows_id()))
+        .and_then(|rows| {
+            let current = if rows.pass == pass {
+                &rows.rows
+            } else if rows.before.0 == pass {
+                &rows.before.1
+            } else {
+                return None;
+            };
+            current
+                .iter()
+                .filter(|row| row.layer == layer && row.label == label)
+                .nth(occurrence)
+                .map(|row| row.id)
+        })
 }
 
 /// The letter a label is found by: its first letter or digit, past any

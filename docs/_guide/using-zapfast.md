@@ -924,10 +924,22 @@ stays at the top of the transcript, and fades away a moment after you stop.
 A shared contact message shows the name from its vCard. When the card names a
 WhatsApp account, **Chat** opens a private conversation with it and, if the
 person is not already in ZapFast's contacts, **Add** saves them, adding them to
-your phone's contacts if you chose that for the last contact you added. Under the
-name the card shows the WhatsApp number those buttons use, which is the one
-WhatsApp attached to the card even where the card writes another; a card with
-only a local number shows that number.
+your phone's contacts if you chose that for the last contact you added. If the
+card names no one, **Add** opens the contact editor so you can enter a name
+before saving. Under the name the card shows the WhatsApp number those buttons
+use, which is the one WhatsApp attached to the card even where the card writes
+another; a card with only a local number shows that number. A message with more
+than one usable shared contact shows the first name and how many other contacts
+follow, and **View all** lists each of them. A message whose shared cards leave
+only one usable contact shows that one with its number, without a count or
+**View all**. It has the **Chat** and **Add** buttons described above only
+when its number names a WhatsApp account and, for **Add**, the person is not
+already in ZapFast's contacts; a usable local number without an account shows
+the number with no buttons. A card without a usable number is skipped: it adds
+nothing to that count and appears nowhere in the list. With the message focused,
+press **Shift+F10** and use **Tab** to reach each name and number. Choose a
+number to copy it. Contacts with a WhatsApp account also have the same **Chat**
+and **Add** actions as on the card.
 
 Profile pictures are cached on this computer. Opening a chat asks WhatsApp
 for the chat's small picture again when the cached copy is more than 15
