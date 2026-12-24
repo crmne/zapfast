@@ -28509,6 +28509,43 @@ mod tests {
         );
     }
 
+    /// Time the UI thread spends on one sweep for vanished pictures.
+    ///
+    /// `cargo test --release --locked --all-features --lib picture_sweep_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement, run by hand"]
+    fn picture_sweep_bench() {
+        for count in [100, 1000, 5000] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = App::headless(AppDirs::under(dir.path()), Settings::default()).0;
+            for n in 0..count {
+                let path = dir.path().join(format!("{n}.jpg"));
+                std::fs::write(&path, b"picture").unwrap();
+                app.avatars
+                    .insert(format!("{n}@s.whatsapp.net"), Some(path));
+            }
+            let mut now = Instant::now();
+            let mut times = Vec::new();
+            for _ in 0..50 {
+                // Untimed: let a sweep in flight finish, then take its answer.
+                std::thread::sleep(Duration::from_millis(100));
+                app.forget_vanished_pictures(now);
+                now += PICTURE_CHECK;
+                let start = Instant::now();
+                app.forget_vanished_pictures(now);
+                times.push(start.elapsed());
+            }
+            times.sort();
+            println!(
+                "{count} pictures: median {:?}, min {:?}, max {:?}",
+                times[times.len() / 2],
+                times[0],
+                times[times.len() - 1]
+            );
+            assert_eq!(app.avatars.len(), count);
+        }
+    }
+
     /// Vanished cached avatars are checked off the UI thread on a reusable
     /// worker, preserve same-path and new-path replacements arriving while a
     /// sweep is in flight, ignore removed accounts, and wake the window only
