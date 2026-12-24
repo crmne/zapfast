@@ -13821,7 +13821,7 @@ impl Worker {
                 let photo = tokio::task::spawn_blocking(move || {
                     let image = image::RgbaImage::from_raw(width, height, rgba)
                         .ok_or_else(|| "Clipboard image data is invalid".to_owned())?;
-                    InlinePhoto::new(image::DynamicImage::ImageRgba8(image), None)
+                    InlinePhoto::from_pixels(&image::DynamicImage::ImageRgba8(image))
                 })
                 .await
                 .map_err(|error| error.to_string())??;
@@ -16161,7 +16161,7 @@ fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
 }
 
-/// An inline photo at full resolution, with a separate small JPEG preview.
+/// A photo as it is sent, with a separate small JPEG preview.
 struct InlinePhoto {
     bytes: Vec<u8>,
     mime: &'static str,
@@ -16171,38 +16171,48 @@ struct InlinePhoto {
 }
 
 impl InlinePhoto {
+    /// A JPEG goes as it is. Anything else is encoded afresh from its pixels,
+    /// so nothing else its file holds is sent, whatever its name says it is.
     fn from_file(bytes: Vec<u8>) -> Result<Self, String> {
         let format = image::guess_format(&bytes).map_err(|error| error.to_string())?;
-        let decoded = image::load_from_memory_with_format(&bytes, format)
+        let picture = image::load_from_memory_with_format(&bytes, format)
             .map_err(|error| error.to_string())?;
-        let original = match format {
-            image::ImageFormat::Jpeg => Some((bytes, "image/jpeg")),
-            image::ImageFormat::Png => Some((bytes, "image/png")),
-            _ => None,
-        };
-        Self::new(decoded, original)
+        if format == image::ImageFormat::Jpeg {
+            return Ok(Self::with_body(&picture, bytes, "image/jpeg"));
+        }
+        Self::from_pixels(&picture)
     }
 
-    fn new(
-        image: image::DynamicImage,
-        original: Option<(Vec<u8>, &'static str)>,
-    ) -> Result<Self, String> {
-        let (bytes, mime) = if let Some(original) = original {
-            original
-        } else {
-            let mut png = Vec::new();
-            image
-                .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
-                .map_err(|error| error.to_string())?;
-            (png, "image/png")
+    /// Encodes a picture with any see-through pixel as a PNG, which keeps its
+    /// background clear (#792), and every other one as a JPEG.
+    fn from_pixels(picture: &image::DynamicImage) -> Result<Self, String> {
+        let see_through = picture
+            .color()
+            .has_alpha()
+            .then(|| picture.to_rgba8())
+            .filter(|pixels| pixels.pixels().any(|pixel| pixel[3] < u8::MAX));
+        let Some(pixels) = see_through else {
+            return Ok(Self::with_body(
+                picture,
+                encode_jpeg(picture, 88)?,
+                "image/jpeg",
+            ));
         };
-        Ok(Self {
+        let mut png = Vec::new();
+        pixels
+            .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        Ok(Self::with_body(picture, png, "image/png"))
+    }
+
+    fn with_body(picture: &image::DynamicImage, bytes: Vec<u8>, mime: &'static str) -> Self {
+        Self {
             bytes,
             mime,
-            width: image.width(),
-            height: image.height(),
-            thumbnail: thumbnail_jpeg(&image),
-        })
+            width: picture.width(),
+            height: picture.height(),
+            thumbnail: thumbnail_jpeg(picture),
+        }
     }
 }
 
@@ -16284,7 +16294,6 @@ async fn prepare_media(
             .and_then(|picture| thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture)));
         let size_in_pixels = poster.as_ref().map(|poster| (poster.width, poster.height));
         let seconds = poster.as_ref().map(|poster| poster.seconds);
-        // Only the thumbnail is encoded. Send the source MP4 as the video body.
         let upload = upload_media(client, bytes.clone(), MediaType::Video, uploading).await?;
         let mut message = video_message(upload, {
             let mut options = VideoOptions::default()
@@ -22582,23 +22591,24 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_and_png_photo_uploads_keep_the_original_bytes_and_dimensions() {
-        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+    fn a_jpeg_photo_keeps_its_bytes_and_an_opaque_one_becomes_a_jpeg() {
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
             2600,
             24,
-            image::Rgb([200, 30, 30]),
+            image::Rgba([200, 30, 30, 255]),
         ));
-        for (format, mime) in [
-            (image::ImageFormat::Jpeg, "image/jpeg"),
-            (image::ImageFormat::Png, "image/png"),
-        ] {
-            let mut original = Vec::new();
+        let jpeg = encode_jpeg(&image, 80).unwrap();
+        let photo = InlinePhoto::from_file(jpeg.clone()).unwrap();
+        assert_eq!(photo.bytes, jpeg);
+        assert_eq!(photo.mime, "image/jpeg");
+        for format in [image::ImageFormat::Png, image::ImageFormat::WebP] {
+            let mut file = Vec::new();
             image
-                .write_to(&mut io::Cursor::new(&mut original), format)
+                .write_to(&mut io::Cursor::new(&mut file), format)
                 .unwrap();
-            let photo = InlinePhoto::from_file(original.clone()).unwrap();
-            assert_eq!(photo.bytes, original);
-            assert_eq!(photo.mime, mime);
+            let photo = InlinePhoto::from_file(file).unwrap();
+            assert_eq!(photo.mime, "image/jpeg", "{format:?}");
+            assert_eq!(&photo.bytes[..2], &[0xff, 0xd8]);
             assert_eq!((photo.width, photo.height), (2600, 24));
             let thumbnail = photo.thumbnail.unwrap();
             let small =
@@ -22607,24 +22617,68 @@ mod tests {
         }
     }
 
+    /// Pasted, PNG and WebP pictures alike (#792, #1510).
     #[test]
-    fn pasted_and_webp_photos_keep_their_pixels_and_alpha() {
-        let pixels =
-            image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba([x as u8, y as u8, 100, 128]));
+    fn a_photo_with_a_see_through_pixel_keeps_its_transparency() {
+        let pixels = image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([x as u8, y as u8, 100, if x == 3 { 128 } else { 255 }])
+        });
         let image = image::DynamicImage::ImageRgba8(pixels.clone());
-        let pasted = InlinePhoto::new(image.clone(), None).unwrap();
-        let mut webp = Vec::new();
-        image
-            .write_to(&mut io::Cursor::new(&mut webp), image::ImageFormat::WebP)
-            .unwrap();
-        let attached = InlinePhoto::from_file(webp).unwrap();
-        for photo in [pasted, attached] {
+        let mut photos = vec![InlinePhoto::from_pixels(&image).unwrap()];
+        for format in [image::ImageFormat::Png, image::ImageFormat::WebP] {
+            let mut file = Vec::new();
+            image
+                .write_to(&mut io::Cursor::new(&mut file), format)
+                .unwrap();
+            photos.push(InlinePhoto::from_file(file).unwrap());
+        }
+        for photo in photos {
             assert_eq!(photo.mime, "image/png");
             assert_eq!((photo.width, photo.height), (16, 16));
-            let uploaded =
+            let sent =
                 image::load_from_memory_with_format(&photo.bytes, image::ImageFormat::Png).unwrap();
-            assert_eq!(uploaded.into_rgba8(), pixels);
+            assert_eq!(sent.into_rgba8(), pixels);
         }
+    }
+
+    /// A PNG can carry a place, an author or a comment beside its pixels.
+    /// None of it goes out with the photo.
+    #[test]
+    fn a_transparent_photo_leaves_its_files_metadata_behind() {
+        let pixels = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 128]));
+        let mut file = Vec::new();
+        {
+            use image::ImageEncoder;
+            let mut encoder = image::codecs::png::PngEncoder::new(&mut file);
+            encoder
+                .set_exif_metadata(b"synthetic place".to_vec())
+                .unwrap();
+            encoder
+                .set_icc_profile(b"synthetic profile".to_vec())
+                .unwrap();
+            encoder
+                .write_image(pixels.as_raw(), 8, 8, image::ExtendedColorType::Rgba8)
+                .unwrap();
+        }
+        let chunks = |png: &[u8]| {
+            let mut names = Vec::new();
+            let mut at = 8;
+            while let Some(head) = png.get(at..at + 8) {
+                names.push(String::from_utf8_lossy(&head[4..]).into_owned());
+                at += 12 + u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+            }
+            names
+        };
+        let before = chunks(&file);
+        assert!(before.contains(&"eXIf".to_owned()) && before.contains(&"iCCP".to_owned()));
+        let photo = InlinePhoto::from_file(file).unwrap();
+        assert!(
+            chunks(&photo.bytes)
+                .iter()
+                .all(|name| ["IHDR", "IDAT", "IEND"].contains(&name.as_str())),
+            "{:?}",
+            chunks(&photo.bytes)
+        );
     }
 
     #[test]
