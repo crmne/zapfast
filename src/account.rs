@@ -156,6 +156,7 @@ pub struct Account {
     /// The call entries the Calls page lists, newest first, once read.
     pub call_log: Vec<Message>,
     pub call_log_loaded: bool,
+    pub call_log_session: Option<u64>,
     /// The call history row last picked on the Calls page, whose chat shows
     /// beside the list: its chat and its first call.
     pub picked_call: Option<(ChatId, String)>,
@@ -236,6 +237,7 @@ impl Account {
         backend: Backend,
     ) -> Self {
         let open_chat = settings.last_chat.clone();
+        let call_log_session = backend.is_offline().then_some(0);
         let chat_filter = match settings
             .list_filter
             .as_deref()
@@ -335,6 +337,7 @@ impl Account {
             pin_limit: crate::backend::PINNED_CHATS,
             call_log: Vec::new(),
             call_log_loaded: false,
+            call_log_session,
             picked_call: None,
             new_call: false,
             calls_search: String::new(),

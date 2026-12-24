@@ -48,6 +48,7 @@ pub enum Stop {
     Settings,
     Profile,
     Back,
+    ClearCallLog,
     NewChat,
     Sidebar,
     Search,

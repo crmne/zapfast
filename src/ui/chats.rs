@@ -401,6 +401,7 @@ fn search_and_filters(app: &mut App, ui: &mut egui::Ui) {
 enum HeaderButton {
     NewChat,
     NewCall,
+    ClearCallLog,
     NewStatus,
     RefreshCommunities,
     HideList,
@@ -444,7 +445,11 @@ fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     if (calls && app.new_call) || (!calls && (app.show_starred || app.show_all_unread)) {
         return Vec::new();
     }
-    header_buttons(ctx, calls)
+    let mut buttons = header_buttons(ctx, calls);
+    if calls && super::calls::has_visible_calls(app) {
+        buttons.push(HeaderButton::ClearCallLog);
+    }
+    buttons
 }
 
 /// Draws `buttons` in a right-to-left layout, with the macOS shortcuts in
@@ -490,6 +495,24 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                 .clicked()
                 {
                     app.actions.push(Action::ShowNewCall(true));
+                }
+            }
+            HeaderButton::ClearCallLog => {
+                if theme::icon_button(
+                    ui,
+                    Icon::Trash,
+                    HEADER_ICON,
+                    palette.secondary,
+                    palette.text,
+                    crate::i18n::gettext(app.locale, "Clear call history").as_ref(),
+                )
+                .tab_stop(Stop::ClearCallLog)
+                .clicked()
+                {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::ConfirmClearCallLog(
+                            app.account().id.clone(),
+                        )));
                 }
             }
             HeaderButton::NewStatus => {

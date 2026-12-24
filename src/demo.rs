@@ -15876,6 +15876,52 @@ mod tests {
         render(app, ctx);
     }
 
+    #[test]
+    fn clear_call_log_button_confirms_before_changing_the_calls_list() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("calls"));
+        app.backend.record_demo_commands();
+
+        let open_dialog = |app: &mut App| {
+            click_review_button(app, &ctx, "Clear call history");
+            assert!(matches!(
+                app.dialog,
+                Some(crate::model::Dialog::ConfirmClearCallLog(_))
+            ));
+            assert!(
+                !app.backend
+                    .take_demo_commands()
+                    .iter()
+                    .any(|command| matches!(command, crate::backend::Command::ClearCallLog { .. }))
+            );
+        };
+
+        open_dialog(&mut app);
+        click_review_button(&mut app, &ctx, "Cancel");
+        assert!(app.dialog.is_none() && !app.call_log.is_empty());
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|command| matches!(command, crate::backend::Command::ClearCallLog { .. }))
+        );
+
+        open_dialog(&mut app);
+        click_review_button(&mut app, &ctx, "Clear");
+        assert!(app.dialog.is_none());
+        assert_eq!(
+            app.backend
+                .take_demo_commands()
+                .iter()
+                .filter(|command| matches!(command, crate::backend::Command::ClearCallLog { .. }))
+                .count(),
+            1
+        );
+    }
+
     /// File selection keeps cropping bound to the chosen photo; cancellation keeps the draft.
     #[test]
     fn attachment_review_switches_files_and_keeps_the_draft_on_discard() {
@@ -32398,7 +32444,7 @@ mod rail_tests {
 
     /// The list header keeps only New chat and Hide the chat list beside its
     /// title; the starred messages' header has only Back and its title, and
-    /// the Calls tab's only New call.
+    /// the Calls tab's New call and Clear call history.
     #[test]
     fn the_list_header_has_only_its_own_buttons() {
         let in_header = |ctx: &egui::Context| {
@@ -32418,7 +32464,11 @@ mod rail_tests {
             let (_app, ctx) = open("starred", macos);
             assert_eq!(in_header(&ctx), [Stop::Back], "{macos}");
             let (_app, ctx) = open("calls", macos);
-            assert_eq!(in_header(&ctx), [Stop::NewChat], "{macos}: New call");
+            assert_eq!(
+                in_header(&ctx),
+                [Stop::ClearCallLog, Stop::NewChat],
+                "{macos}: Calls controls"
+            );
         }
     }
 

@@ -1645,8 +1645,8 @@ impl Worker {
         first: RuntimeEvent,
         waiting: &mut mpsc::UnboundedReceiver<RuntimeEvent>,
     ) {
-        let batched = self.open_batch();
-        self.runtime_event(first).await;
+        let mut batched = self.open_batch();
+        self.runtime_event_in_batch(first, &mut batched).await;
         let started = Instant::now();
         for _ in 1..EVENT_BATCH {
             if started.elapsed() >= EVENT_BATCH_TIME {
@@ -1655,9 +1655,27 @@ impl Worker {
             let Ok(event) = waiting.try_recv() else {
                 break;
             };
-            self.runtime_event(event).await;
+            self.runtime_event_in_batch(event, &mut batched).await;
         }
         self.close_batch(batched);
+    }
+
+    async fn runtime_event_in_batch(&mut self, event: RuntimeEvent, batched: &mut bool) {
+        let logout = matches!(
+            &event,
+            RuntimeEvent::WhatsApp { session, event }
+                if *session == self.account_session
+                    && matches!(event.as_ref(), wa_events::Event::LoggedOut(_))
+        );
+        if logout {
+            // Do not start a new phone link inside a batch that can undo the old
+            // link's archive wipe after the new device store has been opened.
+            self.close_batch(std::mem::take(batched));
+        }
+        self.runtime_event(event).await;
+        if logout {
+            *batched = self.open_batch();
+        }
     }
 
     /// Handles one event from the protocol runtime.
@@ -3886,6 +3904,15 @@ impl Worker {
 
     async fn start_bot(&mut self) {
         let path = self.dirs.session_db();
+        if matches!(path.try_exists(), Ok(false))
+            && let Err(error) = self.archive.reset_call_log_state()
+        {
+            log::warn!("[CALL] could not reset the Calls view for a fresh link: {error}");
+            self.set_status(LinkStatus::Failed(
+                crate::i18n::gettext(self.locale, "Couldn't clear call history.").into_owned(),
+            ));
+            return;
+        }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -4924,6 +4951,7 @@ impl Worker {
                 Some(&sync.call_creator_jid),
                 Some(sync.from_me),
                 &sync.record,
+                false,
             ),
             E::CallLogHistory(history) => {
                 if let Some(call_id) = history.record.call_id.clone() {
@@ -4932,6 +4960,7 @@ impl Worker {
                         history.call_creator_jid.as_ref(),
                         history.from_me,
                         &history.record,
+                        true,
                     );
                 }
             }
@@ -7090,7 +7119,10 @@ impl Worker {
             message.content.keep_local_paths(&existing.content);
             keep_live_location_notice(&mut message.content, existing);
         }
-        if let Err(error) = self.archive.insert_message(&message, raw.as_deref()) {
+        if let Err(error) = self
+            .archive
+            .insert_with_call_log_state(&message, raw.as_deref(), false)
+        {
             log::warn!("could not store a message: {error}");
             return false;
         }
@@ -7766,10 +7798,11 @@ impl Worker {
                         (Content::LiveLocation { .. }, Content::LiveLocation { .. })
                     ) && existing.content != row.content;
                 }
-                if let Err(error) = self
-                    .archive
-                    .insert_message(&row, (!keep_raw).then_some(raw.as_slice()))
-                {
+                if let Err(error) = self.archive.insert_with_call_log_state(
+                    &row,
+                    (!keep_raw).then_some(raw.as_slice()),
+                    true,
+                ) {
                     failed += 1;
                     log::warn!("could not store a history message: {error}");
                 } else {
@@ -8467,6 +8500,11 @@ impl Worker {
                 self.emit_call_devices().await;
             }
             Command::LoadCallLog => self.emit_call_log(),
+            Command::ClearCallLog { through, session } => {
+                if session == self.account_session {
+                    self.clear_call_log(through);
+                }
+            }
             Command::LoadStatuses => self.emit_statuses(),
             Command::SendStatusText {
                 attempt,
