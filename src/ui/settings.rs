@@ -336,10 +336,6 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// What the theme setting says under it while the catalogue loads or when
-/// something went wrong. Each message is asked for by itself, so every
-/// language can say it its own way, and through `translated`, so that the
-/// search keeps its English words.
 /// What the Theme row says: the themes' status or the Omarchy line, then,
 /// with several accounts linked, that each keeps its own theme.
 fn theme_detail(
@@ -373,6 +369,10 @@ fn theme_detail(
     }
 }
 
+/// What the theme setting says under it while the catalogue loads or when
+/// something went wrong. Each message is asked for by itself, so every
+/// language can say it its own way, and through `translated`, so that the
+/// search keeps its English words.
 fn theme_status(locale: Locale, status: fastframe_theme::Status) -> Text {
     use fastframe_theme::{Problem, Status};
     match status {
