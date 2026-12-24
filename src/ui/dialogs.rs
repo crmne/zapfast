@@ -2458,16 +2458,11 @@ pub(super) fn danger_button(ui: &mut egui::Ui, app: &mut App, label: &str) -> eg
         } else {
             palette.danger
         };
-        let ink = if theme::contrast(fill, egui::Color32::WHITE) >= 4.5 {
-            egui::Color32::WHITE
-        } else {
-            egui::Color32::BLACK
-        };
         ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
-        ui.painter().galley_with_override_text_color(
+        ui.painter().galley(
             rect.center() - galley.size() / 2.0,
             galley,
-            ink,
+            egui::Color32::WHITE,
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
