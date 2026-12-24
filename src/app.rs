@@ -5274,7 +5274,17 @@ impl App {
                     self.settle_pending_follow(&chat, messages_empty, complete);
                 }
                 if live && self.open_chat.as_deref() == Some(chat.as_str()) {
-                    if !older && (self.at_bottom || was_empty) {
+                    // A message asked for from search or a notification is
+                    // gone to as soon as it is here; until then, or when it
+                    // never comes, the view keeps to the end.
+                    let target_here = self.scroll_anchor.as_deref().is_some_and(|anchor| {
+                        self.conversations
+                            .get(&chat)
+                            .is_some_and(|conversation| conversation.message(anchor).is_some())
+                    });
+                    if target_here {
+                        self.scroll_to_bottom = false;
+                    } else if !older && (self.at_bottom || was_empty) {
                         self.scroll_to_bottom = true;
                     }
                     if bare {
@@ -29416,6 +29426,45 @@ mod tests {
         assert_eq!(app.open_chat.as_deref(), Some(chat));
         assert_eq!(app.scroll_anchor.as_deref(), Some("old"));
         assert!(!app.scroll_to_bottom, "aims at the hit, not the end");
+    }
+
+    /// The first page, or the older one asked for after it, brings the message
+    /// a notification or a search hit opened its chat for.
+    #[test]
+    fn a_message_opened_in_an_unloaded_chat_stays_in_view_once_it_loads() {
+        let chat = "1@s.whatsapp.net";
+        let page = |ids: &[(&str, i64)], older| Event::Messages {
+            chat: chat.into(),
+            messages: ids.iter().map(|(id, at)| message(chat, id, *at)).collect(),
+            older,
+            complete: false,
+        };
+        let opened = |target: &str| {
+            let mut app = app();
+            app.chats.push(Chat::new(chat.into(), "Ada".into()));
+            app.apply(
+                Action::OpenMessage {
+                    chat: chat.into(),
+                    message: target.into(),
+                },
+                &egui::Context::default(),
+            );
+            app
+        };
+        let mut app = opened("target");
+        app.apply_backend_event(page(&[("target", 1), ("newest", 2)], false), true);
+        assert!(!app.scroll_to_bottom, "aims at the message, not the end");
+        assert_eq!(app.scroll_anchor.as_deref(), Some("target"));
+
+        let mut app = opened("target");
+        app.apply_backend_event(page(&[("newer", 2), ("newest", 3)], false), true);
+        app.apply_backend_event(page(&[("target", 1)], true), true);
+        assert!(!app.scroll_to_bottom, "aims at the message once it loads");
+
+        // A message that is not there leaves the chat at its end.
+        let mut app = opened("gone");
+        app.apply_backend_event(page(&[("newest", 2)], false), true);
+        assert!(app.scroll_to_bottom);
     }
 
     #[test]
