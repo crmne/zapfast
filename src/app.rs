@@ -617,9 +617,8 @@ pub struct App {
     info_media_request: u64,
     /// Whether the worker could not make the listing asked for last.
     pub info_media_failed: bool,
-    /// The shown group's members in display order, sorted once per change
-    /// rather than every frame.
-    pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
+    /// The shown group's members and the current search's matching rows.
+    pub(crate) info_members: Option<crate::ui::info::MemberList>,
     /// What the Members page's search holds. It starts empty each time the
     /// page opens.
     pub(crate) info_member_search: String,
@@ -874,6 +873,9 @@ pub struct App {
     /// under the pointer or lose Alt+Up/Down's place.
     all_unread_kept: HashSet<(AccountId, ChatId)>,
     pub toasts: Vec<Toast>,
+    /// Each account's latest connection error, whose toast is taken back once
+    /// the account reconnects.
+    connection_errors: Vec<(AccountId, String)>,
     pub actions: Vec<Action>,
     /// Invalidates editor history when a composer closes and reopens before
     /// another frame, including a new session reusing the same account id.
@@ -1046,6 +1048,10 @@ pub struct App {
     pub hide_intent: bool,
     /// Whether a headless app should create a window.
     pub wants_show: bool,
+    /// Whether the shell should bring the window forward through Win32 this
+    /// frame (Windows only): winit's focus presses a synthetic Alt, which
+    /// reaches other apps' global hotkeys as Right Alt.
+    pub raise_window: bool,
     /// A hidden start whose tray item no panel shows yet waits until then
     /// for one to appear, and shows the window if none has (#429).
     tray_wait: Option<Instant>,
@@ -1604,6 +1610,16 @@ impl App {
 
     /// Creates a disconnected app and event sender for demos and tests.
     pub fn headless(dirs: AppDirs, settings: Settings) -> (Self, std::sync::mpsc::Sender<Event>) {
+        Self::headless_waking(dirs, settings, Waker::default())
+    }
+
+    /// A disconnected app whose every part, its players included, repaints
+    /// through `waker`.
+    fn headless_waking(
+        dirs: AppDirs,
+        settings: Settings,
+        waker: Waker,
+    ) -> (Self, std::sync::mpsc::Sender<Event>) {
         let (account, events) = Account::detached(
             &dirs,
             AccountId::first(),
@@ -1614,8 +1630,18 @@ impl App {
             active: account.id.0.clone(),
             ..AccountRoster::default()
         };
-        let app = Self::with_accounts(dirs, settings, roster, vec![account], 0, Waker::default());
+        let app = Self::with_accounts(dirs, settings, roster, vec![account], 0, waker);
         (app, events)
+    }
+
+    /// An offline demo that repaints through `waker`, the one the shell
+    /// attaches to each window. [`App::headless`] makes a waker of its own
+    /// that no window ever attaches, so a demo built on it only redrew on
+    /// input: the recorder's waveform and timer, and voice playback, stood
+    /// still while the pointer did.
+    #[cfg(feature = "demo")]
+    pub fn demo(waker: &Waker, dirs: AppDirs, settings: Settings) -> Self {
+        Self::headless_waking(dirs, settings, waker.clone()).0
     }
 
     /// Starts without a window (`--start-hidden`). The link and the archive
@@ -1853,6 +1879,7 @@ impl App {
             all_unread_stale: true,
             all_unread_kept: HashSet::new(),
             toasts: Vec::new(),
+            connection_errors: Vec::new(),
             actions: Vec::new(),
             composer_undo_epoch: 0,
             prefilled: None,
@@ -1927,6 +1954,7 @@ impl App {
             window_hidden: false,
             hide_intent: false,
             wants_show: false,
+            raise_window: false,
             tray_wait: None,
             tray_clicked: None,
             has_focus: false,
@@ -3045,6 +3073,7 @@ impl App {
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
         self.leave_chat(id);
+        self.forward_titles.borrow_mut().clear();
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
         // The recorded places belong to the account on screen, and chat ids
@@ -3389,36 +3418,53 @@ impl App {
         self.person_name(id, None)
     }
 
-    /// Resolves the chat-list title.
-    pub fn chat_title(&self, chat: &Chat) -> String {
-        if chat.is_group()
-            && (chat.name.trim().is_empty() || (chat.name == "Group" && !chat.group_subject_known))
-        {
-            let participants = self.participant_names(chat);
-            return if participants.is_empty() {
-                crate::i18n::gettext(self.locale, "Group").into_owned()
-            } else {
-                participants
-            };
-        }
-        if self.me.as_deref() == Some(chat.id.as_str()) {
-            return self.self_title();
-        }
+    /// The chat's title without formatting a phone number for a chat with no
+    /// name. Search and off-screen result rows use this: formatting every
+    /// unsaved number for every chat on each frame made the window stall.
+    pub(crate) fn chat_title_without_phone(&self, chat: &Chat) -> Option<String> {
         if chat.is_group() {
+            if chat.name.trim().is_empty() || (chat.name == "Group" && !chat.group_subject_known) {
+                let participants = self.participant_names(chat);
+                return Some(if participants.is_empty() {
+                    crate::i18n::gettext(self.locale, "Group").into_owned()
+                } else {
+                    participants
+                });
+            }
             if self.is_community_announcements(chat)
                 && chat.name.trim().eq_ignore_ascii_case("Announcements")
                 && let Some(community) = self.community_of_chat(chat)
                 && !community.name.trim().is_empty()
             {
-                return format!(
+                return Some(format!(
                     "{} · {}",
                     community.name,
                     crate::i18n::gettext(self.locale, "Announcements")
-                );
+                ));
             }
-            return chat.name.clone();
+            return Some(chat.name.clone());
         }
-        self.person_name_of(&chat.id, None, Some(chat))
+        if self.me.as_deref() == Some(chat.id.as_str()) {
+            return Some(self.self_title());
+        }
+        if let Some(name) = self.person_name_without_phone(&chat.id, None, Some(chat)) {
+            return Some(name);
+        }
+        match crate::model::phone_of(&chat.id) {
+            Some(_) => None,
+            None if crate::model::is_bot(&chat.id) => {
+                Some(crate::i18n::gettext(self.locale, "AI assistant").into_owned())
+            }
+            None => Some(crate::i18n::gettext(self.locale, "Unknown").into_owned()),
+        }
+    }
+
+    /// Resolves the chat-list title.
+    pub fn chat_title(&self, chat: &Chat) -> String {
+        if let Some(title) = self.chat_title_without_phone(chat) {
+            return title;
+        }
+        crate::util::phone(chat.phone().unwrap_or_default())
     }
 
     /// The title of the chat `id`, as the chat list writes it, for places that
@@ -3479,14 +3525,50 @@ impl App {
     /// lookup by id: the chat list asks for every chat's title on every frame
     /// while it searches, and that lookup walks the whole list.
     fn person_name_of(&self, id: &str, hint: Option<&str>, chat: Option<&Chat>) -> String {
+        if let Some(name) = self.person_name_without_phone(id, hint, chat) {
+            return name;
+        }
+        match crate::model::phone_of(id) {
+            Some(digits) => crate::util::phone(digits),
+            // A bot whose profile has not named it yet (#1243).
+            None if crate::model::is_bot(id) => {
+                crate::i18n::gettext(self.locale, "AI assistant").into_owned()
+            }
+            None => crate::i18n::gettext(self.locale, "Unknown").into_owned(),
+        }
+    }
+
+    /// The saved, profile or stored chat name, or `None` when the title would
+    /// fall back to formatting the phone number.
+    fn person_name_without_phone(
+        &self,
+        id: &str,
+        hint: Option<&str>,
+        chat: Option<&Chat>,
+    ) -> Option<String> {
         let contact = self.contacts.get(id);
         let present = |name: Option<&str>| name.filter(|name| !name.is_empty()).map(str::to_owned);
         let saved = present(contact.and_then(|contact| contact.full_name.as_deref()));
+        // Saved contact names always come first, even for @bot chats.
+        if let Some(name) = saved {
+            return Some(name);
+        }
         let called = present(contact.and_then(|contact| contact.push_name.as_deref()))
             .or_else(|| present(hint));
-        // Saved names first, as WhatsApp does; a profile name wears a tilde.
-        if let Some(name) = saved.or_else(|| called.map(|name| format!("~{name}"))) {
-            return name;
+        let placeholder = crate::i18n::gettext(self.locale, "AI assistant");
+        if crate::model::is_bot(id)
+            && let Some(chat) = chat.or_else(|| self.chat(id))
+            && !chat.name.is_empty()
+            && !chat.name.starts_with('~')
+            && !chat.name.chars().all(|c| c.is_ascii_digit())
+            && !chat.name.eq_ignore_ascii_case("AI assistant")
+            && chat.name != placeholder.as_ref()
+        {
+            return Some(chat.name.clone());
+        }
+        // A profile push name wears a tilde.
+        if let Some(name) = called {
+            return Some(format!("~{name}"));
         }
         // A name of digits alone is no name. When the id carries the number,
         // neither is one as `util::phone` grouped it when the chat was filed,
@@ -3497,20 +3579,9 @@ impl App {
             Some(_) => crate::model::is_number_only(name),
             None => name.chars().all(|c| c.is_ascii_digit()),
         };
-        if let Some(chat) = chat.or_else(|| self.chat(id))
-            && !chat.name.is_empty()
-            && !number_only(&chat.name)
-        {
-            return chat.name.clone();
-        }
-        match phone {
-            Some(digits) => crate::util::phone(digits),
-            // A bot whose profile has not named it yet (#1243).
-            None if crate::model::is_bot(id) => {
-                crate::i18n::gettext(self.locale, "AI assistant").into_owned()
-            }
-            None => crate::i18n::gettext(self.locale, "Unknown").into_owned(),
-        }
+        chat.or_else(|| self.chat(id))
+            .filter(|chat| !chat.name.is_empty() && !number_only(&chat.name))
+            .map(|chat| chat.name.clone())
     }
 
     /// Resolves message mentions for markup.
@@ -3803,8 +3874,15 @@ impl App {
                 // not a query to match.
                 (self.locked_folder && !self.chat_lock_authenticated())
                     || needle.is_empty()
-                    || self.name_matches(&self.chat_title(chat), &needle)
-                    || chat.phone().is_some_and(|phone| phone.contains(&needle))
+                    || match self.chat_title_without_phone(chat) {
+                        Some(title) => {
+                            self.name_matches(&title, &needle)
+                                || chat.phone().is_some_and(|phone| phone.contains(&needle))
+                        }
+                        None => chat
+                            .phone()
+                            .is_some_and(|phone| crate::util::phone_title_matches(phone, &needle)),
+                    }
                     || chat
                         .last
                         .as_ref()
@@ -4325,6 +4403,7 @@ impl App {
                 about,
             } => {
                 self.me = Some(id);
+                self.forward_titles.borrow_mut().clear();
                 self.me_lid = lid;
                 self.me_name = name;
                 self.me_about = about;
@@ -4429,6 +4508,7 @@ impl App {
             }
             Event::Communities(communities) => {
                 self.communities = communities;
+                self.forward_titles.borrow_mut().clear();
                 self.communities_loading = false;
                 if let Some(selected) = &self.selected_community
                     && !self.communities.iter().any(|c| c.id == *selected)
@@ -4564,6 +4644,7 @@ impl App {
                     }
                 }
                 self.chats = chats;
+                self.forward_titles.borrow_mut().clear();
                 if live {
                     self.info_members = None;
                     self.drop_locked_panel();
@@ -4952,6 +5033,7 @@ impl App {
                 }
             }
             Event::Contacts(contacts) => {
+                self.forward_titles.borrow_mut().clear();
                 if live {
                     self.info_members = None;
                 }
@@ -4977,23 +5059,34 @@ impl App {
             } => {
                 self.presence.insert(id, Presence { online, last_seen });
             }
-            Event::Avatar { id, full, path } => {
-                // A changed picture arrives under the file name of the one it
-                // replaces, which egui would otherwise keep showing.
-                self.stale_images
-                    .extend(path.iter().map(|path| crate::util::image_uri(path)));
+            Event::Avatar {
+                id,
+                full,
+                path,
+                changed,
+            } => {
                 let previous = if full {
                     self.avatar_full_requests.remove(&id);
-                    self.avatars_full.insert(id, path)
+                    self.avatars_full.insert(id, path.clone())
                 } else {
                     self.avatar_requests.remove(&id);
-                    self.avatars.insert(id, path)
-                };
-                self.stale_images.extend(
-                    previous
-                        .flatten()
-                        .map(|previous| crate::util::image_uri(&previous)),
-                );
+                    self.avatars.insert(id, path.clone())
+                }
+                .flatten();
+                // A changed picture arrives under the file name of the one it
+                // replaces, which egui would otherwise keep showing. A
+                // revalidation naming the picture already shown changes
+                // nothing on disk, and forgetting it would blink to the
+                // placeholder while the file decodes again.
+                if changed || previous != path {
+                    self.stale_images
+                        .extend(path.iter().map(|path| crate::util::image_uri(path)));
+                    self.stale_images.extend(
+                        previous
+                            .iter()
+                            .map(|previous| crate::util::image_uri(previous)),
+                    );
+                }
             }
             Event::Gifs {
                 query,
@@ -5638,6 +5731,12 @@ impl App {
                     self.timer_saving.remove(&chat);
                 }
             }
+            Event::ConnectionError(message) => self.toast_connection_error(message),
+            Event::PhoneSilent(message) => {
+                self.phone_silent = Some(message.clone());
+                self.toast_error(message);
+            }
+            Event::PhoneAnswered => self.clear_phone_silence(),
             Event::Error(message) => {
                 self.sticker_import_pending = false;
                 // The worker sends the English catalog key. `gettext` only
@@ -5826,6 +5925,7 @@ impl App {
         }
         match &status {
             LinkStatus::Connected => {
+                self.clear_connection_error();
                 for conversation in self.conversations.values_mut() {
                     for message in &mut conversation.messages {
                         if let Content::Poll { state, .. } = &mut message.content {
@@ -5869,6 +5969,7 @@ impl App {
                 self.poll_draft = Default::default();
                 self.notifications.clear_account(&account);
                 self.chats.clear();
+                self.forward_titles.borrow_mut().clear();
                 self.conversations.clear();
                 self.contacts.clear();
                 self.avatars.clear();
@@ -5988,6 +6089,17 @@ impl App {
                 self.actions.push(Action::CloseChat);
             } else {
                 self.open_chat = None;
+            }
+        }
+        if !self.forward_titles.borrow().is_empty() {
+            if chat.is_group() {
+                self.forward_titles.borrow_mut().remove(&chat.id);
+            } else if self.chat(&chat.id).is_none_or(|old| old.name != chat.name) {
+                // An unsaved participant can take their name from a direct chat.
+                self.forward_titles.borrow_mut().retain(|id, _| {
+                    id != &chat.id
+                        && crate::model::ChatKind::from_id(id) != crate::model::ChatKind::Group
+                });
             }
         }
         let newly_locked = chat.locked && self.chat(&chat.id).is_none_or(|known| !known.locked);
@@ -6394,7 +6506,7 @@ impl App {
 
     /// Whether `text` holds `needle` once both are normalized, remembering
     /// the normalized form so the next frame does not pay for it again.
-    fn text_matches(&self, text: &str, needle: &str) -> bool {
+    pub(crate) fn text_matches(&self, text: &str, needle: &str) -> bool {
         self.cached_key(text, |key| key.contains(needle))
     }
 
@@ -6402,6 +6514,18 @@ impl App {
     /// `util::search_matches`), sharing `text_matches`' cache.
     pub(crate) fn name_matches(&self, name: &str, needle: &str) -> bool {
         self.cached_key(name, |key| crate::util::search_matches(key, needle))
+    }
+
+    /// The folded form of `text`, remembered across frames.
+    pub(crate) fn folded_key(&self, text: &str) -> String {
+        if let Some(key) = self.search_keys.borrow().get(text) {
+            return key.clone();
+        }
+        let key = crate::util::search_key(text);
+        self.search_keys
+            .borrow_mut()
+            .insert(text.to_owned(), key.clone());
+        key
     }
 
     fn cached_key(&self, text: &str, hit: impl Fn(&str) -> bool) -> bool {
@@ -9268,6 +9392,7 @@ impl App {
                 self.follow_sent_chat();
                 self.dialog = None;
                 self.forward_search.clear();
+                self.forward_titles.borrow_mut().clear();
                 self.forward_reviewing = false;
                 self.selection = None;
             }
@@ -9679,6 +9804,13 @@ impl App {
             }
             Action::StartRecording => {
                 if self.open_chat.is_some() && self.recording.is_none() {
+                    // Stop any active or pending voice playback before opening
+                    // the microphone so speakers do not bleed into the recording.
+                    self.player.stop();
+                    self.voice_chat = None;
+                    self.voice_clip_chat = None;
+                    self.voice_wanted = None;
+                    self.cancel_sticker_sound();
                     self.picker = None;
                     self.composer_tools_open = false;
                     // An offline demo never opens the microphone.
@@ -10189,6 +10321,7 @@ impl App {
                 }
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
+                    self.forward_titles.borrow_mut().clear();
                     self.forward_recipients.clear();
                     self.forward_reviewing = false;
                     // Until the worker has read the messages' forwarding
@@ -10235,6 +10368,7 @@ impl App {
                 };
                 self.invite = None;
                 self.forward_search.clear();
+                self.forward_titles.borrow_mut().clear();
                 self.forward_recipients.clear();
                 self.forward_reviewing = false;
                 self.contact_edit = None;
@@ -10521,6 +10655,20 @@ impl App {
             Action::FocusComposer => {
                 self.focus_search = false;
                 self.focus_composer = true;
+                // A click on the chat's empty space comes from a widget drawn
+                // after the message field, which egui has already unfocused for
+                // clicking elsewhere and painted without its caret and ring.
+                // Shown as is, the field blinks off for a frame before the
+                // request above takes focus back. When it held focus coming
+                // into this frame, give it back now and redraw the pass, so it
+                // stays focused throughout.
+                let composer = crate::ui::conversation::composer_id();
+                if ctx.memory(|memory| {
+                    memory.had_focus_last_frame(composer) && memory.focused().is_none()
+                }) {
+                    ctx.memory_mut(|memory| memory.request_focus(composer));
+                    ctx.request_discard("keep the message field focused on a background click");
+                }
             }
             Action::ScrollToBottom => {
                 self.scroll_to_bottom = true;
@@ -10667,11 +10815,14 @@ impl App {
                 }
             }
             Action::Search(text) => {
+                let closing = text.trim().is_empty();
                 self.search = text;
                 self.search_selected = None;
-                // The names and previews compared for the last text are not
-                // worth remembering for the next one.
-                self.search_keys.borrow_mut().clear();
+                // A text's folded form stays valid across keystrokes; clear it
+                // when the search closes.
+                if closing {
+                    self.search_keys.borrow_mut().clear();
+                }
                 let query = self.search.trim().to_owned();
                 // Editing the search away from the secret code hides the
                 // locked folder again, like leaving the phone's home screen.
@@ -10785,6 +10936,7 @@ impl App {
             Action::SetInterfaceLanguage(choice) => {
                 self.settings.interface_language = choice;
                 self.locale = crate::i18n::resolve(choice);
+                self.forward_titles.borrow_mut().clear();
                 // The worker's own words follow the interface's language.
                 for account in &self.accounts {
                     account.backend.send(Command::SetLocale(self.locale));
@@ -11221,6 +11373,15 @@ impl App {
                     // and a notification click lands on a visible window.
                     self.reopen = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if cfg!(windows) {
+                    self.window_activation.take();
+                    // winit's Windows focus presses and releases a synthetic
+                    // Alt, which arrives as Right Alt and toggles any global
+                    // hotkey bound to it (a voice chat's mute key). The shell
+                    // restores and raises the window through Win32 instead,
+                    // and falls back to egui's focus only if Windows refuses.
+                    self.raise_window = true;
+                    ctx.request_repaint();
                 } else {
                     self.window_activation.take();
                     // Focus alone leaves a minimized window where it is on
@@ -11574,6 +11735,58 @@ impl App {
             kind: ToastKind::Error,
             created: Instant::now(),
         });
+    }
+
+    /// Shows why this account's link failed, until it is dismissed or the
+    /// account is connected again.
+    fn toast_connection_error(&mut self, message: String) {
+        let account = self.account().id.clone();
+        self.connection_errors.retain(|(id, _)| *id != account);
+        self.connection_errors.push((account, message.clone()));
+        self.toast_error(message);
+    }
+
+    /// Takes back this account's connection error now that it is connected
+    /// (#1580). Another account that failed the same way shares the toast and
+    /// keeps it.
+    fn clear_connection_error(&mut self) {
+        let account = self.account().id.clone();
+        let Some(index) = self
+            .connection_errors
+            .iter()
+            .position(|(id, _)| *id == account)
+        else {
+            return;
+        };
+        let (_, message) = self.connection_errors.remove(index);
+        if self
+            .connection_errors
+            .iter()
+            .all(|(_, other)| *other != message)
+        {
+            self.toasts
+                .retain(|toast| toast.kind != ToastKind::Error || toast.message != message);
+        }
+    }
+
+    /// Takes back the warning that this account's phone does not answer.
+    /// Another account whose phone is still silent shares the toast and
+    /// keeps it.
+    fn clear_phone_silence(&mut self) {
+        let Some(message) = self.phone_silent.take() else {
+            return;
+        };
+        let said = self.toast_said(&message);
+        self.announcer
+            .retract(crate::announcer::Category::Error, &said);
+        if self
+            .accounts
+            .iter()
+            .all(|account| account.phone_silent.as_ref() != Some(&message))
+        {
+            self.toasts
+                .retain(|toast| toast.kind != ToastKind::Error || toast.message != message);
+        }
     }
 
     /// Starts the quote a starred row asked for, once the message it points at
@@ -12793,7 +13006,7 @@ impl App {
                 ctx.input_mut(|input| input.events.push(paste.event));
                 self.focus_composer = true;
             }
-            Self::paste_shift_insert(ctx);
+            self.paste_shift_insert(ctx);
             // The camera covers the window: nothing is staged behind it.
             if self.camera.is_none() {
                 self.take_drops_and_pastes(ctx);
@@ -12961,7 +13174,7 @@ impl App {
             })
             .unwrap_or_default()
         } else {
-            clipboard_text().unwrap_or_default()
+            self.clipboard_reader.text().unwrap_or_default()
         };
         self.pending_paste = Some(PendingPaste {
             account: self.account().id.clone(),
@@ -13042,7 +13255,7 @@ impl App {
     /// espanso pastes clipboard-based expansions (non-ASCII text, long
     /// replacements) with Shift+Insert, so without this their trigger is
     /// deleted and nothing appears.
-    fn paste_shift_insert(ctx: &egui::Context) {
+    fn paste_shift_insert(&self, ctx: &egui::Context) {
         if !ctx.text_edit_focused() {
             return;
         }
@@ -13066,7 +13279,7 @@ impl App {
                 data.remove_temp::<String>(egui::Id::unique("fixture-clipboard-text"))
             })
         } else {
-            clipboard_text()
+            self.clipboard_reader.text()
         };
         let text = text.filter(|text| !text.is_empty());
         // Replacing the key event where it is keeps the paste's place in the
@@ -13605,6 +13818,18 @@ impl ClipboardReader {
             return native_clipboard_image(&bytes);
         }
         clipboard_image()
+    }
+
+    /// The clipboard's text, if it holds any. On Wayland it is read through
+    /// the window's own connection: text copied in ZapFast is served by the
+    /// thread asking for it, so a second connection waiting for the transfer
+    /// here would wait forever (#1513).
+    fn text(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(clipboard) = &self.wayland {
+            return clipboard.load_text().ok();
+        }
+        clipboard_text()
     }
 }
 
@@ -14236,6 +14461,80 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_error_goes_once_its_account_reconnects() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let failure = || Event::ConnectionError("Connection failed".into());
+        app.toast_error("Could not send");
+        app.apply_backend_event(failure(), true);
+        app.active = 1;
+        app.apply_backend_event(failure(), true);
+        assert_eq!(app.toasts.len(), 2, "both accounts share one toast");
+        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message == "Connection failed"),
+            "the other account is still failing"
+        );
+        app.active = 0;
+        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
+        let errors: Vec<_> = app
+            .toasts
+            .iter()
+            .filter(|toast| toast.kind == ToastKind::Error)
+            .map(|toast| toast.message.as_str())
+            .collect();
+        assert_eq!(errors, ["Could not send"], "other errors wait to be read");
+    }
+
+    /// Every account shares the one phone-silence toast. One phone answering
+    /// leaves it up while another account's phone is still silent.
+    #[test]
+    fn the_phone_silence_toast_waits_for_every_account() {
+        const SILENT: &str = "Phone silent";
+        let directory = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under(directory.path());
+        let (mut app, first) = App::headless(dirs.clone(), Settings::default());
+        let (second_account, second) = Account::detached(
+            &dirs,
+            AccountId::parse("2").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap();
+        app.accounts.push(second_account);
+        app.active = 0;
+        let warned = |app: &App| {
+            app.toasts
+                .iter()
+                .any(|toast| toast.kind == ToastKind::Error && toast.message == SILENT)
+        };
+
+        first.send(Event::Error("Could not save".into())).unwrap();
+        first.send(Event::PhoneSilent(SILENT.into())).unwrap();
+        second.send(Event::PhoneSilent(SILENT.into())).unwrap();
+        app.handle_events();
+        assert!(warned(&app));
+
+        first.send(Event::PhoneAnswered).unwrap();
+        app.handle_events();
+        assert!(warned(&app), "the second phone is still silent");
+        // Only the second account's warning is still waiting to be spoken.
+        app.announcer.show(&egui::Context::default(), true);
+        assert_eq!(app.announcer.spoken()[0].matches(SILENT).count(), 1);
+
+        second.send(Event::PhoneAnswered).unwrap();
+        app.handle_events();
+        assert!(!warned(&app));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message == "Could not save"),
+            "other errors wait to be read"
+        );
+    }
+
+    #[test]
     fn connecting_is_announced_once_per_offline_episode() {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _events) = App::headless(AppDirs::under(root.path()), Settings::default());
@@ -14668,6 +14967,35 @@ mod tests {
                     .has_redo(&(state.cursor.char_range().unwrap(), app.composer.clone()))
             );
         }
+    }
+
+    /// A demo wakes the window the shell attaches its waker to, so background
+    /// work such as the recorder repaints it without input.
+    #[test]
+    #[cfg(feature = "demo")]
+    fn a_demo_wakes_the_window_of_the_shells_waker() {
+        let wakes = |app: &App, ctx: &egui::Context| {
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = std::sync::Arc::clone(&count);
+            ctx.set_request_repaint_callback(move |_| {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            app.waker.wake();
+            count.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let shell = Waker::default();
+        let ctx = egui::Context::default();
+        shell.attach(&ctx);
+        let root = tempfile::tempdir().unwrap();
+        let demo = App::demo(&shell, AppDirs::under(root.path()), Settings::default());
+        assert!(wakes(&demo, &ctx) > 0, "the demo's wakes reach the window");
+        let root = tempfile::tempdir().unwrap();
+        let (headless, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        assert_eq!(
+            wakes(&headless, &ctx),
+            0,
+            "a headless app's own waker reaches no window"
+        );
     }
 
     /// While recording, the light, the timer and the waveform ask for a
@@ -15589,6 +15917,35 @@ mod tests {
             chat: "source".into(),
             messages: messages.iter().map(|id| (*id).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn forward_search_refreshes_unnamed_groups_when_members_change() {
+        let mut app = app();
+        let mut group = Chat::new("1@g.us".into(), String::new());
+        group.last_activity = 3;
+        group.participants.push("1".into());
+        app.chats.push(group.clone());
+        for (id, name, activity) in [("1", "Débora", 1), ("2", "Ada", 2)] {
+            let mut chat = Chat::new(id.into(), name.into());
+            chat.last_activity = activity;
+            app.chats.push(chat);
+        }
+        app.dialog = Some(forward_dialog(&["m"]));
+        app.forward_search = "debora".into();
+        let ctx = egui::Context::default();
+        let draw = |app: &mut App| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                crate::ui::dialogs::show(app, ui.ctx())
+            });
+            output.textures_delta.clear();
+        };
+        draw(&mut app);
+        assert_eq!(app.forward_titles.borrow()[&group.id], "Débora");
+        group.participants = vec!["2".into()];
+        app.handle_chat_updated(group.clone(), true);
+        draw(&mut app);
+        assert_eq!(app.forward_titles.borrow()[&group.id], "Ada");
     }
 
     #[test]
@@ -17168,8 +17525,8 @@ mod tests {
         let (mut app, _commands) = two_accounts(directory.path());
         let ctx = egui::Context::default();
         let group = "120363000000000001@g.us";
-        app.info_members = Some((
-            group.to_owned(),
+        app.info_members = Some(crate::ui::info::MemberList::new(
+            group,
             vec![("1@s.whatsapp.net".to_owned(), "You".to_owned())],
         ));
         app.apply(
@@ -20480,6 +20837,11 @@ mod tests {
         app.apply(Action::ShowWindow, &ctx);
         assert!(!app.reopen, "elsewhere the window is only focused");
         assert_ne!(app.closed(), Closed::Reopen);
+        assert_eq!(
+            app.raise_window,
+            cfg!(windows),
+            "Windows raises the window natively, without winit's synthetic Alt"
+        );
     }
 
     /// A clicked notification's activation token goes to the window made to
@@ -23048,6 +23410,103 @@ mod tests {
             .push(Action::PlayVideoWhenDownloaded("video".into()));
         app.apply_actions(&ctx);
         assert!(app.voice_wanted.is_none() && app.voice_chat.is_none());
+    }
+
+    #[test]
+    fn starting_a_recording_stops_voice_playback_and_pending_clips() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let other = "2@s.whatsapp.net";
+        app.chats = vec![
+            Chat::new(chat.into(), "Ada".into()),
+            Chat::new(other.into(), "Bob".into()),
+        ];
+        app.conversations.entry(chat.into()).or_default().merge(
+            vec![
+                voice(chat, "first", 1, Some("first.ogg")),
+                voice(chat, "second", 2, None),
+            ],
+            false,
+        );
+        app.open_chat = Some(chat.into());
+        app.player.hold_playing("first");
+        app.voice_chat = Some(chat.into());
+        app.voice_clip_chat = Some(chat.into());
+        app.voice_wanted = Some((chat.into(), "second".into(), Instant::now()));
+        assert!(app.player.is_playing());
+        assert_eq!(app.player.current(), Some("first"));
+
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_some());
+        assert!(!app.player.is_playing());
+        assert!(app.player.current().is_none());
+        assert!(app.voice_chat.is_none());
+        assert!(app.voice_clip_chat.is_none());
+        assert!(app.voice_wanted.is_none());
+
+        app.continue_voice("first");
+        assert!(
+            app.actions.is_empty(),
+            "recording ends any active voice run"
+        );
+        app.handle_media(chat, "second", None, Ok(PathBuf::from("second.ogg")));
+        assert!(
+            app.actions.is_empty(),
+            "a downloaded follow-up clip does not start playing while recording"
+        );
+
+        app.apply(Action::CancelRecording, &ctx);
+        app.player.hold_playing("elsewhere");
+        app.play_clip_from(other);
+        assert!(app.voice_elsewhere().is_some());
+
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_some());
+        assert!(!app.player.is_playing());
+        assert!(app.player.current().is_none());
+        assert!(app.voice_elsewhere().is_none());
+
+        let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_some());
+        app.apply_backend_event(
+            Event::Motion {
+                chat: chat.into(),
+                message: "sticker".into(),
+                result: Ok("/sound.ogg".into()),
+            },
+            true,
+        );
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::PlayVoice { .. })),
+            "a pending sticker sound does not start playing while recording"
+        );
+    }
+
+    #[test]
+    fn blocked_or_unopened_recording_leaves_voice_playback_alone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+
+        app.open_chat = None;
+        app.player.hold_playing("clip");
+        app.play_clip_from(chat);
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_none());
+        assert!(app.player.is_playing());
+        assert_eq!(app.player.current(), Some("clip"));
+
+        app.open_chat = Some(chat.into());
+        app.blocklist.ids = Some([chat.into()].into());
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_none());
+        assert!(app.player.is_playing());
+        assert_eq!(app.player.current(), Some("clip"));
     }
 
     #[test]
@@ -26624,31 +27083,46 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let group = "fixture@g.us";
-        let path = std::path::PathBuf::from("/cache/avatars/fixture.jpg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.jpg");
+        std::fs::write(&path, b"old picture").unwrap();
         let uri = crate::util::image_uri(&path);
-        let picture = |events: &std::sync::mpsc::Sender<Event>| {
+        let picture = |events: &std::sync::mpsc::Sender<Event>, changed: bool| {
             events
                 .send(Event::Avatar {
                     id: group.into(),
                     full: false,
                     path: Some(path.clone()),
+                    changed,
                 })
                 .unwrap();
         };
-        picture(&events);
+        picture(&events, true);
         app.background_frame(&ctx);
         crate::image_cache::include(&ctx, &uri, b"old picture");
-        assert!(
-            ctx.try_load_bytes(&uri).is_ok(),
-            "the old picture is loaded"
-        );
-        picture(&events);
+        let ready = |ctx: &egui::Context| {
+            matches!(
+                ctx.try_load_bytes(&uri),
+                Ok(egui::load::BytesPoll::Ready { bytes, .. }) if bytes.as_ref() == b"old picture"
+            )
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready(&ctx) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the old picture is loaded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        picture(&events, false);
         app.background_frame(&ctx);
-        let old = matches!(
-            ctx.try_load_bytes(&uri),
-            Ok(egui::load::BytesPoll::Ready { bytes, .. }) if bytes.as_ref() == b"old picture"
+        assert!(ready(&ctx), "an unchanged picture keeps its loaded bytes");
+        picture(&events, true);
+        app.background_frame(&ctx);
+        assert!(
+            !ready(&ctx),
+            "the old picture is gone, so the new file is read"
         );
-        assert!(!old, "the old picture is gone, so the new file is read");
         assert_eq!(app.avatars.get(group), Some(&Some(path)));
     }
 
@@ -26743,6 +27217,7 @@ mod tests {
                 id: chat.into(),
                 full: false,
                 path: Some(path.clone()),
+                changed: false,
             })
             .unwrap();
         app.handle_events();
@@ -27329,6 +27804,58 @@ mod tests {
             Some(std::path::Path::new("photo.jpg"))
         );
         assert!(media_requests(&mut commands).is_empty(), "no query for it");
+    }
+
+    #[test]
+    fn search_finds_an_unnamed_number_by_digits_without_formatting_its_title() {
+        let mut app = app();
+        app.chats.push(Chat::new(
+            "5511999999999@s.whatsapp.net".into(),
+            String::new(),
+        ));
+        assert!(app.chat_title_without_phone(&app.chats[0]).is_none());
+        assert_eq!(app.chat_title(&app.chats[0]), "+55 11 99999-9999");
+        app.chats.push(Chat::new(
+            "5511988887777@s.whatsapp.net".into(),
+            "Ada".into(),
+        ));
+        for query in [
+            "55119999",
+            "+55 11 99999-9999",
+            "55 11 9999",
+            "55 99",
+            "(55) 11",
+            "+",
+        ] {
+            app.search = query.into();
+            assert_eq!(app.visible_chats().len(), 1, "{query}");
+        }
+        // A named chat with a phone id still matches its raw digits, but not
+        // the shortcut for a formatted phone title.
+        app.search = "55119888".into();
+        assert_eq!(app.visible_chats().len(), 1);
+        assert_eq!(app.visible_chats()[0].name, "Ada");
+        app.search = "1 1 9".into();
+        assert!(app.visible_chats().is_empty());
+        app.search = "-".into();
+        assert_eq!(app.visible_chats().len(), 1, "punctuation in the title");
+        app.search = "ana".into();
+        assert!(app.visible_chats().is_empty());
+    }
+
+    #[test]
+    fn search_reuses_folded_names_while_typing_until_it_closes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
+        let ctx = egui::Context::default();
+        app.apply(Action::Search("a".into()), &ctx);
+        assert!(app.name_matches("Ângela", "a"));
+        assert_eq!(app.search_keys.borrow().len(), 1);
+        app.apply(Action::Search("an".into()), &ctx);
+        assert!(app.name_matches("Ângela", "an"));
+        assert_eq!(app.search_keys.borrow().len(), 1);
+        app.apply(Action::Search(String::new()), &ctx);
+        assert!(app.search_keys.borrow().is_empty());
     }
 
     #[test]
@@ -29479,6 +30006,63 @@ mod name_tests {
         assert_eq!(app.display_name("1807000000000002@bot"), "AI assistant");
         app.chats.last_mut().unwrap().name = "Fixture AI".into();
         assert_eq!(app.chat_title_of(id), "Fixture AI");
+    }
+
+    #[test]
+    fn a_bot_chat_profile_name_outranks_push_name() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats.push(Chat::new(id.into(), "Muse".into()));
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: None,
+                first_name: None,
+                push_name: Some("Meta AI".into()),
+                saved: false,
+            },
+        );
+        assert_eq!(app.chat_title_of(id), "Muse");
+        assert_eq!(app.display_name(id), "Muse");
+    }
+
+    #[test]
+    fn a_bot_chat_saved_contact_name_outranks_profile_name() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats.push(Chat::new(id.into(), "Muse".into()));
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: Some("My AI Assistant".into()),
+                first_name: None,
+                push_name: Some("Meta AI".into()),
+                saved: true,
+            },
+        );
+        assert_eq!(app.chat_title_of(id), "My AI Assistant");
+        assert_eq!(app.display_name(id), "My AI Assistant");
+    }
+
+    #[test]
+    fn a_bot_chat_placeholder_name_does_not_hide_push_name() {
+        let mut app = app();
+        let id = "1807000000000001@bot";
+        app.chats.push(Chat::new(id.into(), "AI assistant".into()));
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: None,
+                first_name: None,
+                push_name: Some("Meta AI".into()),
+                saved: false,
+            },
+        );
+        assert_eq!(app.chat_title_of(id), "~Meta AI");
+        assert_eq!(app.display_name(id), "~Meta AI");
     }
 
     #[test]

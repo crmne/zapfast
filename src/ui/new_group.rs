@@ -183,7 +183,7 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
     let mut contacts = super::dialogs::contact_choices(app, &needle);
     if let Some(draft) = app.new_group.as_ref() {
         // Adding offers only people outside the group.
-        contacts.retain(|contact| draft.offers(&contact.id));
+        contacts.retain(|id| draft.offers(id));
     }
     let max_height = (height - (ui.cursor().top() - top)).clamp(ROW_HEIGHT, 420.0);
     egui::ScrollArea::vertical()
@@ -194,7 +194,7 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
         .show_rows(ui, ROW_HEIGHT, contacts.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for contact in &contacts[range] {
-                member_row(app, ui, &contact.id, members.contains(&contact.id));
+                member_row(app, ui, contact, members.contains(contact));
             }
         });
     if contacts.is_empty() {

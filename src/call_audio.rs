@@ -48,6 +48,11 @@ const BLOCK_MS: usize = 20;
 /// comment claimed. Five frames is the 300 ms the design wants, and it still sits above the
 /// engine's own jitter cushion rather than under it.
 pub const SPEAKER_QUEUE: usize = 5;
+/// Silence queued ahead of the peer's audio whenever the speaker starts or runs dry, so a frame
+/// that arrives a little late plays on time instead of cutting the voice off with a click.
+const CUSHION_MS: usize = 40;
+/// How long audio that resumes after the speaker ran dry takes to fade in.
+const FADE_IN_MS: usize = 5;
 /// How long the sink may hold audio without playing any of it before the stream is restarted.
 ///
 /// A device that stops draining is not a slow consumer to catch up with: the queue only grows and
@@ -272,7 +277,7 @@ impl Converter {
     }
 }
 
-/// The rate and channel count one device wants, and the conversion into them.
+/// The rate and channel count one device wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layout {
     rate: u32,
@@ -322,6 +327,19 @@ impl Playback {
             out.extend(std::iter::repeat_n(sample, channels));
         }
         out
+    }
+}
+
+/// Ramps the start of interleaved `samples` up from silence over [`FADE_IN_MS`], so audio that
+/// resumes after the speaker ran dry does not start on a step.
+fn fade_in(samples: &mut [f32], channels: usize, rate: u32) {
+    let channels = channels.max(1);
+    let ramp = (rate as usize * FADE_IN_MS / 1000).max(1);
+    for (index, frame) in samples.chunks_mut(channels).take(ramp).enumerate() {
+        let gain = index as f32 / ramp as f32;
+        for sample in frame {
+            *sample *= gain;
+        }
     }
 }
 
@@ -581,6 +599,28 @@ fn open_sink(device: Option<&str>, far_end: &FarEnd) -> Result<Sink, String> {
     Ok(Sink::real(output))
 }
 
+/// Queues one converted frame on `player` and says how many buffers that took.
+///
+/// Playing each frame the moment it lands leaves no room for the next to be a little late, and
+/// every time it is, the voice cuts to silence and back mid-waveform, which is heard as a click.
+/// So when nothing is queued (the stream is starting, or the device ran dry) a short cushion of
+/// silence goes ahead of the frame, which fades in to hide the restart.
+fn queue_frame(player: &rodio::Player, layout: Layout, mut samples: Vec<f32>) -> u64 {
+    let channels = NonZero::new(layout.channels).unwrap_or(NonZero::<u16>::MIN);
+    let rate =
+        NonZero::new(layout.rate).unwrap_or(NonZero::new(48_000).expect("48 kHz is not zero"));
+    let mut queued = 1;
+    if player.empty() {
+        let frames = layout.rate as usize * CUSHION_MS / 1000;
+        let cushion = vec![0.0; frames * usize::from(channels.get())];
+        player.append(SamplesBuffer::new(channels, rate, cushion));
+        fade_in(&mut samples, usize::from(channels.get()), layout.rate);
+        queued += 1;
+    }
+    player.append(SamplesBuffer::new(channels, rate, samples));
+    queued
+}
+
 impl Sink {
     fn real(output: crate::audio::MixOutput) -> Self {
         let (rate, channels) = output.format();
@@ -620,13 +660,7 @@ impl Sink {
                 appended,
                 ..
             } => {
-                *appended += 1;
-                player.append(SamplesBuffer::new(
-                    NonZero::new(layout.channels).unwrap_or(NonZero::<u16>::MIN),
-                    NonZero::new(layout.rate)
-                        .unwrap_or(NonZero::new(48_000).expect("48 kHz is not zero")),
-                    samples,
-                ));
+                *appended += queue_frame(player, *layout, samples);
                 player.play();
             }
             #[cfg(test)]
@@ -1893,11 +1927,92 @@ mod tests {
             assert_eq!(pair[0], pair[1], "both channels carry the same mono sample");
         }
 
-        // An odd rate still yields the samples the device's own rate asks for.
-        assert_eq!(
-            convert(44_100, 1).len(),
-            (FRAME_SAMPLES as f64 * 44_100.0 / RATE as f64).floor() as usize
+        // An odd rate still yields the samples the device's own rate asks for, frame after frame.
+        let mut odd = Playback::new(Layout {
+            rate: 44_100,
+            channels: 1,
+        });
+        let played: usize = (0..50).map(|_| odd.convert(&frame).len()).sum();
+        assert_eq!(played, 50 * FRAME_SAMPLES * 44_100 / RATE as usize);
+    }
+
+    /// Frames played one after another join without a step: a tone split across frames comes out
+    /// as smooth as the same tone converted in one go, at every device rate.
+    #[test]
+    fn frames_join_without_a_click() {
+        for rate in [44_100_u32, 48_000, 96_000] {
+            let tone: Vec<i16> = (0..FRAME_SAMPLES * 20)
+                .map(|index| {
+                    let at = index as f32 * 440.0 * std::f32::consts::TAU / RATE as f32;
+                    (at.sin() * 16_000.0) as i16
+                })
+                .collect();
+            let mut playback = Playback::new(Layout { rate, channels: 1 });
+            let played: Vec<f32> = tone
+                .chunks(FRAME_SAMPLES)
+                .flat_map(|frame| playback.convert_engine(frame))
+                .collect();
+            // The largest step a 440 Hz tone at this level can take between two device samples,
+            // with room for rounding. A frame edge that held its last sample broke this.
+            let limit =
+                16_000.0 / f32::from(i16::MAX) * 440.0 * std::f32::consts::TAU / rate as f32 * 1.05;
+            let worst = played
+                .windows(2)
+                .skip(rate as usize / 100)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                worst <= limit,
+                "{rate} Hz: a step of {worst} against {limit}"
+            );
+        }
+    }
+
+    /// The cushion goes ahead of the voice only when nothing is queued: at the start and after the
+    /// speaker ran dry, never between frames that arrive in time.
+    #[test]
+    fn a_speaker_that_ran_dry_gets_a_cushion_and_a_fed_one_does_not() {
+        let layout = Layout {
+            rate: 48_000,
+            channels: 1,
+        };
+        let (mixer, mut device) = rodio::mixer::mixer(
+            NonZero::new(layout.channels).unwrap(),
+            NonZero::new(layout.rate).unwrap(),
         );
+        let player = rodio::Player::connect_new(&mixer);
+        let frame = vec![1.0_f32; FRAME_SAMPLES * 3];
+        let cushion = 48_000 * CUSHION_MS / 1000;
+        let ramp = 48_000 * FADE_IN_MS / 1000;
+        for start in ["the stream starts", "the speaker ran dry"] {
+            assert!(player.empty());
+            assert_eq!(queue_frame(&player, layout, frame.clone()), 2, "{start}");
+            assert_eq!(queue_frame(&player, layout, frame.clone()), 1, "{start}");
+            let mut heard = Vec::new();
+            while !player.empty() {
+                heard.push(device.next().expect("the player keeps the mixer going"));
+            }
+            let voice = heard.iter().position(|sample| *sample > 0.0).unwrap();
+            assert!(voice > cushion, "{start}: {voice} silent samples");
+            // The ramp's first sample is silent too, so the voice is one short of both frames.
+            let voice = &heard[voice..voice + 2 * frame.len() - 1];
+            assert!(voice[0] < 0.01, "{start}: starts at {}", voice[0]);
+            assert!(voice[ramp..].iter().all(|sample| *sample == 1.0), "{start}");
+        }
+    }
+
+    /// Audio that resumes after the speaker ran dry rises from silence instead of starting on a
+    /// step, on every channel.
+    #[test]
+    fn resumed_audio_fades_in() {
+        let mut samples = vec![1.0_f32; 2 * 48_000 / 100];
+        fade_in(&mut samples, 2, 48_000);
+        assert_eq!(samples[0], 0.0);
+        assert_eq!(samples[0], samples[1]);
+        let ramp = 48_000 * FADE_IN_MS / 1000;
+        assert!(samples[2 * ramp / 2] > 0.4 && samples[2 * ramp / 2] < 0.6);
+        assert!(samples[2 * ramp..].iter().all(|sample| *sample == 1.0));
+        assert!(samples.windows(2).all(|pair| pair[1] >= pair[0]));
     }
 
     /// Part of a chunk waits for the rest, and a full-scale voice stays inside full scale all the
