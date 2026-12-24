@@ -30517,6 +30517,20 @@ mod call_surface_tests {
         labels
     }
 
+    /// The chat header under the traffic lights does not show above a call.
+    #[test]
+    fn a_call_covers_the_window_up_to_its_top_on_macos() {
+        let (mut app, ctx) = on_a_call();
+        ctx.enable_accesskit();
+        crate::theme::preview_macos(&ctx);
+        labels(&mut app, &ctx);
+        let call = ctx.layer_id_at(egui::pos2(590.0, 390.0));
+        assert_eq!(call.map(|layer| layer.order), Some(egui::Order::Foreground));
+        for x in [200.0, 590.0, 1170.0] {
+            assert_eq!(ctx.layer_id_at(egui::pos2(x, 4.0)), call, "at {x}");
+        }
+    }
+
     #[test]
     fn escape_leaves_full_screen_before_it_puts_the_call_aside() {
         let (mut app, ctx) = on_a_call();
