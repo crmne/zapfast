@@ -51,6 +51,10 @@ pub struct Account {
     pub(crate) prefetch_sent: Option<(bool, Option<ChatId>)>,
     pub scroll_chat_into_view: Option<ChatId>,
     pub drafts: HashMap<ChatId, String>,
+    /// Chats whose stored draft this session has taken over or replaced. The
+    /// worker sends the stored drafts with every chat list, and from then on
+    /// they only repeat what the reader may have changed since.
+    pub(crate) settled_drafts: RefCell<HashSet<ChatId>>,
     /// Whether the open chat had a draft when opened. Keep its list priority
     /// stable while the reader types, clears, or sends that draft.
     pub(crate) open_draft_priority: bool,
@@ -272,6 +276,7 @@ impl Account {
             prefetch_sent: None,
             scroll_chat_into_view: None,
             drafts: HashMap::new(),
+            settled_drafts: RefCell::default(),
             open_draft_priority: false,
             storage_stats: None,
             storage_token: 0,

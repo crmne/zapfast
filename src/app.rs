@@ -5041,6 +5041,9 @@ impl App {
                 // Unsent text stored by an earlier session. Text typed in
                 // this session wins over the stored copy.
                 for (chat, text) in drafts {
+                    if !self.settled_drafts.get_mut().insert(chat.clone()) {
+                        continue;
+                    }
                     // The chat reopened at startup shows its draft at once.
                     if live
                         && self.open_chat.as_deref() == Some(chat.as_str())
@@ -7441,6 +7444,7 @@ impl App {
     /// Mirrors a chat's draft into the encrypted archive, so unsent text
     /// survives a restart. An empty text clears the stored row.
     fn store_draft(&self, chat: &str, text: &str) {
+        self.settled_drafts.borrow_mut().insert(chat.to_owned());
         self.backend.send(Command::SaveDraft {
             chat: chat.to_owned(),
             text: text.to_owned(),
@@ -23786,6 +23790,49 @@ mod tests {
         );
         app.follow_receipts();
         assert!(watches(&mut commands).is_empty());
+    }
+
+    /// Every chat list brings the stored drafts along, and a stored draft is
+    /// replaced only on leaving its chat.
+    #[test]
+    fn a_deleted_draft_stays_deleted_when_the_chat_list_refreshes() {
+        let mut app = app();
+        let (backend, _commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        app.chats = vec![
+            Chat::new(ada.into(), "Ada".into()),
+            Chat::new(bob.into(), "Bob".into()),
+        ];
+        let refresh = |app: &mut App, stored: &[(&str, &str)]| {
+            let stored = stored
+                .iter()
+                .map(|(chat, text)| ((*chat).to_owned(), (*text).to_owned()))
+                .collect();
+            events.send(Event::Drafts(stored)).unwrap();
+            app.handle_events();
+        };
+        // Written by an earlier session: shown once, then the reader's.
+        app.open_chat(ada.into());
+        refresh(&mut app, &[(ada, "old"), (bob, "for bob")]);
+        assert_eq!(app.composer, "old");
+        app.composer.clear();
+        refresh(&mut app, &[(ada, "old"), (bob, "for bob")]);
+        assert_eq!(app.composer, "");
+        // A list sent before the empty draft was stored changes nothing.
+        app.open_chat(bob.into());
+        assert_eq!(app.composer, "for bob");
+        refresh(&mut app, &[(ada, "old"), (bob, "for bob")]);
+        assert_eq!(app.drafts.get(ada), None);
+        // Written in this session, stored on leaving, deleted on return.
+        app.open_chat(ada.into());
+        app.composer = "new".into();
+        app.open_chat(bob.into());
+        app.open_chat(ada.into());
+        assert_eq!(app.composer, "new");
+        app.composer.clear();
+        refresh(&mut app, &[(ada, "new"), (bob, "for bob")]);
+        assert_eq!(app.composer, "");
     }
 
     #[test]
