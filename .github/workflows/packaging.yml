@@ -159,6 +159,10 @@ jobs:
           test "$#" -eq 1
           chmod +x "$1"
           "$1" --appimage-extract-and-run --version | grep -Ex '(zapfast|fastsapp) [0-9]+\.[0-9]+\.[0-9]+.*'
+          expected="gh-releases-zsync|crmne|zapfast|latest|zapfast-*-$ARCH.AppImage.zsync"
+          found=$("$1" --appimage-updateinformation)
+          test "$found" = "$expected" || { echo "Update information: $found" >&2; exit 1; }
+          test -s "$1.zsync"
 
   user-installer:
     name: User installer

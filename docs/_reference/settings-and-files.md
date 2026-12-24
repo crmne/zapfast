@@ -417,7 +417,7 @@ The in-app updater handles portable downloads (keep `zapfast-portable.txt`
 beside the executable), the Windows installer, and the macOS app in
 Applications. AUR, DEB, RPM, Flatpak, Nix, Cargo, and Homebrew installations
 update through their package manager; an AppImage is replaced by downloading
-the new one.
+the new one, or by an updater such as AppImageUpdate.
 
 ## The log
 
