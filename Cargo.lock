@@ -1836,7 +1836,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/bayfitt/winit?rev=73c218abd6f0990936847bdfc852d5116e11cf54#73c218abd6f0990936847bdfc852d5116e11cf54"
+source = "git+https://github.com/crmne/winit?rev=73c218abd6f0990936847bdfc852d5116e11cf54#73c218abd6f0990936847bdfc852d5116e11cf54"
 
 [[package]]
 name = "dpi"
@@ -1861,7 +1861,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1871,7 +1871,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1908,7 +1908,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1929,7 +1929,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1973,7 +1973,7 @@ dependencies = [
 [[package]]
 name = "egui_extras"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "ahash",
  "egui",
@@ -1989,7 +1989,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2019,7 +2019,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 [[package]]
 name = "emath"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "bytemuck",
  "serde",
@@ -2150,7 +2150,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2177,7 +2177,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.38.0"
-source = "git+https://github.com/bayfitt/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
 
 [[package]]
 name = "equivalent"
@@ -8860,7 +8860,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/bayfitt/winit?rev=73c218abd6f0990936847bdfc852d5116e11cf54#73c218abd6f0990936847bdfc852d5116e11cf54"
+source = "git+https://github.com/crmne/winit?rev=73c218abd6f0990936847bdfc852d5116e11cf54#73c218abd6f0990936847bdfc852d5116e11cf54"
 dependencies = [
  "ahash",
  "android-activity",
