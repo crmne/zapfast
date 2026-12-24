@@ -30683,7 +30683,6 @@ mod call_surface_tests {
             }
         }
         let rect = return_rect.expect("Return to the call bounds");
-        eprintln!("Return to the call rect = {rect:?}");
         assert!(app.call_surface_hidden);
         let pos = rect.center();
         let press = |pressed| egui::Event::PointerButton {

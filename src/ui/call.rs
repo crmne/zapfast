@@ -124,8 +124,18 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
             let (strip_rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::hover());
             let mut hangup_clicked = false;
-            let mut return_clicked = false;
-            let mut hangup_rect = Rect::NOTHING;
+            // The strip itself is a way back too. It is registered before its
+            // buttons, so they keep their own hover and clicks, and takes no
+            // keyboard focus, which the button beside it offers.
+            let mut return_clicked = call.phase.is_live()
+                && ui
+                    .interact(
+                        strip_rect,
+                        ui.scope_id().with("call-strip-banner"),
+                        egui::Sense::CLICK,
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
             let mut left_max_x = strip_rect.right();
             if call.phase.is_live() {
                 ui.scope_builder(
@@ -143,7 +153,6 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                             palette.on_accent,
                             &hang_up,
                         );
-                        hangup_rect = hangup_response.rect;
                         if hangup_response.clicked() {
                             hangup_clicked = true;
                         }
@@ -210,31 +219,6 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                         theme::text(ui, status, theme::medium(13.0), palette.on_accent);
                     },
                 );
-            }
-            if call.phase.is_live() && !hangup_clicked && !return_clicked {
-                let banner_left = Rect::from_min_max(
-                    strip_rect.min,
-                    egui::pos2(
-                        if hangup_rect.is_positive() {
-                            hangup_rect.left() - 4.0
-                        } else {
-                            strip_rect.right()
-                        },
-                        strip_rect.bottom(),
-                    ),
-                );
-                if banner_left.is_positive() {
-                    let strip_response = ui
-                        .interact(
-                            banner_left,
-                            ui.scope_id().with("call-strip-banner"),
-                            egui::Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if strip_response.clicked() {
-                        return_clicked = true;
-                    }
-                }
             }
             if hangup_clicked {
                 app.actions.push(Action::HangupCall);
