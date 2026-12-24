@@ -1167,10 +1167,14 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 if response.changed() {
                     app.actions.push(Action::SettingsChanged);
                 }
-                if response.lost_focus()
-                    && !app.settings.giphy_key.trim().is_empty()
-                    && app.gif_results.is_empty()
-                {
+                // A key changed since GIPHY rejected the old one, here or in
+                // Settings, is tried at once instead of showing that error.
+                let replaced = bad_key
+                    && !response.has_focus()
+                    && !app.gif_pending
+                    && app.settings.effective_giphy_key() != app.gif_key;
+                let entered = response.lost_focus() && !app.settings.giphy_key.trim().is_empty();
+                if (replaced || entered) && app.gif_results.is_empty() {
                     app.actions.push(Action::SearchGifs(app.gif_query.clone()));
                 }
                 response

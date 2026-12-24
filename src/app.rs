@@ -810,6 +810,9 @@ pub struct App {
     /// Whether a GIF search is active.
     pub gif_pending: bool,
     pub gif_error: Option<GifError>,
+    /// The key the last GIF request went out with, so one GIPHY rejected can
+    /// be told from the key it was replaced with since.
+    pub gif_key: Option<String>,
     /// The list the sticker tab shows.
     pub sticker_shelf: StickerShelf,
     /// Text in the sticker search field.
@@ -1956,6 +1959,7 @@ impl App {
             gif_requested: HashSet::new(),
             gif_pending: false,
             gif_error: None,
+            gif_key: None,
             sticker_shelf: StickerShelf::default(),
             sticker_search: String::new(),
             sticker_emojis: std::collections::HashMap::new(),
@@ -13780,9 +13784,10 @@ impl App {
         self.gif_request = self.gif_request.wrapping_add(1);
         self.gif_pending = true;
         self.gif_error = None;
+        self.gif_key = self.settings.effective_giphy_key();
         self.backend.send(Command::SearchGifs {
             query: self.gif_query.clone(),
-            key: self.settings.effective_giphy_key().unwrap_or_default(),
+            key: self.gif_key.clone().unwrap_or_default(),
             offset,
             request: self.gif_request,
         });

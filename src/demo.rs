@@ -18188,6 +18188,55 @@ mod tests {
         }
     }
 
+    /// A rejected key replaced in Settings searches again when the GIF tab
+    /// opens, instead of showing the old key's error; the same key does not.
+    #[test]
+    fn a_giphy_key_replaced_in_settings_drops_the_old_error() {
+        for replaced in [false, true] {
+            let mut app = app();
+            app.backend.record_demo_commands();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            app.settings.giphy_key = "rejected-offline-demo".into();
+            app.actions
+                .push(crate::model::Action::SearchGifs("cats".into()));
+            render(&mut app, &ctx);
+            app.gif_results.clear();
+            app.gif_pending = false;
+            app.gif_error = Some(crate::model::GifError {
+                message: "Key rejected".into(),
+                bad_key: true,
+            });
+            app.backend.take_demo_commands();
+            if replaced {
+                app.settings.giphy_key = "corrected-offline-demo".into();
+            }
+            app.actions.push(crate::model::Action::TogglePicker(
+                crate::model::PickerTab::Gifs,
+            ));
+            render(&mut app, &ctx);
+            render(&mut app, &ctx);
+            let searched: Vec<_> = app
+                .backend
+                .take_demo_commands()
+                .into_iter()
+                .filter_map(|command| match command {
+                    crate::backend::Command::SearchGifs { query, key, .. } => Some((query, key)),
+                    _ => None,
+                })
+                .collect();
+            if replaced {
+                let expected = ("cats".to_owned(), "corrected-offline-demo".to_owned());
+                assert_eq!(searched, [expected]);
+                assert!(app.gif_error.is_none());
+            } else {
+                assert_eq!(searched, []);
+                assert!(app.gif_error.is_some());
+            }
+        }
+    }
+
     #[test]
     fn a_later_gif_key_error_keeps_results_and_retries_the_same_page() {
         let mut app = app();
