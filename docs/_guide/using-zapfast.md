@@ -1073,7 +1073,10 @@ in messages. When WhatsApp lets you edit a group's info, change its description 
 pencil beside it, and rename it with the
 pencil beside its name and click its photo to change it. Clicking a
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
-ZapFast.
+ZapFast. A private invitation shows the group name and picture on a card, with
+the sender’s note below it. Choose **View invite**, then **Join group** to
+accept an incoming invitation. Once an invitation expires, the card shows
+**Invite expired** and you can still read the note.
 
 A group's details list its first ten members; when it has more, **View all**
 opens a page with every member and a search by name or number. Click a
