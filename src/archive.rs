@@ -31,9 +31,11 @@ mod receipts;
 mod reconcile;
 #[cfg(test)]
 mod reconcile_tests;
+mod scheduled;
 mod stars;
 mod stickers;
 pub use polls::PollVote;
+pub use scheduled::{ScheduledEnvelope, ScheduledKey, UnsupportedRow};
 pub use stars::Starred;
 pub use stickers::FavoriteSticker;
 
@@ -706,6 +708,7 @@ impl Archive {
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
         connection.execute_batch(polls::SCHEMA)?;
+        connection.execute_batch(scheduled::SCHEMA)?;
         connection.execute_batch(drafts::SCHEMA)?;
         connection.execute_batch(stickers::SCHEMA)?;
         connection.execute_batch(favorites::SCHEMA)?;
@@ -1752,6 +1755,17 @@ impl Archive {
             params![lid_chat, phone_chat],
         )?;
         transaction.execute(
+            "INSERT INTO scheduled_messages (chat, id, reveal_key_id, sender, from_me, timestamp, scheduled_at, sender_name, raw)
+             SELECT ?2, id, reveal_key_id, sender, from_me, timestamp, scheduled_at, sender_name, raw
+             FROM scheduled_messages WHERE chat = ?1
+             ON CONFLICT(chat, id) DO NOTHING",
+            params![lid_chat, phone_chat],
+        )?;
+        transaction.execute(
+            "UPDATE scheduled_keys SET chat = ?2 WHERE chat = ?1",
+            params![lid_chat, phone_chat],
+        )?;
+        transaction.execute(
             "INSERT OR IGNORE INTO local_chat_labels (chat, label) SELECT ?2, label FROM local_chat_labels WHERE chat = ?1",
             params![lid_chat, phone_chat],
         )?;
@@ -2730,6 +2744,8 @@ impl Archive {
             "local_chat_labels",
             "drafts",
             "stars",
+            "scheduled_messages",
+            "scheduled_keys",
         ] {
             self.connection.execute(
                 &format!("DELETE FROM {table} WHERE chat = ?1"),
@@ -3648,7 +3664,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM scheduled_messages; DELETE FROM scheduled_keys; DELETE FROM scheduled_reveals; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }
@@ -5596,6 +5612,11 @@ pub(crate) mod tests {
                  INSERT INTO poll_votes (chat, poll, voter, sender, update_id, at, from_me)
                      VALUES ('{chat}', 'p1', '{chat}', '{chat}', 'u1', 150, 0);
                  INSERT INTO group_receipts (chat, id, recipient) VALUES ('{chat}', 'm1', '{chat}');
+                 INSERT INTO scheduled_messages
+                     (chat, id, reveal_key_id, sender, from_me, timestamp, raw)
+                     VALUES ('{chat}', 'pending', 'key-{chat}', '{chat}', 0, 250, x'00');
+                 INSERT INTO scheduled_keys (reveal_key_id, chat, scheduled_at, key)
+                     VALUES ('key-{chat}', '{chat}', 250, x'00');
                  INSERT INTO local_chat_labels (chat, label) VALUES ('{chat}', 'label-1');
                  INSERT INTO drafts (chat, text, updated_at) VALUES ('{chat}', 'unsent', 150);"
             ))
@@ -5711,7 +5732,7 @@ pub(crate) mod tests {
     }
 
     /// Every table keyed by chat besides `chats` itself.
-    const CHAT_TABLES: [&str; 8] = [
+    const CHAT_TABLES: [&str; 10] = [
         "messages",
         "motion_clips",
         "group_receipts",
@@ -5720,6 +5741,8 @@ pub(crate) mod tests {
         "poll_votes",
         "local_chat_labels",
         "drafts",
+        "scheduled_messages",
+        "scheduled_keys",
     ];
 
     fn rows(archive: &Archive, table: &str, chat: &str) -> i64 {

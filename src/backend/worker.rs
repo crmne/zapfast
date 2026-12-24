@@ -63,6 +63,7 @@ mod new_group;
 mod poll_history;
 mod polls;
 mod prefetch;
+mod scheduled;
 mod star_recovery;
 mod statuses;
 mod sticker_pace;
@@ -2342,6 +2343,9 @@ struct ParsedChat {
     reactions: Vec<HistoryReaction>,
     clips: Vec<HistoryClip>,
     pins: Vec<HistoryPin>,
+    /// Scheduled messages: envelopes kept off the chat until WhatsApp reveals
+    /// them, and keys whose envelope is still to come.
+    scheduled: Vec<HistoryScheduled>,
 }
 
 /// A motion photo's clip from history, filed for its photo.
@@ -2350,6 +2354,21 @@ struct HistoryClip {
     sender: Option<String>,
     from_me: bool,
     raw: Vec<u8>,
+}
+
+/// A scheduled message from history, which is not a message of its own: its
+/// envelope, or only the key of one the phone still holds.
+struct HistoryScheduled {
+    id: String,
+    sender: Option<String>,
+    from_me: bool,
+    timestamp: i64,
+    push_name: Option<String>,
+    /// The envelope's protobuf; `None` when history carried only its key.
+    raw: Option<Vec<u8>>,
+    reveal_key_id: String,
+    reveal_key: Option<Vec<u8>>,
+    scheduled_at: Option<i64>,
 }
 
 /// Counts only. Never put message keys, bodies, names, or raw protobufs here:
@@ -2374,6 +2393,7 @@ struct HistoryDiagnostics {
     standalone_pins: usize,
     pin_metadata: usize,
     pin_add_ons: usize,
+    scheduled: usize,
 }
 
 struct HistoryPollUpdate {
@@ -5139,6 +5159,8 @@ impl Worker {
                     self.ingest(&inbound.message, &inbound.info);
                 }
             }
+            E::ScheduledMessageRevealed(revealed) => self.scheduled_revealed(revealed),
+            E::ScheduledMessagePosted(posted) => self.scheduled_posted(posted),
             E::UndecryptableMessage(undecryptable) => {
                 self.resolve_lid_chat(&undecryptable.info.source.chat).await;
                 self.ingest_undecryptable(
@@ -6139,6 +6161,12 @@ impl Worker {
             let _ = self.archive.set_ephemeral(&chat, expiration, 0);
         }
 
+        // A scheduled message's envelope is not a message: it waits in the
+        // archive until a reveal opens it (or, for ours, until it is posted).
+        if self.hold_scheduled(message, info, &chat, &sender, from_me, push_name.as_deref()) {
+            return;
+        }
+
         if let Some(protocol) = base.protocol_message.as_option() {
             use wa::message::protocol_message::Type;
             if protocol.r#type == Some(Type::EPHEMERAL_SETTING) {
@@ -6196,10 +6224,19 @@ impl Worker {
                     // A late answer to an edit or a delete for everyone sent
                     // from here must not replace what the phone did since.
                     self.edits.remove(&(chat.clone(), target.clone()));
+                    // A scheduled message withdrawn before it was posted is
+                    // gone, and no message appears later.
+                    self.cancel_scheduled(&chat, &target);
                     if self.revoke_here(&chat, &target) {
                         self.emit_message(&chat, &target);
                         self.emit_chat(&chat);
                         self.media_changed(&chat, old.as_ref().map(|old| &old.content), None);
+                    }
+                }
+                Some(Type::MESSAGE_UNSCHEDULE) => {
+                    // Only the person who scheduled a message can cancel it.
+                    if self.scheduled_by(&chat, &target).as_deref() == Some(sender.as_str()) {
+                        self.cancel_scheduled(&chat, &target);
                     }
                 }
                 Some(Type::MESSAGE_EDIT) => {
@@ -7823,6 +7860,7 @@ impl Worker {
                     media_changed_in.insert(id.clone());
                 }
                 self.revoke_here(&id, &revoked);
+                self.cancel_scheduled(&id, &revoked);
             }
             for clip in chat.clips {
                 let sender = if clip.from_me {
@@ -7834,6 +7872,9 @@ impl Worker {
                         .unwrap_or_else(|| id.clone())
                 };
                 self.file_motion_clip(&id, &clip.parent, &sender, &clip.raw);
+            }
+            for entry in chat.scheduled {
+                self.hold_history_scheduled(&id, entry);
             }
             if (metadata || existing.is_none())
                 && let Some(snapshot_unread) = chat.unread
@@ -13203,6 +13244,10 @@ impl Worker {
                 revoked |= matches!(old.content, Content::Revoked);
             }
         }
+        // A scheduled message deleted before it was posted is gone.
+        for alias in &aliases {
+            self.cancel_scheduled(alias, id);
+        }
         let files = self
             .archive
             .files_only_in(&aliases, id)
@@ -15385,6 +15430,7 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
         })
     };
     if base.album_message.is_set()
+        || scheduled::is_envelope(base)
         || motion_photo_child(base)
         || hd_copy(base)
         || group_status_mention(base)
@@ -16623,6 +16669,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
     let mut reactions = Vec::new();
     let mut clips = Vec::new();
     let mut pins = Vec::new();
+    let mut scheduled = Vec::new();
     let mut newest = 0;
     for entry in &conversation.messages {
         let Some(info) = entry.message.as_option() else {
@@ -16638,6 +16685,29 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             continue;
         };
         let Some(original) = info.message.as_option() else {
+            // One of ours still scheduled on the phone: history names its key,
+            // and the envelope it opens comes later. It is not a message.
+            if info.message_stub_type
+                == Some(wa::web_message_info::StubType::SCHEDULED_MESSAGE_CREATED)
+                && let Some(metadata) = whatsapp_rust::ScheduledMessageMetadata::from_history(info)
+            {
+                diagnostics.scheduled += 1;
+                scheduled.push(HistoryScheduled {
+                    id: id.clone(),
+                    sender: key.participant.clone(),
+                    from_me: true,
+                    timestamp: info.message_timestamp.unwrap_or(0) as i64,
+                    push_name: None,
+                    raw: None,
+                    reveal_key_id: metadata.reveal_key_id.to_string(),
+                    reveal_key: metadata
+                        .reveal_key
+                        .as_ref()
+                        .map(|key| key.as_bytes().to_vec()),
+                    scheduled_at: i64::try_from(metadata.scheduled_at).ok(),
+                });
+                continue;
+            }
             read_attached_history_pins(info, &id, &mut diagnostics, &mut pins);
             // A missed call the phone filed as a bare notice.
             if let Some(content) = info.message_stub_type.and_then(calls::missed_call_stub) {
@@ -16679,6 +16749,36 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
         };
         let from_me = key.from_me.unwrap_or(false);
         let timestamp = info.message_timestamp.unwrap_or(0) as i64;
+        // A scheduled message is never a message of its own: it does not date
+        // the chat, and its envelope and key wait off it until WhatsApp
+        // reveals it.
+        if let Some(envelope) = whatsapp_rust::ScheduledMessage::from_message(original) {
+            let sender = info
+                .participant
+                .clone()
+                .or_else(|| key.participant.clone())
+                .filter(|sender| !sender.is_empty())
+                .or_else(|| key.remote_jid.clone());
+            let metadata = whatsapp_rust::ScheduledMessageMetadata::from_history(info);
+            diagnostics.scheduled += 1;
+            scheduled.push(HistoryScheduled {
+                id,
+                sender,
+                from_me,
+                timestamp,
+                push_name: non_empty(&info.push_name),
+                raw: Some(original.encode_to_vec()),
+                reveal_key_id: envelope.reveal_key_id().to_owned(),
+                reveal_key: metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.reveal_key.as_ref())
+                    .map(|key| key.as_bytes().to_vec()),
+                scheduled_at: metadata
+                    .as_ref()
+                    .and_then(|metadata| i64::try_from(metadata.scheduled_at).ok()),
+            });
+            continue;
+        }
         newest = newest.max(timestamp);
         let base = original.base_message();
         if let Some(protocol) = base.protocol_message.as_option()
@@ -17002,6 +17102,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
         });
     ParsedChat {
         diagnostics,
+        scheduled,
         id: conversation.id.clone(),
         name: non_empty(&conversation.display_name).or_else(|| non_empty(&conversation.name)),
         unread: conversation.unread_count,
@@ -30332,6 +30433,7 @@ mod chat_removal_tests {
                 poll_updates: Vec::new(),
                 reactions: Vec::new(),
                 pins: Vec::new(),
+                scheduled: Vec::new(),
             }],
             push_names: Vec::new(),
             lids: Vec::new(),
