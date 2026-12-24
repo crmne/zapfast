@@ -3246,7 +3246,11 @@ impl App {
             return;
         };
         if self.app_lock.is_locked() || !self.settings.notification_content {
-            self.notify_without_content(chat_id, chat.is_group(), &message.id, waits);
+            // Behind either lock the chat's own sound would tell who wrote.
+            let chat_sound = (!self.app_lock.is_locked() && !chat.locked)
+                .then(|| chat.notification_sound.clone())
+                .flatten();
+            self.notify_without_content(chat_id, chat_sound, chat.is_group(), &message.id, waits);
             return;
         }
         let (name, is_group) = (self.chat_title(chat), chat.is_group());
@@ -3294,19 +3298,22 @@ impl App {
     /// Announces a message while the app lock is on, or with notification
     /// content turned off: "New message" from ZapFast, without the chat, the
     /// sender, the text or a picture, so the desktop shows nothing the lock
-    /// screen hides. A chat's own sound and the mention sound would tell who
-    /// wrote, so only the message sound plays, still silent for groups when
-    /// group sounds are off. The click target stays inside ZapFast: it opens
-    /// the message, once unlocked behind the lock.
+    /// screen hides. With only the content turned off, a chat's own sound
+    /// still plays, since the person chose it for that chat (#1145); behind
+    /// the app lock, or for a locked chat, `chat_sound` is `None` and the
+    /// message sound plays, still silent for groups when group sounds are
+    /// off. The click target stays inside ZapFast: it opens the message, once
+    /// unlocked behind the lock.
     fn notify_without_content(
         &mut self,
         chat_id: &str,
+        chat_sound: Option<NotificationSound>,
         is_group: bool,
         message: &str,
         waits: bool,
     ) {
         let (title, body) = crate::notify::locked_lines(self.locale);
-        let sound = notification_sound(&self.settings, None, is_group, false);
+        let sound = notification_sound(&self.settings, chat_sound, is_group, false);
         let waker = self.waker.clone();
         self.notifications.show(
             self.locale,
@@ -34019,6 +34026,26 @@ mod app_lock_tests {
         assert_eq!(shown.title, "ZapFast");
         assert_eq!(shown.body, "New message");
         assert_eq!(shown.picture, None);
+        assert_eq!(
+            shown.sound,
+            crate::settings::NotificationSound::Alert,
+            "the chat's own sound still plays"
+        );
+
+        // The app lock hides who wrote, so the sound says nothing either.
+        app.lock_app();
+        app.notifications.elapse(crate::notify::BURST_WINDOW);
+        app.maybe_notify(CHAT, &message);
+        assert_eq!(app.notifications.shown.len(), 2);
+        let shown = app.notifications.shown.last().unwrap();
+        assert_eq!(shown.sound, app.settings.message_sound);
+        app.app_lock.release();
+
+        app.chats[0].notification_sound = None;
+        app.notifications.elapse(crate::notify::BURST_WINDOW);
+        app.maybe_notify(CHAT, &message);
+        assert_eq!(app.notifications.shown.len(), 3);
+        let shown = app.notifications.shown.last().unwrap();
         assert_eq!(shown.sound, app.settings.message_sound);
 
         app.settings.notification_content = true;

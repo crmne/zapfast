@@ -218,9 +218,10 @@ name or description, in the interface language or in English.
   number without switching to it.
 - **Show message content in notifications**: on by default. When off, every
   notification says only "New message" from ZapFast, without the chat, the
-  sender, the text, or a picture, as behind the app lock, and plays only the
-  message sound. Clicking one still opens the message. Applies to every
-  account.
+  sender, the text, or a picture, as behind the app lock. A chat with a sound
+  of its own still plays it, so people nearby who know the sound can tell who
+  wrote; every other notification plays the message sound. Clicking one still
+  opens the message. Applies to every account.
 - **Message sound** and **Mention sound**: Pidgin's sounds, the system sound,
   none, or an audio file. On macOS, Pidgin's sounds and the system sound play
   with the notification, so Do Not Disturb, Focus, and the notification
@@ -376,7 +377,8 @@ without input, a choice under **Lock after**; time hidden in the tray counts.
 
 While locked, the window shows only the lock screen. Messages keep arriving
 but stay unread, and notifications say only "New message", without the chat,
-sender, text, or picture. Clicking one opens the message after you unlock.
+sender, text, or picture, and play only the message sound, never a chat's own.
+Clicking one opens the message after you unlock.
 Voice messages and videos stop, and a recording in progress is discarded.
 
 Wrong passwords make the next try wait, up to half a minute. **Forgot
