@@ -18223,6 +18223,49 @@ mod tests {
         }
     }
 
+    /// The summary's emoji work in a group where only admins can post, too.
+    #[test]
+    fn a_summary_emoji_reacts_where_only_admins_can_post() {
+        let mut app = app();
+        app.backend.record_demo_commands();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("reaction-list"));
+        let chat = SAMPLES[1].id;
+        app.chats
+            .iter_mut()
+            .find(|row| row.id == chat)
+            .unwrap()
+            .read_only = true;
+        render(&mut app, &ctx);
+        app.backend.take_demo_commands();
+        let list = crate::ui::conversation::bubble_id(chat, "group-photo").with("reaction-list");
+        egui::Popup::open_id(&ctx, list);
+        for _ in 0..3 {
+            frame_sized(&mut app, &ctx, 780.0, vec![]);
+        }
+        let at = ctx
+            .read_response(crate::ui::conversation::reaction_chip_id(
+                chat,
+                "group-photo",
+                "🏆",
+            ))
+            .expect("the summary's chip")
+            .rect
+            .center();
+        frame_sized(&mut app, &ctx, 780.0, vec![egui::Event::PointerMoved(at)]);
+        frame_sized(&mut app, &ctx, 780.0, vec![primary(at, true)]);
+        frame_sized(&mut app, &ctx, 780.0, vec![primary(at, false)]);
+        assert!(
+            app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|command| matches!(command,
+                    crate::backend::Command::React { chat: target, message, emoji }
+                        if target == chat && message == "group-photo" && emoji == "🏆"))
+        );
+    }
+
     /// The reaction list runs the popup's full width: a row names its emoji
     /// at the right edge when the list mixes several, and not at all when
     /// the summary above already names the only one (#1270).

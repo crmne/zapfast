@@ -154,6 +154,33 @@ mod tests {
         }
     }
 
+    /// The reaction is on the message before WhatsApp answers, also one
+    /// chosen while another is still on its way.
+    #[tokio::test]
+    async fn a_reaction_shows_before_whatsapp_answers() {
+        for chat in ["1@s.whatsapp.net", "friends@g.us", CHAT] {
+            let directory = tempfile::tempdir().unwrap();
+            let (mut worker, events, _inbox, _) = super::super::receipt_tests::worker();
+            worker.client = Some(super::super::tests::offline_client(&directory).await);
+            worker.archive.ensure_chat(chat, "Fixture").unwrap();
+            let row = crate::archive::tests::message(chat, ID, 100, false);
+            worker.archive.insert_message(&row, None).unwrap();
+            for emoji in ["❤️", "😂"] {
+                // No answer can be handled until the worker reads its inbox.
+                worker.react(chat.into(), ID.into(), emoji.into());
+                assert_eq!(own(&worker, chat).as_deref(), Some(emoji), "{chat}");
+                assert!(events.try_iter().any(|event| matches!(
+                    event,
+                    Event::MessageUpdated(row)
+                        if row.reactions.iter().any(|own| own.emoji == emoji)
+                )));
+            }
+            let sending = &worker.reactions_sending[&(chat.to_owned(), ID.to_owned())];
+            assert_eq!(sending.sending, "❤️");
+            assert_eq!(sending.next.as_deref(), Some("😂"));
+        }
+    }
+
     /// A first reaction that fails leaves none, and a removal that fails
     /// brings the reaction back.
     #[tokio::test]

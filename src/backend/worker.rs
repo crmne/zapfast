@@ -20709,7 +20709,7 @@ mod tests {
         );
     }
 
-    async fn offline_client(directory: &tempfile::TempDir) -> Arc<Client> {
+    pub(super) async fn offline_client(directory: &tempfile::TempDir) -> Arc<Client> {
         let store = whatsapp_rust::store::SqliteStore::open(
             directory.path().join("session.db").to_str().unwrap(),
         )
