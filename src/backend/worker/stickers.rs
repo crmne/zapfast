@@ -346,9 +346,13 @@ impl Worker {
                 }
             }
         }
+        self.sticker_raws.clear();
         match self.archive.recent_stickers(80, true) {
             Ok(rows) => {
                 for sticker in rows {
+                    if let Some(raw) = &sticker.raw {
+                        self.sticker_raws.insert(sticker.path.clone(), raw.clone());
+                    }
                     let hash = archived_hash(&sticker);
                     // Audio and Lottie stickers were once known by their file
                     // here, and removed from Recent under it.
@@ -358,6 +362,17 @@ impl Worker {
                     }
                     if let Some(&index) = listed.get(&hash) {
                         list[index].0 = list[index].0.max(sticker.last_used);
+                        // The tile keeps the phone's path, so the sent copy's
+                        // message answers its tap too: the file-hash check
+                        // before reuse passes, the two being the one picture.
+                        if let Some(raw) = &sticker.raw {
+                            let retained = list[index].1.clone();
+                            if retained != sticker.path {
+                                self.sticker_raws
+                                    .entry(retained)
+                                    .or_insert_with(|| raw.clone());
+                            }
+                        }
                     } else if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
                         listed.insert(hash.clone(), list.len());
                         list.push((sticker.last_used, sticker.path, hash));
@@ -390,7 +405,12 @@ impl Worker {
                 Ok(rows) => rows
                     .into_iter()
                     .filter(|sticker| seen.insert(archived_hash(sticker)))
-                    .map(|sticker| sticker.path)
+                    .map(|sticker| {
+                        if let Some(raw) = sticker.raw {
+                            self.sticker_raws.insert(sticker.path.clone(), raw);
+                        }
+                        sticker.path
+                    })
                     .take(RECEIVED_SHELF)
                     .collect(),
                 Err(error) => {
@@ -1450,6 +1470,41 @@ mod tests {
         assert_eq!(recent, [ours_path, other_path]);
     }
 
+    /// The tile of a sticker the phone also lists keeps the phone's path,
+    /// so the sent copy's message is cached under that path too: a tap on
+    /// the tile finds it and points at the recent upload instead of
+    /// uploading again.
+    #[tokio::test]
+    async fn a_sent_copys_message_answers_the_phone_tiles_path() {
+        let (mut worker, root, _bot, _commands, _events) = picker_worker().await;
+        let hash = super::super::sticker_hash(Some(&[3; 32]), Some(&[2; 32])).unwrap();
+        let phone_path = root.path().join("phone.webp");
+        std::fs::write(&phone_path, b"webp").unwrap();
+        let sent_path = root.path().join("sent.webp");
+        std::fs::write(&sent_path, b"webp").unwrap();
+        worker
+            .archive
+            .upsert_phone_sticker(&hash, b"", 10, 0.5)
+            .expect("stored");
+        worker
+            .archive
+            .set_sticker_path(&hash, &phone_path)
+            .expect("path");
+        sent_sticker(
+            &worker,
+            "a@s.whatsapp.net",
+            "s1",
+            1_000,
+            Some(sent_path.clone()),
+        );
+        worker.emit_stickers();
+        assert!(worker.sticker_raws.contains_key(&sent_path), "sent copy");
+        assert!(
+            worker.sticker_raws.contains_key(&phone_path),
+            "the path the tile shows"
+        );
+    }
+
     /// An audio sticker removed from Recent while it was known by its file
     /// stays removed now that it is known by its picture, until it is used
     /// again.
@@ -2102,5 +2157,172 @@ mod tests {
         });
         assert_eq!(archived_hash(&copies[0]), "ab".repeat(32));
         assert_eq!(archived_hash(&copies[0]), archived_hash(&copies[1]));
+    }
+
+    /// Archives a sticker whose picture is `bytes`, uploaded `age` seconds ago.
+    fn uploaded_sticker_in_archive(
+        worker: &Worker,
+        root: &Path,
+        id: &str,
+        bytes: &[u8],
+        age: i64,
+    ) -> PathBuf {
+        use crate::model::{Content, Media, MediaState};
+        use sha2::{Digest, Sha256};
+        let path = root.join(format!("{id}.webp"));
+        std::fs::write(&path, bytes).expect("writes");
+        let chat = "a@s.whatsapp.net";
+        let mut message = crate::archive::tests::message(chat, id, 100, true);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: bytes.len() as u64,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path: Some(path.clone()),
+                state: MediaState::Idle,
+            },
+            animated: false,
+            audio: None,
+        };
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.direct_path = Some(format!("/v/t62.15575-24/{id}.enc"));
+        sticker.media_key = Some(vec![1; 32]);
+        sticker.file_enc_sha256 = Some(vec![2; 32]);
+        sticker.file_sha256 = Some(Sha256::digest(bytes).to_vec());
+        sticker.media_key_timestamp = Some(crate::util::now() - age);
+        let mut raw = wa::Message::default();
+        raw.sticker_message = MessageField::some(sticker);
+        worker
+            .archive
+            .insert_message(&message, Some(&raw.encode_to_vec()))
+            .expect("inserted");
+        path
+    }
+
+    /// A reuse reference missing a full media key or encrypted-file hash is
+    /// not trusted: the upload happens again instead.
+    #[tokio::test]
+    async fn an_incomplete_upload_is_not_reused() {
+        let (worker, _root, _events, _commands) = sticker_worker();
+        let message = |key: Vec<u8>, hash: Vec<u8>| {
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.direct_path = Some("/v/t62.15575-24/x.enc".to_owned());
+            sticker.media_key = Some(key);
+            sticker.file_enc_sha256 = Some(hash);
+            sticker.media_key_timestamp = Some(crate::util::now());
+            let mut raw = wa::Message::default();
+            raw.sticker_message = MessageField::some(sticker);
+            raw
+        };
+        assert!(
+            worker
+                .uploaded_sticker(&message(vec![1; 32], vec![2; 32]))
+                .is_some(),
+            "complete references are used"
+        );
+        for (key, hash) in [
+            (Vec::new(), vec![2; 32]),
+            (vec![1; 16], vec![2; 32]),
+            (vec![1; 32], Vec::new()),
+            (vec![1; 32], vec![2; 16]),
+        ] {
+            assert!(
+                worker.uploaded_sticker(&message(key, hash)).is_none(),
+                "incomplete references upload again"
+            );
+        }
+    }
+
+    /// A send that can reuse an upload does not upload again: preparation
+    /// finishes on a client with no connection, keeping the upload's download
+    /// references.
+    #[tokio::test]
+    async fn a_reused_upload_is_not_uploaded_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let bot = whatsapp_rust::bot::Bot::builder()
+            .with_backend(store)
+            .build()
+            .await
+            .unwrap();
+        let client = bot.client();
+        assert!(!client.is_socket_connected());
+        let mut bytes = Vec::new();
+        let picture = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+            .encode(&picture, 4, 4, image::ExtendedColorType::Rgba8)
+            .expect("encodes");
+        let mut uploaded = wa::message::StickerMessage::default();
+        uploaded.url = Some("https://mmg.whatsapp.net/enc".to_owned());
+        uploaded.direct_path = Some("/v/t62.15575-24/reused.enc".to_owned());
+        uploaded.media_key = Some(vec![1; 32]);
+        uploaded.file_enc_sha256 = Some(vec![2; 32]);
+        uploaded.file_sha256 = Some(vec![3; 32]);
+        uploaded.media_key_timestamp = Some(1234);
+        let prepared = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            super::super::prepare_sticker(&client, bytes, Some(uploaded)),
+        )
+        .await
+        .expect("an upload would wait for a connection")
+        .expect("prepares");
+        let sticker = prepared
+            .message
+            .sticker_message
+            .as_option()
+            .expect("sticker");
+        assert_eq!(
+            sticker.direct_path.as_deref(),
+            Some("/v/t62.15575-24/reused.enc")
+        );
+        assert_eq!(sticker.media_key_timestamp, Some(1234));
+        assert_eq!(sticker.file_enc_sha256.as_deref(), Some(&[2; 32][..]));
+        assert_eq!(sticker.media_key.as_deref(), Some(&[1; 32][..]));
+    }
+
+    /// A sticker sent again points at its recent upload instead of uploading
+    /// the picture once more; an old upload, or another picture, is not used.
+    #[tokio::test]
+    async fn a_recent_upload_of_the_same_picture_is_reused() {
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let fresh = uploaded_sticker_in_archive(&worker, root.path(), "fresh", b"fresh", 60);
+        let old = uploaded_sticker_in_archive(
+            &worker,
+            root.path(),
+            "old",
+            b"old",
+            STICKER_REUSE_FOR + 60,
+        );
+        worker.emit_stickers();
+        let listed = worker.listed_sticker_message(&fresh).expect("listed");
+        let reused = worker.uploaded_sticker(&listed).expect("reused");
+        assert_eq!(
+            reused.direct_path.as_deref(),
+            Some("/v/t62.15575-24/fresh.enc")
+        );
+        let listed = worker.listed_sticker_message(&old).expect("listed");
+        assert!(
+            worker.uploaded_sticker(&listed).is_none(),
+            "too old to trust"
+        );
+        let other = root.path().join("other.webp");
+        std::fs::write(&other, b"other").expect("writes");
+        assert!(worker.listed_sticker_message(&other).is_none());
+        // The references are approved against the bytes being sent, where
+        // the file is read once: the same picture passes, another does not.
+        let bytes = std::fs::read(&fresh).expect("reads");
+        assert!(super::super::upload_matches_bytes(&reused, &bytes));
+        std::fs::write(&fresh, b"changed").expect("writes");
+        let bytes = std::fs::read(&fresh).expect("reads");
+        assert!(
+            !super::super::upload_matches_bytes(&reused, &bytes),
+            "the file no longer holds the listed picture"
+        );
     }
 }
