@@ -124,7 +124,9 @@ sending until authorized again. Deleting the recipient chat discards its
 private-reply recovery, including refusals arriving after deletion.
 
 Double-click beside a message, or on its edge, to reply to it. A double-click
-on its text still selects the word.
+on its text still selects the word. On a touchpad, swipe a message to the right
+with two fingers and let go once the reply arrow fills in. On X11, use the
+double-click gesture because X11 reports touchpad scrolling in wheel units.
 
 Deleting a message asks which copies to remove. **Delete for everyone**
 revokes it through WhatsApp. It is offered for your own messages and, in a
