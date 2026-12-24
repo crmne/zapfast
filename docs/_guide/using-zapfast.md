@@ -880,6 +880,12 @@ A narrow window shows the chat list or the open chat, not both. The **Back**
 arrow at the left of the chat's header, before its picture, returns to the list,
 as Escape does.
 
+You can paste a WhatsApp chat link into **New chat** or the search bar: a
+`wa.me`, `api.whatsapp.com`, `web.whatsapp.com/send` or `whatsapp://send` link
+with a phone number. **Open chat with** that number appears at the top; click it
+or press Enter. The link's `text=` template lands in the composer without being
+sent, and never replaces a draft you wrote.
+
 To message someone without saving their number, open **New chat**, choose
 **Add contact**, enter the number with its country code, leave the name blank,
 and choose **Message**. A leading `+`, spaces, hyphens and brackets are fine;
