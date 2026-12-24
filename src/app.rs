@@ -3705,6 +3705,7 @@ impl App {
                     | Dialog::SendLocation(chat)
                     | Dialog::SendContact(chat)
                     | Dialog::ConfirmDeleteChat(chat)
+                    | Dialog::ConfirmRemoveContact(chat)
                     | Dialog::ConfirmClearChat(chat)
             ) if chat == id
         ) || matches!(
@@ -11670,6 +11671,10 @@ impl App {
                     first_name,
                     to_phone,
                 });
+            }
+            Action::RemoveContact(id) => {
+                self.contact_edit = None;
+                self.backend.send(Command::RemoveContact(id));
             }
             Action::NewContact {
                 phone,
