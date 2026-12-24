@@ -20,7 +20,11 @@ pub struct AppDirs {
 
 impl AppDirs {
     pub fn discover() -> Self {
-        match Self::of("zapfast") {
+        Self::discover_with(|key| std::env::var_os(key))
+    }
+
+    fn discover_with(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let mut dirs = match Self::of("zapfast") {
             Some(dirs) => dirs,
             None => {
                 let fallback = std::env::current_dir().unwrap_or_default();
@@ -31,7 +35,18 @@ impl AppDirs {
                     runtime: fallback.join("zapfast-run"),
                 }
             }
+        };
+        // Apply overrides only to the current app, never to migration sources.
+        for (key, dir) in [
+            ("ZAPFAST_CONFIG_DIR", &mut dirs.config),
+            ("ZAPFAST_STATE_DIR", &mut dirs.state),
+            ("ZAPFAST_CACHE_DIR", &mut dirs.cache),
+        ] {
+            if let Some(path) = lookup(key).map(PathBuf::from).filter(|p| p.is_absolute()) {
+                *dir = path;
+            }
         }
+        dirs
     }
 
     /// Standard platform directories for the app.
@@ -428,6 +443,38 @@ fn adopt_directory(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_overrides_are_independent_and_leave_runtime_alone() {
+        let defaults = AppDirs::discover_with(|_| None);
+        let base = std::env::temp_dir().join("zapfast overrides");
+        for key in [
+            "ZAPFAST_CONFIG_DIR",
+            "ZAPFAST_STATE_DIR",
+            "ZAPFAST_CACHE_DIR",
+        ] {
+            let dirs = AppDirs::discover_with(|name| (key == name).then(|| base.clone().into()));
+            assert_eq!(dirs.runtime, defaults.runtime);
+            for (name, actual, default) in [
+                ("ZAPFAST_CONFIG_DIR", &dirs.config, &defaults.config),
+                ("ZAPFAST_STATE_DIR", &dirs.state, &defaults.state),
+                ("ZAPFAST_CACHE_DIR", &dirs.cache, &defaults.cache),
+            ] {
+                assert_eq!(actual, if name == key { &base } else { default });
+            }
+        }
+    }
+
+    #[test]
+    fn empty_and_relative_directory_overrides_keep_platform_defaults() {
+        let defaults = AppDirs::discover_with(|_| None);
+        for value in ["", "relative"] {
+            let dirs = AppDirs::discover_with(|_| Some(value.into()));
+            assert_eq!(dirs.config, defaults.config);
+            assert_eq!(dirs.state, defaults.state);
+            assert_eq!(dirs.cache, defaults.cache);
+        }
+    }
 
     fn root(name: &str) -> PathBuf {
         let root =
