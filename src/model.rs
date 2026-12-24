@@ -3870,6 +3870,7 @@ pub enum Action {
         composing: bool,
     },
     MarkRead(ChatId),
+    MarkAllRead,
     /// Marks a read chat unread, here and on the phone; does not invent a
     /// pending count.
     MarkUnread(ChatId),
