@@ -5141,7 +5141,22 @@ impl App {
                         self.clear_chat_notifications(&chat.id);
                     }
                 }
+                // Only a chat known unlocked: at startup nothing it left
+                // behind is here yet, its stored draft included.
+                let newly_locked: Vec<ChatId> = chats
+                    .iter()
+                    .filter(|chat| {
+                        chat.locked && self.chat(&chat.id).is_some_and(|known| !known.locked)
+                    })
+                    .map(|chat| chat.id.clone())
+                    .collect();
                 self.chats = chats;
+                if !self.locked_folder_open() {
+                    for id in &newly_locked {
+                        self.hide_locked_chat(id);
+                    }
+                }
+                self.drop_locked_rows(&newly_locked);
                 self.forward_titles.borrow_mut().clear();
                 if live {
                     self.info_members = None;
@@ -6731,12 +6746,24 @@ impl App {
         }
         self.chats
             .sort_by_key(|chat| std::cmp::Reverse(chat.last_activity));
-        // The starred query hides locked chats. Drop the row now, before the
-        // reload comes back, so the open panel does not keep painting it.
         if newly_locked {
-            self.starred.retain(|entry| entry.message.chat != locked_id);
-            self.reload_lists();
+            self.drop_locked_rows(&[locked_id]);
         }
+    }
+
+    /// Takes the messages of chats that were just locked out of the lists
+    /// that never show a locked chat's. The starred query hides them: the
+    /// rows go now, before its reload comes back, so the open panel does not
+    /// keep painting them.
+    fn drop_locked_rows(&mut self, locked: &[ChatId]) {
+        if locked.is_empty() {
+            return;
+        }
+        self.search_hits
+            .retain(|message| !locked.contains(&message.chat));
+        self.starred
+            .retain(|entry| !locked.contains(&entry.message.chat));
+        self.reload_lists();
     }
 
     /// Rechecks source-chat authorization for every retained private quote.
@@ -7231,7 +7258,9 @@ impl App {
                 self.drafts.get(id).map(String::as_str).unwrap_or_default(),
             );
         }
-        self.prefilled = None;
+        if self.open_chat.as_deref() == Some(id) {
+            self.prefilled = None;
+        }
         self.leave_chat(id);
     }
 
@@ -29243,6 +29272,78 @@ mod tests {
         );
         app.open_chat(bob.into());
         assert_eq!(app.jump_highlight, None);
+    }
+
+    /// A lock made on the phone can arrive with the whole chat list as well
+    /// as with the chat alone.
+    #[test]
+    fn a_chat_locked_by_a_list_refresh_leaves_search_and_starred() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        app.chats = vec![
+            Chat::new(ada.into(), "Ada".into()),
+            Chat::new(bob.into(), "Bob".into()),
+        ];
+        app.open_chat(ada.into());
+        app.composer = "unsent".into();
+        for chat in [ada, bob] {
+            app.search_hits.push(message(chat, "hit", 1));
+            app.starred.push(crate::archive::Starred {
+                message: message(chat, "star", 1),
+                starred_at: 1,
+            });
+        }
+        while commands.try_recv().is_ok() {}
+        let mut chats = app.chats.clone();
+        chats[0].locked = true;
+        events.send(Event::Chats(chats)).unwrap();
+        app.handle_events();
+        assert_eq!(app.open_chat, None);
+        let left = |messages: Vec<&Message>| -> Vec<String> {
+            messages
+                .iter()
+                .map(|message| message.chat.clone())
+                .collect()
+        };
+        assert_eq!(left(app.search_hits.iter().collect()), [bob]);
+        assert_eq!(
+            left(app.starred.iter().map(|entry| &entry.message).collect()),
+            [bob]
+        );
+        // The text typed there waits with the chat, as when it is locked alone.
+        assert_eq!(app.drafts.get(ada).map(String::as_str), Some("unsent"));
+        assert!(app.composer.is_empty());
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::SaveDraft { chat, text } if chat == ada && text == "unsent"
+            ))
+        );
+    }
+
+    /// At startup the open chat is locked before its stored draft arrives.
+    #[test]
+    fn a_chat_locked_all_along_keeps_its_stored_draft() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        app.open_chat = Some(chat.into());
+        let mut locked = Chat::new(chat.into(), "Ada".into());
+        locked.locked = true;
+        events.send(Event::Chats(vec![locked])).unwrap();
+        events
+            .send(Event::Drafts(vec![(chat.into(), "unsent".into())]))
+            .unwrap();
+        app.handle_events();
+        assert_eq!(app.open_chat, None);
+        assert_eq!(app.drafts.get(chat).map(String::as_str), Some("unsent"));
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::SaveDraft { .. }))
+        );
     }
 
     #[test]
