@@ -3982,6 +3982,8 @@ impl Worker {
                     builder.with_http_client(whatsapp_rust::http::UreqHttpClient::with_agent(
                         crate::proxy::agent(),
                     ))
+                } else if let Some(client) = crate::tls::direct_http_client() {
+                    builder.with_http_client(client)
                 } else {
                     builder
                 }

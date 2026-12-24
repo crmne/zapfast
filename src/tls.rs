@@ -4,15 +4,17 @@
 //! so a network that re-signs TLS with a company authority fails with "TLS
 //! failure". When the variable names a PEM bundle, such as
 //! `/etc/ssl/certs/ca-certificates.crt`, its certificates replace the built-in
-//! roots for the WhatsApp WebSocket and for the downloads that use the shared
-//! HTTP agent.
+//! roots for the WhatsApp WebSocket, for the library's own HTTP requests (one of
+//! which linking needs), and for the downloads that use the shared HTTP agent.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
+use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust::transport::{Connector, default_tls_connector};
 
 const VAR: &str = "ZAPFAST_CA_BUNDLE";
@@ -75,17 +77,48 @@ fn bundle() -> Option<&'static [CertificateDer<'static>]> {
         .as_deref()
 }
 
+fn ureq_roots(certs: &[CertificateDer<'static>]) -> ureq::tls::RootCerts {
+    let certs: Vec<_> = certs
+        .iter()
+        .map(|der| ureq::tls::Certificate::from_der(der.as_ref()).to_owned())
+        .collect();
+    ureq::tls::RootCerts::new_with_certs(&certs)
+}
+
 /// The roots for ureq clients: the bundle when set, otherwise ureq's default.
 pub fn ureq_config() -> ureq::tls::TlsConfig {
     let mut builder = ureq::tls::TlsConfig::builder();
     if let Some(certs) = bundle() {
-        let certs: Vec<_> = certs
-            .iter()
-            .map(|der| ureq::tls::Certificate::from_der(der.as_ref()).to_owned())
-            .collect();
-        builder = builder.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
+        builder = builder.root_certs(ureq_roots(certs));
     }
     builder.build()
+}
+
+/// The client for the protocol library's own requests when they go out
+/// without a proxy: `None` without a bundle, which leaves the library its own.
+pub fn direct_http_client() -> Option<UreqHttpClient> {
+    bundle().map(library_client)
+}
+
+/// The library's own client, trusting `certs`. It limits its connections and
+/// buffers as the library does (`build_agent` in its ureq client), and gives
+/// up connecting as soon, so an address that never answers still leaves time
+/// for the next one before the version request linking needs times out.
+fn library_client(certs: &[CertificateDer<'static>]) -> UreqHttpClient {
+    let agent = ureq::Agent::config_builder()
+        .input_buffer_size(16 * 1024)
+        .output_buffer_size(16 * 1024)
+        .max_idle_connections(3)
+        .max_idle_connections_per_host(2)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .tls_config(
+            UreqHttpClient::tls_config_builder()
+                .root_certs(ureq_roots(certs))
+                .build(),
+        )
+        .build()
+        .new_agent();
+    UreqHttpClient::with_agent(agent)
 }
 
 /// The TLS connector for the WhatsApp WebSocket.
@@ -137,6 +170,34 @@ ZsqIdcwZsBxaKWuu6JZzRliE800wDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQD\n\
 AgNHADBEAiBzoI2DIKNfj/tcPPCJ/3uLSGe2eydJbfahwuOUN90SuwIgUgJGQRS3\n\
 F6Uv54D54Hwo61grm6vNJVO9k8sSQh3IVn4=\n\
 -----END CERTIFICATE-----\n";
+
+    /// Signed `SERVER`, a certificate for localhost.
+    const SERVER_AUTHORITY: &str = "-----BEGIN CERTIFICATE-----\n\
+MIIBajCCAQ+gAwIBAgIBAzAKBggqhkjOPQQDAjAjMSEwHwYDVQQDDBhaYXBGYXN0\n\
+IHRlc3QgYXV0aG9yaXR5IDMwIBcNMjYxMjI0MTM1ODQ4WhgPMjEyNjExMzAxMzU4\n\
+NDhaMCMxITAfBgNVBAMMGFphcEZhc3QgdGVzdCBhdXRob3JpdHkgMzBZMBMGByqG\n\
+SM49AgEGCCqGSM49AwEHA0IABNeCOlB8Ghmr3ds2UetOt3HiifkyqhIrXh3DbKLG\n\
+T3+FauUCnxYhZbu4jFqGfs7U1jqncfpgOSUqNCgXg5J3hBajMjAwMB0GA1UdDgQW\n\
+BBRane1mFvlyahhFdHbOLSil75RnBDAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49\n\
+BAMCA0kAMEYCIQDws8AuVLrFmSs4v05wIjv32ukXzGQ6Za3lUzyDU7UIGQIhAOjz\n\
+i8rPWgkqRPnFrk9s+zUaqnleJHITwRzGckjZkm7g\n\
+-----END CERTIFICATE-----\n";
+
+    const SERVER: &str = "-----BEGIN CERTIFICATE-----\n\
+MIIBcjCCARmgAwIBAgIBBDAKBggqhkjOPQQDAjAjMSEwHwYDVQQDDBhaYXBGYXN0\n\
+IHRlc3QgYXV0aG9yaXR5IDMwIBcNMjYxMjI0MTM1ODQ4WhgPMjEyNjExMzAxMzU4\n\
+NDhaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEH\n\
+A0IABMcx+d30P2/4sZu8qkI3zu27/GVEVRKJukq4BIC60Fyoi1z1TgbeIDq0AneL\n\
+YDBU9P0+MzfR3Jf+jzyQW9PrN1+jSzBJMBQGA1UdEQQNMAuCCWxvY2FsaG9zdDAM\n\
+BgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcD\n\
+ATAKBggqhkjOPQQDAgNHADBEAiA8Td8+aFkk6su/jVQAcesqwXHLk3EKitj7FyCV\n\
+g+LD0gIgBZ3PLOcVTsVGnOYyWUcRGJDdwvhW9A7APkH2poJN9wI=\n\
+-----END CERTIFICATE-----\n";
+
+    /// `SERVER`'s key, in PKCS#8. It opens nothing but this test's server.
+    const SERVER_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoqD3taCd49CcBBgV\
+        wRZKxWV3W0f/c4XOlYKYnLww54ehRANCAATHMfnd9D9v+LGbvKpCN87tu/xlRFUS\
+        ibpKuASAutBcqItc9U4G3iA6tAJ3i2AwVPT9PjM30dyX/o88kFvT6zdf";
 
     /// Decodes as PEM without holding a certificate.
     const NOT_A_CERTIFICATE: &str =
@@ -197,6 +258,70 @@ F6Uv54D54Hwo61grm6vNJVO9k8sSQh3IVn4=\n\
         let certs = read_bundle(&path).unwrap();
         assert_eq!(certs.len(), 1);
         assert_eq!(certs[0].as_ref(), authority().as_ref());
+    }
+
+    /// Answers every connection to a port of its own on localhost with
+    /// `SERVER`'s certificate, and returns its address.
+    fn https_server() -> String {
+        use base64::Engine as _;
+        use std::io::{Read as _, Write as _};
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(SERVER_KEY)
+            .unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(SERVER.as_bytes()).unwrap()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key).into(),
+            )
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let session = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(session, stream.unwrap());
+                // A client that trusts another authority hangs up here.
+                if tls.read(&mut [0; 4096]).is_ok() {
+                    let _ = tls.write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                    );
+                    let _ = tls.flush();
+                }
+            }
+        });
+        format!("https://localhost:{port}/")
+    }
+
+    #[tokio::test]
+    async fn the_librarys_own_requests_trust_the_bundle_and_nothing_else() {
+        use whatsapp_rust::wacore::net::{HttpClient as _, HttpRequest};
+        let url = https_server();
+        let trusted = CertificateDer::from_pem_slice(SERVER_AUTHORITY.as_bytes()).unwrap();
+        let answer = library_client(&[trusted])
+            .execute(HttpRequest::get(&url))
+            .await
+            .unwrap();
+        assert_eq!(answer.status_code, 200);
+        assert_eq!(&answer.body[..], b"ok");
+        assert!(
+            library_client(&[authority()])
+                .execute(HttpRequest::get(&url))
+                .await
+                .is_err(),
+            "another authority is refused"
+        );
+        assert!(
+            UreqHttpClient::new()
+                .execute(HttpRequest::get(&url))
+                .await
+                .is_err(),
+            "the built-in roots refuse it"
+        );
     }
 
     fn authority() -> CertificateDer<'static> {
