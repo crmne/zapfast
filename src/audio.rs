@@ -1790,21 +1790,26 @@ mod tests {
         let mut recorder = Recorder::rehearsal();
         recorder.pause();
         assert!(recorder.is_paused());
-        let paused_at = recorder.elapsed();
+        // Reading the two clocks can only add time, on a machine that stalls
+        // between them, so the least of a few readings is the true one.
+        let settled = |recorder: &Recorder| (0..20).map(|_| recorder.elapsed()).min().unwrap();
+        let paused_at = settled(&recorder);
         std::thread::sleep(Duration::from_millis(80));
-        let still = recorder.elapsed();
+        let still = settled(&recorder);
         assert!(
             still.saturating_sub(paused_at) < Duration::from_millis(20),
             "{paused_at:?} became {still:?} while paused"
         );
+        let before_resuming = Instant::now();
         recorder.resume();
         assert!(!recorder.is_paused());
         std::thread::sleep(Duration::from_millis(80));
         let resumed = recorder.elapsed();
+        let since_resuming = before_resuming.elapsed();
         assert!(resumed >= still + Duration::from_millis(70), "{resumed:?}");
         assert!(
-            resumed < paused_at + Duration::from_millis(150),
-            "the pause is not counted: {resumed:?}"
+            resumed <= still + since_resuming,
+            "the pause is counted: {resumed:?} after {still:?} and {since_resuming:?}"
         );
     }
 
