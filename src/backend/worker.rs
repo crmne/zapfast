@@ -6062,10 +6062,13 @@ impl Worker {
             "receipt moved {changed} of {} messages in {chat} to {status:?}",
             message_ids.len()
         );
-        // Read receipts advance all earlier messages.
+        // Read receipts advance all earlier messages, and so does playing one:
+        // the earlier ones were read, not played.
         if status >= Delivery::Read
             && newest > 0
-            && let Ok(ids) = self.archive.advance_statuses(&chat, newest, status, at)
+            && let Ok(ids) = self
+                .archive
+                .advance_statuses(&chat, newest, Delivery::Read, at)
         {
             for id in ids {
                 self.emit_message(&chat, &id);
@@ -6173,7 +6176,7 @@ impl Worker {
                     && let Ok(Some(message)) = self.archive.message(chat, id)
                     && let Ok(ids) =
                         self.archive
-                            .advance_statuses(chat, message.timestamp, status, at)
+                            .advance_statuses(chat, message.timestamp, Delivery::Read, at)
                 {
                     for id in ids {
                         self.emit_message(chat, &id);
@@ -28043,6 +28046,29 @@ mod receipt_tests {
         worker.archive.mark_read(PEER).unwrap();
         worker.store_message(theirs(PEER, "c", 120), None, None);
         assert_eq!(merged(&mut worker), 1);
+    }
+
+    /// Playing a voice message shows the ones before it were read, not that
+    /// they were played.
+    #[test]
+    fn a_played_voice_message_reads_the_messages_before_it() {
+        for early in [false, true] {
+            let (mut worker, _events, _inbox, _wa) = worker();
+            worker.store_message(own_message("text", 100), None, None);
+            let played = receipt(PEER, &["voice"], ReceiptType::Played);
+            if early {
+                worker.on_receipt(&played);
+            }
+            worker.store_message(own_message("voice", 200), None, None);
+            if early {
+                worker.settle_early_receipts(PEER, "voice");
+            } else {
+                worker.on_receipt(&played);
+            }
+            let status = |id| worker.archive.message(PEER, id).unwrap().unwrap().status;
+            assert_eq!(status("voice"), Delivery::Played);
+            assert_eq!(status("text"), Delivery::Read, "early receipt: {early}");
+        }
     }
 
     #[test]
