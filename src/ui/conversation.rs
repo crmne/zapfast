@@ -2497,8 +2497,7 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                 if widgets::menu_item(ui, &app.palette, Some(Icon::Camera), &take_photo) {
                     app.actions.push(Action::OpenCamera);
                 }
-                // Pictures picked here keep their own bytes instead of
-                // becoming compressed photos.
+                // Files picked here are sent under their original names as documents.
                 let document = crate::i18n::gettext(app.locale, "Send as document");
                 if widgets::menu_item(ui, &app.palette, Some(Icon::FileText), &document) {
                     app.actions.push(Action::Attach { documents: true });
