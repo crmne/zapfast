@@ -1188,7 +1188,11 @@ fn prepare_sticker(source: &Path, file: &Path) -> Result<PreparedSticker, String
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
-    std::fs::write(file, &bytes).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::write(file, &bytes) {
+        // A full disk leaves the part that fitted, which no row refers to.
+        let _ = std::fs::remove_file(file);
+        return Err(error.to_string());
+    }
     Ok(PreparedSticker {
         sha256: sha2::Sha256::digest(&bytes).to_vec(),
         bytes,
@@ -1296,6 +1300,8 @@ impl Worker {
                 return self.refuse_sticker(&error, turn, previous);
             }
         };
+        self.sticker_uploads
+            .insert(row.id.clone(), row.chat.clone());
         let bytes = sticker.bytes;
         let commands = self.commands.clone();
         tokio::spawn(async move {
@@ -1311,13 +1317,45 @@ impl Worker {
                     raw: message.encode_to_vec(),
                     turn: Some(turn),
                 },
-                Err(error) => Command::Sent {
+                Err(error) => Command::StickerUploadFailed {
                     chat: row.chat,
                     id: row.id,
-                    error: Some(error),
+                    turn,
+                    error,
                 },
             });
         });
+    }
+
+    /// Marks a sticker whose upload failed as not sent, unless the account it
+    /// was sent from has signed out since.
+    pub(super) fn sticker_upload_failed(
+        &mut self,
+        chat: &str,
+        id: &str,
+        turn: &SendTurn,
+        error: &str,
+    ) {
+        if turn.generation != self.privacy_generation {
+            return;
+        }
+        self.sticker_uploads.remove(id);
+        // Its chat may have moved to its phone number while it uploaded.
+        let chat = self.canonical_str(chat);
+        self.settle_unsent(&chat, id);
+        self.emit(Event::Error(
+            crate::i18n::gettext(self.locale, "Message not sent: {error}")
+                .replace("{error}", &failure_text(self.locale, error)),
+        ));
+    }
+
+    /// Marks the stickers still uploading as not sent. ZapFast is quitting,
+    /// and nothing sends them after it starts again.
+    pub(super) fn settle_sticker_uploads(&mut self) {
+        for (id, chat) in std::mem::take(&mut self.sticker_uploads) {
+            let chat = self.canonical_str(&chat);
+            self.settle_unsent(&chat, &id);
+        }
     }
 
     /// Says why a picked sticker was not sent, and holds its place in line
@@ -1384,7 +1422,9 @@ impl Worker {
             forwarded: false,
             thumbnail: None,
         };
-        self.store_message(row.clone(), Some(message.encode_to_vec()), None);
+        if !self.store_message(row.clone(), Some(message.encode_to_vec()), None) {
+            return Err("The message could not be saved".to_owned());
+        }
         Ok((row, message))
     }
 }
@@ -1748,14 +1788,90 @@ mod tests {
             .lid_to_pn
             .insert("99".into(), CHAT.trim_end_matches("@s.whatsapp.net").into());
 
+        let turn = pick(&mut worker, None).turn;
         worker
-            .handle_command(Command::Sent {
+            .handle_command(Command::StickerUploadFailed {
                 chat: "99@lid".into(),
                 id: "sticker".into(),
-                error: Some("refused".into()),
+                turn,
+                error: "refused".into(),
             })
             .await;
         assert_eq!(status(&worker), Some(Delivery::Failed));
+    }
+
+    /// The account that sent it is gone: its error is not the next one's.
+    #[tokio::test]
+    async fn an_upload_failing_after_a_sign_out_says_nothing() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        let turn = pick(&mut worker, None).turn;
+        worker.privacy_generation += 1;
+        events.try_iter().for_each(drop);
+
+        worker
+            .handle_command(Command::StickerUploadFailed {
+                chat: CHAT.into(),
+                id: "sticker".into(),
+                turn,
+                error: "refused".into(),
+            })
+            .await;
+        assert_eq!(events.try_iter().count(), 0);
+    }
+
+    /// Without a row there is no bubble to follow, so it is refused, not sent.
+    #[test]
+    fn a_sticker_whose_row_cannot_be_saved_is_refused() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER refuse_insert BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+        );
+        let sticker = prepared_sticker(&worker);
+        let filed = worker.file_sticker(CHAT, "sticker", crate::util::now(), None, &sticker);
+        assert_eq!(
+            filed.err().as_deref(),
+            Some("The message could not be saved")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sticker_that_does_not_fit_on_the_disk_leaves_no_file() {
+        let (worker, root, _events, _commands) = sticker_worker();
+        let source = prepared_sticker(&worker).file;
+        // Every write to /dev/full fails as on a full disk.
+        let cached = root.path().join("full.webp");
+        std::os::unix::fs::symlink("/dev/full", &cached).expect("link");
+        assert!(prepare_sticker(&source, &cached).is_err());
+        assert!(cached.symlink_metadata().is_err());
+    }
+
+    /// Nothing sends it after a restart, so its clock must not wait for that.
+    #[test]
+    fn a_sticker_still_uploading_when_zapfast_quits_is_marked_failed() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        filed_sticker(&mut worker);
+        worker.sticker_uploads.insert("sticker".into(), CHAT.into());
+        worker.settle_sticker_uploads();
+        assert_eq!(status(&worker), Some(Delivery::Failed));
+    }
+
+    #[test]
+    fn a_chat_that_moves_to_its_number_keeps_its_lines() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let lid: ChatId = "99@lid".into();
+        let (_, _file) = worker.send_turn(&lid);
+        let (_, _sticker) = take_turn(&mut worker.sticker_turns, 0, &lid);
+        let (_, _filed) = join_line(&mut worker.sticker_filings, &lid);
+        worker.learn_lid("99", CHAT.trim_end_matches("@s.whatsapp.net"));
+        for line in [
+            &worker.send_turns,
+            &worker.sticker_turns,
+            &worker.sticker_filings,
+        ] {
+            assert!(line.contains_key(CHAT) && !line.contains_key(&lid));
+        }
     }
 
     /// Before its upload a sticker has no download references, so a forward

@@ -1491,6 +1491,7 @@ pub async fn run(
         send_turns: HashMap::new(),
         sticker_turns: HashMap::new(),
         sticker_filings: HashMap::new(),
+        sticker_uploads: HashMap::new(),
         receipts_watch: None,
         receipts_pruned: Instant::now(),
         early: Default::default(),
@@ -1624,6 +1625,7 @@ pub async fn run(
     }
     worker.stop_chat_export().await;
     worker.shutdown_call().await;
+    worker.settle_sticker_uploads();
     worker.stop_bot().await;
 }
 
@@ -1989,6 +1991,8 @@ struct Worker {
     /// Per chat, resolved once the sticker picked last is in the chat, so
     /// bubbles show in click order even when a later one is read sooner.
     sticker_filings: HashMap<ChatId, oneshot::Receiver<()>>,
+    /// Stickers shown in a chat but not handed to the send yet, by message id.
+    sticker_uploads: HashMap<String, ChatId>,
     /// The group message whose "Message info" is open.
     receipts_watch: Option<(ChatId, String)>,
     /// When receipts that never found their message were last dropped.
@@ -4256,6 +4260,16 @@ impl Worker {
         self.lid_to_pn.insert(lid.to_owned(), pn.to_owned());
         let chat = format!("{pn}@s.whatsapp.net");
         let lid_chat = format!("{lid}@lid");
+        // What is sent next still follows what is on its way.
+        for line in [
+            &mut self.send_turns,
+            &mut self.sticker_turns,
+            &mut self.sticker_filings,
+        ] {
+            if let Some(last) = line.remove(&lid_chat) {
+                line.entry(chat.clone()).or_insert(last);
+            }
+        }
         let blocks_changed = self.blocklist.ids.as_mut().is_some_and(|ids| {
             let removed = ids.remove(&lid_chat);
             if removed {
@@ -5584,6 +5598,7 @@ impl Worker {
         self.send_turns.clear();
         self.sticker_turns.clear();
         self.sticker_filings.clear();
+        self.sticker_uploads.clear();
         // End any call the old account was on before its data is cleared. A runtime left standing
         // would keep running for an account that is gone, hold the next account's calls off, and
         // later write its record into the archive this logout is about to clear.
@@ -8854,6 +8869,12 @@ impl Worker {
                 quoting,
             } => self.send_sticker(chat, path, quoting),
             Command::StickerFiled { pick, sticker } => self.sticker_filed(*pick, sticker),
+            Command::StickerUploadFailed {
+                chat,
+                id,
+                turn,
+                error,
+            } => self.sticker_upload_failed(&chat, &id, &turn, &error),
             Command::SaveSticker { path } => self.favorite_sticker(&path),
             Command::RemoveRecentSticker { path } => self.remove_recent_sticker(&path),
             Command::ForgetSticker { path } => self.unfavorite_sticker(&path),
@@ -13106,7 +13127,6 @@ impl Worker {
         }
     }
 
-    /// Mapping can change while an attempt is running, but it is still one message.
     /// Whether the user asked to delete this message: its deletion is under
     /// way, or waits to be retried after an unconfirmed attempt. Fails closed
     /// if the queue cannot be read.
@@ -13129,6 +13149,7 @@ impl Worker {
         }
     }
 
+    /// Mapping can change while an attempt is running, but it is still one message.
     fn message_removal_in_flight(&self, chat: &str, id: &str) -> bool {
         let canonical = self.canonical_str(chat);
         self.message_removals_in_flight
@@ -13840,6 +13861,7 @@ impl Worker {
             Some(turn) => Some(turn.done),
             None => None,
         };
+        self.sticker_uploads.remove(&row.id);
         // A row filed before its upload, like a sticker's, may have moved to
         // the chat's phone number since.
         let chat = self.canonical_str(&chat);
@@ -23818,6 +23840,7 @@ mod receipt_tests {
             send_turns: HashMap::new(),
             sticker_turns: HashMap::new(),
             sticker_filings: HashMap::new(),
+            sticker_uploads: HashMap::new(),
             receipts_watch: None,
             receipts_pruned: Instant::now(),
             early: Default::default(),

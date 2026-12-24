@@ -1255,6 +1255,13 @@ pub enum Command {
         pick: Box<StickerPick>,
         sticker: Result<PreparedSticker, String>,
     },
+    /// Internal: a sticker already in its chat could not be uploaded.
+    StickerUploadFailed {
+        chat: ChatId,
+        id: String,
+        turn: SendTurn,
+        error: String,
+    },
     /// Phone numbers a group's metadata named, as (privacy id, number).
     LearnNumbers(Vec<(String, String)>),
     /// Internal send audience. The sender waits for it to be archived.
