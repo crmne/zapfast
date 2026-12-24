@@ -21,6 +21,10 @@ use super::widgets;
 
 const WIDTH: f32 = 420.0;
 const HEIGHT: f32 = 400.0;
+/// Room between the picker and the composer beneath it.
+const GAP: f32 = 16.0;
+/// The picker frame's margin around its content.
+const MARGIN: i8 = 10;
 /// Frame inner margin on each side. Placement uses the outer size.
 const FRAME_MARGIN: i8 = 10;
 /// Minimum emoji cell width. Columns expand to fill the grid.
@@ -66,6 +70,15 @@ pub fn release_gif_animations(app: &App, ctx: &egui::Context) {
     }
 }
 
+/// The picker's content height in `room` points above the composer: its
+/// full height where it fits, never so short that the tabs lose their grid.
+fn picker_height(room: f32) -> f32 {
+    room.clamp(MIN_HEIGHT, HEIGHT)
+}
+
+/// The shortest the picker gets in a short window.
+const MIN_HEIGHT: f32 = 160.0;
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     if app.picker == Some(PickerTab::Emoji) && app.reaction_target.is_none() {
         if app.picker_recent.is_none() {
@@ -89,7 +102,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let x = anchor
         .left()
         .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
-    let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+    // Clear of the whole composer panel (its reply or edit bar included),
+    // with some room between, so the picker never sits on it.
+    let composer_top = ctx
+        .data(|data| data.get_temp::<egui::Rect>(super::composer_rect_id()))
+        .map_or(anchor.top(), |composer| composer.top().min(anchor.top()));
+    // The frame adds its margin above and below the content's height. A
+    // short window gets a shorter picker, its contents scrolling, rather
+    // than one reaching over the composer.
+    let margins = 2.0 * f32::from(MARGIN);
+    let height = picker_height(composer_top - GAP - margins - (screen.top() + 8.0));
+    let y = (composer_top - height - margins - GAP).max(screen.top() + 8.0);
     let area = egui::Area::new(area_id())
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
@@ -98,13 +121,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .fill(palette.overlay)
                 .stroke(Stroke::new(1.0, palette.outline))
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                .inner_margin(Margin::same(10))
+                .inner_margin(Margin::same(MARGIN))
                 .shadow(palette.float_shadow())
                 .show(ui, |ui| {
                     ui.set_width(WIDTH);
-                    ui.set_height(HEIGHT);
+                    ui.set_height(height);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    let body_height = HEIGHT - 44.0;
+                    let body_height = height - 44.0;
                     ui.allocate_ui_with_layout(
                         vec2(WIDTH, body_height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -2306,5 +2329,19 @@ mod pack_tests {
             .expect("a result is drawn");
         frame(&mut app, &ctx, click(tile.center()));
         assert!(app.actions.contains(&Action::SendSticker(sticker)));
+    }
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::*;
+
+    /// The picker keeps its full height where it fits above the composer and
+    /// shrinks in a short window, down to a grid's worth.
+    #[test]
+    fn a_short_window_gets_a_shorter_picker() {
+        assert_eq!(picker_height(1000.0), HEIGHT);
+        assert_eq!(picker_height(250.0), 250.0);
+        assert_eq!(picker_height(40.0), MIN_HEIGHT);
     }
 }

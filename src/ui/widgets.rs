@@ -544,8 +544,9 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
     let rect = Rect::from_center_size(at, vec2(width, 20.0));
     let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().rect_filled(rect, 10.0, fill);
+    let top = optical_top(&galley, rect.center().y, 11.0);
     ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
+        pos2(rect.center().x - galley.size().x / 2.0, top),
         galley,
         palette.on_accent,
     );
@@ -586,8 +587,9 @@ pub fn icon_badge(
         painter.rect_filled(outer, outer.height() / 2.0, ring);
     }
     painter.rect_filled(rect, rect.height() / 2.0, palette.accent);
+    let top = optical_top(&galley, rect.center().y, 9.0);
     painter.galley(
-        rect.center() - galley.size() / 2.0,
+        pos2(rect.center().x - galley.size().x / 2.0, top),
         galley,
         palette.on_accent,
     );
@@ -1858,17 +1860,31 @@ fn dotted_chip(
         }
         let mut pos = pos2(
             rect.left() + 9.0 + dot_width,
-            rect.center().y - text.size().y / 2.0,
+            optical_top(&text, rect.center().y, 12.5),
         );
         let advance = text.size().x + gap;
         ui.painter().galley(pos, text, color);
         if let Some(number) = number {
             pos.x += advance;
-            pos.y = rect.center().y - number.size().y / 2.0;
+            pos.y = optical_top(&number, rect.center().y, 11.5);
             ui.painter().galley(pos, number, color);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Where to put one line of text of `size` points so its letters, not its
+/// line box, sit on `center_y`. A font's line box keeps room for descenders
+/// and the platform's line gap (Segoe UI's is large), so centring the box
+/// left short labels sitting low in their pills; the middle of the capital
+/// letters, about 0.35 em above the baseline, is what the eye centres.
+pub fn optical_top(galley: &egui::Galley, center_y: f32, size: f32) -> f32 {
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+        .unwrap_or(galley.size().y * 0.8);
+    center_y + 0.35 * size - baseline
 }
 
 /// What a screen reader reads for a chip that counts unread chats: its name,
@@ -2856,6 +2872,44 @@ mod tests {
         }
         assert_eq!(Palette::dark().bubble_out_gradient(), None);
         assert_eq!(Palette::light().bubble_out_gradient(), None);
+    }
+
+    /// The ink of a count's digits sits in the middle of its badge, not
+    /// low, as centring the font's line box left it.
+    #[test]
+    fn a_badge_count_sits_in_the_middle_of_its_badge() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let palette = Palette::light();
+        let at = pos2(60.0, 40.0);
+        let icon = Rect::from_min_size(pos2(100.0, 100.0), vec2(24.0, 24.0));
+        let mut ring = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            badge(ui, &palette, at, 2, false);
+            ring = Some(icon_badge(ui, &palette, icon, 2, None, 400.0));
+        });
+        output.textures_delta.clear();
+        let ink: Vec<f32> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let row = text.galley.rows.first()?;
+                    let glyph = row.row.glyphs.first()?;
+                    let top = text.pos.y + row.pos.y + glyph.pos.y + glyph.uv_rect.offset.y;
+                    Some(top + glyph.uv_rect.size.y / 2.0)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ink.len(), 2, "both badges draw their count");
+        let icon_middle = ring.expect("drawn").center().y;
+        for (middle, centre) in ink.into_iter().zip([at.y, icon_middle]) {
+            assert!(
+                (middle - centre).abs() <= 1.0,
+                "the digits' middle {middle} is off the badge's {centre}"
+            );
+        }
     }
 
     /// The knob radius and the track outline a switch paints in one state.

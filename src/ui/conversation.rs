@@ -1850,7 +1850,10 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         if app.composer_tools_open {
                             app.actions.push(Action::SetComposerTools(false));
                         }
-                        app.actions.push(Action::TogglePicker(PickerTab::Emoji));
+                        app.actions.push(Action::TogglePicker(emoji_button_tab(
+                            app.picker,
+                            &app.settings,
+                        )));
                     }
                     // The text follows the pair as closely as the emoji
                     // follows the plus (the field's own left margin included).
@@ -5874,6 +5877,17 @@ pub fn edge_scroll(pointer: f32, top: f32, bottom: f32) -> f32 {
         (pointer - (bottom - EDGE)).min(EDGE * 1.5) * PACE
     } else {
         0.0
+    }
+}
+
+/// The tab the composer's emoji button toggles. Open, the picker's own tab,
+/// so the button closes it whatever its tab; closed, Emoji, or the tab used
+/// last when Settings says so.
+fn emoji_button_tab(open: Option<PickerTab>, settings: &crate::settings::Settings) -> PickerTab {
+    match open {
+        Some(open) => open,
+        None if settings.remember_picker_tab => settings.picker_tab,
+        None => PickerTab::Emoji,
     }
 }
 
@@ -13657,6 +13671,23 @@ fn chat_of(chat: &ChatId) -> &str {
 
 #[cfg(test)]
 mod tests {
+    /// The emoji button closes an open picker on any tab, and opens a closed
+    /// one on the tab used last only while Settings remembers it.
+    #[test]
+    fn the_emoji_button_reopens_the_last_tab_only_when_remembered() {
+        use super::{PickerTab, emoji_button_tab};
+        let mut settings = crate::settings::Settings::default();
+        for tab in [PickerTab::Emoji, PickerTab::Gifs, PickerTab::Stickers] {
+            settings.picker_tab = tab;
+            assert_eq!(emoji_button_tab(None, &settings), tab);
+            for open in [PickerTab::Emoji, PickerTab::Gifs, PickerTab::Stickers] {
+                assert_eq!(emoji_button_tab(Some(open), &settings), open);
+            }
+        }
+        settings.remember_picker_tab = false;
+        assert_eq!(emoji_button_tab(None, &settings), PickerTab::Emoji);
+    }
+
     /// A participant named like a placeholder of the header's line goes in
     /// as they are, whoever else is typing or recording.
     #[test]
