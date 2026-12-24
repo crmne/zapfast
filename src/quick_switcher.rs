@@ -223,13 +223,15 @@ impl QuickSwitcherState {
         self.allow_locked = allow_locked;
         self.dirty = false;
         self.rerank();
-        if let Some((account, chat_id)) = selected_key
-            && let Some(new_idx) = self.results.iter().position(|&index| {
+        if let Some((account, chat_id)) = selected_key {
+            match self.results.iter().position(|&index| {
                 let c = &self.candidates[index];
                 c.account == account && c.chat_id == chat_id
-            })
-        {
-            self.selected = new_idx;
+            }) {
+                Some(new_idx) => self.selected = new_idx,
+                // Enter was meant for the chat that left, not its neighbour.
+                None => self.pending_confirm = false,
+            }
         }
         if self.selected != previous_selected {
             self.scroll_to_selected = true;
@@ -302,6 +304,19 @@ mod tests {
             .into_iter()
             .map(|index| candidates[index].title.as_str())
             .collect()
+    }
+
+    #[test]
+    fn a_vanished_selection_cancels_a_pending_enter() {
+        let mut state = QuickSwitcherState::default();
+        state.open();
+        state.set_candidates(vec![cand("1", "Ada"), cand("2", "Bob")], false);
+        state.pending_confirm = true;
+        state.set_candidates(vec![cand("2", "Bob")], false);
+        assert!(
+            !state.pending_confirm,
+            "Enter must not open the replacement"
+        );
     }
 
     #[test]

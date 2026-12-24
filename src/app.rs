@@ -18474,6 +18474,23 @@ mod tests {
         assert!(app.palette.dark);
     }
 
+    #[test]
+    fn a_quick_switch_for_another_account_is_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        app.open_chat = Some("ada@s.whatsapp.net".into());
+        app.apply_for_test(
+            Action::QuickSwitch {
+                account: AccountId::parse("2").unwrap(),
+                chat: "work@s.whatsapp.net".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.active, 0);
+        assert_eq!(app.open_chat.as_deref(), Some("ada@s.whatsapp.net"));
+    }
+
     /// A chat for the unread lists, `unread` messages waiting, last active
     /// at `at`.
     fn unread_chat(id: &str, name: &str, unread: u32, at: i64) -> Chat {
