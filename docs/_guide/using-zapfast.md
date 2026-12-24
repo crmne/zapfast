@@ -65,7 +65,8 @@ including the stickers used on the phone. GIF searches and trending results
 load 24 at a time; **Load more** below the grid fetches the next page. A failed
 page keeps the earlier results and offers **Retry**; pressing Enter with the
 same search also retries that page. GIF search results play when they come into
-view and pause when they scroll away.
+view and pause when they scroll away. A GIF or sticker that stopped more than
+five seconds ago may show its first frame for a moment when it plays again.
 
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through
