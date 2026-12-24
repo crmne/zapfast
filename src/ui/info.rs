@@ -838,6 +838,7 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
             crate::i18n::gettext(locale, "Message").into_owned(),
             vec![
                 Action::StartChat {
+                    account: None,
                     id: id.to_owned(),
                     name: shown.name.clone(),
                     // The panel is not a dialog: whatever dialog is up stays.
