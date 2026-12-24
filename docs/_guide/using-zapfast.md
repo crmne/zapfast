@@ -782,7 +782,7 @@ number, each with a voice and a video button. Click **Chats** in the rail,
 press `Ctrl+Shift+1`, or press Escape to go back to the chats. Switching
 numbers keeps the Calls tab open on the other number's calls. In a narrow
 window the list takes the whole window beside the rail, and a picked call's
-chat opens over both, with a Back button. Group calls show up in the history
+chat opens over both, with a Back button on the left of its header. Group calls show up in the history
 under their group, named by who called; they are started on the phone.
 
 ## Updates

@@ -1478,10 +1478,14 @@ mod idle_tests {
             "the chat starts at the edge: {header:?}"
         );
 
-        let back = ctx
+        let back_rect = ctx
             .data(|data| data.get_temp::<egui::Rect>(conversation::back_button_id()))
-            .expect("Back is drawn")
-            .center();
+            .expect("Back is drawn");
+        assert!(
+            back_rect.center().x < header.center().x,
+            "Back sits on the left of the header: back={back_rect:?}, header={header:?}"
+        );
+        let back = back_rect.center();
         let press = |pressed| egui::Event::PointerButton {
             pos: back,
             button: egui::PointerButton::Primary,
