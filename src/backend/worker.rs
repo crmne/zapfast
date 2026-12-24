@@ -1441,7 +1441,7 @@ pub async fn run(
         older_warned: HashSet::new(),
         phone_silence_shown: false,
         pending_avatars: HashMap::new(),
-        avatar_lookups: HashSet::new(),
+        avatar_lookups: HashMap::new(),
         avatar_pace: Default::default(),
         channel_pictures: Default::default(),
         sticker_fetches: HashSet::new(),
@@ -2121,8 +2121,8 @@ struct Worker {
     phone_silence_shown: bool,
     /// Deferred profile-picture requests and how to retry them.
     pending_avatars: HashMap<(String, bool), PendingAvatar>,
-    /// Profile-picture lookups in flight.
-    avatar_lookups: HashSet<(String, bool)>,
+    /// Profile-picture lookups in flight, to stop them at logout.
+    avatar_lookups: HashMap<(String, bool), tokio::task::AbortHandle>,
     /// Holds every profile-picture lookup back after a rate limit.
     avatar_pace: sticker_pace::Pace,
     /// Followed channels' pictures, which no profile-picture lookup finds.
@@ -5615,7 +5615,10 @@ impl Worker {
         // No phone is linked to be silent any more.
         self.retract_phone_silence();
         self.pending_avatars.clear();
-        self.avatar_lookups.clear();
+        // A late answer must not touch the next account's lookups or pictures.
+        for (_, lookup) in self.avatar_lookups.drain() {
+            lookup.abort();
+        }
         self.avatar_pace = Default::default();
         // A star request belongs to the account that just left. A task that
         // finishes after logout must not write the next account, whose
@@ -12420,8 +12423,9 @@ impl Worker {
                 changed: false,
             });
         } else {
-            self.fetch_avatar(id.clone(), false, false);
-            self.fetch_avatar(id, true, false);
+            // Forced, as a lookup already in flight may still store the old one.
+            self.fetch_avatar(id.clone(), false, true);
+            self.fetch_avatar(id, true, true);
         }
     }
 
@@ -12525,10 +12529,9 @@ impl Worker {
             pending.force |= force;
             return;
         };
-        self.avatar_lookups.insert(key);
         let commands = self.commands.clone();
         let community = self.archive.is_community(&id);
-        tokio::spawn(async move {
+        let lookup = tokio::spawn(async move {
             let fetched = tokio::time::timeout(AVATAR_TIMEOUT, async {
                 let mut picture = None;
                 let mut failed = false;
@@ -12608,13 +12611,14 @@ impl Worker {
                 }
             }
         });
+        self.avatar_lookups.insert(key, lookup.abort_handle());
     }
 
     /// Whether a profile-picture lookup may start now: not while another asks
     /// for the same picture, enough are in flight, or WhatsApp asked to wait.
     fn avatar_admitted(&self, key: &(String, bool), now: Instant) -> bool {
         self.avatar_lookups.len() < AVATARS_IN_FLIGHT
-            && !self.avatar_lookups.contains(key)
+            && !self.avatar_lookups.contains_key(key)
             && self.avatar_pace.open(now)
     }
 
@@ -23692,7 +23696,7 @@ mod receipt_tests {
             older_warned: HashSet::new(),
             phone_silence_shown: false,
             pending_avatars: HashMap::new(),
-            avatar_lookups: HashSet::new(),
+            avatar_lookups: HashMap::new(),
             avatar_pace: Default::default(),
             channel_pictures: Default::default(),
             sticker_fetches: HashSet::new(),
@@ -28505,14 +28509,15 @@ mod receipt_tests {
 
     /// The chat list asks for every row's picture at once; only a few lookups
     /// go out together, and never two for the same picture.
-    #[test]
-    fn only_a_few_avatar_lookups_run_at_once() {
+    #[tokio::test]
+    async fn only_a_few_avatar_lookups_run_at_once() {
         let (mut worker, _events, _, _) = worker();
         let now = Instant::now();
         let key = |n: usize| (format!("{n}@s.whatsapp.net"), false);
         for n in 0..AVATARS_IN_FLIGHT {
             assert!(worker.avatar_admitted(&key(n), now));
-            worker.avatar_lookups.insert(key(n));
+            let lookup = tokio::spawn(std::future::pending::<()>());
+            worker.avatar_lookups.insert(key(n), lookup.abort_handle());
             assert!(!worker.avatar_admitted(&key(n), now), "never twice");
         }
         assert!(!worker.avatar_admitted(&key(99), now));
@@ -28540,6 +28545,52 @@ mod receipt_tests {
         assert_eq!(pending.attempts, 2);
         assert!(pending.force);
         assert!(events.try_recv().is_err(), "nothing is given up");
+    }
+
+    /// A lookup in flight can store the old picture after a change deleted it,
+    /// so the one asked for by the change does not trust the cached copy.
+    #[tokio::test]
+    async fn a_changed_avatar_is_asked_for_again_after_a_lookup_in_flight() {
+        let (mut worker, events, _, _) = worker();
+        let key = (PEER.to_owned(), false);
+        let lookup = tokio::spawn(std::future::pending::<()>());
+        worker
+            .avatar_lookups
+            .insert(key.clone(), lookup.abort_handle());
+        worker.refresh_avatar(PEER.to_owned(), false);
+        let path = worker.avatar_file(PEER, false);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"old picture").unwrap();
+        worker
+            .handle_command(Command::AvatarFetched {
+                id: PEER.to_owned(),
+                full: false,
+                path: Some(path),
+                changed: true,
+            })
+            .await;
+        while events.try_recv().is_ok() {}
+        worker.retry_pending_avatars();
+        assert!(
+            worker.pending_avatars.contains_key(&key),
+            "the old picture's fresh file does not answer for the new one"
+        );
+    }
+
+    /// An answer for the account that left must not reach the next one.
+    #[tokio::test]
+    async fn logging_out_stops_avatar_lookups() {
+        let (mut worker, _events, _, _) = worker();
+        let lookup = tokio::spawn(std::future::pending::<()>());
+        worker
+            .avatar_lookups
+            .insert((PEER.to_owned(), false), lookup.abort_handle());
+        worker.on_logged_out().await;
+        assert!(worker.avatar_lookups.is_empty());
+        let ended = tokio::time::timeout(Duration::from_secs(5), lookup)
+            .await
+            .expect("the lookup stops");
+        assert!(ended.unwrap_err().is_cancelled());
     }
 
     /// A picture past its freshness shows while it is looked up again, and
