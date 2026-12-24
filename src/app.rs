@@ -6452,6 +6452,12 @@ impl App {
             LinkStatus::LoggedOut => {
                 if live {
                     self.invalidate_composer_undo();
+                    // An invite previewed by this account must not be joined
+                    // by whichever number is linked here next.
+                    self.invite = None;
+                    if self.dialog == Some(Dialog::JoinGroup) {
+                        self.dialog = None;
+                    }
                 }
                 // Account-scoped lookup results are discarded by the worker.
                 // End their UI requests too, so a later account can retry.
@@ -16774,6 +16780,19 @@ mod tests {
         app.handle_link(LinkStatus::LoggedOut, true);
         assert!(app.group_saving.is_empty());
         assert!(app.timer_saving.is_empty());
+    }
+
+    /// An invite left open while its account is unlinked is not joined by the
+    /// next one; a hidden account's logout leaves the one on screen alone.
+    #[test]
+    fn logout_closes_the_invite_its_account_previewed() {
+        for live in [false, true] {
+            let mut app = app();
+            app.preview_group_invite(crate::model::InviteTarget::Link("sample-invite".into()));
+            app.handle_link(LinkStatus::LoggedOut, live);
+            assert_eq!(app.invite.is_none(), live);
+            assert_eq!(app.dialog.is_none(), live);
+        }
     }
 
     /// Hiding a locked conversation retains its attachment draft without exposing it in the regular list.

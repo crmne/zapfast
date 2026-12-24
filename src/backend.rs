@@ -1393,6 +1393,9 @@ pub enum Command {
     JoinInvite(crate::model::InviteTarget),
     /// Internal result of joining through an invite.
     InviteJoined {
+        /// The account session that asked, so an answer that comes after a
+        /// logout files no group in the account linked next.
+        session: u64,
         target: crate::model::InviteTarget,
         result: Result<(ChatId, bool), String>,
     },

@@ -9908,6 +9908,7 @@ impl Worker {
                 };
                 let commands = self.commands.clone();
                 let locale = self.locale;
+                let session = self.account_session;
                 tokio::spawn(async move {
                     use whatsapp_rust::JoinGroupResult;
                     let groups = client.groups();
@@ -9931,10 +9932,21 @@ impl Worker {
                         Ok(JoinGroupResult::PendingApproval(jid)) => Ok((jid.to_string(), true)),
                         Err(error) => Err(invite_error(locale, &error.to_string())),
                     };
-                    let _ = commands.send(Command::InviteJoined { target, result });
+                    let _ = commands.send(Command::InviteJoined {
+                        session,
+                        target,
+                        result,
+                    });
                 });
             }
-            Command::InviteJoined { target, result } => {
+            Command::InviteJoined {
+                session,
+                target,
+                result,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
                 let result = result.map(|(id, pending)| {
                     if !pending {
                         self.ensure_chat(&id, None);

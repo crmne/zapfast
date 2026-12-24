@@ -54,6 +54,9 @@ impl PrivateInvite {
 impl Worker {
     pub(super) fn message_invitation(&self, chat: &str, id: &str) -> Result<PrivateInvite, String> {
         let unavailable = || gettext(self.locale, "This group invite is unavailable.").into_owned();
+        // The chat moves to its phone number once WhatsApp names it, which
+        // may happen while the preview is open.
+        let chat = &self.canonical_str(chat);
         let private = |jid: &Jid| !jid.user.is_empty() && (jid.is_pn() || jid.is_lid());
         let row = self
             .archive
@@ -270,5 +273,54 @@ mod tests {
             .set_content(PEER, "incoming", &Content::Revoked, false)
             .unwrap();
         assert!(worker.message_invitation(PEER, "incoming").is_err());
+    }
+
+    /// An invitation previewed under its sender's privacy id can still be
+    /// joined after the chat has moved to their phone number.
+    #[test]
+    fn a_group_invite_survives_its_chat_moving_to_the_phone_number() {
+        let (mut worker, ..) = worker();
+        let raw = fixture(crate::util::now() + 86400);
+        let private = "167650256810092@lid";
+        let mut row = own_message("moved-invite", 1);
+        row.chat = private.into();
+        row.sender = private.into();
+        row.from_me = false;
+        row.content = classify(&raw).unwrap();
+        worker
+            .archive
+            .insert_message(&row, Some(&raw.encode_to_vec()))
+            .unwrap();
+        assert!(worker.message_invitation(private, "moved-invite").is_ok());
+        worker.learn_lid("167650256810092", "15550000042");
+        assert!(worker.message_invitation(private, "moved-invite").is_ok());
+    }
+
+    /// A join answered after the account was unlinked files no group in the
+    /// account linked next.
+    #[tokio::test]
+    async fn a_join_answer_does_not_cross_a_logout() {
+        let (mut worker, events, ..) = worker();
+        let group = "123456@g.us";
+        for current in [false, true] {
+            let session = worker.account_session;
+            if !current {
+                worker.on_logged_out().await;
+            }
+            events.try_iter().for_each(drop);
+            worker
+                .handle_command(Command::InviteJoined {
+                    session,
+                    target: crate::model::InviteTarget::Link("sample-invite".into()),
+                    result: Ok((group.into(), false)),
+                })
+                .await;
+            let told = events
+                .try_iter()
+                .any(|event| matches!(event, Event::InviteJoined { .. }));
+            assert_eq!(told, current);
+            let filed = worker.archive.chat(group).unwrap().is_some();
+            assert_eq!(filed, current);
+        }
     }
 }
