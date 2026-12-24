@@ -153,9 +153,10 @@ fn split_query(target: &str) -> (&str, &str) {
 
 /// The host and path of an `http(s)` link, the scheme off.
 fn http_host_path(target: &str) -> Option<(&str, &str)> {
-    let rest = target
-        .strip_prefix("https://")
-        .or_else(|| target.strip_prefix("http://"))?;
+    let (scheme, rest) = target.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
     Some(rest.split_once('/').unwrap_or((rest, "")))
 }
 
@@ -286,6 +287,9 @@ mod tests {
             "  https://web.whatsapp.com/send?phone=20123456789&text=Hello%20there  ",
             "https://api.whatsapp.com/send?phone=20123456789&text=Hello%20there",
             "whatsapp://send?phone=20123456789&text=Hello%20there",
+            "HTTPS://WA.ME/20123456789?text=Hello%20there",
+            "Https://Web.WhatsApp.com/send?phone=20123456789&text=Hello%20there",
+            "Whatsapp://send?phone=20123456789&text=Hello%20there",
         ] {
             let request = parse_link(link).expect(link);
             assert_eq!(request.chat, CHAT, "{link}");

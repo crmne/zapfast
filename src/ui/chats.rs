@@ -101,7 +101,7 @@ fn search_keyboard(app: &mut App, ui: &egui::Ui) {
     // have picked a chat below it.
     if enter
         && app.search_selected.is_none()
-        && let Some(request) = crate::target::parse_link(&app.search)
+        && let Some(request) = pasted_link(app)
     {
         ui.memory_mut(|memory| memory.surrender_focus(field));
         app.actions.push(Action::Search(String::new()));
@@ -1554,8 +1554,7 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
         && !chat_order
             .iter()
             .any(|&index| app.me.as_deref() == Some(app.chats[index].id.as_str()));
-    // The locked folder's search field takes its secret code, not a link.
-    let link = crate::target::parse_link(&app.search).filter(|_| !app.locked_folder_open());
+    let link = pasted_link(app);
     if link.is_none()
         && chat_order.is_empty()
         && hits.is_empty()
@@ -1652,6 +1651,16 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.add_space(8.0);
         });
+}
+
+/// The chat link pasted into the search field, for its row and for Enter
+/// alike. The locked folder's field, open or still closed, takes its secret
+/// code and its own chats, never a link.
+fn pasted_link(app: &App) -> Option<crate::target::Request> {
+    if app.locked_folder || app.secret_code_matched() {
+        return None;
+    }
+    crate::target::parse_link(&app.search)
 }
 
 /// The row offering the chat a pasted link names.

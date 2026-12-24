@@ -27400,6 +27400,28 @@ mod tests {
         }
     }
 
+    /// The locked folder's field takes its secret code, so a link pasted
+    /// there while the folder still waits for the code opens nothing.
+    #[test]
+    fn enter_on_a_link_in_the_locked_folders_field_opens_nothing() {
+        let mut app = app();
+        app.settings.chat_lock_code_hash = Some("synthetic verifier".into());
+        app.locked_folder = true;
+        app.search = "https://wa.me/15550100123".into();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        assert!(app.locked_folder && !app.locked_folder_open());
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique("chat-search")));
+        render(&mut app, &ctx);
+        let open = app.open_chat.clone();
+        press_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        for _ in 0..3 {
+            render(&mut app, &ctx);
+        }
+        assert_eq!(app.open_chat, open);
+    }
+
     /// The chat list's search field centres a capital's ink, from its top to
     /// the baseline, on the field and its icons at every scale; the hint sits
     /// on the same line, and the clear button's cross on the same centre.
