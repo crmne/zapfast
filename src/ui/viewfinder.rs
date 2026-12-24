@@ -55,6 +55,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.painter().rect_filled(rect, 0.0, palette.window);
             let room = rect.shrink(MARGIN);
             let top = Rect::from_min_size(room.min, vec2(room.width(), SHUTTER));
+            let controls = super::cover_row(ui, rect, top);
             let bottom = Rect::from_min_size(
                 pos2(room.min.x, room.max.y - SHUTTER),
                 vec2(room.width(), SHUTTER),
@@ -97,7 +98,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(top)
+                    .max_rect(controls)
                     .layout(Layout::right_to_left(Align::Center)),
                 |ui| {
                     if theme::icon_button(

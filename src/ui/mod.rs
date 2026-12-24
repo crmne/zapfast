@@ -991,6 +991,27 @@ pub(crate) fn caption_room(ctx: &egui::Context, rect: egui::Rect, min_content: f
     }
 }
 
+/// Where a screen that covers `window` puts the controls it would draw in
+/// `row`, at its top: in line with the caption buttons ZapFast draws and
+/// beside them, or in `row` itself without them. The space down to the row's
+/// bottom drags the window, so call it before drawing the controls.
+pub(crate) fn cover_row(ui: &mut egui::Ui, window: egui::Rect, row: egui::Rect) -> egui::Rect {
+    caption_drag(ui, window.with_max_y(row.bottom()));
+    let height = theme::caption_footprint(ui.ctx()).height;
+    if height == 0.0 {
+        return row;
+    }
+    // The gap the photo viewer's header leaves beside the buttons.
+    const GAP: f32 = 14.0;
+    let bar = window.with_max_y(window.top() + height);
+    let room = caption_room(ui.ctx(), bar, 0.0);
+    egui::Rect::from_x_y_ranges(
+        row.left().max(bar.left() + room.left + GAP)
+            ..=row.right().min(bar.right() - room.right - GAP),
+        bar.y_range(),
+    )
+}
+
 /// The caption buttons ZapFast draws, over the window's top corners and
 /// above everything else in it, and the resizable edges, while the custom
 /// title bar is on (Windows and Linux).

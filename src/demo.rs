@@ -11083,6 +11083,10 @@ mod tests {
             ("offline,settings", wide),
             ("preview", wide),
             ("preview-group", wide),
+            ("crop", wide),
+            ("crop", narrow),
+            ("camera", wide),
+            ("camera", narrow),
         ];
         for footprint in footprints {
             for (page, size) in pages {

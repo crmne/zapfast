@@ -73,6 +73,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             let top = Rect::from_min_size(room.min, vec2(room.width(), BAR));
             let bottom =
                 Rect::from_min_size(pos2(room.min.x, room.max.y - BAR), vec2(room.width(), BAR));
+            let controls = super::cover_row(ui, rect, top);
             let (wide, tall) = edit.displayed_size();
             let inner =
                 Rect::from_min_max(pos2(room.min.x, top.max.y), pos2(room.max.x, bottom.min.y));
@@ -123,7 +124,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             shade_outside(ui, palette, picture, to_screen(edit.crop, picture, scale));
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(top)
+                    .max_rect(controls)
                     .layout(Layout::right_to_left(Align::Center)),
                 |ui| {
                     let close = crate::i18n::gettext(locale, "Cancel (Esc)");
