@@ -45,8 +45,36 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+/// Drops an Escape that cancels a file drag over the window. A window that
+/// kept the keyboard gets that press too, as on Windows when the drag starts
+/// in a window behind it, and it would close the chat.
+fn swallow_drag_escape(ctx: &egui::Context) {
+    let id = egui::Id::unique("file-drag-seen");
+    let (now, hovering, dropped) = ctx.input(|input| {
+        (
+            input.time,
+            !input.raw.hovered_files.is_empty(),
+            !input.raw.dropped_files.is_empty(),
+        )
+    });
+    if dropped {
+        ctx.data_mut(|data| data.remove::<f64>(id));
+        return;
+    }
+    // The press can arrive just after the drag has left, and repeats while held.
+    let recent = hovering
+        || ctx
+            .data(|data| data.get_temp::<f64>(id))
+            .is_some_and(|seen| now - seen < 1.0);
+    let escaped = recent && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+    if hovering || escaped {
+        ctx.data_mut(|data| data.insert_temp(id, now));
+    }
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
+    swallow_drag_escape(ctx);
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
     if ctx.input_mut(take_quit) {
@@ -2283,6 +2311,47 @@ mod tests {
         app.search.clear();
         escape(&mut app, &ctx);
         assert!(matches!(app.actions.as_slice(), [Action::CloseChat]));
+    }
+
+    #[test]
+    fn escape_that_cancels_a_file_drag_leaves_the_chat_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.page = Page::Chats;
+        app.open_chat = Some("fixture".into());
+        let ctx = egui::Context::default();
+        let mut frame = |time: f64, files: bool, escape: bool| {
+            let mut input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            if files {
+                input.hovered_files.push(egui::HoveredFile::default());
+            }
+            if escape {
+                input.events.push(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            let mut output = ctx.run_ui(input, |ui| handle(&mut app, ui.ctx()));
+            output.textures_delta.clear();
+            app.actions
+                .drain(..)
+                .any(|action| matches!(action, Action::CloseChat))
+        };
+        assert!(!frame(1.0, true, false));
+        assert!(!frame(1.1, true, true), "pressed over the window");
+        assert!(!frame(1.2, false, true), "arrived after the drag left");
+        assert!(!frame(2.0, false, true), "still held");
+        assert!(frame(4.0, false, true), "a later Escape closes the chat");
     }
 
     #[test]

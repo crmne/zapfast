@@ -472,3 +472,31 @@ pub fn vibrancy(frame: &eframe::Frame, palette: &crate::theme::Palette, on: bool
         }
     });
 }
+
+/// Where the pointer is over the window's content, in egui points, read
+/// from AppKit. While files are dragged over the window AppKit sends it no
+/// mouse moves, so this is the only way to know which chat they are over.
+pub fn pointer_in_window(frame: &eframe::Frame, ctx: &egui::Context) -> Option<egui::Pos2> {
+    use objc2_app_kit::{NSEvent, NSView};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    objc2::MainThreadMarker::new()?;
+    let handle = frame.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: eframe supplies a live NSView, and this runs on its main thread.
+    let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
+    let window = view.window()?;
+    let on_screen = NSEvent::mouseLocation();
+    let in_window = window.convertPointFromScreen(on_screen);
+    let point = view.convertPoint_fromView(in_window, None);
+    let bounds = view.bounds();
+    let y = if view.isFlipped() {
+        point.y
+    } else {
+        bounds.size.height - point.y
+    };
+    let zoom = ctx.zoom_factor();
+    Some(egui::pos2(point.x as f32 / zoom, y as f32 / zoom))
+}
