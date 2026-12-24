@@ -9541,18 +9541,7 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 tokio::task::spawn_blocking(move || {
-                    let result = image::open(&path)
-                        .map_err(|error| error.to_string())
-                        .map(|img| {
-                            let rgba = img.to_rgba8();
-                            let (width, height) = rgba.dimensions();
-                            crate::model::DecodedImage {
-                                width: width as usize,
-                                height: height as usize,
-                                bytes: rgba.into_raw(),
-                            }
-                        });
-                    let _ = events.send(Event::ClipboardImage(result));
+                    let _ = events.send(Event::ClipboardImage(clipboard_image(&path)));
                     waker.wake();
                 });
             }
@@ -16132,10 +16121,23 @@ async fn store_avatar(path: &std::path::Path, bytes: &[u8]) -> Result<bool, Stri
     Ok(changed)
 }
 
+/// A photo's pixels for the system clipboard.
+fn clipboard_image(path: &Path) -> Result<crate::model::DecodedImage, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let rgba = crate::bounded_image::decode_photo(&bytes)?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(crate::model::DecodedImage {
+        width: width as usize,
+        height: height as usize,
+        bytes: rgba.into_raw(),
+    })
+}
+
 /// Crops a picture file to a centred square and encodes it at the size
 /// WhatsApp uses for profile and group pictures.
 fn profile_picture_jpeg(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    square_picture_jpeg(&image::open(path).map_err(|error| error.to_string())?)
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    square_picture_jpeg(&crate::bounded_image::decode_photo(&bytes)?)
 }
 
 /// Crops a picture to a centred square, scales it down to 640 pixels (a
@@ -16397,13 +16399,14 @@ struct InlinePhoto {
 }
 
 impl InlinePhoto {
-    /// A JPEG goes as it is. Anything else is encoded afresh from its pixels,
-    /// so nothing else its file holds is sent, whatever its name says it is.
+    /// A JPEG goes as it is, unless its EXIF turns it: that tag does not
+    /// survive everywhere a photo is shown, so its pixels are turned instead.
+    /// Anything else is encoded afresh from its pixels, so nothing else its
+    /// file holds is sent, whatever its name says it is.
     fn from_file(bytes: Vec<u8>) -> Result<Self, String> {
         let format = image::guess_format(&bytes).map_err(|error| error.to_string())?;
-        let picture = image::load_from_memory_with_format(&bytes, format)
-            .map_err(|error| error.to_string())?;
-        if format == image::ImageFormat::Jpeg {
+        let picture = crate::bounded_image::decode_photo(&bytes)?;
+        if format == image::ImageFormat::Jpeg && !crate::bounded_image::is_turned(&bytes) {
             return Ok(Self::with_body(&picture, bytes, "image/jpeg"));
         }
         Self::from_pixels(&picture)
@@ -22896,6 +22899,34 @@ mod tests {
         assert_eq!(forwarded.mentions, vec![mention]);
         assert_eq!(forwarded.thumbnail, Some(vec![2]));
         assert_eq!(forwarded.content, Content::text("hello"));
+    }
+
+    #[test]
+    fn sideways_photos_go_out_upright() {
+        let photo = crate::bounded_image::sideways_jpeg();
+        let turned = InlinePhoto::from_file(photo.clone()).expect("prepared");
+        assert_eq!((turned.width, turned.height), (20, 40));
+        assert_eq!(turned.mime, "image/jpeg");
+        for bytes in [&turned.bytes, turned.thumbnail.as_ref().expect("preview")] {
+            let sent = image::load_from_memory(bytes).expect("decodes");
+            assert!(crate::bounded_image::is_upright(&sent));
+        }
+
+        // A JPEG that is upright already keeps its bytes.
+        let kept = InlinePhoto::from_file(turned.bytes.clone()).expect("prepared");
+        assert_eq!(kept.bytes, turned.bytes);
+
+        let folder = std::env::temp_dir().join(format!("zapfast-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("photo.jpg");
+        std::fs::write(&path, &photo).expect("written");
+        let copied = clipboard_image(&path);
+        let profile = profile_picture_jpeg(&path);
+        std::fs::remove_dir_all(&folder).expect("removed");
+        let copied = copied.expect("copied");
+        assert_eq!((copied.width, copied.height), (20, 40));
+        let profile = image::load_from_memory(&profile.expect("cropped")).expect("decodes");
+        assert!(crate::bounded_image::is_upright(&profile));
     }
 
     #[test]
