@@ -3405,6 +3405,8 @@ pub enum Action {
     },
     CopyText(String),
     CopyImage(PathBuf),
+    /// Copies a downloaded file (such as a video) to the system clipboard's file list.
+    CopyFile(PathBuf),
     /// Closes the toast at this index. Only errors wait to be dismissed.
     DismissToast(usize),
     /// Starts a reply to a message in the open chat.

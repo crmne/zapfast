@@ -355,26 +355,27 @@ fn header(
                 {
                     actions.push(Action::OpenFile(path.to_owned()));
                 }
+                let copy_label = if clip { "Copy video" } else { "Copy image" };
                 let copy_hint = format!(
                     "{} ({})",
-                    crate::i18n::gettext(app.locale, "Copy image"),
+                    crate::i18n::gettext(app.locale, copy_label),
                     super::keys::label("Ctrl+C"),
                 );
-                // A clip is played, never decoded as an image, so copying it
-                // could only fail: the action is left out here, and the
-                // shortcut is gated on the same rule in `keys`.
-                if !clip
-                    && theme::icon_button(
-                        ui,
-                        Icon::Copy,
-                        18.0,
-                        palette.secondary,
-                        palette.text,
-                        &copy_hint,
-                    )
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    Icon::Copy,
+                    18.0,
+                    palette.secondary,
+                    palette.text,
+                    &copy_hint,
+                )
+                .clicked()
                 {
-                    actions.push(Action::CopyImage(path.to_owned()));
+                    actions.push(if clip {
+                        Action::CopyFile(preview.clip_path().unwrap_or(path).to_owned())
+                    } else {
+                        Action::CopyImage(path.to_owned())
+                    });
                 }
             }
             if let Some(motion) = &motion {

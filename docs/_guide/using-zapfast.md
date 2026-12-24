@@ -530,8 +530,11 @@ waits for the download to finish; videos over the
 Double-click one, or use the button at the end of its
 controls, to play it in the full-window viewer:
 Space plays and pauses, the arrows jump five seconds, M mutes, S changes the
-speed, and Escape closes the viewer and stops the video. The built-in player
-supports H.264 video in MP4 files; other formats open in your system player.
+speed, and Escape closes the viewer and stops the video. Use **Copy video** in a
+video's menu or full-window viewer (`Ctrl+C` / `Cmd+C`) to place the video file
+on the clipboard so you can paste it into another chat or app. The built-in
+player supports H.264 video in MP4 files; other formats open in your system
+player.
 
 GIFs and animated stickers play inside their message. One larger than 4096
 pixels on a side, or that needs more than 64 MiB to decode, does not play. A
