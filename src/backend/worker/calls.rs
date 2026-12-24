@@ -1195,6 +1195,9 @@ impl Worker {
             return elsewhere.iter().any(|(_, group)| *group);
         }
         for (chat, _) in elsewhere.into_iter().filter(|(_, group)| !group) {
+            if let Err(error) = self.archive.keep_call_cleared(id, &chat, &entry.chat) {
+                log::warn!("[CALL] a cleared call may be listed again: {error}");
+            }
             match self.archive.delete_message(&chat, id) {
                 Ok(_) => {
                     self.emit(Event::MessageDeleted {
@@ -2605,6 +2608,33 @@ mod tests {
                 "notice first: {notice_first}"
             );
         }
+    }
+
+    /// A missed group call cleared from the Calls page while it stood in its
+    /// caller's chat does not come back when it moves to its group.
+    #[tokio::test]
+    async fn a_cleared_group_call_stays_cleared_when_it_moves_to_its_group() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        worker.missed_call_entry(&whatsapp_rust::types::call::MissedCall::new(
+            caller.clone(),
+            "CALLGROUP".to_owned(),
+            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            whatsapp_rust::types::call::MissedReason::Offline,
+        ));
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+        worker.clear_call_log(at + 10);
+
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+        assert!(worker.archive.call_log(10).unwrap().is_empty());
+        let id = format!("{}CALLGROUP", crate::model::CALL_ENTRY_PREFIX);
+        assert!(worker.archive.message(group, &id).unwrap().is_some());
     }
 
     /// Call entries an earlier version filed under our own chat are removed

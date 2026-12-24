@@ -106,6 +106,17 @@ impl Archive {
         chats.collect()
     }
 
+    /// A call entry moves from chat `from` to chat `to`: cleared from the
+    /// Calls page there, it stays cleared here.
+    pub fn keep_call_cleared(&self, id: &str, from: &str, to: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO cleared_calls (chat, id)
+             SELECT ?3, id FROM cleared_calls WHERE chat = ?2 AND id = ?1",
+            params![id, from, to],
+        )?;
+        Ok(())
+    }
+
     /// The ids of ZapFast's own call entries in one chat.
     pub fn local_call_entries(&self, chat: &str) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(
