@@ -407,6 +407,11 @@ fn central_frame(app: &App) -> Frame {
 /// a menu.
 fn history_buttons(app: &mut App, ctx: &egui::Context) {
     if app.image_preview.is_some()
+        || app.picture_edit.is_some()
+        || app.camera.is_some()
+        || app.sticker_view.is_some()
+        // The call screen covers the chats.
+        || (app.call.is_some() && !app.call_surface_hidden)
         || app.dialog.is_some()
         || app.show_update
         || app.picker.is_some()
@@ -1196,6 +1201,57 @@ mod idle_tests {
         // A dialog is not a place, and the buttons stay out of it.
         app.dialog = Some(crate::model::Dialog::NewChat);
         assert!(press(&mut app, egui::PointerButton::Extra1).is_empty());
+        app.dialog = None;
+        // Nor do they reach the chats under the cropper, the camera, an open
+        // sticker or a call.
+        let inert = |app: &mut App, over: &str| {
+            for button in [egui::PointerButton::Extra1, egui::PointerButton::Extra2] {
+                assert!(press(app, button).is_empty(), "{over}");
+            }
+        };
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            Default::default(),
+            crate::model::PictureSource::File("x.png".into()),
+            10,
+            10,
+        ));
+        inert(&mut app, "the cropper");
+        app.picture_edit = None;
+        app.camera = Some(crate::camera::Viewfinder::showing(egui::ColorImage::new(
+            [1, 1],
+            vec![egui::Color32::RED],
+        )));
+        inert(&mut app, "the camera");
+        app.camera = None;
+        app.sticker_view = Some(crate::image_preview::StickerPreview::new("x.webp".into()));
+        inert(&mut app, "a sticker");
+        app.sticker_view = None;
+        app.call = Some(crate::calls::CallUpdate {
+            generation: 1,
+            chat: "1@s.whatsapp.net".into(),
+            direction: crate::model::CallDirection::Outgoing,
+            video: false,
+            phase: crate::calls::CallPhase::Active,
+            started: Some(std::time::Instant::now()),
+            muted: false,
+            camera_on: false,
+            speaker_muted: false,
+            remote_video: false,
+            video_requested: false,
+            outcome: None,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: None,
+        });
+        inert(&mut app, "the call screen");
+        app.call_surface_hidden = true;
+        assert!(
+            press(&mut app, egui::PointerButton::Extra1).contains(&Action::NavigateBack),
+            "a call behind its bar leaves the chats to the reader"
+        );
     }
 
     #[test]
