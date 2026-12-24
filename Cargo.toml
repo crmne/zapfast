@@ -277,16 +277,16 @@ fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # share one emath and epaint. This revision preserves Winit's wheel, finger
 # and momentum source (crmne/egui#12); switch pin the upstream PR head until it
 # is merged. Drop this once egui releases them all.
-ecolor = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-eframe = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-egui = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-egui-wgpu = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-egui-winit = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-egui_extras = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-egui_glow = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-emath = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-epaint = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
-epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "d6150603f159f6180c2afc15d00b30e67940f87b" }
+ecolor = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+eframe = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+egui = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+egui-wgpu = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+egui-winit = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+egui_extras = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+egui_glow = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+emath = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+epaint = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
+epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "88c604dab5f59f3b9639bd73cccda1c92fee0c6e" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
@@ -312,7 +312,7 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "d6150603f
 # letter stays out of the accent picker's choice. This revision provides native
 # Windows Precision Touchpad scrolling (crmne/winit#15); switch pin the upstream
 # PR head until it is merged.
-winit = { git = "https://github.com/crmne/winit", rev = "73c218abd6f0990936847bdfc852d5116e11cf54" }
+winit = { git = "https://github.com/crmne/winit", rev = "231f43e8fb9bf4ae4be2f0980ae23213f379f955" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }

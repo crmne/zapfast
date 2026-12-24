@@ -824,13 +824,21 @@ impl eframe::App for Shell {
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _input: &mut egui::RawInput) {
         #[cfg(windows)]
-        windows_input::restore_at(_input);
-        #[cfg(windows)]
-        self.app
-            .filter_stale_message_scroll_before_egui(_ctx, _input);
+        let activity_event_count = {
+            windows_input::restore_at(_input);
+            _input.events.len()
+        };
 
         #[cfg(feature = "demo")]
         self.demo_input(_ctx, _input);
+
+        #[cfg(windows)]
+        self.app
+            .filter_stale_message_scroll_before_egui_with_activity(
+                _ctx,
+                _input,
+                activity_event_count,
+            );
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {

@@ -306,7 +306,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -317,7 +317,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -353,7 +353,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1768,7 +1768,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1833,7 +1833,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/crmne/winit?rev=73c218abd6f0990936847bdfc852d5116e11cf54#73c218abd6f0990936847bdfc852d5116e11cf54"
+source = "git+https://github.com/crmne/winit?rev=231f43e8fb9bf4ae4be2f0980ae23213f379f955#231f43e8fb9bf4ae4be2f0980ae23213f379f955"
 
 [[package]]
 name = "dpi"
@@ -1858,7 +1858,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1868,7 +1868,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1903,7 +1903,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1923,7 +1923,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1942,7 +1942,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1966,7 +1966,7 @@ dependencies = [
 [[package]]
 name = "egui_extras"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "ahash",
  "egui",
@@ -1982,7 +1982,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2012,7 +2012,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 [[package]]
 name = "emath"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "bytemuck",
  "serde",
@@ -2143,7 +2143,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2170,7 +2170,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=d6150603f159f6180c2afc15d00b30e67940f87b#d6150603f159f6180c2afc15d00b30e67940f87b"
+source = "git+https://github.com/crmne/egui?rev=88c604dab5f59f3b9639bd73cccda1c92fee0c6e#88c604dab5f59f3b9639bd73cccda1c92fee0c6e"
 
 [[package]]
 name = "equivalent"
@@ -2185,7 +2185,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4153,7 +4153,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png 0.18.1",
  "thiserror 2.0.20",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5071,7 +5071,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6230,7 +6230,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6287,7 +6287,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6748,7 +6748,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7153,7 +7153,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7531,7 +7531,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png 0.18.1",
  "thiserror 2.0.20",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7586,7 +7586,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8535,7 +8535,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8834,7 +8834,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/crmne/winit?rev=73c218abd6f0990936847bdfc852d5116e11cf54#73c218abd6f0990936847bdfc852d5116e11cf54"
+source = "git+https://github.com/crmne/winit?rev=231f43e8fb9bf4ae4be2f0980ae23213f379f955#231f43e8fb9bf4ae4be2f0980ae23213f379f955"
 dependencies = [
  "ahash",
  "android-activity",
