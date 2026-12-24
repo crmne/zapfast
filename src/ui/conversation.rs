@@ -5841,7 +5841,7 @@ fn send_pop(ui: &egui::Ui, message: &Message, rect: Rect) -> Rect {
     let id = bubble_id(&message.chat, &message.id).with("send-pop");
     let now = ui.input(|input| input.time);
     let fresh =
-        matches!(message.status, Delivery::Pending) && message.timestamp >= crate::util::now() - 10;
+        matches!(message.status, Delivery::Pending) && message.timestamp > crate::util::now() - 10;
     let start = ui.ctx().data_mut(|data| {
         data.get_temp::<f64>(id).or_else(|| {
             fresh.then(|| {
@@ -13089,6 +13089,9 @@ mod tests {
         let mut old = sent.clone();
         old.id = "m3".into();
         old.timestamp = 0;
+        let mut boundary = sent.clone();
+        boundary.id = "m4".into();
+        boundary.timestamp = crate::util::now() - 10;
         assert!((width_at(1.0, &sent) - 80.0).abs() < 0.01);
         sent.status = Delivery::Sent;
         let mid = width_at(1.0 + POP_SECONDS / 2.0, &sent);
@@ -13096,6 +13099,8 @@ mod tests {
         assert_eq!(width_at(2.0, &sent), 100.0);
         assert_eq!(width_at(2.0, &received), 100.0);
         assert_eq!(width_at(2.0, &old), 100.0);
+        // Exactly ten seconds old is no longer "less than ten seconds old".
+        assert_eq!(width_at(1.0, &boundary), 100.0);
     }
 
     /// A participant named like a placeholder of the header's line goes in

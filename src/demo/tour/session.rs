@@ -6,7 +6,7 @@ use crate::{
     model::{Content, Delivery, LastMessage, Message, Quoted, Reaction},
 };
 
-pub fn respond(app: &mut App) {
+pub fn respond(app: &mut App, ctx: &egui::Context) {
     // Everything sent a moment ago is answered as WhatsApp would online:
     // the demo's own messages go out pending and are delivered shortly
     // after. The margin over the whole-second timestamps keeps even the
@@ -19,6 +19,7 @@ pub fn respond(app: &mut App) {
         .map(|since| since.as_millis() as i64)
         .unwrap_or_default();
     let mut acked = Vec::new();
+    let mut next_pending: Option<i64> = None;
     for (id, chat) in app.conversations.iter_mut() {
         for row in &mut chat.messages {
             if row.from_me
@@ -28,8 +29,23 @@ pub fn respond(app: &mut App) {
                 row.status = Delivery::Delivered;
                 row.delivered_at = Some(row.timestamp);
                 acked.push((id.clone(), row.timestamp));
+            } else if row.from_me && matches!(row.status, Delivery::Pending) {
+                let deadline = row.timestamp * 1000 + 1400;
+                next_pending = Some(next_pending.map_or(deadline, |n: i64| n.min(deadline)));
             }
         }
+    }
+    // This runs after the frame was drawn, so a delivery it just made shows
+    // on the next one; and a demo left alone still reaches the deadline of
+    // a message yet to be delivered, instead of showing it sending until
+    // the next input.
+    if !acked.is_empty() {
+        ctx.request_repaint();
+    }
+    if let Some(deadline) = next_pending {
+        ctx.request_repaint_after(std::time::Duration::from_millis(
+            (deadline - now_ms).max(1) as u64
+        ));
     }
     for (id, at) in acked {
         if let Some(shown) = app.chats.iter_mut().find(|shown| shown.id == id)

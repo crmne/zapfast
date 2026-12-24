@@ -811,7 +811,7 @@ impl Tour {
     /// Finds click targets in the actual painted UI; no view-specific hooks or
     /// hard-coded menu coordinates are needed. Called after frame_ui.
     pub fn observe(&mut self, app: &mut App, ctx: &egui::Context) {
-        session::respond(app);
+        session::respond(app, ctx);
         self.labels.clear();
         let layers: Vec<_> = ctx.memory(|memory| memory.layer_ids().collect());
         for layer in layers {
