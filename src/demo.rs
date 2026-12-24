@@ -3870,9 +3870,6 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "messages" => {
                 app.settings.theme = ThemeChoice::Messages;
             }
-            "messages-oled" => {
-                app.settings.theme = ThemeChoice::MessagesOled;
-            }
             // Messages follows the system; this shows its light side anywhere.
             "messages-light" => {
                 app.settings.custom_theme = Some("Messages light.json".into());
@@ -27326,9 +27323,17 @@ mod tests {
             assert!(app.picker.is_some() || app.reaction_target.is_some());
             assert!(!menu_open(&mut app), "{page}");
 
-            // A fresh hold still works. This time dismiss after release.
-            start_emoji_hold(&mut app, &ctx, cell);
-            release_emoji(&mut app, &ctx, cell);
+            // A right-click opens the same choices without sending anything.
+            let right = |pressed| egui::Event::PointerButton {
+                pos: cell,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_with(&mut app, &ctx, vec![right(true)]);
+            frame_with(&mut app, &ctx, vec![right(false)]);
+            render(&mut app, &ctx);
+            assert!(app.composer.is_empty());
             assert!(menu_open(&mut app), "{page}");
             press_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
             assert!(!menu_open(&mut app), "{page}");

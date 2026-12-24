@@ -116,16 +116,8 @@ in
           zapfastSecrets=()
           ${lib.concatStrings (lib.mapAttrsToList readSecret cfg.secretFiles)}
           zapfastTmp=$(mktemp "$zapfastDir/.settings.json.XXXXXX")
-          # Match Settings::to_file before even the first launch. A package
-          # rollback must still be able to read the lock and proxy settings.
-          # An explicit theme also replaces the previous theme's markers.
           ${jq} --slurpfile __zapfastDeclared ${declared} "''${zapfastSecrets[@]}" \
-            '($__zapfastDeclared[0] * ($ARGS.named | del(.__zapfastDeclared) | map_values(rtrimstr("\n")))) as $declared
-             | if ($declared | has("theme")) then del(.messages_theme, .messages_oled) else . end
-             | . * $declared
-             | if .theme == "messages-oled" then
-                 .theme = "system" | .messages_theme = true | .messages_oled = true
-               else . end' \
+            '. * $__zapfastDeclared[0] * ($ARGS.named | del(.__zapfastDeclared) | map_values(rtrimstr("\n")))' \
             <<< "$zapfastBase" > "$zapfastTmp"
           chmod 600 "$zapfastTmp"
           mv "$zapfastTmp" "$zapfastFile"

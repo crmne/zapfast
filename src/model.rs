@@ -2287,11 +2287,8 @@ pub enum CallDirection {
 }
 
 /// The tabs of the picker above the composer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerTab {
-    /// Where the composer's emoji button opens until another tab is used.
-    #[default]
     Emoji,
     Gifs,
     Stickers,
@@ -3374,8 +3371,6 @@ pub enum Action {
     },
     /// Toggles a picker tab.
     TogglePicker(PickerTab),
-    /// Opens the picker on its last tab, or closes it when it is open.
-    ToggleComposerPicker,
     ClosePicker,
     /// Opens the full emoji picker to react to a message. `beside_menu` keeps
     /// the message's context menu open next to it, as when the picker comes

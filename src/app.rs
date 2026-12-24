@@ -1671,7 +1671,6 @@ impl App {
             .unwrap_or_else(|| match settings.theme {
                 ThemeChoice::Light => Palette::light(),
                 ThemeChoice::Messages => Palette::messages(),
-                ThemeChoice::MessagesOled => Palette::messages_oled(),
                 _ => Palette::dark(),
             });
         let locale = crate::i18n::resolve(settings.interface_language);
@@ -2972,9 +2971,11 @@ impl App {
         // the next: three passes keep it from showing a frame out of place.
         ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(3).unwrap());
         // Load and index the color emoji font outside the frame loop.
+        let config = self.dirs.config.clone();
+        let window = ctx.clone();
         std::thread::Builder::new()
             .name("emoji-font".into())
-            .spawn(crate::emoji::warm_up)
+            .spawn(move || crate::emoji::warm_up_window(window, config))
             .ok();
         self.applied_dark = None;
         self.theme_transition = fastframe_theme::Transition::default();
@@ -8066,8 +8067,6 @@ impl App {
                 ThemeChoice::Light => egui::ThemePreference::Light,
                 // Messages follows the system's appearance, as Messages does.
                 ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
-                // Its OLED variant is black whatever the system does.
-                ThemeChoice::MessagesOled => egui::ThemePreference::Dark,
             },
             |palette| {
                 if palette.dark {
@@ -8110,16 +8109,19 @@ impl App {
                     == egui::Theme::Dark
             }
         };
-        let palette = self
-            .settings
-            .cached_palette()
-            .unwrap_or_else(|| match self.settings.theme {
-                ThemeChoice::Messages if dark => Palette::messages(),
-                ThemeChoice::Messages => Palette::messages_light(),
-                ThemeChoice::MessagesOled => Palette::messages_oled(),
-                _ if dark => Palette::dark(),
-                _ => Palette::light(),
-            });
+        let palette = self.settings.cached_palette().unwrap_or_else(|| {
+            if self.settings.theme == ThemeChoice::Messages {
+                if dark {
+                    Palette::messages()
+                } else {
+                    Palette::messages_light()
+                }
+            } else if dark {
+                Palette::dark()
+            } else {
+                Palette::light()
+            }
+        });
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
         }
@@ -9736,10 +9738,6 @@ impl App {
                     self.picker = None;
                     self.refocus_composer(ctx);
                 } else {
-                    if self.settings.picker_tab != tab {
-                        self.settings.picker_tab = tab;
-                        self.mark_settings_dirty();
-                    }
                     self.picker = Some(tab);
                     self.picker_search.clear();
                     self.picker_focus = tab == PickerTab::Emoji;
@@ -9761,12 +9759,6 @@ impl App {
                         self.actions.push(Action::SearchGifs(String::new()));
                     }
                 }
-            }
-            Action::ToggleComposerPicker => {
-                // A second click closes the picker, whichever tab is open;
-                // the first opens the tab last used.
-                let tab = self.picker.unwrap_or(self.settings.picker_tab);
-                self.apply(Action::TogglePicker(tab), ctx);
             }
             Action::ClosePicker => {
                 crate::ui::picker::dismiss_skin_tones(ctx);
@@ -9828,9 +9820,7 @@ impl App {
                 self.focus_composer = true;
             }
             Action::SetSkinTone { base, variant } => {
-                let valid = crate::emoji::skin_tones(&base)
-                    .is_some_and(|mut tones| tones.any(|emoji| emoji.as_str() == variant));
-                if valid {
+                if crate::emoji::tone_base(&variant) == Some(base.as_str()) {
                     if variant == base {
                         self.settings.skin_tones.remove(&base);
                     } else {
@@ -16749,40 +16739,6 @@ mod tests {
         app.focus_messages = true;
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
         assert!(!app.focus_messages);
-    }
-
-    /// The composer's emoji button reopens whichever picker tab was used
-    /// last, and choosing a tab remembers it.
-    #[test]
-    fn the_emoji_button_reopens_the_last_picker_tab() {
-        for remembered in [PickerTab::Stickers, PickerTab::Gifs] {
-            let directory = tempfile::tempdir().unwrap();
-            let (mut app, _events) =
-                App::headless(AppDirs::under(directory.path()), Settings::default());
-            let ctx = egui::Context::default();
-            app.settings.picker_tab = remembered;
-            app.apply(Action::ToggleComposerPicker, &ctx);
-            assert_eq!(
-                app.picker,
-                Some(remembered),
-                "the button opens the last tab"
-            );
-            app.apply(Action::ToggleComposerPicker, &ctx);
-            assert_eq!(app.picker, None, "a second click closes the picker");
-            assert_eq!(
-                app.settings.picker_tab, remembered,
-                "closing does not forget the tab"
-            );
-            app.apply(Action::ToggleComposerPicker, &ctx);
-            assert_eq!(app.picker, Some(remembered), "it opens the same tab again");
-            app.apply(Action::TogglePicker(PickerTab::Emoji), &ctx);
-            assert_eq!(
-                app.picker,
-                Some(PickerTab::Emoji),
-                "an explicit tab click switches to it"
-            );
-            assert_eq!(app.settings.picker_tab, PickerTab::Emoji);
-        }
     }
 
     /// A chosen skin tone is saved by its default emoji, and choosing the

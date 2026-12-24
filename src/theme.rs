@@ -63,10 +63,6 @@ pub struct Palette {
     /// WhatsApp's: only the built-in Messages palettes choose another.
     #[serde(skip)]
     pub bubbles: BubbleStyle,
-    /// Whether the Messages glass may show the desktop through the window and
-    /// tint its chrome. Off for the OLED palette, which stays opaque.
-    #[serde(skip)]
-    pub frosted: bool,
 }
 
 /// The shape of message bubbles.
@@ -109,7 +105,6 @@ impl Palette {
             link: Color32::from_rgb(0x53, 0xbd, 0xeb),
             read: Color32::from_rgb(0x53, 0xbd, 0xeb),
             bubbles: BubbleStyle::WhatsApp,
-            frosted: false,
         }
     }
 
@@ -144,41 +139,6 @@ impl Palette {
             link: Color32::from_rgb(0x64, 0xd2, 0xff),
             read: Color32::from_rgb(0x64, 0xd2, 0xff),
             bubbles: BubbleStyle::Messages,
-            frosted: true,
-        }
-    }
-
-    /// Messages' dark theme as an OLED display shows it: a pure black window
-    /// and conversation, iOS's dark grey for others' bubbles, and the same
-    /// iMessage blue, white text on it.
-    pub fn messages_oled() -> Self {
-        Self {
-            dark: true,
-            window: Color32::BLACK,
-            panel: Color32::from_rgb(0x0a, 0x0a, 0x0b),
-            surface: Color32::from_rgb(0x1c, 0x1c, 0x1e),
-            surface_hover: Color32::from_rgb(0x2c, 0x2c, 0x2e),
-            surface_active: Color32::from_rgb(0x3a, 0x3a, 0x3c),
-            outline: Color32::from_rgb(0x1c, 0x1c, 0x1e),
-            text: Color32::from_rgb(0xf5, 0xf5, 0xf7),
-            secondary: Color32::from_rgb(0xae, 0xae, 0xb2),
-            dim: Color32::from_rgb(0xa6, 0xa6, 0xab),
-            accent: Color32::from_rgb(0x0a, 0x84, 0xff),
-            accent_hover: Color32::from_rgb(0x40, 0x9c, 0xff),
-            on_accent: Color32::WHITE,
-            danger: Color32::from_rgb(0xff, 0x45, 0x3a),
-            warning: Color32::from_rgb(0xff, 0xd6, 0x0a),
-            overlay: Color32::from_rgb(0x1c, 0x1c, 0x1e),
-            shadow: Color32::from_black_alpha(200),
-            chat: Color32::BLACK,
-            // iOS's secondarySystemBackground in dark mode, lighter than
-            // the black behind it as Messages draws incoming balloons.
-            bubble_in: Color32::from_rgb(0x26, 0x26, 0x2a),
-            bubble_out: MESSAGES_BLUE_DARK[0],
-            link: Color32::from_rgb(0x64, 0xd2, 0xff),
-            read: Color32::from_rgb(0x64, 0xd2, 0xff),
-            bubbles: BubbleStyle::Messages,
-            frosted: false,
         }
     }
 
@@ -211,7 +171,6 @@ impl Palette {
             link: Color32::from_rgb(0x00, 0x66, 0xcc),
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
             bubbles: BubbleStyle::Messages,
-            frosted: true,
         }
     }
 
@@ -245,7 +204,6 @@ impl Palette {
             // The lighter blue vanished on the green outgoing bubble.
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
             bubbles: BubbleStyle::WhatsApp,
-            frosted: false,
         }
     }
 
@@ -267,11 +225,9 @@ impl Palette {
 
     /// Whether this is the Messages theme's glass: a frosted header, glass
     /// pills and tints, on every platform. Whether the desktop also shows
-    /// through the window is [`crate::backdrop::active`]. The OLED palette
-    /// keeps the Messages bubbles but not the glass, so its window stays
-    /// truly black.
+    /// through the window is [`crate::backdrop::active`].
     pub fn vibrant(&self) -> bool {
-        self.frosted
+        self.bubbles == BubbleStyle::Messages
     }
 
     /// The chat list's background. Over a window's material it only darkens
@@ -1682,7 +1638,6 @@ mod tests {
             ("dark", Palette::dark()),
             ("light", Palette::light()),
             ("messages", Palette::messages()),
-            ("messages OLED", Palette::messages_oled()),
             ("messages light", Palette::messages_light()),
         ] {
             let mut pairs = Vec::new();
@@ -1714,15 +1669,6 @@ mod tests {
                 .collect();
             assert_readable(name, &pairs, 4.5);
         }
-        let oled = Palette::messages_oled();
-        assert_readable(
-            "messages OLED",
-            &[
-                ("dim on hovered row", oled.dim, oled.surface_hover),
-                ("dim on selected row", oled.dim, oled.surface_active),
-            ],
-            4.5,
-        );
         let light = Palette::light();
         assert_readable(
             "light",
@@ -1738,11 +1684,7 @@ mod tests {
     /// secondary text.
     #[test]
     fn links_read_on_messages_bubbles() {
-        for palette in [
-            Palette::messages(),
-            Palette::messages_light(),
-            Palette::messages_oled(),
-        ] {
+        for palette in [Palette::messages(), Palette::messages_light()] {
             let fill = palette.bubble_in;
             let inside = palette.on_bubble(false);
             for (what, color) in [("link", inside.link), ("secondary", inside.secondary)] {
@@ -1765,21 +1707,6 @@ mod tests {
         assert_eq!(dark.on_accent, Color32::WHITE);
     }
 
-    /// The OLED variant is Messages' shape and blue on a genuinely black
-    /// window and conversation, with a grey that still separates others'
-    /// bubbles from it.
-    #[test]
-    fn messages_oled_is_black_with_blue_bubbles() {
-        let palette = Palette::messages_oled();
-        assert!(palette.dark);
-        assert_eq!(palette.window, Color32::BLACK);
-        assert_eq!(palette.chat, Color32::BLACK);
-        assert_eq!(palette.bubbles, BubbleStyle::Messages);
-        assert!(!palette.vibrant(), "the OLED window stays opaque");
-        assert_eq!(palette.bubble_out, MESSAGES_BLUE_DARK[0]);
-        assert_ne!(palette.bubble_in, palette.chat);
-    }
-
     /// Your own Messages bubbles follow a default Mac exactly rather than
     /// WCAG: iMessage blue with white text, links and ticks on it, which
     /// Apple accepts at under 4.5:1 (about 1.9:1 at the light gradient's
@@ -1789,7 +1716,6 @@ mod tests {
     fn own_messages_bubbles_follow_apple() {
         for (palette, blue) in [
             (Palette::messages(), MESSAGES_BLUE_DARK),
-            (Palette::messages_oled(), MESSAGES_BLUE_DARK),
             (Palette::messages_light(), MESSAGES_BLUE_LIGHT),
         ] {
             assert_eq!(palette.bubble_out_gradient(), Some((blue[0], blue[1])));

@@ -198,9 +198,7 @@ programs.zapfast = {
 [Settings & Files](/settings-and-files/)). They are merged into the file on
 every activation, so the window size, recent emoji, and lock verifiers the app
 keeps there are left alone. A declared key that is changed in the app is reset
-on the next activation. Set `theme = "messages-oled";` for Messages OLED.
-Home Manager saves it in the same format as the app so older releases can
-still read your settings. Per-account preferences such as read receipts and
+on the next activation. Per-account preferences such as read receipts and
 notifications live in each account's own file and cannot be declared here.
 Restart {{ app }} after activating: it reads the file at start, and its next
 save writes back the values it already had.

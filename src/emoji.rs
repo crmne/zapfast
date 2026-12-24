@@ -2,13 +2,16 @@
 //! Color Emoji on macOS, Segoe UI Emoji on Windows, the desktop's emoji font
 //! on Linux, and the bundled Noto Color Emoji for whatever they lack (the
 //! country flags Segoe UI Emoji has none of, or a desktop without an emoji
-//! font).
+//! font). For chat text, drafts and picker cells, a local WhatsAppEmoji.ttf
+//! beside settings.json takes precedence when it has the whole sequence.
 //!
 //! Layout replaces each emoji sequence with a transparent placeholder, and
 //! its picture is painted over it. New pictures are drawn on a worker
 //! thread, so a picker full of unseen emoji never stalls a frame; tests and
 //! demo builds draw them inside the frame so every screenshot shows them.
 //! These wrappers install ZapFast's choice before the first use.
+
+mod whatsapp;
 
 use egui::text::LayoutJob;
 use egui::{Pos2, Rect, TextFormat};
@@ -48,6 +51,13 @@ pub fn skin_tones(text: &str) -> Option<impl Iterator<Item = &'static emojis::Em
     emojis::get(text)?.skin_tones()
 }
 
+/// A preference always belongs to the unmodified form, even in Recent.
+pub fn tone_base(text: &str) -> Option<&'static str> {
+    lookup(text)?
+        .with_skin_tone(emojis::SkinTone::Default)
+        .map(emojis::Emoji::as_str)
+}
+
 fn setup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -68,6 +78,12 @@ pub fn available() -> bool {
 pub fn warm_up() {
     setup();
     fastframe_emoji::warm_up();
+}
+
+/// Warm the usual fonts first, then serve optional local emoji artwork.
+pub(crate) fn warm_up_window(ctx: egui::Context, config: std::path::PathBuf) {
+    warm_up();
+    whatsapp::start(ctx, &config);
 }
 
 /// The egui plugin that colours the emoji in every other text: labels,
@@ -101,7 +117,9 @@ pub fn append(
 /// Paints one emoji over `rect`, or its text when no font draws it.
 pub fn paint_cluster(ui: &egui::Ui, cluster: &str, rect: Rect) {
     setup();
-    fastframe_emoji::paint_cluster(ui, cluster, rect);
+    if !whatsapp::paint(ui, cluster, rect) {
+        fastframe_emoji::paint_cluster(ui, cluster, rect);
+    }
 }
 
 /// Builds an editor layout without changing character offsets. Emoji glyphs
@@ -116,8 +134,13 @@ pub fn editor_job(
 
 /// Paints the emoji over a galley's placeholders.
 pub fn paint(ui: &egui::Ui, galley: &egui::Galley, origin: Pos2, placements: &[String]) {
-    setup();
-    fastframe_emoji::paint(ui, galley, origin, placements);
+    if !whatsapp::loaded() {
+        setup();
+        return fastframe_emoji::paint(ui, galley, origin, placements);
+    }
+    for (rect, cluster) in fastframe_emoji::placeholder_rects(galley).zip(placements) {
+        paint_cluster(ui, cluster, rect.translate(origin.to_vec2()));
+    }
 }
 
 #[cfg(test)]

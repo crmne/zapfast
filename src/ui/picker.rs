@@ -84,8 +84,8 @@ fn picker_press(ctx: &egui::Context) -> Option<egui::Pos2> {
     Some(pos)
 }
 
-fn held_for_tone(response: &egui::Response) -> bool {
-    if response.long_touched() {
+fn requests_tones(response: &egui::Response) -> bool {
+    if response.secondary_clicked() {
         return true;
     }
     if !response.is_pointer_button_down_on() || !response.contains_pointer() {
@@ -111,18 +111,16 @@ fn held_for_tone(response: &egui::Response) -> bool {
 /// Recent and Frequently Used may already contain a toned emoji. Look up
 /// the preference by its yellow form, just as in search and the main grid.
 fn picker_emoji(app: &App, text: &'static str) -> (Option<&'static str>, &'static str) {
-    let Some(mut tones) = emoji::skin_tones(text) else {
-        return (None, text);
-    };
-    let Some(base) = tones.next().map(|emoji| emoji.as_str()) else {
+    let Some(base) = emoji::tone_base(text) else {
         return (None, text);
     };
     let shown = app
         .settings
         .skin_tones
         .get(base)
-        .and_then(|saved| tones.find(|e| e.as_str() == saved && emoji::offered(e)))
-        .map_or(base, |e| e.as_str());
+        .filter(|saved| emoji::tone_base(saved) == Some(base))
+        .and_then(|saved| emoji::lookup(saved))
+        .map_or(base, emojis::Emoji::as_str);
     (Some(base), shown)
 }
 
@@ -303,9 +301,13 @@ fn section_name(locale: crate::i18n::Locale, name: &'static str) -> std::borrow:
 }
 
 fn usable_recent(recent: &[String]) -> Vec<&'static str> {
+    // Changing tone can leave several variants in the history. They all
+    // display the same preference, so keep only the highest-ranked one.
+    let mut seen = std::collections::HashSet::new();
     recent
         .iter()
-        .filter_map(|emoji| emoji::lookup(emoji).map(|emoji| emoji.as_str()))
+        .filter_map(|text| emoji::lookup(text).map(emojis::Emoji::as_str))
+        .filter(|text| seen.insert(emoji::tone_base(text).unwrap_or(text)))
         .collect()
 }
 
@@ -979,7 +981,7 @@ fn emoji_grid(
                             if let Some(base) = base
                                 && !menu_open
                                 && !held
-                                && ((open_tones && selected) || held_for_tone(&response))
+                                && ((open_tones && selected) || requests_tones(&response))
                             {
                                 held = !open_tones;
                                 ui.data_mut(|data| {
@@ -1161,6 +1163,12 @@ mod emoji_tests {
         assert_eq!(page[tabs], "🎉");
         assert_eq!(page[tabs + 1], "😀");
         assert_eq!(page.len(), tabs + FIRST_PAGE);
+    }
+
+    #[test]
+    fn recent_shows_a_single_cell_per_emoji_after_changing_tone() {
+        let history = ["👍🏿", "👋", "👍", "👍🏼", "👋🏻"].map(String::from);
+        assert_eq!(usable_recent(&history), ["👍🏿", "👋"]);
     }
 
     #[test]
