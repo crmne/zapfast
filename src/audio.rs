@@ -921,6 +921,14 @@ impl Recorder {
         recorder
     }
 
+    /// [`Recorder::paused_rehearsal`] whose microphone went away meanwhile.
+    #[cfg(test)]
+    pub(crate) fn ended_rehearsal() -> Self {
+        let recorder = Self::paused_rehearsal();
+        *recorder.outcome.lock().unwrap() = Some(Ok(vec![0.1; voice::RATE as usize]));
+        recorder
+    }
+
     /// Creates a completed synthetic recording without opening an audio device.
     #[cfg(test)]
     pub(crate) fn recorded_fixture(samples: Vec<f32>) -> Self {
@@ -958,6 +966,15 @@ impl Recorder {
             .unwrap_or_else(|p| p.into_inner())
             .since = Some(Instant::now());
         self.live.phase.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether recording ended by itself: the microphone went away, or the
+    /// take reached its longest. Nothing more can be recorded into it.
+    pub fn ended(&self) -> bool {
+        self.outcome
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
     }
 
     /// Records again after a pause, stopping any playback of the take.
@@ -1266,15 +1283,24 @@ fn read_microphone(
     phase: &AtomicU64,
     samples: &mpsc::Sender<Block>,
 ) {
+    let mut last = phase.load(Ordering::Relaxed);
     while !done.load(Ordering::Relaxed) {
         let read: Vec<f32> = microphone.by_ref().take(block).collect();
+        let now = phase.load(Ordering::Relaxed);
+        // The block holds what was heard since the read before it, so after
+        // a resume it can begin with sound from the pause.
+        let resumed = now != last && !paused(now);
+        last = now;
         if read.is_empty() {
             std::thread::sleep(POLL_MICROPHONE);
             continue;
         }
+        if resumed {
+            continue;
+        }
         let block = Block {
             samples: read,
-            phase: phase.load(Ordering::Relaxed),
+            phase: now,
         };
         if samples.send(block).is_err() {
             return;
@@ -1465,6 +1491,43 @@ mod tests {
         drop(samples);
         let blocks: Vec<Vec<f32>> = read.iter().map(|block| block.samples).collect();
         assert_eq!(blocks, [vec![0.1, 0.2], vec![0.3, 0.4]]);
+    }
+
+    #[test]
+    fn a_block_read_across_a_resume_is_dropped() {
+        let done = AtomicBool::new(false);
+        let phase = AtomicU64::new(0);
+        // Each sample, and the phase from the moment it is read.
+        let mut script = [
+            (0.1, 0),
+            (0.2, 0),
+            (0.8, 1),
+            (0.8, 1),
+            (0.9, 1),
+            (0.9, 2),
+            (0.3, 2),
+            (0.4, 2),
+        ]
+        .into_iter();
+        let mut microphone = std::iter::from_fn(|| match script.next() {
+            Some((sample, now)) => {
+                phase.store(now, Ordering::Relaxed);
+                Some(sample)
+            }
+            None => {
+                done.store(true, Ordering::Relaxed);
+                None
+            }
+        });
+        let (samples, read) = mpsc::channel();
+        read_microphone(&mut microphone, 2, &done, &phase, &samples);
+        drop(samples);
+        let recorded: Vec<Vec<f32>> = read
+            .iter()
+            .filter(|block| !paused(block.phase))
+            .map(|block| block.samples)
+            .collect();
+        assert_eq!(recorded, [vec![0.1, 0.2], vec![0.3, 0.4]]);
     }
 
     #[test]

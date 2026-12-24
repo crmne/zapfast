@@ -645,7 +645,8 @@ recording without ending the take: the time stops, the play button plays back
 what you have so far, clicking the waveform jumps to a point in it, and the red
 microphone records again. Press Enter or the send
 button to send the recording, paused or not, as one voice message, or Escape or
-the delete button to discard it. ZapFast raises the volume of quiet recordings.
+the delete button to discard it. Opening another chat pauses the recording, which
+waits in its own chat until you come back. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.
 When someone else records a voice message, a microphone replaces the typing dots.
 Their next message ends the dots right away, even when WhatsApp's own "stopped typing" update is lost, including while history is still syncing; a message that arrives late leaves a newer typing state alone.

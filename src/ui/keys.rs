@@ -290,6 +290,12 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             }
         });
     }
+    // The strip's keys work where the strip is: a paused take left behind in
+    // the chat is not sent or discarded from Settings or a search field.
+    let recording = app.recording.is_some()
+        && app.chat_view()
+        && app.open_chat.is_some()
+        && (!editing_text || composer_focused);
     let escape = (!menu_open || app.reaction_target.is_some())
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
     if escape {
@@ -297,7 +303,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             actions.push(Action::CloseUpdate);
         } else if app.dialog.is_some() {
             actions.push(Action::CloseDialog);
-        } else if app.recording.is_some() {
+        } else if recording {
             actions.push(Action::CancelRecording);
         } else if app.picker.is_some() || app.reaction_target.is_some() {
             actions.push(Action::ClosePicker);
@@ -398,8 +404,12 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     if escape {
         keep_focus_on_escape(app, ctx);
     }
-    // Enter sends a recording because the text field is hidden.
-    if app.recording.is_some()
+    // Enter sends a recording because the text field is hidden, unless a
+    // button has the focus, which Enter presses instead.
+    if recording
+        && app.dialog.is_none()
+        && !app.show_update
+        && !on_button(ctx)
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
     {
         actions.push(Action::SendRecording);
@@ -1022,6 +1032,22 @@ fn editor_keys(app: &mut App, ctx: &egui::Context) {
         }
     }
     app.actions.extend(actions);
+}
+
+/// Whether the focus is on something Enter presses. The hidden message field
+/// may still hold it.
+fn on_button(ctx: &egui::Context) -> bool {
+    let Some(focused) = ctx.memory(|memory| memory.focused()) else {
+        return false;
+    };
+    focused != egui::Id::unique("composer-text")
+        && ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .get(focused)
+                .is_some_and(|widget| widget.sense.senses_click())
+        })
 }
 
 /// Whether the focus is on a button of the full-window overlay `area`, which
@@ -2046,6 +2072,47 @@ mod tests {
             [Action::CopyFile(std::path::PathBuf::from(
                 "/cache/motion.mp4"
             ))]
+        );
+    }
+
+    /// A paused take waits in its chat: Enter and Escape pressed in Settings
+    /// or a search field neither send nor discard it.
+    #[test]
+    fn a_waiting_recording_takes_enter_and_escape_only_in_its_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.open_chat = Some("fixture@s.whatsapp.net".into());
+        app.recording = Some(crate::audio::Recorder::paused_rehearsal());
+        let reaches = |app: &mut App| {
+            [Key::Enter, Key::Escape].map(|key| {
+                app.actions.clear();
+                press(app, &ctx, key, Modifiers::NONE);
+                app.actions
+                    .iter()
+                    .any(|action| matches!(action, Action::SendRecording | Action::CancelRecording))
+            })
+        };
+        assert_eq!(reaches(&mut app), [true, true]);
+        app.page = Page::Settings;
+        assert_eq!(reaches(&mut app), [false, false]);
+        app.page = Page::Chats;
+        app.dialog = Some(Dialog::Shortcuts);
+        assert_eq!(reaches(&mut app), [false, false]);
+        app.dialog = None;
+        let search = egui::Id::unique("fixture-search");
+        ctx.memory_mut(|memory| memory.request_focus(search));
+        egui::text_edit::TextEditState::default().store(&ctx, search);
+        assert!(ctx.text_edit_focused());
+        press(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SendRecording))
         );
     }
 
