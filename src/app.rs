@@ -5750,9 +5750,8 @@ impl App {
                                 }
                             });
                             if let Some(path) = source {
-                                // The strip may have drawn an older picture
-                                // under this name: the marks belong on the one
-                                // that was just read.
+                                // The strip may still show an older picture
+                                // under this name than the one just read.
                                 self.stale_images.push(crate::util::image_uri(&path));
                                 self.picture_edit =
                                     Some(crate::model::PictureEdit::of_file(target, path, read));
@@ -9955,9 +9954,7 @@ impl App {
                     edit.blocks = crate::model::BlockColours::Reading;
                     let command = Command::SamplePicture {
                         target: edit.target,
-                        source: edit.source.clone(),
-                        width: edit.width,
-                        height: edit.height,
+                        origin: edit.origin(),
                     };
                     self.backend.send(command);
                 }
@@ -15811,7 +15808,7 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::File(source),
-                hash: None,
+                file: None,
                 width: 8,
                 height: 6,
                 crop: crate::model::PictureCrop::full(8, 6),
@@ -26003,7 +26000,7 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::File(source),
-                hash: None,
+                file: None,
                 width: 4,
                 height: 4,
                 crop: crate::model::PictureCrop::full(4, 4),
@@ -26264,8 +26261,8 @@ mod tests {
             }
             std::iter::from_fn(|| commands.try_recv().ok())
                 .filter(|command| {
-                    matches!(command, Command::SamplePicture { target: asked, width: 8, height: 6, .. }
-                        if *asked == target)
+                    matches!(command, Command::SamplePicture { target: asked, origin }
+                        if *asked == target && (origin.width, origin.height) == (8, 6))
                 })
                 .count()
         };
@@ -26475,7 +26472,10 @@ mod tests {
                 result: Ok(crate::model::InspectedPicture {
                     width: 8,
                     height: 6,
-                    hash: String::new(),
+                    file: crate::model::PictureFile {
+                        hash: String::new(),
+                        bytes: Vec::new().into(),
+                    },
                 }),
             },
             true,
@@ -26489,7 +26489,7 @@ mod tests {
             [crate::util::image_uri(std::path::Path::new(
                 "/fixture/photo.png"
             ))],
-            "and it shows the file as it was read, not as the strip drew it"
+            "and the strip draws the file afresh"
         );
         // Cancelled, so a later answer for anything else opens nothing.
         app.picture_edit = None;
@@ -26500,7 +26500,10 @@ mod tests {
                 result: Ok(crate::model::InspectedPicture {
                     width: 8,
                     height: 6,
-                    hash: String::new(),
+                    file: crate::model::PictureFile {
+                        hash: String::new(),
+                        bytes: Vec::new().into(),
+                    },
                 }),
             },
             true,

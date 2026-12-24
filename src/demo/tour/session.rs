@@ -107,7 +107,7 @@ pub fn respond(app: &mut App) {
             Command::InspectPicture { target, path } => {
                 let read = std::fs::read(&path)
                     .map_err(|error| error.to_string())
-                    .and_then(|bytes| crate::backend::picture_edit::inspect(&bytes));
+                    .and_then(crate::backend::picture_edit::inspect);
                 match read {
                     Ok(read) => {
                         app.picture_edit =

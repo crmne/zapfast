@@ -983,9 +983,7 @@ pub enum Command {
     /// painted in, so the editor shows what writing it will.
     SamplePicture {
         target: crate::app::AttachmentId,
-        source: crate::model::PictureSource,
-        width: u32,
-        height: u32,
+        origin: crate::model::PictureOrigin,
     },
     /// Internal: the sampled colours, or why they could not be read.
     PictureSampled {
@@ -2160,21 +2158,16 @@ impl Backend {
                 return;
             }
             #[cfg(any(test, feature = "demo"))]
-            if let Command::SamplePicture {
-                target,
-                source,
-                width,
-                height,
-            } = &command
+            if let Command::SamplePicture { target, origin } = &command
                 && let Some(events) = &self.demo_events
             {
-                let (target, source, width, height) = (*target, source.clone(), *width, *height);
+                let (target, origin) = (*target, origin.clone());
                 let events = events.clone();
                 let waker = self.demo_waker.clone();
                 std::thread::Builder::new()
                     .name("demo-picture-sample".into())
                     .spawn(move || {
-                        let result = picture_edit::sample(&source, width, height);
+                        let result = picture_edit::sample(&origin);
                         let _ = events.send(Event::PictureSampled { target, result });
                         waker.wake();
                     })

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    InspectedPicture, Mark, PictureBlocks, PictureCrop, PictureOrigin, PictureSource,
+    InspectedPicture, Mark, PictureBlocks, PictureCrop, PictureFile, PictureOrigin, PictureSource,
 };
 
 /// Quality of an opaque picture written back. The send path passes a JPEG
@@ -57,23 +57,37 @@ fn decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
         .map_err(|error| format!("This picture could not be read: {error}"))
 }
 
-/// A picture's size and the hash of its bytes, read without keeping its
-/// pixels.
-pub fn inspect(bytes: &[u8]) -> Result<InspectedPicture, String> {
-    let picture = decode(bytes)?;
+/// A picture's size and its bytes, without keeping its pixels.
+pub fn inspect(bytes: Vec<u8>) -> Result<InspectedPicture, String> {
+    let picture = decode(&bytes)?;
     Ok(InspectedPicture {
         width: picture.width(),
         height: picture.height(),
-        hash: super::sticker_store::content_hash(bytes),
+        file: PictureFile {
+            hash: super::sticker_store::content_hash(&bytes),
+            bytes: bytes.into(),
+        },
     })
+}
+
+/// The bytes the editor opened on. Only an edit that never read its file, as
+/// the demo's do, goes back to the path.
+fn opened<'a>(path: &Path, file: Option<&'a PictureFile>) -> Result<Cow<'a, [u8]>, String> {
+    match file {
+        Some(file) => Ok(Cow::Borrowed(&file.bytes)),
+        None => std::fs::read(path)
+            .map(Cow::Owned)
+            .map_err(|error| error.to_string()),
+    }
 }
 
 /// The colours a pixelated region of this picture is painted in, read
 /// from the same pixels writing the edit reads.
-pub fn sample(source: &PictureSource, width: u32, height: u32) -> Result<PictureBlocks, String> {
-    match source {
+pub fn sample(origin: &PictureOrigin) -> Result<PictureBlocks, String> {
+    let (width, height) = (origin.width, origin.height);
+    match &origin.source {
         PictureSource::File(path) => {
-            let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+            let bytes = opened(path, origin.file.as_ref())?;
             Ok(blocks(&decode(&bytes)?.into_rgba8()))
         }
         PictureSource::Pasted(rgba) => {
@@ -119,7 +133,7 @@ pub fn edit_pasted(
 pub fn write(origin: &PictureOrigin, dir: &Path) -> Result<PathBuf, String> {
     let PictureOrigin {
         source,
-        hash,
+        file,
         width,
         height,
         crop,
@@ -127,19 +141,9 @@ pub fn write(origin: &PictureOrigin, dir: &Path) -> Result<PathBuf, String> {
         marks,
     } = origin;
     let picture = match source {
-        PictureSource::File(path) => std::fs::read(path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                // Another picture saved under the same name since would be
-                // pixelated somewhere else than where the name on it is.
-                if hash
-                    .as_ref()
-                    .is_some_and(|hash| *hash != super::sticker_store::content_hash(&bytes))
-                {
-                    return Err("This picture has changed since it was added".to_owned());
-                }
-                edit(&bytes, *crop, *turns, marks)
-            }),
+        PictureSource::File(path) => {
+            opened(path, file.as_ref()).and_then(|bytes| edit(&bytes, *crop, *turns, marks))
+        }
         PictureSource::Pasted(rgba) => edit_pasted(rgba, *width, *height, *crop, *turns, marks),
     }?;
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
@@ -534,9 +538,9 @@ mod tests {
 
     #[test]
     fn a_picture_reports_its_size() {
-        let read = inspect(&png(800, 600)).expect("reads");
+        let read = inspect(png(800, 600)).expect("reads");
         assert_eq!((read.width, read.height), (800, 600));
-        assert!(inspect(b"not a picture").is_err());
+        assert!(inspect(b"not a picture".to_vec()).is_err());
     }
 
     /// A phone's portrait photo is stored on its side with an EXIF tag, and
@@ -556,7 +560,7 @@ mod tests {
             ])
             .expect("takes the tag");
         encoder.encode_image(&stored).expect("encodes");
-        let read = inspect(&bytes).expect("reads");
+        let read = inspect(bytes.clone()).expect("reads");
         assert_eq!((read.width, read.height), (80, 160));
         let line = red_line([10.0, 140.0], [70.0, 140.0]);
         let edited = edit(&bytes, PictureCrop::full(80, 160), 0, &[line]).expect("edits");
@@ -568,31 +572,31 @@ mod tests {
     }
 
     /// A screenshot tool may write the next picture, of the same size, over
-    /// the one being edited.
+    /// the one being edited: the marks go on the picture they were drawn on.
     #[test]
-    fn a_picture_replaced_since_it_was_opened_is_not_marked() {
+    fn a_picture_replaced_since_it_was_opened_is_marked_as_it_was_opened() {
         let root = tempfile::tempdir().expect("makes the directory");
         let source = root.path().join("screenshot.png");
         std::fs::write(&source, png(80, 60)).expect("writes the source");
-        let opened = inspect(&png(80, 60)).expect("reads");
+        let opened = inspect(png(80, 60)).expect("reads");
         let mut edited = origin(
             PictureSource::File(source.clone()),
             80,
             60,
             PictureCrop::full(80, 60),
         );
-        edited.hash = Some(opened.hash);
+        edited.file = Some(opened.file);
         edited.marks = vec![red_line([1.0, 1.0], [7.0, 7.0])];
-        assert!(write(&edited, root.path()).is_ok());
+        let before = write(&edited, root.path());
+        assert!(before.is_ok());
+        let colours = sample(&edited);
         let mut other = std::io::Cursor::new(Vec::new());
         image::RgbImage::new(80, 60)
             .write_to(&mut other, image::ImageFormat::Png)
             .expect("encodes");
         std::fs::write(&source, other.into_inner()).expect("replaces the source");
-        assert_eq!(
-            write(&edited, root.path()),
-            Err("This picture has changed since it was added".to_owned())
-        );
+        assert_eq!(write(&edited, root.path()), before);
+        assert_eq!(sample(&edited), colours);
     }
 
     #[test]
@@ -743,7 +747,7 @@ mod tests {
     fn origin(source: PictureSource, width: u32, height: u32, crop: PictureCrop) -> PictureOrigin {
         PictureOrigin {
             source,
-            hash: None,
+            file: None,
             width,
             height,
             crop,
@@ -858,7 +862,13 @@ mod tests {
         let (width, height) = (600, 300);
         let rgba = std::sync::Arc::new(print(width, height).into_raw());
         let source = PictureSource::Pasted(rgba);
-        let blocks = sample(&source, width, height).expect("samples");
+        let blocks = sample(&origin(
+            source.clone(),
+            width,
+            height,
+            PictureCrop::full(width, height),
+        ))
+        .expect("samples");
         let region = Mark::Pixelate {
             from: [100.0, 40.0],
             to: [260.0, 150.0],

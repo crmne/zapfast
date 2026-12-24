@@ -10883,7 +10883,7 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::Pasted(rgba),
-                hash: None,
+                file: None,
                 width,
                 height,
                 crop: crate::model::PictureCrop::full(width, height),
@@ -10981,7 +10981,10 @@ mod tests {
                 result: Ok(crate::model::InspectedPicture {
                     width,
                     height,
-                    hash: String::new(),
+                    file: crate::model::PictureFile {
+                        hash: String::new(),
+                        bytes: Vec::new().into(),
+                    },
                 }),
             })
             .unwrap();

@@ -2703,7 +2703,22 @@ pub enum PictureSource {
 pub struct InspectedPicture {
     pub width: u32,
     pub height: u32,
+    pub file: PictureFile,
+}
+
+/// A staged file's bytes as the editor opened on them. The preview, the block
+/// colours and the written edit all come from these, so another picture saved
+/// under the same name meanwhile is never drawn on in its place.
+#[derive(Clone, Debug)]
+pub struct PictureFile {
     pub hash: String,
+    pub bytes: egui::load::Bytes,
+}
+
+impl PartialEq for PictureFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
 }
 
 /// A staged picture on its way to being cropped and sent.
@@ -2713,9 +2728,8 @@ pub struct PictureEdit {
     /// removing another attachment cannot point it at a different picture.
     pub target: crate::app::AttachmentId,
     pub source: PictureSource,
-    /// The hash of the source file's bytes as the editor opened on them. A
-    /// pasted picture has none.
-    pub hash: Option<String>,
+    /// The source file as the editor opened on it. A pasted picture has none.
+    pub file: Option<PictureFile>,
     /// The source picture's own size, before any turn.
     pub width: u32,
     pub height: u32,
@@ -2743,7 +2757,7 @@ impl PictureEdit {
         Self {
             target,
             source,
-            hash: None,
+            file: None,
             width: width.max(1),
             height: height.max(1),
             crop: PictureCrop::full(width, height),
@@ -2762,7 +2776,7 @@ impl PictureEdit {
         read: InspectedPicture,
     ) -> Self {
         Self {
-            hash: Some(read.hash),
+            file: Some(read.file),
             ..Self::new(target, PictureSource::File(path), read.width, read.height)
         }
     }
@@ -2774,7 +2788,7 @@ impl PictureEdit {
             crop: origin.crop,
             turns: origin.turns,
             marks: origin.marks,
-            hash: origin.hash,
+            file: origin.file,
             ..Self::new(target, origin.source, origin.width, origin.height)
         }
     }
@@ -2783,7 +2797,7 @@ impl PictureEdit {
     pub fn origin(&self) -> PictureOrigin {
         PictureOrigin {
             source: self.source.clone(),
-            hash: self.hash.clone(),
+            file: self.file.clone(),
             width: self.width,
             height: self.height,
             crop: self.crop,
@@ -2911,7 +2925,7 @@ impl PictureEdit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureOrigin {
     pub source: PictureSource,
-    pub hash: Option<String>,
+    pub file: Option<PictureFile>,
     pub width: u32,
     pub height: u32,
     pub crop: PictureCrop,

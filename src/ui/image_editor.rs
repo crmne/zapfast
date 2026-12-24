@@ -6,8 +6,8 @@ use egui::{Align, Color32, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, 
 use super::widgets;
 use crate::app::{App, Pending};
 use crate::model::{
-    Action, BlockColours, Brush, CropEdge, Ink, Mark, PictureCrop, PictureEdit, PictureSource,
-    PictureTool, Point, Thickness,
+    Action, BlockColours, Brush, CropEdge, Ink, Mark, PictureCrop, PictureEdit, PictureFile,
+    PictureSource, PictureTool, Point, Thickness,
 };
 use crate::theme::{self, Icon};
 
@@ -112,6 +112,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // Captured before the edit is borrowed mutably, so the closure does not
     // need the whole app.
     let source = edit.source.clone();
+    let file = edit.file.clone();
     let pasted = pasted_texture(app, ctx, &edit);
     let screen = ctx.content_rect();
     let mut actions = Vec::new();
@@ -141,7 +142,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             let picture = fitted(vec2(wide as f32, tall as f32), inner);
             let place = Placement::new(picture, &edit);
             let scale = place.scale;
-            let texture = texture(ui, &source, pasted.as_ref(), picture.size());
+            let texture = texture(ui, &source, file.as_ref(), pasted.as_ref(), picture.size());
             if let Some(id) = texture {
                 paint_turned(ui, id, picture, edit.turns);
             }
@@ -770,16 +771,25 @@ fn pasted_image(rgba: &[u8], width: u32, height: u32) -> Option<egui::ColorImage
     ))
 }
 
-/// The picture's texture, once it is ready to draw.
+/// The picture's texture, once it is ready to draw. A file's comes from the
+/// bytes that will be written, not from whatever is at its path now.
 fn texture(
     ui: &mut egui::Ui,
     source: &PictureSource,
+    file: Option<&PictureFile>,
     pasted: Option<&egui::TextureHandle>,
     size: Vec2,
 ) -> Option<egui::TextureId> {
     match source {
         PictureSource::File(path) => {
-            let image = widgets::file_image(ui, path);
+            let image = match file {
+                Some(file) => {
+                    let uri = crate::bounded_image::staged_uri(path, &file.hash);
+                    crate::image_cache::include(ui.ctx(), &uri, &file.bytes);
+                    egui::Image::new(uri)
+                }
+                None => widgets::file_image(ui, path),
+            };
             match image.load_for_size(ui.ctx(), size) {
                 Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.id),
                 _ => None,
@@ -1085,6 +1095,58 @@ mod tests {
             matches!(marks.last(), Some(Mark::Arrow { from: a, to: b, .. }) if near(*a, from) && near(*b, to)),
             "the arrow reaches where the button went up, got {marks:?}"
         );
+    }
+
+    /// A screenshot tool may save its next picture under the same name: the
+    /// editor keeps showing the one it opened, which is the one written.
+    #[test]
+    fn the_editor_shows_the_picture_it_opened_after_its_file_is_replaced() {
+        let solid = |colour: [u8; 3]| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            // Wider than a thumbnail may be.
+            image::RgbImage::from_pixel(5000, 20, image::Rgb(colour))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let path = root.path().join("screenshot.png");
+        let read = crate::backend::picture_edit::inspect(solid([255, 0, 0])).unwrap();
+        std::fs::write(&path, solid([0, 0, 255])).unwrap();
+        app.picture_edit = Some(PictureEdit::of_file(0, path, read));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let shown = loop {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    max_texture_side: Some(8192),
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui.ctx()),
+            );
+            let picture = output
+                .textures_delta
+                .set
+                .values()
+                .flatten()
+                .find_map(|delta| {
+                    let egui::ImageData::Color(image) = &delta.image;
+                    (image.width() == 5000).then(|| image.pixels()[0])
+                });
+            output.textures_delta.clear();
+            if let Some(picture) = picture {
+                break picture;
+            }
+            assert!(std::time::Instant::now() < deadline, "no picture shown");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(shown, Color32::RED);
     }
 
     /// Picking another tool from the keys while the pointer is still down

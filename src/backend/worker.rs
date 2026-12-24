@@ -149,9 +149,6 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
         "This picture could not be read" => {
             crate::i18n::gettext(locale, "This picture could not be read")
         }
-        "This picture has changed since it was added" => {
-            crate::i18n::gettext(locale, "This picture has changed since it was added")
-        }
         "This picture is too large to draw on" => {
             crate::i18n::gettext(locale, "This picture is too large to draw on")
         }
@@ -9453,7 +9450,7 @@ impl Worker {
                 tokio::task::spawn_blocking(move || {
                     let result = std::fs::read(&path)
                         .map_err(|error| error.to_string())
-                        .and_then(|bytes| super::picture_edit::inspect(&bytes));
+                        .and_then(super::picture_edit::inspect);
                     let _ = commands.send(Command::PictureInspected { target, result });
                 });
             }
@@ -9461,15 +9458,10 @@ impl Worker {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureInspected { target, result });
             }
-            Command::SamplePicture {
-                target,
-                source,
-                width,
-                height,
-            } => {
+            Command::SamplePicture { target, origin } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
-                    let result = super::picture_edit::sample(&source, width, height);
+                    let result = super::picture_edit::sample(&origin);
                     let _ = commands.send(Command::PictureSampled { target, result });
                 });
             }

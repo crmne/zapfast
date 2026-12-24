@@ -145,7 +145,9 @@ protocol. These notes are for coding agents and new contributors.
   tiny-skia both in the file and in the preview's texture: what shows is what
   is sent, so never draw a mark with egui's painter. It decodes through
   `bounded_image::decode_photo`, which turns a photo as its EXIF says, like the
-  loader that shows it. While an edit is written (`App::picture_applying`) the
+  loader that shows it. The preview, the block colours and the written file all
+  come from the bytes the editor opened on (`model::PictureFile`), never from
+  the path again. While an edit is written (`App::picture_applying`) the
   strip still holds the unmarked picture: `send_pending` refuses it, also after
   a failed write (`App::picture_unsaved`), and the file reaches the attachment
   even in a draft left meanwhile.

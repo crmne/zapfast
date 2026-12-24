@@ -72,8 +72,19 @@ const PHOTO: Bound = Bound {
     max_alloc: 512 * 1024 * 1024,
 };
 
+/// The scheme of a staged picture's bytes as the picture editor opened them.
+const STAGED: &str = "bytes://staged-picture/";
+
+/// The URI of a staged file's bytes, by their hash: the file at `path` may be
+/// another picture by now. It keeps the extension, which egui animates by.
+pub fn staged_uri(path: &std::path::Path, hash: &str) -> String {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    format!("{STAGED}{hash}.{}", extension.unwrap_or_default())
+}
+
 fn bound_for(uri: &str) -> Bound {
-    if uri.starts_with("bytes://") {
+    // The person picked a staged picture, so it is a photo, not a thumbnail.
+    if uri.starts_with("bytes://") && !uri.starts_with(STAGED) {
         THUMBNAIL
     } else {
         PHOTO
