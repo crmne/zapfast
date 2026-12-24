@@ -29999,6 +29999,171 @@ mod call_surface_tests {
         );
     }
 
+    #[test]
+    fn clicking_return_to_the_call_with_pointer_restores_video_call() {
+        let (mut app, ctx) = on_a_call();
+        ctx.enable_accesskit();
+        app.call.as_mut().unwrap().video = true;
+        app.call.as_mut().unwrap().camera_on = true;
+        app.call.as_mut().unwrap().remote_video = true;
+        app.actions.push(Action::LeaveCallSurface);
+        let mut return_rect = None;
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            if let Some(tree) = output.platform_output.accesskit_update {
+                for (_, node) in tree.nodes {
+                    if node.label() == Some("Return to the call")
+                        && let Some(bounds) = node.bounds()
+                    {
+                        return_rect = Some(egui::Rect::from_min_max(
+                            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                        ));
+                    }
+                }
+            }
+        }
+        let rect = return_rect.expect("Return to the call bounds");
+        eprintln!("Return to the call rect = {rect:?}");
+        assert!(app.call_surface_hidden);
+        let pos = rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pos), press(true)],
+        );
+        frame_with(&mut app, &ctx, vec![press(false)]);
+        frame_with(&mut app, &ctx, Vec::new());
+        assert!(
+            !app.call_surface_hidden,
+            "clicking Return to the call center ({pos:?}) must restore call surface"
+        );
+        assert!(
+            !app.call_surface_raise,
+            "restore-only layer raise must clear after drawing the restored call surface"
+        );
+
+        // Repeated leave & banner click (clicking peer/duration area outside Hang up),
+        // voice<->video transitions, and state preservation (generation/started/mute/camera/speaker).
+        app.actions.push(Action::LeaveCallSurface);
+        frame_with(&mut app, &ctx, Vec::new());
+        assert!(app.call_surface_hidden);
+        let banner_spot = egui::pos2(120.0, rect.center().y);
+        let banner_press = |pressed| egui::Event::PointerButton {
+            pos: banner_spot,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(banner_spot), banner_press(true)],
+        );
+        frame_with(&mut app, &ctx, vec![banner_press(false)]);
+        frame_with(&mut app, &ctx, Vec::new());
+        assert!(
+            !app.call_surface_hidden,
+            "clicking active call banner must restore call surface"
+        );
+
+        // Also test narrow window width (< 620 px) with open popup/picker state dismissed on return.
+        app.actions.push(Action::LeaveCallSurface);
+        frame_with(&mut app, &ctx, Vec::new());
+        app.composer_tools_open = true;
+        let mut narrow_return = None;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480.0, 720.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            if let Some(tree) = output.platform_output.accesskit_update {
+                for (_, node) in tree.nodes {
+                    if node.label() == Some("Return to the call")
+                        && let Some(bounds) = node.bounds()
+                    {
+                        narrow_return = Some(egui::Rect::from_min_max(
+                            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                        ));
+                    }
+                }
+            }
+        }
+        let n_rect = narrow_return.expect("Return to the call fits in narrow window");
+        assert!(n_rect.right() <= 480.0, "{n_rect:?}");
+        let n_pos = n_rect.center();
+        let n_press = |pressed| egui::Event::PointerButton {
+            pos: n_pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 720.0),
+                )),
+                events: vec![egui::Event::PointerMoved(n_pos), n_press(true)],
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            },
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 720.0),
+                )),
+                events: vec![n_press(false)],
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            },
+        );
+        assert!(!app.call_surface_hidden);
+        assert!(!app.composer_tools_open);
+    }
+
     /// The bar is a way back to a call that is still up, so it goes when the call does.
     #[test]
     fn the_bar_leaves_with_the_call_it_belongs_to() {

@@ -727,12 +727,25 @@ impl App {
             Action::SetCallSpeaker(device) => {
                 self.send_call_command(Command::SetCallSpeaker(device));
             }
-            Action::LeaveCallSurface => self.call_surface_hidden = true,
+            Action::LeaveCallSurface => {
+                self.call_surface_hidden = true;
+                self.call_surface_raise = false;
+                self.call_device_menu_open = false;
+                ctx.request_repaint();
+            }
             // Returning to a locked chat's call cannot lift the lock on its
             // own: it asks for the code instead.
             Action::ReturnToCall if self.call.is_some() => {
                 if !self.call_is_private() {
+                    self.call_surface_raise = self.call_surface_hidden;
                     self.call_surface_hidden = false;
+                    self.composer_tools_open = false;
+                    self.open_message_menu = None;
+                    self.picker = None;
+                    self.reaction_target = None;
+                    self.reaction_anchor = None;
+                    self.call_device_menu_open = false;
+                    ctx.request_repaint();
                 } else if self.call_account.as_ref() == Some(&self.account().id) {
                     self.apply(Action::OpenLockedFolder, ctx);
                 }
@@ -1563,5 +1576,59 @@ mod tests {
         app.chats[0].muted_until = Some(crate::util::now() + 3600);
         app.handle_call_update(update(1, CallPhase::Incoming));
         assert_eq!(app.call_tone(), None, "a muted chat does not ring");
+    }
+
+    #[test]
+    fn return_to_call_preserves_identity_duration_and_media_state_across_switches() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        let ctx = egui::Context::default();
+        let started = Instant::now() - Duration::from_secs(42);
+        let mut active = update(7, CallPhase::Active);
+        active.video = true;
+        active.camera_on = true;
+        active.muted = true;
+        active.speaker_muted = true;
+        active.started = Some(started);
+        app.handle_call_update(active.clone());
+        assert!(!app.call_surface_hidden);
+
+        // Repeated Leave <-> Return cycles keep exact session identity, timing,
+        // microphone/speaker/camera state, and send no duplicate commands.
+        for cycle in 0..3 {
+            app.apply(Action::LeaveCallSurface, &ctx);
+            assert!(app.call_surface_hidden, "cycle {cycle}");
+            assert!(!app.call_surface_raise, "cycle {cycle}");
+            assert!(!app.call_surface_open());
+            app.composer_tools_open = true;
+
+            app.apply(Action::ReturnToCall, &ctx);
+            assert!(!app.call_surface_hidden, "cycle {cycle}");
+            assert!(app.call_surface_raise, "cycle {cycle}");
+            assert!(app.call_surface_open());
+            assert!(!app.composer_tools_open);
+            let current = app.call.as_ref().unwrap();
+            assert_eq!(current.generation, 7);
+            assert_eq!(current.started, Some(started));
+            assert!(current.video && current.camera_on && current.muted && current.speaker_muted);
+        }
+
+        // Transitioning video -> voice -> video while away or returned preserves state.
+        app.apply(Action::LeaveCallSurface, &ctx);
+        let mut voice = active.clone();
+        voice.video = false;
+        voice.camera_on = false;
+        app.handle_call_update(voice);
+        app.apply(Action::ReturnToCall, &ctx);
+        assert!(!app.call_surface_hidden);
+        assert!(!app.call.as_ref().unwrap().video);
+        assert_eq!(app.call.as_ref().unwrap().generation, 7);
+        assert!(sent(&mut commands).is_empty());
+
+        // Remote hang-up removes active strip banner cleanly.
+        app.apply(Action::LeaveCallSurface, &ctx);
+        app.handle_call_update(ended(7, CallOutcome::Answered));
+        assert!(!app.call_live());
+        assert!(!app.call_surface_hidden);
     }
 }

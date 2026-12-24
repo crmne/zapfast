@@ -645,6 +645,8 @@ your microphones, cameras or speakers, with the one in use checked; in a voice
 call, the camera picked there is the one turning video on opens. The arrow in the top corner puts the call screen aside: the call
 keeps running in a strip at the bottom of the window with **Return to the
 call** and a hang-up button, and you can read and write in any chat meanwhile.
+Clicking the banner itself (the peer and duration area, not the hang-up
+button) also returns to the call.
 Escape does the same, and leaves full screen first. Only hanging up ends a
 call; closing the window to the tray keeps it running. A call you hang up or
 decline leaves the screen at once; one the other side ends, declines, or
