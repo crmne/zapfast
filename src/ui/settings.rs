@@ -336,6 +336,39 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// What the Theme row says: the themes' status or the Omarchy line, then,
+/// with several accounts linked, that each keeps its own theme.
+fn theme_detail(
+    locale: Locale,
+    status: Option<fastframe_theme::Status>,
+    omarchy: bool,
+    accounts: usize,
+) -> Text {
+    let detail = if let Some(status) = status {
+        theme_status(locale, status)
+    } else if omarchy {
+        translated(locale, "Follow system uses your Omarchy colours.")
+    } else {
+        Text::default()
+    };
+    if accounts < 2 {
+        return detail;
+    }
+    // Said after whatever else the row says, never instead of it.
+    let note = translated(locale, "Each account keeps its own theme.");
+    let join = |first: &str, note: &str| {
+        if first.is_empty() {
+            note.to_owned()
+        } else {
+            format!("{first} {note}")
+        }
+    };
+    Text {
+        shown: join(&detail.shown, &note.shown).into(),
+        source: join(&detail.source, &note.source).into(),
+    }
+}
+
 /// What the theme setting says under it while the catalogue loads or when
 /// something went wrong. Each message is asked for by itself, so every
 /// language can say it its own way, and through `translated`, so that the
@@ -380,13 +413,12 @@ fn sections(app: &App) -> Vec<Section> {
     let status = app
         .custom_themes
         .status(app.settings.custom_theme.as_deref());
-    let detail = if let Some(status) = status {
-        theme_status(locale, status)
-    } else if app.custom_themes.follows_omarchy() {
-        translated(locale, "Follow system uses your Omarchy colours.")
-    } else {
-        Text::default()
-    };
+    let detail = theme_detail(
+        locale,
+        status,
+        app.custom_themes.follows_omarchy(),
+        app.accounts.len(),
+    );
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
     appearance.row(
         translated(locale, "Font"),
@@ -2458,6 +2490,36 @@ mod tests {
             text.shown,
             crate::i18n::gettext(Locale::German, "Loading local themes…")
         );
+    }
+
+    /// With several accounts linked the Theme row says each keeps its own
+    /// theme, after the themes' status or the Omarchy line rather than in
+    /// their place, and in English too for the search.
+    #[test]
+    fn the_theme_row_says_each_account_keeps_its_own_theme() {
+        use fastframe_theme::Status;
+        let note = "Each account keeps its own theme.";
+        let loading = "Loading local themes…";
+        let omarchy = "Follow system uses your Omarchy colours.";
+        let german =
+            |source: &'static str| crate::i18n::gettext(Locale::German, source).into_owned();
+
+        let one = theme_detail(Locale::German, None, false, 1);
+        assert!(one.shown.is_empty() && one.source.is_empty());
+        let one = theme_detail(Locale::German, Some(Status::Loading), false, 1);
+        assert_eq!(one.source, loading);
+
+        let two = theme_detail(Locale::German, None, false, 2);
+        assert_eq!(two.source, note);
+        assert_eq!(two.shown, german(note));
+
+        let two = theme_detail(Locale::German, Some(Status::Loading), false, 2);
+        assert_eq!(two.source, format!("{loading} {note}"));
+        assert_eq!(two.shown, format!("{} {}", german(loading), german(note)));
+
+        let two = theme_detail(Locale::German, None, true, 2);
+        assert_eq!(two.source, format!("{omarchy} {note}"));
+        assert_eq!(two.shown, format!("{} {}", german(omarchy), german(note)));
     }
 
     #[test]

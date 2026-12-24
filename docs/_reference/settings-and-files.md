@@ -17,7 +17,7 @@ On Linux:
 | Account list | `~/.config/zapfast/accounts.json` | Which numbers are linked here and which one is showing |
 | Session keys | `~/.local/state/zapfast/accounts/<id>/session.db` | Deleting it unlinks that number |
 | Message archive | `~/.local/state/zapfast/accounts/<id>/archive.db` | Encrypted; the only copy of history WhatsApp will not send again |
-| Per-number settings | `~/.local/state/zapfast/accounts/<id>/settings.json` | Notifications, receipts, typing, automatic downloads, background history, the last open chat, the chat-list chip or label, and the wallpaper |
+| Per-number settings | `~/.local/state/zapfast/accounts/<id>/settings.json` | Notifications, receipts, typing, automatic downloads, background history, the last open chat, the chat-list chip or label, the theme, and the wallpaper |
 | Stickers and packs | `~/.local/state/zapfast/accounts/<id>/stickers/` | Plain WebP files; each pack is a folder |
 | Wallpaper image | `~/.local/state/zapfast/accounts/<id>/wallpaper.jpg` | Copy of the chosen picture (or `.png`, `.webp`, `.gif`) |
 | Attachments, avatars | `~/.cache/zapfast/accounts/<id>/` | Safe to delete; available files download again when viewed |
@@ -28,6 +28,8 @@ On Linux:
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.
+Each cached file's name starts with a digest of its chat and message, so one
+message's download never replaces another's; a document's own name follows it.
 A message deleted for everyone, or deleted for you, takes its downloaded file
 out of the media cache, unless another message uses the same file; a deleted
 for everyone message also keeps no copy of its original in the archive. Files
@@ -72,7 +74,8 @@ On macOS, settings, state, and the logs are in
 
 On first start, ZapFast moves the corresponding `fastsapp` directories (or
 `fastwhatsapp` from earlier versions), including the session, archive, saved
-stickers, and window state. Existing ZapFast directories are never overwritten.
+stickers, and the remembered window size and position. Existing ZapFast
+directories are never overwritten.
 Quit FastsApp first; launching ZapFast while it is running brings the existing
 window forward. A single-number setup from before 0.19 moves into
 `accounts/1/` on first start, keyring key included; if that cannot finish (a
@@ -246,7 +249,9 @@ Settings opens.
   setting below. When account read receipts are off, read ticks are also hidden
   on outgoing direct messages in the conversation, chat list, and Message info,
   as on the phone. Group receipts and voice-message played receipts are
-  unaffected.
+  unaffected. With account read receipts off, reading a direct message still
+  tells your own devices, so your phone stops counting it as unread; the sender
+  is not told.
 - **Show when you are typing**: send typing and recording state.
 - **Last seen**, **Online**, **Profile photo**, **About**, **Groups**, **Read
   receipts**, **Calls**: your WhatsApp account privacy, stored on WhatsApp's
@@ -283,7 +288,14 @@ Settings opens.
   at once. Empty uses `ALL_PROXY` or `HTTPS_PROXY` from the environment and
   honors `NO_PROXY`. A call's signaling goes through the proxy, but its audio
   and video do not: they travel over UDP straight to WhatsApp's call relays,
-  which see this computer's address.
+  which see this computer's address. ZapFast remembers approval for the
+  current proxy's protocol, host, and port. Changing any of those makes
+  ZapFast ask again. Changing only the username or password keeps approval.
+  On a ringing call, **Accept** opens the warning when the proxy still needs
+  approval. Choose **Answer anyway** to answer or **Decline** to reject the
+  call. If the proxy is already approved, **Accept** answers immediately.
+  For a call link, the join confirmation includes the warning when the
+  proxy needs approval.
 - **Trusted certificate authorities**: review the subject, issuer, validity
   dates and SHA-256 fingerprint of authorities you approved. A network that
   intercepts TLS may ask you to approve one when WhatsApp or a Signal sticker

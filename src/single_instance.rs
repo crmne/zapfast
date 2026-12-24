@@ -24,6 +24,8 @@ const OK: &str = "ok";
 
 /// Fixed port of copies that predate the lock. They never take it.
 const LEGACY_PORT: u16 = 47_119;
+/// Asks the copy on the fixed port which user it runs for.
+const WHOSE: &str = "whose";
 /// Longest request accepted on the legacy port.
 const LEGACY_REQUEST_LIMIT: usize = 256;
 /// Time a client gets to send its whole request on the legacy port.
@@ -114,14 +116,15 @@ pub fn acquire(dir: &Path, waker: &crate::backend::Waker, verb: &str) -> Outcome
     // asked of one surfaces its window rather than running a second ZapFast
     // beside it.
     let legacy = legacy_verb(verb);
-    if legacy_instance_answers(legacy) {
+    let user = user_of(dir);
+    if legacy_instance_answers(legacy, user.as_deref()) {
         return if legacy == verb {
             Outcome::Surfaced
         } else {
             Outcome::Outdated
         };
     }
-    let legacy = listen_legacy(Arc::clone(&commands), waker.clone()).err();
+    let legacy = listen_legacy(Arc::clone(&commands), waker.clone(), user).err();
     Outcome::Only(Guard {
         commands,
         legacy,
@@ -193,7 +196,9 @@ pub enum Sent {
 /// Sends one request to the running copy, without becoming it when there is
 /// none: for a command-line action that only makes sense while ZapFast runs.
 pub fn send(dir: &Path, verb: &str) -> Sent {
-    sent(slot(dir).send(verb).map(drop), legacy_instance_answers_ping)
+    sent(slot(dir).send(verb).map(drop), || {
+        legacy_instance_answers_ping(user_of(dir).as_deref())
+    })
 }
 
 /// Reads the result of a request. A copy from before the lock is asked
@@ -223,11 +228,14 @@ fn sent(result: std::io::Result<()>, legacy: impl FnOnce() -> bool) -> Sent {
 /// Whether a copy from before the lock answers `ping` on its fixed port.
 /// Unlike [`legacy_instance_answers`], a port held by something that does
 /// not answer as ZapFast counts as no copy.
-fn legacy_instance_answers_ping() -> bool {
+fn legacy_instance_answers_ping(user: Option<&str>) -> bool {
     if TcpListener::bind((Ipv4Addr::LOCALHOST, LEGACY_PORT)).is_ok() {
         return false;
     }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, LEGACY_PORT));
+    if another_users_copy(address, user) {
+        return false;
+    }
     TcpStream::connect_timeout(&address, REPLY_TIME)
         .and_then(|stream| legacy_request(stream, "ping"))
         .is_ok()
@@ -256,17 +264,51 @@ fn parse(verb: &str) -> Option<ControlCommand> {
 }
 
 /// Asks a running copy that predates the lock to handle `verb`.
-fn legacy_instance_answers(verb: &str) -> bool {
+fn legacy_instance_answers(verb: &str, user: Option<&str>) -> bool {
     // The port is free, and released at once, when no older copy runs.
     if TcpListener::bind((Ipv4Addr::LOCALHOST, LEGACY_PORT)).is_ok() {
         return false;
     }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, LEGACY_PORT));
+    if another_users_copy(address, user) {
+        return false;
+    }
     legacy_port_holds_a_copy(
         verb,
         TcpStream::connect_timeout(&address, REPLY_TIME),
         legacy_request,
     )
+}
+
+/// Whose copies share the slot in `dir`, which only its user can write to.
+#[cfg(unix)]
+fn user_of(dir: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(std::fs::metadata(dir).ok()?.uid().to_string())
+}
+
+#[cfg(not(unix))]
+fn user_of(_dir: &Path) -> Option<String> {
+    std::env::var("USERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
+/// Whether the copy on the fixed port says it runs for someone other than
+/// `user`. The slot is private to each user but the port is shared by the
+/// whole computer, so without asking, a second user's launch showed the first
+/// user's window and quit (#1110). A copy too old to say counts as ours.
+fn another_users_copy(address: SocketAddr, user: Option<&str>) -> bool {
+    let Some(user) = user else {
+        return false;
+    };
+    TcpStream::connect_timeout(&address, REQUEST_TIME)
+        .and_then(|stream| legacy_ask(stream, WHOSE, REQUEST_TIME))
+        .ok()
+        .as_deref()
+        .and_then(|reply| reply.lines().next())
+        .and_then(|line| line.strip_prefix(PREFIX)?.strip_prefix(WHOSE))
+        .is_some_and(|theirs| !theirs.trim().is_empty() && theirs.trim() != user)
 }
 
 /// What a launch makes of the fixed port it could not bind, given whether a
@@ -289,14 +331,8 @@ fn legacy_port_holds_a_copy(
 
 /// Sends `verb` the way copies before the lock expect it, and checks the
 /// reply.
-fn legacy_request(mut stream: TcpStream, verb: &str) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(REPLY_TIME))?;
-    stream.set_write_timeout(Some(REPLY_TIME))?;
-    stream.write_all(format!("{PREFIX}{verb}\n").as_bytes())?;
-    let mut reply = String::new();
-    stream
-        .take(LEGACY_REQUEST_LIMIT as u64)
-        .read_to_string(&mut reply)?;
+fn legacy_request(stream: TcpStream, verb: &str) -> std::io::Result<()> {
+    let reply = legacy_ask(stream, verb, REPLY_TIME)?;
     if reply.lines().next() == Some(&format!("{PREFIX}{OK}")) {
         Ok(())
     } else {
@@ -307,18 +343,35 @@ fn legacy_request(mut stream: TcpStream, verb: &str) -> std::io::Result<()> {
     }
 }
 
+/// Sends one line to the fixed port and returns whatever comes back.
+fn legacy_ask(mut stream: TcpStream, verb: &str, wait: Duration) -> std::io::Result<String> {
+    stream.set_read_timeout(Some(wait))?;
+    stream.set_write_timeout(Some(wait))?;
+    stream.write_all(format!("{PREFIX}{verb}\n").as_bytes())?;
+    let mut reply = String::new();
+    stream
+        .take(LEGACY_REQUEST_LIMIT as u64)
+        .read_to_string(&mut reply)?;
+    Ok(reply)
+}
+
 /// Answers copies that predate the lock (0.15 and earlier), which only look
 /// for the fixed port: without a reply they would start beside this one on
 /// the same archive and linked device. Only `show` and `ping` are accepted
 /// there, as nothing on that port proves who is asking, and they at most
-/// bring the window forward.
+/// bring the window forward. A copy with the lock also asks there whose copy
+/// this is, before it takes the answer for its own user's.
 /// Failing to listen is never fatal: the error says why, for the log.
-fn listen_legacy(commands: Queue, waker: crate::backend::Waker) -> Result<(), String> {
+fn listen_legacy(
+    commands: Queue,
+    waker: crate::backend::Waker,
+    user: Option<String>,
+) -> Result<(), String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, LEGACY_PORT))
         .map_err(|error| format!("port {LEGACY_PORT}: {error}"))?;
     std::thread::Builder::new()
         .name("zapfast-legacy-instance".to_owned())
-        .spawn(move || serve_legacy(listener, &commands, &waker))
+        .spawn(move || serve_legacy(listener, &commands, &waker, user.as_deref()))
         .map(drop)
         .map_err(|error| error.to_string())
 }
@@ -327,12 +380,20 @@ fn serve_legacy(
     listener: TcpListener,
     commands: &Mutex<Vec<ControlCommand>>,
     waker: &crate::backend::Waker,
+    user: Option<&str>,
 ) {
     for mut stream in listener.incoming().flatten() {
-        let command = read_legacy_line(&mut stream)
+        let line = read_legacy_line(&mut stream);
+        let verb = line
             .as_deref()
-            .and_then(|line| line.trim_end().strip_prefix(PREFIX))
-            .and_then(parse);
+            .and_then(|line| line.trim_end().strip_prefix(PREFIX));
+        if verb == Some(WHOSE) {
+            if let Some(user) = user {
+                let _ = stream.write_all(format!("{PREFIX}{WHOSE} {user}\n").as_bytes());
+            }
+            continue;
+        }
+        let command = verb.and_then(parse);
         if let Some(command @ (ControlCommand::Show | ControlCommand::Ping)) = command {
             let _ = stream.write_all(format!("{PREFIX}{OK}\n").as_bytes());
             commands
@@ -546,7 +607,7 @@ mod tests {
         let commands = Queue::default();
         let queue = Arc::clone(&commands);
         std::thread::spawn(move || {
-            serve_legacy(listener, &queue, &crate::backend::Waker::default())
+            serve_legacy(listener, &queue, &crate::backend::Waker::default(), None)
         });
         legacy_request(connect(port), "show").expect("an older launch surfaces this one");
         legacy_request(connect(port), "ping").expect("a background start sees this one");
@@ -555,6 +616,32 @@ mod tests {
             *commands.lock().unwrap(),
             vec![ControlCommand::Show, ControlCommand::Ping]
         );
+    }
+
+    /// #1110: the fixed port is shared by every user of the computer, so a
+    /// launch asks whose copy holds it before leaving it the request.
+    #[test]
+    fn another_users_copy_on_the_fixed_port_is_not_ours() {
+        let answering = |user: Option<&'static str>| {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                serve_legacy(
+                    listener,
+                    &Queue::default(),
+                    &crate::backend::Waker::default(),
+                    user,
+                )
+            });
+            address
+        };
+        let theirs = answering(Some("1001"));
+        assert!(another_users_copy(theirs, Some("1000")));
+        assert!(!another_users_copy(theirs, Some("1001")), "our own copy");
+        assert!(!another_users_copy(theirs, None), "our user is unknown");
+        // A copy from before the question closes without a word, and may be
+        // ours, so nothing starts beside it.
+        assert!(!another_users_copy(answering(None), Some("1000")));
     }
 
     /// Sends `line` the way a copy from before fastframe-instance does, with

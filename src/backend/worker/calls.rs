@@ -815,6 +815,17 @@ impl Worker {
         if !calls::is_offer(action) {
             return;
         }
+        // An offer for a call this account started on another device is not a call to answer here:
+        // starting a group call on the phone and inviting someone must not ring the laptop (#1163).
+        // An invitation someone else started names them as its creator and still rings below.
+        if self.is_me(&self.canonical(action.call_creator())) {
+            log::info!(
+                "[CALL] ignoring an offer for a call this account started call_id={} group={}",
+                action.call_id(),
+                calls::offer_is_group(incoming)
+            );
+            return;
+        }
         // A group call this device cannot join yet rings on the phone alone. Nothing goes back to
         // WhatsApp, not even while another call is up here, since a refusal could stop the phone
         // ringing; the window only says who is calling and to answer there.
@@ -1091,6 +1102,9 @@ impl Worker {
             return;
         }
         let id = format!("{}{}", crate::model::CALL_ENTRY_PREFIX, entry.call_id);
+        if self.settle_group_call_entry(&entry, &id) {
+            return;
+        }
         match self
             .archive
             .call_entry_near(&entry.chat, entry.timestamp, entry.from_me, &id)
@@ -1152,6 +1166,37 @@ impl Worker {
             complete: false,
         });
         self.emit_chat(&entry.chat);
+    }
+
+    /// Keeps a group's call out of its caller's own chat. A missed call's
+    /// notice names only who rang, so it is filed as that person's call; the
+    /// phone's call log names the group for the same call id (#1471). The
+    /// group's entry takes the notice back, whichever comes first. Whether
+    /// `entry` is such a notice for a call its group already has.
+    fn settle_group_call_entry(&mut self, entry: &CallEntry, id: &str) -> bool {
+        let elsewhere = match self.archive.call_entry_elsewhere(id, &entry.chat) {
+            Ok(elsewhere) => elsewhere,
+            Err(error) => {
+                log::warn!("[CALL] the call's other entries could not be read: {error}");
+                return false;
+            }
+        };
+        if !entry.group {
+            return elsewhere.iter().any(|(_, group)| *group);
+        }
+        for (chat, _) in elsewhere.into_iter().filter(|(_, group)| !group) {
+            match self.archive.delete_message(&chat, id) {
+                Ok(_) => {
+                    self.emit(Event::MessageDeleted {
+                        chat: chat.clone(),
+                        id: id.to_owned(),
+                    });
+                    self.emit_chat(&chat);
+                }
+                Err(error) => log::warn!("[CALL] a group call's notice stays: {error}"),
+            }
+        }
+        false
     }
 
     /// Removes the call entries earlier versions filed under our own chat,
@@ -1912,6 +1957,60 @@ mod tests {
         )));
     }
 
+    /// An offer for a group call this account started on the phone does not ring here: starting
+    /// the call and inviting someone must not prompt the laptop to join its own call (#1163).
+    /// The creator arrives as the privacy id, resolved through the learned pair.
+    #[tokio::test]
+    async fn a_group_call_offer_this_account_started_does_not_ring_here() {
+        use crate::calls::test_offers::{CREATOR, group_offer, member};
+        let _on = calls::override_group_calls(true);
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.me_pn = Some("15550002222@s.whatsapp.net".to_owned());
+        worker
+            .lid_to_pn
+            .insert("200000000000001".to_owned(), "15550002222".to_owned());
+        assert_eq!(CREATOR, "200000000000001@lid");
+        let incoming = group_offer(vec![
+            member("200000000000001", true),
+            member("200000000000002", true),
+        ]);
+        worker.call_signaling(&incoming).await;
+        assert!(
+            worker.call.is_none(),
+            "the group call we started on the phone does not ring"
+        );
+        assert!(worker.phone_only_calls.is_empty());
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::PhoneOnlyCall(_))),
+            "no call prompt reaches the window"
+        );
+    }
+
+    /// With group calls off, our own started group call is not a phone-only prompt either: it
+    /// names us as its creator, so it is no invitation for this device to answer.
+    #[tokio::test]
+    async fn with_group_calls_off_our_own_group_call_offer_is_ignored() {
+        use crate::calls::test_offers::{CREATOR, group_offer, member};
+        let _off = calls::override_group_calls(false);
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.me_lid = Some(CREATOR.to_owned());
+        let incoming = group_offer(vec![
+            member("200000000000001", true),
+            member("200000000000002", false),
+        ]);
+        worker.call_signaling(&incoming).await;
+        assert!(worker.call.is_none());
+        assert!(worker.phone_only_calls.is_empty());
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::PhoneOnlyCall(_)))
+        );
+    }
+
     /// With group calls off, a group call or a call link cannot be started here even if asked:
     /// the window hears it was not placed, and a link says why.
     #[tokio::test]
@@ -2293,6 +2392,59 @@ mod tests {
         assert_eq!(filed.len(), 1, "{filed:?}");
         assert_eq!(filed[0].chat, peer);
         assert!(filed[0].from_me);
+    }
+
+    /// A missed group call's notice names only who rang; once the phone's log
+    /// names the group, the call is there and not in the caller's own chat,
+    /// in either order (#1471).
+    #[tokio::test]
+    async fn a_missed_group_call_leaves_its_callers_own_chat() {
+        use wa::call_log_record::CallResult;
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let missed = |id: &str| {
+            whatsapp_rust::types::call::MissedCall::new(
+                caller.clone(),
+                id.to_owned(),
+                whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+                whatsapp_rust::types::call::MissedReason::Offline,
+            )
+        };
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        for notice_first in [true, false] {
+            let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+            worker.me_pn = Some("4917000000001@s.whatsapp.net".to_owned());
+            if notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+            }
+            worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record);
+            if !notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+            }
+            // A call from the same person alone stays theirs.
+            worker.missed_call_entry(&missed("CALLALONE"));
+            let mut chats: Vec<_> = worker
+                .archive
+                .call_log(10)
+                .unwrap()
+                .into_iter()
+                .map(|entry| (entry.id, entry.chat))
+                .collect();
+            chats.sort();
+            let id = |call: &str| format!("{}{call}", crate::model::CALL_ENTRY_PREFIX);
+            assert_eq!(
+                chats,
+                [
+                    (id("CALLALONE"), caller.to_string()),
+                    (id("CALLGROUP"), group.to_owned()),
+                ],
+                "notice first: {notice_first}"
+            );
+        }
     }
 
     /// Call entries an earlier version filed under our own chat are removed

@@ -40,7 +40,9 @@ Linux applications.
 Use Ctrl+Shift+V (Option+Shift+Command+V on macOS) to paste only text, even when
 the clipboard also offers a picture or copied files. If there is no text,
 this shortcut inserts nothing.
-Mentions in a group are written with `@`. Suggestions ignore accents and
+Mentions in a group are written with `@`. Select a person's mention in a
+message body to open their contact info panel, even when the person isn't in
+your contacts. Suggestions ignore accents and
 case, so `@jose` offers José. Choose **all** to mention
 everyone when the group's member list is available: the message shows `@all`,
 highlighted like any other mention.
@@ -65,7 +67,9 @@ view and pause when they scroll away.
 
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through
-your proxy if one is set, and shows a preview card above the message box, for the first link. Edits
+your proxy if one is set, and shows a preview card above the message box, for the first link. Of the
+page it downloads only the start, up to the end of its head (`</head>` or
+`<body`), and never more than 2 MiB. Edits
 and captions get no card. The card is sent with the message. ZapFast identifies
 itself to the site as ZapFast, and some sites give no preview to apps they do
 not recognise, in which case the message goes out with a plain link. ZapFast
@@ -123,7 +127,9 @@ Double-click beside a message, or on its edge, to reply to it. A double-click
 on its text still selects the word.
 
 Deleting a message asks which copies to remove. **Delete for everyone**
-revokes it through WhatsApp. In **0.19.0**, **Delete for me** removes only this
+revokes it through WhatsApp. It is offered for your own messages and, in a
+group you administer, for the other members' messages too, within the same
+time limit; WhatsApp checks that you are still an admin. In **0.19.0**, **Delete for me** removes only this
 computer's copy, and individual deletions do not sync to or from your phone.
 
 **Development builds** now sync **Delete for me** with your phone and linked
@@ -218,7 +224,8 @@ even if that pin arrives again later.
 The sticker tab works like WhatsApp's: a row of tabs holds **Recent**
 (the clock), **Favorites** (the star), each of your packs, and **+** for
 adding more. ZapFast adds **Received** (the speech bubble) after Favorites.
-Click a WebP sticker to send it; the picker stays open for the next one.
+Click a WebP sticker to send it; the picker stays open for the next one. The
+sticker shows in the chat at once, with a clock until it has gone out.
 Animated stickers play on hover. Lottie (`.was`) stickers received from
 WhatsApp also play here; sending and favoriting `.was` require native
 wire-format support and are not offered.
@@ -343,30 +350,53 @@ and shows how much has been sent and, after the first second, about how long
 the rest takes; it leaves when the file has gone, or if the send fails. Its
 close button cancels the send, and nothing reaches the chat.
 
-Select a picture in the review area and click **Edit picture** to crop it
-before sending. The picture opens over the window with the region to keep marked, and you can drag that
-region by its edges and corners or move it whole. **Turn left** and **Turn
-right** turn the picture a quarter at a time, and **Reset** puts it back the way
-it started. Press Enter or click the check to keep the crop, or Escape or the
-close button to leave the picture as it was. Opened from the keyboard, the
-cropper puts focus on the check (**Keep this crop**), Tab moves between its
-buttons, and Enter or Space presses the focused one, so Enter on the close
-button cancels. The region itself moves and resizes with the pointer only.
+Select a picture in the review area and click **Edit picture** to draw on it,
+crop it or turn it before sending. The picture opens over the window with the
+tools along the top: **Crop**, **Pen**, **Highlighter**, **Arrow**,
+**Rectangle** and **Pixelate**. The first time the editor opens, the pen is
+picked, so a drag across the picture draws a line. The pen, highlighter, arrow
+and rectangle draw in one of seven colours and three thicknesses, picked under
+the picture. Until ZapFast quits, the editor opens with the tool, colour and
+thickness you used last.
 
-Keeping a crop does not change the file you picked. ZapFast writes the cropped
-picture beside its other media and sends that one, keeping any see-through
-parts of it. Opening the cropper again
-starts from your original with the crop you chose, so you can widen it back out
-without a second pass over the picture.
+**Pixelate** turns the region you drag over into coarse blocks, to hide a name
+or a number. The blocks show in the colours the sent picture will have; a large
+picture shows them in a plain colour for a moment while ZapFast reads it.
+
+**Undo** and **Redo** step through the marks, also with Ctrl+Z and Ctrl+Shift+Z
+or Ctrl+Y (Command on macOS).
+
+With **Crop** picked, the region to keep is marked, and you can drag it by its
+edges and corners or move it whole. **Turn left** and **Turn right** turn the
+picture a quarter at a time, marks included, and **Reset** puts it back the way
+it started, without marks. Press Enter or click the check to keep the changes,
+or Escape or the close button to leave the picture as it was. Opened from the
+keyboard, the editor puts focus on the check (**Keep changes**), Tab moves
+between its buttons, and Enter or Space presses the focused one, so Enter on
+the close button cancels. Drawing and the crop region work with the pointer
+only.
+
+Keeping the changes does not change the file you picked. ZapFast draws the
+marks, writes the result beside its other media and sends that one, keeping any
+see-through parts of it. Until it is written, the picture cannot be sent:
+ZapFast says so and leaves your caption in the composer, so a name you just
+pixelated never goes out readable. If the changes cannot be saved, ZapFast says
+why and opens the editor again with them, so you can try once more without
+redrawing them. If you are in another chat or editing another picture by then,
+the picture stays unsent until you edit it again, and save the changes or
+discard them. Opening the editor again later starts from your original with the
+marks and the crop you chose, so you can still undo a mark or widen the crop
+back out without a second pass over the picture.
 
 To send a photo from your camera, choose **Take photo** in the composer's **+**
 menu. The camera opens over the window; click
 the round button or press Enter to take the photo, or press Escape or the close
 button to leave without one. The camera shows you as a mirror does, and the
-photo is taken just as shown. The photo goes to the review area and the cropper
-opens on it, so you can crop or turn it, then add a caption and send it as any
-other picture. ZapFast uses the first camera it finds, and the camera turns off
-once the photo is taken, the camera is closed, or you leave the chat.
+photo is taken just as shown. The photo goes to the review area and the picture
+editor opens on it, so you can draw on it, crop or turn it, then add a caption
+and send it as any other picture. ZapFast uses the first camera it finds, and
+the camera turns off once the photo is taken, the camera is closed, or you
+leave the chat.
 
 Pictures and videos sent as a WhatsApp album appear together in a grid, and so
 do four or more photos in a row from one person on one day, without captions,
@@ -429,10 +459,11 @@ your browser's map.
 
 ## Interactive messages
 
-Business templates and button messages show their image above the formatted
-text, with options in separate rows below the timestamp. Lists open a grouped
-choice dialog, and carousels show separate image cards in a horizontal strip. You can select the message body, use **Copy text** to
-include its option labels, and find these messages through search.
+Business templates and button messages show their image or document above the
+formatted text, with options in separate rows below the timestamp. Lists open a
+grouped choice dialog, and carousels show separate image cards in a horizontal
+strip. You can select the message body, use **Copy text** to include its option
+labels, and find these messages through search.
 
 - **Web links** have an external-link icon. Click one to open it in your browser,
   or focus it with the keyboard and press Enter.
@@ -458,8 +489,10 @@ attempt.
 **Replies from your other devices** appear as ordinary replies, with a quote
 when the original message is included.
 
-Images follow the same automatic-download setting, size limit, and retry
-behavior as other photos. Click a downloaded image to open it.
+Images and documents follow the same automatic-download setting, size limit,
+and retry behavior as other photos and files. Click a downloaded image or
+document to open it. Documents, including PDFs, show their filename; supported
+files open in your default app, and other files can be shown in their folder.
 
 | Dark theme | Light theme |
 | --- | --- |
@@ -472,9 +505,10 @@ All screenshots use offline demo content.
 Previously unsupported messages are recovered automatically from the local
 archive when their original data is available and they have not been edited.
 Existing cards gain their supported actions too. You do not need to link again.
-Edited messages keep their current text, and downloaded images stay available.
+Edited messages keep their current text, and downloaded images and documents
+stay available.
 
-Embedded videos, documents, and templates containing only
+Embedded videos, carousel documents, and templates containing only
 a reference to server-side text still need another client. A **More content in
 WhatsApp Web or on your phone** note marks content ZapFast cannot display.
 Interactive messages cannot yet be forwarded from ZapFast.
@@ -526,8 +560,17 @@ waits for the download to finish; videos over the
 Double-click one, or use the button at the end of its
 controls, to play it in the full-window viewer:
 Space plays and pauses, the arrows jump five seconds, M mutes, S changes the
-speed, and Escape closes the viewer and stops the video. The built-in player
-supports H.264 video in MP4 files; other formats open in your system player.
+speed, and Escape closes the viewer and stops the video. Use **Copy video** in a
+video's menu or full-window viewer (`Ctrl+C` / `Cmd+C`) to place the video file
+on the clipboard so you can paste it into another chat or app. The built-in
+player supports H.264 video in MP4 files; other formats open in your system
+player.
+
+GIFs and animated stickers play inside their message. One larger than 4096
+pixels on a side, or that needs more than 64 MiB to decode, does not play. A
+GIF sent as a video in a codec other than H.264 plays through `ffmpeg` when it
+is installed, and only from an MP4, MOV, 3GP, WebM, or Matroska file; ZapFast
+lets `ffmpeg` read that local file and nothing else.
 
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
@@ -545,7 +588,8 @@ downloads, and shows the message in the chat. A click on the
 empty space around the picture, at any zoom, or Escape, closes the viewer. It also closes
 when its chat is removed, becomes locked outside the unlocked folder, or when
 you close the locked folder. **Save as…** in a downloaded attachment's
-right-click menu keeps a copy wherever you choose. **Show in folder** opens
+right-click menu keeps a copy wherever you choose: it starts in your
+Downloads folder, then in the folder you last saved to. **Show in folder** opens
 the attachment's folder and selects the file when the file manager supports it.
 
 A motion photo has a play button in its corner. Click it to download the short
@@ -590,12 +634,19 @@ receipts off in your account privacy, the receipt goes only to your own
 devices and the sender is not told. With **Send read receipts** off in
 ZapFast's settings, no played receipt is sent. A voice message you have not
 heard yet shows a dot beside its length; it goes away once you play it here or
-on another device. When the composer is empty, the send button becomes a
-microphone. The light beside the time turns red, and the time starts, once the
+on another device. A voice message you sent shows a microphone beside its
+length instead: grey until it is played, then blue like the read ticks. In a
+group it turns blue once everyone has played it. When the composer is empty, the send button becomes a
+microphone. Starting a recording stops any voice message that is playing. The
+light beside the time turns red, and the time starts, once the
 microphone delivers sound: one the system had put to sleep can take a moment to
-wake, and anything said before then is not recorded. Press Enter or the send
-button to send the recording, or Escape or
-the delete button to discard it. ZapFast raises the volume of quiet recordings.
+wake, and anything said before then is not recorded. The pause button stops
+recording without ending the take: the time stops, the play button plays back
+what you have so far, clicking the waveform jumps to a point in it, and the red
+microphone records again. Press Enter or the send
+button to send the recording, paused or not, as one voice message, or Escape or
+the delete button to discard it. Opening another chat pauses the recording, which
+waits in its own chat until you come back. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.
 When someone else records a voice message, a microphone replaces the typing dots.
 Their next message ends the dots right away, even when WhatsApp's own "stopped typing" update is lost, including while history is still syncing; a message that arrives late leaves a newer typing state alone.
@@ -631,6 +682,8 @@ your microphones, cameras or speakers, with the one in use checked; in a voice
 call, the camera picked there is the one turning video on opens. The arrow in the top corner puts the call screen aside: the call
 keeps running in a strip at the bottom of the window with **Return to the
 call** and a hang-up button, and you can read and write in any chat meanwhile.
+Clicking the banner itself (the peer and duration area, not the hang-up
+button) also returns to the call.
 Escape does the same, and leaves full screen first. Only hanging up ends a
 call; closing the window to the tray keeps it running. A call you hang up or
 decline leaves the screen at once; one the other side ends, declines, or
@@ -685,7 +738,8 @@ Group calls are experimental. A group's header has the same call buttons as
 a person's, a call to one of your groups rings here as any call does, and a
 call link in a message (`call.whatsapp.com/voice/…` or `/video/…`) asks first,
 then joins that call with your microphone on, and your camera too for a
-`/video/` link. Everyone hears everyone, and each person's video gets a tile of its own.
+`/video/` link. A group call you started on your phone does not ring here when
+you invite someone: you are already on that call. Everyone hears everyone, and each person's video gets a tile of its own.
 In testing your own video, as the others see it, still stopped for a moment
 every few seconds: one-to-one calls rebuild lost video from repair packets,
 and group calls do not yet. If WhatsApp has not turned on group calls from a
@@ -731,10 +785,11 @@ under their group, named by who called; they are started on the phone.
 **Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) shows the
 number's status updates, the stories WhatsApp keeps for 24 hours. Each person
 who posted appears once, **My status** first and the rest by their newest
-post, with a green ring while there is something you have not seen. Click a
-row to open their posts and step through them with the arrows on the post or
-the left and right arrow keys. A post you see on screen is marked seen here,
-and the read receipt goes to the poster when read receipts are on for the
+post, with a green ring while there is something you have not seen. Both the
+list and the viewer use the name saved in your contacts, if there is one.
+Click a row to open their posts and step through them with the arrows on the
+post or the left and right arrow keys. A post you see on screen is marked seen
+here, and the read receipt goes to the poster when read receipts are on for the
 number and its privacy setting allows them, as for chat messages. A status you
 posted from any of your devices appears under **My status**. A post's picture
 downloads in the background. A video downloads once you open its post and
@@ -759,7 +814,8 @@ Select and copy any message text. You can begin dragging in the padding around
 the text instead of landing precisely on a letter. In long chats, the view
 stays in place while you select text. Hold the pointer near the top or bottom
 edge to scroll and extend the selection; messages that leave the screen remain
-included when you copy. A selection across messages uses WhatsApp's sharing
+included when you copy. On a touchscreen, dragging a finger over messages
+scrolls them instead, and holding a finger on one opens its menu. A selection across messages uses WhatsApp's sharing
 format:
 
 ```
@@ -1116,8 +1172,9 @@ account's archive; the refresh button in the list's header reads them again.
   in the chat's header switches between its groups or opens the community,
   and **Group info** (or **Community info**) shows a **Community** card.
 - In the chat list, a community's groups and Announcements carry a small
-  badge with the community's name at the end of their name line. The
-  community itself is not a chat, so it appears only under **Communities**.
+  badge with the community's name at the end of their name line; hovering a
+  shortened badge shows the full name. The community itself is not a chat, so
+  it appears only under **Communities**.
 - ZapFast cannot create communities.
 
 ## Notifications and the tray
@@ -1173,6 +1230,11 @@ With several numbers linked, turning a mouse wheel over your picture moves to
 the next or previous number. The bell beside a number in the account switcher
 mutes all of that number's notifications while it stays connected, and leaves
 its unread chats out of the app icon's badge, as a muted chat's are.
+Each number keeps its own theme: the one picked in **Settings > Appearance**
+applies to the number on screen, and switching numbers switches the theme. A
+number linked later starts in the theme on screen, and the lock screen shows
+the theme of the number last on screen. A theme written to `settings.json`
+while ZapFast is closed becomes the theme of the number it opens on.
 To keep messages off the screen, turn off **Show message content in
 notifications** in Settings: notifications then say only "New message".
 To hear less from busy chats, set **Limit repeat notifications** in

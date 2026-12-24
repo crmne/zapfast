@@ -104,6 +104,7 @@ impl Worker {
                 id,
                 full,
                 path: None,
+                changed: false,
             });
             return;
         };
@@ -132,8 +133,17 @@ impl Worker {
             }
             .await;
             match fetched {
-                Ok(path) => {
-                    let _ = commands.send(Command::AvatarFetched { id, full, path });
+                Ok(found) => {
+                    let (path, changed) = match found {
+                        Some((path, changed)) => (Some(path), changed),
+                        None => (None, false),
+                    };
+                    let _ = commands.send(Command::AvatarFetched {
+                        id,
+                        full,
+                        path,
+                        changed,
+                    });
                 }
                 Err(error) => {
                     log::debug!("no channel picture yet: {error}");

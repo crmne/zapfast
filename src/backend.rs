@@ -165,6 +165,34 @@ pub struct SendTurn {
     pub gate: crate::model::UploadGate,
 }
 
+/// A sticker read, checked and copied into the media cache off the worker,
+/// ready for its bubble.
+#[derive(Debug)]
+pub struct PreparedSticker {
+    pub bytes: Vec<u8>,
+    /// SHA-256 of `bytes`: the hash WhatsApp's upload reports, known before it.
+    pub sha256: Vec<u8>,
+    pub file: PathBuf,
+    pub animated: bool,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A sticker as clicked: its chat, id, time, quote and place in the chat's
+/// sticker line, all fixed before it is read from disk.
+#[derive(Debug)]
+pub struct StickerPick {
+    pub chat: ChatId,
+    pub id: String,
+    pub timestamp: i64,
+    pub quote: Option<(
+        whatsapp_rust::prelude::wa::ContextInfo,
+        crate::model::Quoted,
+    )>,
+    pub turn: SendTurn,
+    pub previous: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
 #[derive(Debug)]
 pub enum Command {
     ApproveEnterpriseCa {
@@ -706,6 +734,12 @@ pub enum Command {
     StarsRecovered {
         complete: bool,
     },
+    /// Internal: the replay of `regular_high` for Muse/WASA bot root secrets
+    /// finished.
+    WasaRootsRecovered {
+        generation: u64,
+        complete: bool,
+    },
     /// Internal: a favorite from the phone finished downloading.
     FavoriteFetched {
         hash: String,
@@ -961,20 +995,28 @@ pub enum Command {
         target: crate::app::AttachmentId,
         path: PathBuf,
     },
-    /// Internal: the inspected picture's size, or why it could not be read.
+    /// Internal: the inspected picture, or why it could not be read.
     PictureInspected {
         target: crate::app::AttachmentId,
-        result: Result<(u32, u32), String>,
+        result: Result<crate::model::InspectedPicture, String>,
     },
-    /// Turns and crops a staged picture, writing the result beside the media
-    /// cache so it can be sent in place of the original.
+    /// Reads the colours a pixelated region of the picture being edited is
+    /// painted in, so the editor shows what writing it will.
+    SamplePicture {
+        target: crate::app::AttachmentId,
+        origin: crate::model::PictureOrigin,
+    },
+    /// Internal: the sampled colours, or why they could not be read.
+    PictureSampled {
+        target: crate::app::AttachmentId,
+        result: Result<crate::model::PictureBlocks, String>,
+    },
+    /// Draws the marks on a staged picture, then turns and crops it, writing
+    /// the result beside the media cache so it can be sent in place of the
+    /// original.
     ApplyPictureEdit {
         target: crate::app::AttachmentId,
-        source: crate::model::PictureSource,
-        width: u32,
-        height: u32,
-        crop: crate::model::PictureCrop,
-        turns: u8,
+        origin: crate::model::PictureOrigin,
     },
     /// Internal: the edited picture, ready to replace the staged attachment.
     PictureEdited {
@@ -1166,6 +1208,8 @@ pub enum Command {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed.
+        changed: bool,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
@@ -1223,6 +1267,19 @@ pub enum Command {
         /// Its place in the chat's line, for an attachment that waits for the
         /// one staged before it.
         turn: Option<SendTurn>,
+    },
+    /// Internal: a sticker prepared off the worker, to show in its chat and
+    /// then upload in its turn.
+    StickerFiled {
+        pick: Box<StickerPick>,
+        sticker: Result<PreparedSticker, String>,
+    },
+    /// Internal: a sticker already in its chat could not be uploaded.
+    StickerUploadFailed {
+        chat: ChatId,
+        id: String,
+        turn: SendTurn,
+        error: String,
     },
     /// Phone numbers a group's metadata named, as (privacy id, number).
     LearnNumbers(Vec<(String, String)>),
@@ -1566,6 +1623,9 @@ pub enum Event {
         id: String,
         full: bool,
         path: Option<PathBuf>,
+        /// Whether the file on disk changed; a revalidation that keeps the
+        /// same bytes leaves the cached texture alone.
+        changed: bool,
     },
     MessageDeleted {
         chat: ChatId,
@@ -1608,7 +1668,13 @@ pub enum Event {
     /// A staged picture's size, so the cropper can open on it.
     PictureInspected {
         target: crate::app::AttachmentId,
-        result: Result<(u32, u32), String>,
+        result: Result<crate::model::InspectedPicture, String>,
+    },
+    /// The colours a pixelated region of the picture being edited is
+    /// painted in, or why they could not be read.
+    PictureSampled {
+        target: crate::app::AttachmentId,
+        result: Result<crate::model::PictureBlocks, String>,
     },
     /// An edited picture, ready to replace the staged attachment, or why it
     /// could not be written.
@@ -1829,6 +1895,14 @@ pub enum Event {
         failure: ArchiveFailure,
     },
     Error(String),
+    /// WhatsApp refused or replaced this account's connection. Shown like an
+    /// error, and taken back once the account is connected again.
+    ConnectionError(String),
+    /// The phone left the reader's request for older messages unanswered.
+    /// Shown like an error, and taken back by `PhoneAnswered`.
+    PhoneSilent(String),
+    /// The phone answered, or is no longer linked, after a `PhoneSilent`.
+    PhoneAnswered,
     /// A change to a group's name or photo went to WhatsApp (`saving`), or
     /// WhatsApp answered it.
     GroupSaving {
@@ -2127,6 +2201,23 @@ impl Backend {
                     .spawn(move || {
                         let image = picture_edit::preview(width, height, &rgba);
                         let _ = events.send(Event::PicturePreviewReady { target, image });
+                        waker.wake();
+                    })
+                    .ok();
+                return;
+            }
+            #[cfg(any(test, feature = "demo"))]
+            if let Command::SamplePicture { target, origin } = &command
+                && let Some(events) = &self.demo_events
+            {
+                let (target, origin) = (*target, origin.clone());
+                let events = events.clone();
+                let waker = self.demo_waker.clone();
+                std::thread::Builder::new()
+                    .name("demo-picture-sample".into())
+                    .spawn(move || {
+                        let result = picture_edit::sample(&origin);
+                        let _ = events.send(Event::PictureSampled { target, result });
                         waker.wake();
                     })
                     .ok();

@@ -16,7 +16,9 @@ A theme is a small JSON file in the `themes` folder beside `settings.json`:
 
 The quickest way there is **Settings → Appearance → Open themes folder**,
 which creates the folder if needed. Each file shows up in the Theme picker
-under its name: `gruvbox.json` becomes **Gruvbox**.
+under its name: `gruvbox.json` becomes **Gruvbox**. With several numbers
+linked, each keeps its own theme, so a different one for each tells them apart
+at a glance.
 
 The built-in palettes (Catppuccin, Nord, Rose Pine, and the others in the
 picker) are there too, as ordinary files written the first time ZapFast

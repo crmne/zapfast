@@ -6,6 +6,8 @@
 //! on which sticker a change is about.
 
 use super::*;
+use crate::backend::{PreparedSticker, StickerPick};
+use sha2::Digest;
 use whatsapp_rust::schemas;
 
 /// The hex content hash for a WhatsApp `filehash`. WhatsApp writes standard
@@ -312,8 +314,7 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
-            let base = message.base_message();
-            let sticker = base.sticker_message.as_option()?;
+            let sticker = sticker_of(message.base_message())?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
                 sticker.file_enc_sha256.as_deref(),
@@ -332,6 +333,9 @@ impl Worker {
         let hidden = |hash: &str, used: i64| removed.get(hash).is_some_and(|at| *at >= used);
         let mut seen = HashSet::new();
         let mut list: Vec<(i64, PathBuf, String)> = Vec::new();
+        // Where each sticker is in `list`, so a later use of one already
+        // listed moves it up instead of leaving it at the phone's older time.
+        let mut listed: HashMap<String, usize> = HashMap::new();
         if let Ok(phone) = self.archive.phone_stickers() {
             for sticker in phone {
                 if let Some(path) = sticker.path
@@ -339,6 +343,7 @@ impl Worker {
                     && !hidden(&sticker.hash, sticker.last_used)
                     && seen.insert(sticker.hash.clone())
                 {
+                    listed.insert(sticker.hash.clone(), list.len());
                     list.push((sticker.last_used, path, sticker.hash));
                 }
             }
@@ -347,7 +352,16 @@ impl Worker {
             Ok(rows) => {
                 for sticker in rows {
                     let hash = archived_hash(&sticker);
-                    if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
+                    // Audio and Lottie stickers were once known by their file
+                    // here, and removed from Recent under it.
+                    let file = sticker.path.display().to_string();
+                    if hidden(&file, sticker.last_used) {
+                        continue;
+                    }
+                    if let Some(&index) = listed.get(&hash) {
+                        list[index].0 = list[index].0.max(sticker.last_used);
+                    } else if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
+                        listed.insert(hash.clone(), list.len());
                         list.push((sticker.last_used, sticker.path, hash));
                     }
                 }
@@ -1163,9 +1177,715 @@ impl Worker {
     }
 }
 
+/// Reads and checks a sticker and copies it to `file` in the media cache.
+/// Runs off the worker: a sticker from an imported pack may be any size.
+fn prepare_sticker(source: &Path, file: &Path) -> Result<PreparedSticker, String> {
+    let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
+    let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
+        .map_err(|error| error.to_string())?;
+    let animated = decoder.has_animation();
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    if let Err(error) = std::fs::write(file, &bytes) {
+        // A full disk leaves the part that fitted, which no row refers to.
+        let _ = std::fs::remove_file(file);
+        return Err(error.to_string());
+    }
+    Ok(PreparedSticker {
+        sha256: sha2::Sha256::digest(&bytes).to_vec(),
+        bytes,
+        file: file.to_owned(),
+        animated,
+        width,
+        height,
+    })
+}
+
+/// Prepares a sticker off the worker, then waits for the sticker picked
+/// before it to be filed, so bubbles show in click order.
+async fn prepare_in_order(
+    path: PathBuf,
+    file: PathBuf,
+    filed_before: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<PreparedSticker, String> {
+    let sticker = tokio::task::spawn_blocking(move || prepare_sticker(&path, &file))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    if let Some(filed_before) = filed_before {
+        let _ = filed_before.await;
+    }
+    sticker
+}
+
+impl Worker {
+    /// Dispatches a sticker with its explicit quote and returns both on refusal.
+    pub(super) fn send_sticker(
+        &mut self,
+        chat: ChatId,
+        path: PathBuf,
+        quoting: Option<crate::model::ReplyTarget>,
+    ) {
+        let quote = match self.quote_target(&chat, quoting.as_ref()) {
+            Ok(quote) => quote,
+            Err(reason) => {
+                self.refuse(chat, quoting, Unsent::Sticker, reason);
+                return;
+            }
+        };
+        let Some(client) = self.connected_client() else {
+            self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);
+            return;
+        };
+        let id = client.generate_message_id().into_string();
+        let file = media_path(&self.dirs.media_cache_dir(), &chat, &id, "image/webp", None);
+        // Its place in line and its time are the click's, so stickers show
+        // and go out in the order they were picked.
+        let (previous, turn) = take_turn(&mut self.sticker_turns, self.privacy_generation, &chat);
+        let pick = Box::new(StickerPick {
+            chat,
+            id,
+            timestamp: crate::util::now(),
+            quote,
+            turn,
+            previous,
+        });
+        let (filed_before, filed) = join_line(&mut self.sticker_filings, &pick.chat);
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let sticker = prepare_in_order(path, file, filed_before).await;
+            let _ = commands.send(Command::StickerFiled { pick, sticker });
+            drop(filed);
+        });
+    }
+
+    /// Shows a prepared sticker in its chat, then uploads it and sends it
+    /// after the sticker picked before it.
+    pub(super) fn sticker_filed(
+        &mut self,
+        pick: StickerPick,
+        sticker: Result<PreparedSticker, String>,
+    ) {
+        let StickerPick {
+            chat,
+            id,
+            timestamp,
+            quote,
+            turn,
+            previous,
+        } = pick;
+        // Picked before a sign-out: dropping the turn lets the next one go.
+        if turn.generation != self.privacy_generation {
+            if let Ok(sticker) = &sticker {
+                let _ = std::fs::remove_file(&sticker.file);
+            }
+            return;
+        }
+        let sticker = match sticker {
+            Ok(sticker) => sticker,
+            Err(error) => return self.refuse_sticker(&error, turn, previous),
+        };
+        let filed = match self.connected_client() {
+            Some(client) => self
+                .file_sticker(&chat, &id, timestamp, quote, &sticker)
+                .map(|(row, message)| (client, row, message)),
+            None => Err("Not connected to WhatsApp".to_owned()),
+        };
+        let (client, row, message) = match filed {
+            Ok(filed) => filed,
+            Err(error) => {
+                // Refused before a row refers to it, the cached copy is no one's.
+                let _ = std::fs::remove_file(&sticker.file);
+                return self.refuse_sticker(&error, turn, previous);
+            }
+        };
+        self.sticker_uploads
+            .insert(row.id.clone(), row.chat.clone());
+        let bytes = sticker.bytes;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let uploaded =
+                within_deadline(UPLOAD_DEADLINE, upload_sticker(&client, bytes, message)).await;
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            let _ = commands.send(match uploaded {
+                Ok(message) => Command::Outbound {
+                    chat: row.chat.clone(),
+                    row: Box::new(row),
+                    raw: message.encode_to_vec(),
+                    turn: Some(turn),
+                },
+                Err(error) => Command::StickerUploadFailed {
+                    chat: row.chat,
+                    id: row.id,
+                    turn,
+                    error,
+                },
+            });
+        });
+    }
+
+    /// Marks a sticker whose upload failed as not sent, unless the account it
+    /// was sent from has signed out since.
+    pub(super) fn sticker_upload_failed(
+        &mut self,
+        chat: &str,
+        id: &str,
+        turn: &SendTurn,
+        error: &str,
+    ) {
+        if turn.generation != self.privacy_generation {
+            return;
+        }
+        self.sticker_uploads.remove(id);
+        // Its chat may have moved to its phone number while it uploaded.
+        let chat = self.canonical_str(chat);
+        self.settle_unsent(&chat, id);
+        self.emit(Event::Error(
+            crate::i18n::gettext(self.locale, "Message not sent: {error}")
+                .replace("{error}", &failure_text(self.locale, error)),
+        ));
+    }
+
+    /// Marks the stickers still uploading as not sent. ZapFast is quitting,
+    /// and nothing sends them after it starts again.
+    pub(super) fn settle_sticker_uploads(&mut self) {
+        for (id, chat) in std::mem::take(&mut self.sticker_uploads) {
+            let chat = self.canonical_str(&chat);
+            self.settle_unsent(&chat, &id);
+        }
+    }
+
+    /// Says why a picked sticker was not sent, and holds its place in line
+    /// until the one before it is out, so the one after cannot pass that one.
+    fn refuse_sticker(
+        &self,
+        error: &str,
+        turn: SendTurn,
+        previous: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) {
+        self.emit(Event::Error(
+            crate::i18n::gettext(self.locale, "Could not send the sticker: {error}")
+                .replace("{error}", &failure_text(self.locale, error)),
+        ));
+        tokio::spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            drop(turn);
+        });
+    }
+
+    /// Stores a prepared sticker's row, so its bubble shows with the clock
+    /// before its upload.
+    fn file_sticker(
+        &mut self,
+        chat: &str,
+        id: &str,
+        timestamp: i64,
+        quote: Option<(wa::ContextInfo, Quoted)>,
+        sticker: &PreparedSticker,
+    ) -> Result<(Message, wa::Message), String> {
+        // The chat may have moved to its phone number since the click.
+        let chat = self.canonical_str(chat);
+        let mut message = sticker_message(sticker);
+        let quoted = attach_quote(&mut message, quote)?;
+        let mut media = media(
+            Some(&"image/webp".to_owned()),
+            Some(sticker.bytes.len() as u64),
+            Some(sticker.width),
+            Some(sticker.height),
+        );
+        media.path = Some(sticker.file.clone());
+        let row = Message {
+            id: id.to_owned(),
+            chat,
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp,
+            content: Content::Sticker {
+                media,
+                animated: sticker.animated,
+                audio: None,
+            },
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted,
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        if !self.store_message(row.clone(), Some(message.encode_to_vec()), None) {
+            return Err("The message could not be saved".to_owned());
+        }
+        Ok((row, message))
+    }
+}
+
+/// A sticker body as it stands before its upload. Its hash is set already,
+/// so Recent knows it by the same hash before and after the upload.
+fn sticker_message(sticker: &PreparedSticker) -> wa::Message {
+    let mut message = wa::Message::default();
+    message.sticker_message = MessageField::some({
+        let mut proto = wa::message::StickerMessage::default();
+        proto.mimetype = Some("image/webp".to_owned());
+        proto.file_sha256 = Some(sticker.sha256.clone());
+        proto.is_animated = Some(sticker.animated);
+        proto.width = Some(sticker.width);
+        proto.height = Some(sticker.height);
+        proto
+    });
+    message
+}
+
+/// A proxied upload has no HTTP timeout, and the next sticker in its chat
+/// waits for this one to settle.
+const UPLOAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Fails `work` that has not finished by `deadline`.
+async fn within_deadline<T>(
+    deadline: std::time::Duration,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(deadline, work)
+        .await
+        .map_err(|_| "The sticker upload timed out".to_owned())?
+}
+
+/// Uploads a sticker and adds to its message where to fetch it.
+async fn upload_sticker(
+    client: &Client,
+    bytes: Vec<u8>,
+    mut message: wa::Message,
+) -> Result<wa::Message, String> {
+    let upload = client
+        .upload(bytes, MediaType::Sticker, UploadOptions::default())
+        .await
+        .map_err(|error| error.to_string())?;
+    let sticker = message
+        .sticker_message
+        .as_option_mut()
+        .ok_or_else(|| "Sticker message is missing".to_owned())?;
+    sticker.url = Some(upload.url);
+    sticker.direct_path = Some(upload.direct_path);
+    sticker.media_key = Some(upload.media_key.to_vec());
+    sticker.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+    sticker.file_sha256 = Some(upload.file_sha256.to_vec());
+    sticker.file_length = Some(upload.file_length);
+    sticker.media_key_timestamp = Some(upload.media_key_timestamp);
+    Ok(message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CHAT: &str = "15550000001@s.whatsapp.net";
+
+    #[tokio::test]
+    async fn a_stalled_upload_fails_at_its_deadline() {
+        let stalled = std::future::pending::<Result<(), String>>();
+        let outcome = within_deadline(std::time::Duration::from_millis(10), stalled).await;
+        assert_eq!(outcome, Err("The sticker upload timed out".to_owned()));
+    }
+
+    /// Prepares and files a one-pixel sticker the way a send does, before
+    /// any upload.
+    fn filed_sticker(worker: &mut Worker) -> (Message, wa::Message) {
+        let sticker = prepared_sticker(worker);
+        worker
+            .file_sticker(CHAT, "sticker", crate::util::now(), None, &sticker)
+            .expect("filed")
+    }
+
+    /// A one-pixel sticker read and cached as a click does.
+    fn prepared_sticker(worker: &Worker) -> PreparedSticker {
+        let mut bytes = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+            .encode(&[0; 4], 1, 1, image::ExtendedColorType::Rgba8)
+            .expect("webp");
+        let dir = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&dir).expect("cache");
+        let source = dir.join("source.webp");
+        std::fs::write(&source, bytes).expect("sticker");
+        prepare_sticker(&source, &dir.join("cached.webp")).expect("prepared")
+    }
+
+    fn pick(
+        worker: &mut Worker,
+        previous: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> StickerPick {
+        let (_, turn) = take_turn(
+            &mut worker.sticker_turns,
+            worker.privacy_generation,
+            &CHAT.into(),
+        );
+        StickerPick {
+            chat: CHAT.into(),
+            id: "sticker".into(),
+            timestamp: crate::util::now(),
+            quote: None,
+            turn,
+            previous,
+        }
+    }
+
+    fn status(worker: &Worker) -> Option<Delivery> {
+        let row = worker.archive.message(CHAT, "sticker").expect("archive");
+        row.map(|row| row.status)
+    }
+
+    /// Whether `outbound` reached the send: offline, it then says so.
+    fn tried_to_send(events: &std::sync::mpsc::Receiver<Event>) -> bool {
+        events
+            .try_iter()
+            .any(|event| matches!(event, Event::Error(_)))
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_sticker_is_not_cached() {
+        let root = tempfile::tempdir().expect("temp");
+        let source = root.path().join("not-a-sticker.webp");
+        std::fs::write(&source, b"plain text").expect("write");
+        let cached = root.path().join("cache/copy.webp");
+        assert!(prepare_sticker(&source, &cached).is_err());
+        assert!(!cached.exists());
+    }
+
+    #[test]
+    fn a_sticker_shows_before_its_upload() {
+        let (mut worker, _root, _events, mut commands) = sticker_worker();
+        filed_sticker(&mut worker);
+
+        let row = worker
+            .archive
+            .message(CHAT, "sticker")
+            .expect("archive")
+            .expect("row");
+        assert_eq!(row.status, Delivery::Pending);
+        let Content::Sticker { media, .. } = &row.content else {
+            panic!("not a sticker: {:?}", row.content);
+        };
+        assert!(media.path.as_ref().is_some_and(|path| path.exists()));
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_sticker_deleted_while_uploading_is_not_sent() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        let (row, message) = filed_sticker(&mut worker);
+        worker
+            .handle_command(Command::DeleteLocal {
+                chat: CHAT.into(),
+                id: "sticker".into(),
+            })
+            .await;
+        worker
+            .handle_command(Command::MessageDeletedForMe {
+                generation: worker.privacy_generation,
+                chat: CHAT.into(),
+                id: "sticker".into(),
+                outcome: MessageRemovalOutcome::Accepted,
+            })
+            .await;
+        assert!(
+            worker
+                .archive
+                .message(CHAT, "sticker")
+                .expect("archive")
+                .is_none()
+        );
+        events.try_iter().for_each(drop);
+
+        worker.outbound(CHAT.into(), row, message.encode_to_vec(), None);
+        assert!(!tried_to_send(&events));
+    }
+
+    /// A deletion the phone has not confirmed keeps the row, so the dropped
+    /// send must not leave its clock waiting.
+    #[test]
+    fn a_sticker_whose_deletion_is_pending_fails_instead_of_waiting() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        let (row, message) = filed_sticker(&mut worker);
+        worker
+            .message_removals_in_flight
+            .insert((CHAT.into(), "sticker".into()));
+        events.try_iter().for_each(drop);
+
+        worker.outbound(CHAT.into(), row, message.encode_to_vec(), None);
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(!events.iter().any(|event| matches!(event, Event::Error(_))));
+        assert_eq!(status(&worker), Some(Delivery::Failed));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ChatUpdated(chat) if chat.id == CHAT)),
+            "the chat list drops its clock too"
+        );
+    }
+
+    #[test]
+    fn a_sticker_files_under_the_chat_it_moved_to() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let sticker = prepared_sticker(&worker);
+        worker
+            .lid_to_pn
+            .insert("99".into(), CHAT.trim_end_matches("@s.whatsapp.net").into());
+
+        let (row, _) = worker
+            .file_sticker("99@lid", "sticker", crate::util::now(), None, &sticker)
+            .expect("filed");
+        assert_eq!(row.chat, CHAT);
+        assert_eq!(status(&worker), Some(Delivery::Pending));
+    }
+
+    /// Recent knows a sticker by its hash, so it must not change at upload.
+    #[test]
+    fn a_filed_sticker_carries_its_hash_before_upload() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let (_, message) = filed_sticker(&mut worker);
+        let bytes =
+            std::fs::read(worker.dirs.media_cache_dir().join("cached.webp")).expect("cached");
+        let hash = sha2::Sha256::digest(&bytes).to_vec();
+        assert_eq!(
+            message.sticker_message.file_sha256.as_deref(),
+            Some(&hash[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sticker_refused_before_filing_leaves_no_cached_file() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let sticker = prepared_sticker(&worker);
+        let file = sticker.file.clone();
+        let pick = pick(&mut worker, None);
+
+        // Offline: no client to upload with.
+        worker.sticker_filed(pick, Ok(sticker));
+        assert!(!file.exists());
+        assert_eq!(status(&worker), None);
+    }
+
+    /// A, B, C picked in turn: B failing must not let C go before A.
+    #[tokio::test]
+    async fn a_sticker_that_fails_keeps_its_place_in_line() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let (a_done, a) = tokio::sync::oneshot::channel::<()>();
+        let b = pick(&mut worker, Some(a));
+        let mut c_waits = worker.sticker_turns.remove(CHAT).expect("line");
+
+        worker.sticker_filed(b, Err("unreadable".into()));
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            c_waits.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        drop(a_done);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), c_waits)
+                .await
+                .is_ok(),
+            "C may go once A is out"
+        );
+    }
+
+    /// B read before A still waits for A to be filed, so A's bubble is first.
+    #[tokio::test]
+    async fn a_sticker_read_early_waits_for_the_one_picked_before() {
+        let (worker, _root, _events, _commands) = sticker_worker();
+        let source = prepared_sticker(&worker).file;
+        let (a_filed, filed_before) = tokio::sync::oneshot::channel::<()>();
+        let b = tokio::spawn(prepare_in_order(
+            source,
+            worker.dirs.media_cache_dir().join("b.webp"),
+            Some(filed_before),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!b.is_finished());
+        drop(a_filed);
+        assert!(b.await.expect("task").is_ok());
+    }
+
+    /// An unconfirmed deletion is retried later, but the sticker must not go
+    /// out meanwhile.
+    #[test]
+    fn a_sticker_whose_deletion_is_unconfirmed_is_not_sent() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        let (row, message) = filed_sticker(&mut worker);
+        // What an Uncertain answer leaves: the deletion queued, unconfirmed.
+        let account = worker.me_pn.clone().expect("account");
+        worker
+            .archive
+            .queue_message_removal(&account, CHAT, "sticker")
+            .expect("queued");
+        assert_eq!(status(&worker), Some(Delivery::Pending), "the row stays");
+        events.try_iter().for_each(drop);
+
+        worker.outbound(CHAT.into(), row, message.encode_to_vec(), None);
+        assert!(!tried_to_send(&events));
+        assert_eq!(status(&worker), Some(Delivery::Failed));
+    }
+
+    /// Offline when the upload is done: the clock gives way to failed.
+    #[test]
+    fn a_sticker_uploaded_while_offline_fails_instead_of_waiting() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let (row, message) = filed_sticker(&mut worker);
+
+        worker.outbound(CHAT.into(), row, message.encode_to_vec(), None);
+        assert_eq!(status(&worker), Some(Delivery::Failed));
+    }
+
+    /// The upload's download keys are kept only by the final write, so a
+    /// sticker whose write fails is not sent.
+    #[tokio::test]
+    async fn a_sticker_whose_final_write_fails_is_not_sent() {
+        let (mut worker, _root, _bot, _commands, events) = picker_worker().await;
+        let (row, message) = filed_sticker(&mut worker);
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER refuse_write BEFORE UPDATE OF raw ON messages
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+        );
+        events.try_iter().for_each(drop);
+
+        worker.outbound(CHAT.into(), row, message.encode_to_vec(), None);
+        let errors: Vec<String> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Error(error) => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, ["Could not save the message, so it was not sent"]);
+    }
+
+    #[test]
+    fn a_sticker_in_a_chat_cleared_while_uploading_is_not_sent() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        let (row, message) = filed_sticker(&mut worker);
+        worker.remove_chat(CHAT, row.timestamp, false);
+        assert_eq!(status(&worker), None);
+        events.try_iter().for_each(drop);
+
+        worker.outbound(CHAT.into(), row, message.encode_to_vec(), None);
+        assert!(!tried_to_send(&events));
+    }
+
+    /// The chat may move to its phone number while the sticker uploads: a
+    /// failed upload still settles the row where it now lives.
+    #[tokio::test]
+    async fn a_failed_sticker_settles_in_the_chat_it_moved_to() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        filed_sticker(&mut worker);
+        worker
+            .lid_to_pn
+            .insert("99".into(), CHAT.trim_end_matches("@s.whatsapp.net").into());
+
+        let turn = pick(&mut worker, None).turn;
+        worker
+            .handle_command(Command::StickerUploadFailed {
+                chat: "99@lid".into(),
+                id: "sticker".into(),
+                turn,
+                error: "refused".into(),
+            })
+            .await;
+        assert_eq!(status(&worker), Some(Delivery::Failed));
+    }
+
+    /// The account that sent it is gone: its error is not the next one's.
+    #[tokio::test]
+    async fn an_upload_failing_after_a_sign_out_says_nothing() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        let turn = pick(&mut worker, None).turn;
+        worker.privacy_generation += 1;
+        events.try_iter().for_each(drop);
+
+        worker
+            .handle_command(Command::StickerUploadFailed {
+                chat: CHAT.into(),
+                id: "sticker".into(),
+                turn,
+                error: "refused".into(),
+            })
+            .await;
+        assert_eq!(events.try_iter().count(), 0);
+    }
+
+    /// Without a row there is no bubble to follow, so it is refused, not sent.
+    #[test]
+    fn a_sticker_whose_row_cannot_be_saved_is_refused() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER refuse_insert BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+        );
+        let sticker = prepared_sticker(&worker);
+        let filed = worker.file_sticker(CHAT, "sticker", crate::util::now(), None, &sticker);
+        assert_eq!(
+            filed.err().as_deref(),
+            Some("The message could not be saved")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sticker_that_does_not_fit_on_the_disk_leaves_no_file() {
+        let (worker, root, _events, _commands) = sticker_worker();
+        let source = prepared_sticker(&worker).file;
+        // Every write to /dev/full fails as on a full disk.
+        let cached = root.path().join("full.webp");
+        std::os::unix::fs::symlink("/dev/full", &cached).expect("link");
+        assert!(prepare_sticker(&source, &cached).is_err());
+        assert!(cached.symlink_metadata().is_err());
+    }
+
+    /// Nothing sends it after a restart, so its clock must not wait for that.
+    #[test]
+    fn a_sticker_still_uploading_when_zapfast_quits_is_marked_failed() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        filed_sticker(&mut worker);
+        worker.sticker_uploads.insert("sticker".into(), CHAT.into());
+        worker.settle_sticker_uploads();
+        assert_eq!(status(&worker), Some(Delivery::Failed));
+    }
+
+    #[test]
+    fn a_chat_that_moves_to_its_number_keeps_its_lines() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let lid: ChatId = "99@lid".into();
+        let (_, _file) = worker.send_turn(&lid);
+        let (_, _sticker) = take_turn(&mut worker.sticker_turns, 0, &lid);
+        let (_, _filed) = join_line(&mut worker.sticker_filings, &lid);
+        worker.learn_lid("99", CHAT.trim_end_matches("@s.whatsapp.net"));
+        for line in [
+            &worker.send_turns,
+            &worker.sticker_turns,
+            &worker.sticker_filings,
+        ] {
+            assert!(line.contains_key(CHAT) && !line.contains_key(&lid));
+        }
+    }
+
+    /// Before its upload a sticker has no download references, so a forward
+    /// would send one nobody can open.
+    #[test]
+    fn an_unsent_sticker_is_not_forwarded() {
+        let (mut worker, _root, events, _commands) = sticker_worker();
+        filed_sticker(&mut worker);
+        events.try_iter().for_each(drop);
+
+        let to = "15550000002@s.whatsapp.net".to_owned();
+        assert!(worker.forward_job(&CHAT.into(), "sticker", &to).is_none());
+        assert!(tried_to_send(&events));
+    }
 
     #[test]
     fn a_shared_sticker_pack_reads_as_a_pack_in_the_chat() {
@@ -1338,6 +2058,10 @@ mod tests {
     /// Archives a sticker we sent in `chat` whose file was never fetched,
     /// with the references a download needs.
     fn sent_sticker_without_file(worker: &Worker, chat: &str, id: &str, at: i64) {
+        sent_sticker(worker, chat, id, at, None);
+    }
+
+    fn sent_sticker(worker: &Worker, chat: &str, id: &str, at: i64, path: Option<PathBuf>) {
         use crate::model::{Content, Media, MediaState};
         let mut message = crate::archive::tests::message(chat, id, at, true);
         message.content = Content::Sticker {
@@ -1347,7 +2071,7 @@ mod tests {
                 width: Some(512),
                 height: Some(512),
                 album: None,
-                path: None,
+                path,
                 state: MediaState::Idle,
             },
             animated: false,
@@ -1393,6 +2117,92 @@ mod tests {
         let chat = "a@s.whatsapp.net";
         worker.archive.ensure_chat(chat, "A").expect("chat");
         (worker, root, bot, commands, events)
+    }
+
+    /// A sticker the phone listed long ago and we just sent goes to the top
+    /// of Recent: the newer use wins, not the phone's older one.
+    #[tokio::test]
+    async fn a_sticker_sent_again_moves_to_the_top_of_recent() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let file = |name: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"webp").unwrap();
+            path
+        };
+        // The phone's: ours (the hash a sent copy has) long ago, another later.
+        let ours = super::super::sticker_hash(Some(&[3; 32]), Some(&[2; 32])).unwrap();
+        let ours_path = file("ours.webp");
+        let other_path = file("other.webp");
+        for (hash, path, used) in [(ours.as_str(), &ours_path, 10), ("other", &other_path, 500)] {
+            worker
+                .archive
+                .upsert_phone_sticker(hash, b"", used, 0.5)
+                .expect("stored");
+            worker.archive.set_sticker_path(hash, path).expect("path");
+        }
+        sent_sticker(
+            &worker,
+            "a@s.whatsapp.net",
+            "s1",
+            1_000,
+            Some(ours_path.clone()),
+        );
+        worker.emit_stickers();
+        let recent = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Stickers { recent, .. } => Some(recent),
+                _ => None,
+            })
+            .expect("stickers");
+        assert_eq!(recent, [ours_path, other_path]);
+    }
+
+    /// An audio sticker removed from Recent while it was known by its file
+    /// stays removed now that it is known by its picture, until it is used
+    /// again.
+    #[tokio::test]
+    async fn a_wrapped_sticker_removed_by_its_file_stays_removed() {
+        let (mut worker, root, _bot, _commands, events) = picker_worker().await;
+        let path = root.path().join("loud.webp");
+        std::fs::write(&path, b"webp").unwrap();
+        let send = |worker: &Worker, id: &str, at: i64| {
+            sent_sticker(worker, "a@s.whatsapp.net", id, at, Some(path.clone()));
+            let raw = worker.archive.raw("a@s.whatsapp.net", id).unwrap().unwrap();
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(wa::Message::decode_from_slice(&raw).unwrap());
+            let mut wrapped = wa::Message::default();
+            wrapped.audio_sticker_message = MessageField::some(wrapper);
+            let row = worker
+                .archive
+                .message("a@s.whatsapp.net", id)
+                .unwrap()
+                .unwrap();
+            worker
+                .archive
+                .insert_message(&row, Some(&wrapped.encode_to_vec()))
+                .unwrap();
+        };
+        let recent = |worker: &mut Worker| {
+            worker.emit_stickers();
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Stickers { recent, .. } => Some(recent),
+                    _ => None,
+                })
+                .last()
+                .expect("stickers")
+        };
+        send(&worker, "s1", 100);
+        assert_eq!(recent(&mut worker), std::slice::from_ref(&path));
+        worker
+            .archive
+            .remove_recent_sticker(&path.display().to_string(), 200)
+            .unwrap();
+        assert!(recent(&mut worker).is_empty());
+        send(&worker, "s2", 300);
+        assert_eq!(recent(&mut worker), std::slice::from_ref(&path));
     }
 
     /// Opening the picker once started every missing chat sticker at once,
@@ -1978,5 +2788,27 @@ mod tests {
             redacted("HTTP 410 for https://mmg.whatsapp.net/v/t62/x?oh=1"),
             "HTTP 410 for <link>"
         );
+    }
+
+    /// An audio sticker wraps its picture; each copy sent is named after the
+    /// picture's hash, so Recent lists it once.
+    #[test]
+    fn an_audio_sticker_is_known_by_its_picture() {
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.file_sha256 = Some(vec![0xab; 32]);
+        let mut nested = wa::Message::default();
+        nested.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(nested);
+        let mut message = wa::Message::default();
+        message.audio_sticker_message = MessageField::some(wrapper);
+        let raw = Some(message.encode_to_vec());
+        let copies = ["one.webp", "two.webp"].map(|path| crate::archive::ArchivedSticker {
+            last_used: 0,
+            path: PathBuf::from(path),
+            raw: raw.clone(),
+        });
+        assert_eq!(archived_hash(&copies[0]), "ab".repeat(32));
+        assert_eq!(archived_hash(&copies[0]), archived_hash(&copies[1]));
     }
 }
