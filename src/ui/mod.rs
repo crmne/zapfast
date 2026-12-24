@@ -1524,6 +1524,18 @@ mod idle_tests {
             "Back returns to the list: {:?}",
             app.actions
         );
+
+        // Mirrored, Back starts the header from the right, as far in.
+        app.locale = crate::i18n::Locale::Arabic;
+        let (_, header) = run(&mut app, 480.0, Vec::new());
+        let header = header.expect("the conversation header is drawn");
+        let mirrored = ctx
+            .data(|data| data.get_temp::<egui::Rect>(conversation::back_button_id()))
+            .expect("Back is drawn");
+        assert!(
+            (480.0 - mirrored.right() - back_rect.left()).abs() < 1.0,
+            "back={mirrored:?}, was {back_rect:?}, header={header:?}"
+        );
     }
 
     #[test]
