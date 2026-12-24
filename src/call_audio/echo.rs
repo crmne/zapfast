@@ -465,7 +465,7 @@ mod tests {
                 .iter()
                 .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
                 .collect();
-            tap.rendered(&speaker.convert_engine(&frame));
+            tap.rendered(&speaker.convert(&frame));
             let mut chunk = *mic;
             canceller.process(&mut chunk);
             out.extend_from_slice(&chunk);
@@ -573,7 +573,7 @@ mod tests {
                 .iter()
                 .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
                 .collect();
-            second.rendered(&speaker.convert_engine(&frame));
+            second.rendered(&speaker.convert(&frame));
             chunk = *mic;
             canceller.process(&mut chunk);
             out.extend_from_slice(&chunk);
@@ -620,7 +620,7 @@ mod tests {
                     .iter()
                     .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
                     .collect();
-                tap.rendered(&speaker.convert_engine(&frame));
+                tap.rendered(&speaker.convert(&frame));
             }
             let mut chunk = *mic;
             canceller.process(&mut chunk);
@@ -951,7 +951,7 @@ mod tests {
             rate: 48_000,
             channels: 1,
         });
-        let played = speaker.convert_engine(&frame);
+        let played = speaker.convert(&frame);
         let mut back = Vec::new();
         for sample in played {
             down.push(sample, |s| back.push(s));

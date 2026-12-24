@@ -50,7 +50,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // The whole window, minus the strip macOS keeps for the traffic lights.
     let screen = ctx.content_rect();
     let screen = screen.with_min_y(screen.top() + theme::titlebar_inset(ctx));
-    egui::Area::new(egui::Id::unique(SURFACE))
+    let response = egui::Area::new(egui::Id::unique(SURFACE))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
@@ -94,6 +94,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    if app.call_surface_raise {
+        app.call_surface_raise = false;
+        ctx.move_to_top(response.response.layer_id);
+    }
 }
 
 /// The strip a call keeps at the bottom of the window while the reader is
@@ -108,54 +112,119 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let peer = app.call_name();
     let status = status(app.locale, &call);
+    let locale = app.locale;
     egui::Panel::bottom("call-strip")
         .show_separator_line(false)
         .frame(
             Frame::new()
                 .fill(palette.accent)
-                .inner_margin(Margin::symmetric(14, 6)),
+                .inner_margin(Margin::symmetric(14, 8)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let icon = if call.video { Icon::Video } else { Icon::Phone };
-                theme::icon(ui, icon, 15.0, palette.on_accent);
-                theme::text(ui, peer, theme::semibold(13.0), palette.on_accent);
-                theme::text(ui, status, theme::medium(13.0), palette.on_accent);
-                if !call.phase.is_live() {
-                    return;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let locale = app.locale;
-                    let hang_up = gettext(locale, "Hang up").into_owned();
-                    if theme::icon_button(
-                        ui,
-                        Icon::PhoneOff,
-                        16.0,
-                        palette.on_accent,
-                        palette.on_accent,
-                        &hang_up,
+            let (strip_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::hover());
+            let mut hangup_clicked = false;
+            // The strip itself is a way back too. It is registered before its
+            // buttons, so they keep their own hover and clicks, and takes no
+            // keyboard focus, which the button beside it offers.
+            let mut return_clicked = call.phase.is_live()
+                && ui
+                    .interact(
+                        strip_rect,
+                        ui.scope_id().with("call-strip-banner"),
+                        egui::Sense::CLICK,
                     )
-                    .clicked()
-                    {
-                        app.actions.push(Action::HangupCall);
-                    }
-                    let back = gettext(locale, "Return to the call").into_owned();
-                    let response = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(&back)
-                                .font(theme::semibold(13.0))
-                                .color(palette.on_accent),
-                        )
-                        .frame(false),
-                    );
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        app.actions.push(Action::ReturnToCall);
-                    }
-                });
-            });
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+            let mut left_max_x = strip_rect.right();
+            if call.phase.is_live() {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(strip_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let hang_up = gettext(locale, "Hang up").into_owned();
+                        let hangup_response = theme::icon_button(
+                            ui,
+                            Icon::PhoneOff,
+                            16.0,
+                            palette.on_accent,
+                            palette.on_accent,
+                            &hang_up,
+                        );
+                        if hangup_response.clicked() {
+                            hangup_clicked = true;
+                        }
+                        let back = gettext(locale, "Return to the call").into_owned();
+                        let pill_id = ui.scope_id().with("return-to-call-pill");
+                        let hovered = ui
+                            .ctx()
+                            .data(|data| data.get_temp::<bool>(pill_id))
+                            .unwrap_or(false);
+                        let pill_fill = if hovered {
+                            palette.on_accent.gamma_multiply(0.24)
+                        } else {
+                            palette.on_accent.gamma_multiply(0.16)
+                        };
+                        let response = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(&back)
+                                    .font(theme::semibold(13.0))
+                                    .color(palette.on_accent),
+                            )
+                            .fill(pill_fill)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(vec2(0.0, 24.0)),
+                        );
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(pill_id, response.hovered()));
+                        left_max_x = (response.rect.left() - 12.0).max(strip_rect.left());
+                        if response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            return_clicked = true;
+                        }
+                    },
+                );
+            }
+            let left_rect =
+                Rect::from_min_max(strip_rect.min, egui::pos2(left_max_x, strip_rect.bottom()));
+            if left_rect.width() > 20.0 {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.set_clip_rect(left_rect);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let icon = if call.video { Icon::Video } else { Icon::Phone };
+                        theme::icon(ui, icon, 15.0, palette.on_accent);
+                        let status_galley = ui.painter().layout_no_wrap(
+                            status.clone(),
+                            theme::medium(13.0),
+                            palette.on_accent,
+                        );
+                        let status_w = status_galley.size().x + 8.0;
+                        let peer_max = (ui.available_width() - status_w).max(0.0);
+                        if peer_max > 12.0 {
+                            ui.allocate_ui(vec2(peer_max, left_rect.height()), |ui| {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    theme::text(ui, peer, theme::semibold(13.0), palette.on_accent);
+                                });
+                            });
+                        }
+                        theme::text(ui, status, theme::medium(13.0), palette.on_accent);
+                    },
+                );
+            }
+            if hangup_clicked {
+                app.actions.push(Action::HangupCall);
+            } else if return_clicked {
+                app.actions.push(Action::ReturnToCall);
+            }
         });
 }
 
@@ -755,25 +824,79 @@ fn ringing(
     area: Rect,
 ) {
     let locale = app.locale;
-    ui.vertical_centered(|ui| {
-        ui.add_space(area.height() * 0.18);
-        let size = (area.height() * 0.24).clamp(96.0, 160.0);
-        widgets::avatar(ui, palette, who.peer, &call.chat, size, who.picture);
-        ui.add_space(18.0);
-        theme::text(ui, who.peer, theme::bold(26.0), palette.text);
-        ui.add_space(6.0);
-        theme::text(
-            ui,
-            incoming_text(locale, call, who.caller),
-            theme::medium(15.0),
-            palette.secondary,
-        );
-        // Who is on the group call already, by their pictures.
-        let joined: Vec<&CallPerson> = who.people.iter().filter(|person| person.joined).collect();
-        if !joined.is_empty() {
-            ui.add_space(16.0);
-            faces(ui, palette, &joined);
-        }
+    if let Some(proxy) = app.call_proxy_confirmation() {
+        confirm_answer_without_proxy(ui, app, call.generation, proxy, palette, area);
+        return;
+    }
+    let proxy_note = app
+        .call_proxy_to_confirm()
+        .map(|_| super::dialogs::proxy_skipped_by_calls(locale));
+    // Everything above the answers stays above them: in a short window it
+    // scrolls rather than running into Accept and Decline.
+    let above = Rect::from_min_max(
+        area.min,
+        egui::pos2(area.right(), area.bottom() - CONTROL - 26.0 - CONTROL_GAP),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("ringing")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    // In a short window the picture and the space above it
+                    // give way first, so the name and the note stay in view.
+                    let note = proxy_note.as_ref().map_or(0.0, |note| {
+                        let width = ui.available_width();
+                        10.0 + ui.fonts_mut(|fonts| {
+                            fonts
+                                .layout(
+                                    note.clone(),
+                                    theme::regular(13.5),
+                                    palette.secondary,
+                                    width,
+                                )
+                                .size()
+                                .y
+                        })
+                    });
+                    let pictures = if who.people.iter().any(|person| person.joined) {
+                        16.0 + FACE
+                    } else {
+                        0.0
+                    };
+                    // The name, the call line, and the gaps egui keeps between them.
+                    let words = 120.0 + note + pictures;
+                    let room = (above.height() - words).max(0.0);
+                    let size = (area.height() * 0.24).clamp(96.0, 160.0).min(room);
+                    ui.add_space((area.height() * 0.18).min(room - size));
+                    // Too short even for a small picture: the words matter more.
+                    if size >= 40.0 {
+                        widgets::avatar(ui, palette, who.peer, &call.chat, size, who.picture);
+                        ui.add_space(18.0);
+                    }
+                    theme::text(ui, who.peer, theme::bold(26.0), palette.text);
+                    ui.add_space(6.0);
+                    theme::text(
+                        ui,
+                        incoming_text(locale, call, who.caller),
+                        theme::medium(15.0),
+                        palette.secondary,
+                    );
+                    // Answering would go around the proxy, so the prompt
+                    // says so first.
+                    if let Some(note) = proxy_note {
+                        ui.add_space(10.0);
+                        theme::paragraph(ui, note, theme::regular(13.5), palette.secondary);
+                    }
+                    // Who is on the group call already, by their pictures.
+                    let joined: Vec<&CallPerson> =
+                        who.people.iter().filter(|person| person.joined).collect();
+                    if !joined.is_empty() {
+                        ui.add_space(16.0);
+                        faces(ui, palette, &joined);
+                    }
+                });
+            });
     });
     bottom_row(ui, area, CONTROL + 26.0, |ui| {
         let gap = 72.0;
@@ -802,13 +925,66 @@ fn ringing(
             palette.on_accent,
             &accept,
             palette,
-            // Answering takes a few seconds; a second click would only ask again.
+            // Keep Accept disabled while the answer is pending.
             !app.call_being_answered(),
         )
         .clicked()
         {
             app.actions.push(Action::AnswerCall);
         }
+    });
+}
+
+/// The warning comes before the explicit answer in the same scroll area.
+fn confirm_answer_without_proxy(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    generation: u64,
+    proxy: crate::proxy::CallProxyKey,
+    palette: &Palette,
+    area: Rect,
+) {
+    let locale = app.locale;
+    let width = area.width().min(380.0);
+    let content = Rect::from_center_size(area.center(), vec2(width, area.height()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(("answer-without-proxy", generation))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                theme::paragraph(
+                    ui,
+                    gettext(locale, "Answer without the proxy?"),
+                    theme::semibold(16.0),
+                    palette.text,
+                );
+                ui.add_space(6.0);
+                theme::paragraph(
+                    ui,
+                    super::dialogs::proxy_skipped_by_calls(locale),
+                    theme::regular(13.5),
+                    palette.text,
+                );
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    let size = fastframe_ui::Size::Medium;
+                    let decline = gettext(locale, "Decline");
+                    if theme::pill_button_with_size(ui, palette, &decline, false, size).clicked() {
+                        app.actions.push(Action::DeclineCall);
+                    }
+                    let answer = gettext(locale, "Answer anyway");
+                    let enabled = !app.call_being_answered();
+                    let response = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            theme::pill_button_with_size(ui, palette, &answer, true, size)
+                        })
+                        .inner;
+                    if response.clicked() {
+                        app.actions
+                            .push(Action::AnswerCallWithoutProxy(generation, proxy));
+                    }
+                });
+            });
     });
 }
 

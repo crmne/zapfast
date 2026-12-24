@@ -875,6 +875,7 @@ fastframe_icons::icons! {
         Archive => "archive",
         ArrowDown => "arrow-down",
         ArrowLeft => lucide "arrow-left",
+        ArrowUpRight => "arrow-up-right",
         Ban => "ban",
         Bell => "bell",
         BellOff => "bell-off",
@@ -894,6 +895,7 @@ fastframe_icons::icons! {
         Clock => lucide "clock",
         Contact => "contact",
         Copy => lucide "copy",
+        Crop => "crop",
         Download => "download",
         Timer => "timer",
         Ellipsis => lucide "ellipsis",
@@ -904,7 +906,9 @@ fastframe_icons::icons! {
         FileText => "file-text",
         Forward => "forward",
         Gif => "gif",
+        Grid => "grid-3x3",
         Heart => "heart",
+        Highlighter => "highlighter",
         Image => "image",
         Inbox => "inbox",
         Info => lucide "info",
@@ -938,6 +942,7 @@ fastframe_icons::icons! {
         Play => lucide "play",
         Plus => lucide "plus",
         QrCode => "qr-code",
+        Redo => "redo-2",
         Refresh => lucide "refresh-cw",
         RotateLeft => "rotate-ccw",
         RotateRight => "rotate-cw",
@@ -949,6 +954,7 @@ fastframe_icons::icons! {
         ShieldOff => "shield-off",
         Smartphone => lucide "smartphone",
         Smile => "smile",
+        Square => lucide "square",
         SquarePen => lucide "square-pen",
         Star => "star",
         StarFill => "star-fill",
@@ -957,6 +963,7 @@ fastframe_icons::icons! {
         Sun => lucide "sun",
         Tag => "tag",
         Trash => lucide "trash-2",
+        Undo => "undo-2",
         User => lucide "user",
         UserMinus => "user-minus",
         UserPlus => "user-plus",
@@ -1095,16 +1102,22 @@ pub fn logo(ui: &egui::Ui, center: egui::Pos2, diameter: f32, disc: Color32, gly
 /// A pill-shaped text button: filled for the primary action, outlined
 /// otherwise. fastframe-ui's button, which the look draws as a pill.
 pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: bool) -> Response {
+    pill_button_with_size(ui, palette, label, primary, fastframe_ui::Size::Large)
+}
+
+pub(crate) fn pill_button_with_size(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    label: &str,
+    primary: bool,
+    size: fastframe_ui::Size,
+) -> Response {
     let role = if primary {
         fastframe_ui::ButtonRole::Primary
     } else {
         fastframe_ui::ButtonRole::Normal
     };
-    let response = ui.add(
-        fastframe_ui::Button::new(label)
-            .role(role)
-            .size(fastframe_ui::Size::Large),
-    );
+    let response = ui.add(fastframe_ui::Button::new(label).role(role).size(size));
     reveal_focus(&response);
     focus_outline_on_fill(
         ui,

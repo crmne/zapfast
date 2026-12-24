@@ -83,6 +83,8 @@ keeping the chat open and showing the retry error,
 the bubble, `motion-preview` opens the photo in the full-window viewer, and
 `motion-viewer` plays its clip there over the photo. `carousel-viewer` opens a
 carousel card's picture in the viewer, among the card's other pictures.
+`--demo-page group-admin-message-menu` shows a member's recent message in a
+group we run with its menu open, where **Delete for everyone** is offered.
 `--demo-page private-reply-menu` shows a group message's menu with **Reply
 privately**, `private-reply` the sender's chat with the group quote in the
 composer, and `private-reply-locked-source` the same quote while its group is
@@ -121,6 +123,7 @@ include the arrows in a screenshot.
 Use `--demo-page shared-contact` for an offline shared-contact card with synthetic
 vCard data, or `--demo-page interactive` for text and button messages, or
 `--demo-page interactive-media` for messages with an image, and
+`--demo-page interactive-document` for PDF and ZIP attachments,
 `--demo-page interactive-list` for a list message,
 `--demo-page interactive-list-dialog` for its grouped choice dialog, `--demo-page carousel`
 for a scrolling strip or `--demo-page carousel-pair` for two cards, and `--demo-page poll-empty`, `poll-voted`, or `poll-results`

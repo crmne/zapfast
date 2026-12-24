@@ -284,7 +284,9 @@ struct Layout {
     channels: u16,
 }
 
-/// One speaker stream's conversion from the call's mono audio to what the device wants.
+/// Turns the engine's frames into the interleaved samples one speaker stream wants. The resampler
+/// carries on from one frame into the next, so a frame's edge puts no step in the waveform, which
+/// is heard as crackle under the peer's voice.
 struct Playback {
     channels: u16,
     resampler: Option<SpeakerResampler>,
@@ -293,40 +295,26 @@ struct Playback {
 impl Playback {
     fn new(layout: Layout) -> Self {
         Self {
-            channels: layout.channels,
+            channels: layout.channels.max(1),
             resampler: (layout.rate != RATE && layout.rate != 0)
                 .then(|| SpeakerResampler::new(RATE, layout.rate)),
         }
     }
 
-    #[cfg(test)]
-    fn convert_engine(&mut self, frame: &[i16]) -> Vec<f32> {
-        let mono: Vec<f32> = frame
+    /// Turns an engine frame into the interleaved samples this device wants.
+    fn convert(&mut self, frame: &[i16]) -> Vec<f32> {
+        let mut mono: Vec<f32> = frame
             .iter()
             .map(|sample| f32::from(*sample) / f32::from(i16::MAX))
             .collect();
-        self.convert(&mono)
-    }
-
-    /// Turns the call's samples into the interleaved samples this device wants.
-    fn convert(&mut self, mono: &[f32]) -> Vec<f32> {
-        let mut at_rate = match &mut self.resampler {
-            Some(resampler) => resampler.process(mono),
-            None => mono.to_vec(),
-        };
-        // The sinc's negative lobes can carry a peak the limiter held at full scale past it.
-        for sample in &mut at_rate {
-            *sample = sample.clamp(-1.0, 1.0);
+        if let Some(resampler) = &mut self.resampler {
+            mono = resampler.process(&mono);
         }
-        if self.channels <= 1 {
-            return at_rate;
-        }
-        let channels = usize::from(self.channels);
-        let mut out = Vec::with_capacity(at_rate.len() * channels);
-        for sample in at_rate {
-            out.extend(std::iter::repeat_n(sample, channels));
-        }
-        out
+        // The sinc's negative lobes can carry a full-scale peak past full scale.
+        mono.into_iter()
+            .map(|sample| sample.clamp(-1.0, 1.0))
+            .flat_map(|sample| std::iter::repeat_n(sample, usize::from(self.channels)))
+            .collect()
     }
 }
 
@@ -1435,7 +1423,6 @@ fn write_speaker(
         }
     };
     let mut playback = Playback::new(sink.layout());
-    let mut level = chain::VoiceLevel::new();
     let mut last_position = Duration::ZERO;
     let mut quiet_since: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
@@ -1449,10 +1436,7 @@ fn write_speaker(
         }
         // Silencing reaches what the player already holds too, not only the frames still to come.
         sink.set_silenced(muted.load(Ordering::Relaxed));
-        let voice = level.process(&frame);
-        if !voice.is_empty() {
-            sink.append(playback.convert(&voice));
-        }
+        sink.append(playback.convert(&frame));
         accepted.store(true, Ordering::Relaxed);
         if sink.failed() {
             // Reopened the way a stalled stream is.
@@ -1913,15 +1897,24 @@ mod tests {
 
     #[test]
     fn the_speaker_gets_the_layout_its_device_wants() {
-        let frame: Vec<f32> = (0..FRAME_SAMPLES)
-            .map(|index| if index % 2 == 0 { 0.5 } else { -0.5 })
+        let frame: Vec<i16> = (0..FRAME_SAMPLES)
+            .map(|index| if index % 2 == 0 { 16_384 } else { -16_384 })
             .collect();
-        let convert = |rate, channels| Playback::new(Layout { rate, channels }).convert(&frame);
-        // A mono device at the call's own rate gets the frame back.
-        assert_eq!(convert(RATE, 1), frame);
+        // A mono device at the call's own rate gets the frame back, scaled to `f32`.
+        let same = Playback::new(Layout {
+            rate: RATE,
+            channels: 1,
+        })
+        .convert(&frame);
+        assert_eq!(same.len(), FRAME_SAMPLES);
+        assert!((same[0] - 0.5).abs() < 1e-3 && (same[1] + 0.5).abs() < 1e-3);
 
         // A 48 kHz stereo device gets three samples per input sample, on both channels.
-        let wide = convert(48_000, 2);
+        let wide = Playback::new(Layout {
+            rate: 48_000,
+            channels: 2,
+        })
+        .convert(&frame);
         assert_eq!(wide.len(), FRAME_SAMPLES * 6);
         for pair in wide.chunks(2) {
             assert_eq!(pair[0], pair[1], "both channels carry the same mono sample");
@@ -1950,7 +1943,7 @@ mod tests {
             let mut playback = Playback::new(Layout { rate, channels: 1 });
             let played: Vec<f32> = tone
                 .chunks(FRAME_SAMPLES)
-                .flat_map(|frame| playback.convert_engine(frame))
+                .flat_map(|frame| playback.convert(frame))
                 .collect();
             // The largest step a 440 Hz tone at this level can take between two device samples,
             // with room for rounding. A frame edge that held its last sample broke this.
@@ -2015,70 +2008,28 @@ mod tests {
         assert!(samples.windows(2).all(|pair| pair[1] >= pair[0]));
     }
 
-    /// Part of a chunk waits for the rest, and a full-scale voice stays inside full scale all the
-    /// way to the device, including the peak the resampler builds between two full-scale samples.
+    /// The peak the resampler builds between two full-scale samples stays inside full scale on its
+    /// way to the device.
     #[test]
-    fn the_voice_level_carries_partial_chunks_and_never_clips() {
-        let mut level = chain::VoiceLevel::new();
-        assert!(level.process(&[i16::MAX; 100]).is_empty());
-        let out = level.process(&[i16::MAX; 220]);
-        assert_eq!(out.len(), 320);
-        assert!(out.iter().all(|sample| sample.abs() <= 1.0));
-
-        let mut pulses = vec![0.0_f32; FRAME_SAMPLES];
+    fn the_speaker_never_clips() {
+        let mut pulses = vec![0_i16; FRAME_SAMPLES];
         for at in (0..FRAME_SAMPLES - 1).step_by(40) {
-            pulses[at] = 1.0;
-            pulses[at + 1] = 1.0;
+            pulses[at] = i16::MAX;
+            pulses[at + 1] = i16::MAX;
         }
+        let full: Vec<f32> = pulses
+            .iter()
+            .map(|s| f32::from(*s) / f32::from(i16::MAX))
+            .collect();
         for rate in [44_100_u32, 48_000] {
-            let mut resampler = SpeakerResampler::new(RATE, rate);
-            let raw = resampler.process(&pulses);
+            let raw = SpeakerResampler::new(RATE, rate).process(&full);
             assert!(
                 raw.iter().any(|sample| sample.abs() > 1.0),
                 "{rate} Hz: no overshoot"
             );
-            let mut playback = Playback::new(Layout { rate, channels: 2 });
-            for input in [&pulses[..], &out[..]] {
-                let played = playback.convert(input);
-                assert!(played.iter().all(|sample| sample.abs() <= 1.0), "{rate} Hz");
-            }
+            let played = Playback::new(Layout { rate, channels: 2 }).convert(&pulses);
+            assert!(played.iter().all(|sample| sample.abs() <= 1.0), "{rate} Hz");
         }
-    }
-
-    /// A quiet, speech-like voice comes out louder once the level has settled, without being
-    /// raised past the leveller's ceiling.
-    #[test]
-    fn the_voice_level_raises_quiet_speech() {
-        // Harmonics of 150 Hz at about -25 dBFS RMS, swelling in 4 Hz syllables.
-        let speech: Vec<i16> = (0..RATE as usize * 4)
-            .map(|at| {
-                let t = at as f32 / RATE as f32;
-                let syllable = 0.5 - 0.5 * (std::f32::consts::TAU * 4.0 * t).cos();
-                let voice: f32 = (1..=12)
-                    .map(|harmonic| {
-                        (std::f32::consts::TAU * 150.0 * harmonic as f32 * t).sin()
-                            / harmonic as f32
-                    })
-                    .sum();
-                (voice * syllable * 0.06 * f32::from(i16::MAX)) as i16
-            })
-            .collect();
-        let mut level = chain::VoiceLevel::new();
-        let out: Vec<f32> = speech
-            .chunks(FRAME_SAMPLES)
-            .flat_map(|frame| level.process(frame))
-            .collect();
-        let rms = |samples: &[f32]| {
-            (samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / samples.len() as f64)
-                .sqrt()
-        };
-        let half = out.len() / 2;
-        let input: Vec<f32> = speech[speech.len() - (out.len() - half)..]
-            .iter()
-            .map(|sample| f32::from(*sample) / f32::from(i16::MAX))
-            .collect();
-        let gain_db = 20.0 * (rms(&out[half..]) / rms(&input)).log10();
-        assert!((6.0..=18.5).contains(&gain_db), "gain {gain_db} dB");
     }
 
     /// A 6 kHz tone crosses frame boundaries at nearly full level and without images, where linear
