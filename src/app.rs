@@ -10111,6 +10111,12 @@ impl App {
             }
             Action::OpenStatusPost { sender, id } => {
                 self.status_composing = false;
+                // The viewer is drawn in the Updates pane, so a tap from a chat
+                // takes the window there first: setting the viewer while the
+                // pane shows a conversation looks like nothing happened.
+                if self.page != Page::Updates {
+                    self.apply(Action::Open(Page::Updates), ctx);
+                }
                 let run = crate::ui::updates::run(
                     &self.statuses,
                     &sender,

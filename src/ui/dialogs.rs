@@ -1442,10 +1442,19 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui,
         crate::i18n::gettext(
             app.locale,
-            "A native WhatsApp client built with Rust, egui, fastframe and whatsapp-rust. Messages are end-to-end encrypted on this device.",
+            "Built on ZapFast, the open-source WhatsApp client written in Rust with egui, fastframe and whatsapp-rust. Messages are end-to-end encrypted on this device.",
         ),
         theme::regular(13.0),
         palette.text,
+    );
+    theme::paragraph(
+        ui,
+        crate::i18n::gettext(
+            app.locale,
+            "ZapFast is by crmne and its contributors, under the MIT licence.",
+        ),
+        theme::regular(12.5),
+        palette.secondary,
     );
     theme::paragraph(
         ui,

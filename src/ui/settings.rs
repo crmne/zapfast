@@ -1162,7 +1162,7 @@ fn sections(app: &App) -> Vec<Section> {
     let mut about_section = Section::new(translated(locale, "About"));
     about_section.block(
         vec![
-            "ZapFast".into(),
+            app.settings.app_name().to_owned(),
             translated(locale, "Keyboard shortcuts"),
             translated(locale, "Source code"),
         ],
