@@ -20,6 +20,9 @@ use crate::settings::{NotificationSound, Settings};
 /// The largest audio file kept as a notification sound.
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 
+/// How the name of an archive set aside because it would not open begins.
+pub const SET_ASIDE_ARCHIVE: &str = "archive-unreadable-";
+
 /// Where the message and mention sounds' copies live, under the app's state
 /// folder.
 pub fn settings_root(state: &Path) -> PathBuf {
@@ -92,22 +95,32 @@ fn managed(path: &Path, root: &Path) -> Option<PathBuf> {
     moved.is_file().then_some(moved)
 }
 
-/// Deletes every copy under `root` that `keep` does not name, and the folders
-/// it leaves empty.
+/// The folder a copy is in, by name.
+fn copy_folder(copy: &Path) -> Option<&OsStr> {
+    copy.parent()?.file_name()
+}
+
+/// Deletes the copies under `root` in folders `keep` does not name. Only
+/// folders [`import`] makes are looked in, never one a link leads to, so
+/// anything else put under `root` stays. Copies are told apart by folder, not
+/// by file name, which some file systems spell differently than it was saved.
 fn collect(root: &Path, keep: &[PathBuf]) {
     let Ok(folders) = std::fs::read_dir(root) else {
         return;
     };
-    for folder in folders
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-    {
+    for folder in folders.flatten() {
+        let name = folder.file_name();
+        // The entry's own type: a link is not a folder here.
+        if !folder.file_type().is_ok_and(|kind| kind.is_dir())
+            || !is_copy_folder(&name)
+            || keep.iter().any(|copy| copy_folder(copy) == Some(&name))
+        {
+            continue;
+        }
+        let folder = folder.path();
         if let Ok(files) = std::fs::read_dir(&folder) {
-            for file in files.flatten().map(|entry| entry.path()) {
-                if !keep.contains(&file)
-                    && let Err(error) = std::fs::remove_file(&file)
-                {
+            for file in files.flatten() {
+                if let Err(error) = std::fs::remove_file(file.path()) {
                     log::debug!("could not delete an unused notification sound: {error}");
                 }
             }
@@ -115,6 +128,19 @@ fn collect(root: &Path, keep: &[PathBuf]) {
         // Only a folder left empty goes.
         let _ = std::fs::remove_dir(&folder);
     }
+}
+
+/// Whether an archive that would not open was set aside in `account_state`:
+/// its chats may name copies the archive in use knows nothing about.
+fn archive_set_aside(account_state: &Path) -> bool {
+    std::fs::read_dir(account_state).map_or(true, |entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(SET_ASIDE_ARCHIVE)
+        })
+    })
 }
 
 /// At startup, before anything imports: points the message and mention
@@ -173,7 +199,9 @@ pub fn adopt_setting(settings: &mut Settings, mention: bool, from: &Path, to: Pa
     current
 }
 
-/// [`tidy`] for the chats' own sounds in one account's archive.
+/// [`tidy`] for the chats' own sounds in one account's archive. Nothing is
+/// deleted unless every chat's sound could be read, nor while an older
+/// archive is set aside.
 pub fn tidy_chat_sounds(archive: &Archive, account_state: &Path) {
     let root = chat_root(account_state);
     let sounds = match archive.chat_sounds() {
@@ -199,7 +227,9 @@ pub fn tidy_chat_sounds(archive: &Archive, account_state: &Path) {
         }
         keep.push(copy);
     }
-    collect(&root, &keep);
+    if !archive_set_aside(account_state) {
+        collect(&root, &keep);
+    }
 }
 
 /// The chats whose own sounds name a file of the person's own.
@@ -350,6 +380,74 @@ mod tests {
         );
         assert!(adopt_setting(&mut settings, false, &own, named.clone()));
         assert_eq!(settings.message_sound, Custom(named));
+    }
+
+    #[test]
+    fn startup_deletes_only_copies_zapfast_made() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let sounds = settings_root(&state);
+        let source = root.path().join("ding.wav");
+        std::fs::write(&source, wav(800)).unwrap();
+        let unused = import(&source, &sounds).unwrap();
+        let own = sounds.join("mine");
+        std::fs::create_dir(&own).unwrap();
+        std::fs::write(own.join("bell.wav"), "bell").unwrap();
+        std::fs::write(sounds.join("loose.wav"), "loose").unwrap();
+        // A folder of the person's own behind a link named as a copy's is.
+        let music = root.path().join("music");
+        std::fs::create_dir(&music).unwrap();
+        std::fs::write(music.join("song.wav"), "song").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&music, sounds.join("0123456789abcdef")).unwrap();
+        tidy(&mut Settings::default(), &state);
+        assert!(!unused.exists());
+        assert!(own.join("bell.wav").exists());
+        assert!(sounds.join("loose.wav").exists());
+        assert!(music.join("song.wav").exists());
+    }
+
+    /// macOS may list a name in another Unicode spelling than it was saved
+    /// in; the copy is still the one named.
+    #[test]
+    fn a_named_copy_stays_however_its_file_name_is_spelled() {
+        let root = tempfile::tempdir().unwrap();
+        let sounds = settings_root(root.path());
+        let source = root.path().join("cafe\u{301}.wav");
+        std::fs::write(&source, wav(800)).unwrap();
+        let copy = import(&source, &sounds).unwrap();
+        let mut settings = Settings {
+            message_sound: Custom(copy.with_file_name("caf\u{e9}.wav")),
+            ..Settings::default()
+        };
+        tidy(&mut settings, root.path());
+        assert!(copy.exists());
+    }
+
+    #[test]
+    fn chat_copies_stay_while_a_chat_sound_or_an_older_archive_is_unread() {
+        let root = tempfile::tempdir().unwrap();
+        let sounds = chat_root(root.path());
+        let source = root.path().join("ada.wav");
+        std::fs::write(&source, wav(800)).unwrap();
+        let copy = import(&source, &sounds).unwrap();
+        let archive = Archive::in_memory().unwrap();
+
+        let old = root.path().join(format!("{SET_ASIDE_ARCHIVE}1.db"));
+        std::fs::write(&old, "").unwrap();
+        tidy_chat_sounds(&archive, root.path());
+        assert!(copy.exists(), "the archive set aside may name it");
+        std::fs::remove_file(&old).unwrap();
+
+        archive.ensure_chat("1@s.whatsapp.net", "Ada").unwrap();
+        archive.set_unreadable_sound("1@s.whatsapp.net");
+        tidy_chat_sounds(&archive, root.path());
+        assert!(copy.exists(), "a sound from a newer version may name it");
+        archive
+            .set_notification_sound("1@s.whatsapp.net", None)
+            .unwrap();
+        tidy_chat_sounds(&archive, root.path());
+        assert!(!copy.exists());
     }
 
     #[test]

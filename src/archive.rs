@@ -1163,7 +1163,8 @@ impl Archive {
         Ok(())
     }
 
-    /// Every chat with a notification sound of its own.
+    /// Every chat with a notification sound of its own; an error if any of
+    /// them cannot be read.
     pub fn chat_sounds(&self) -> Result<Vec<(String, crate::settings::NotificationSound)>> {
         let mut statement = self.connection.prepare(
             "SELECT id, notification_sound FROM chats WHERE notification_sound IS NOT NULL",
@@ -1174,11 +1175,27 @@ impl Archive {
         let mut sounds = Vec::new();
         for row in rows {
             let (id, sound) = row?;
-            if let Ok(sound) = serde_json::from_str(&sound) {
-                sounds.push((id, sound));
-            }
+            let sound = serde_json::from_str(&sound).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            sounds.push((id, sound));
         }
         Ok(sounds)
+    }
+
+    /// A chat's sound as a version this one does not know would save it.
+    #[cfg(test)]
+    pub(crate) fn set_unreadable_sound(&self, id: &str) {
+        self.connection
+            .execute(
+                "UPDATE chats SET notification_sound = '{\"later\":1}' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
     }
 
     /// A chat's own voice message speed; `None` follows Settings. Any other

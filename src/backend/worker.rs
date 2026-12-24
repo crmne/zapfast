@@ -1787,7 +1787,7 @@ fn set_aside_unreadable_archive(dirs: &AccountDirs) -> std::io::Result<PathBuf> 
     let stamp = jiff::ZonedDateTime::now()
         .strftime("%Y%m%d-%H%M%S")
         .to_string();
-    let kept = archive.with_file_name(format!("archive-unreadable-{stamp}.db"));
+    let kept = archive.with_file_name(format!("{}{stamp}.db", crate::sounds::SET_ASIDE_ARCHIVE));
     std::fs::rename(&archive, &kept)?;
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut from = archive.clone().into_os_string();
