@@ -67,6 +67,9 @@ pub struct Account {
     pub(crate) chat_export_allowed_sent: Option<bool>,
     pub(crate) attachment_drafts: HashMap<ChatId, AttachmentDraft>,
     pub(crate) draft_mentions: HashMap<ChatId, Vec<ComposerMention>>,
+    /// A voice message the worker refused, kept with its chat so it can be
+    /// sent again from that chat or discarded.
+    pub(crate) unsent_voice: Option<(ChatId, Vec<f32>)>,
     pub search: String,
     pub search_selected: Option<ChatId>,
     pub search_hits: Vec<Message>,
@@ -278,6 +281,7 @@ impl Account {
             chat_export_allowed_sent: None,
             draft_mentions: HashMap::new(),
             attachment_drafts: HashMap::new(),
+            unsent_voice: None,
             search: String::new(),
             search_selected: None,
             search_hits: Vec::new(),
