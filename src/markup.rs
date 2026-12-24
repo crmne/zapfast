@@ -350,6 +350,25 @@ pub fn links(text: &str) -> Vec<String> {
     found
 }
 
+/// Where the web and mail addresses in `text` stand, in order, found the way
+/// a bubble underlines them.
+pub fn link_ranges(text: &str) -> Vec<Range<usize>> {
+    let whole = Span {
+        text: text.to_owned(),
+        ..Default::default()
+    };
+    // Without mentions to name, the spans hold every character of the text.
+    let mut end = 0;
+    link_and_mention(whole, &[])
+        .into_iter()
+        .filter_map(|span| {
+            let start = end;
+            end += span.text.len();
+            span.link.map(|_| start..end)
+        })
+        .collect()
+}
+
 /// Plain text with resolved mentions, used in previews.
 pub fn plain(text: &str, mentions: &[Mention]) -> String {
     parse(text, mentions)
