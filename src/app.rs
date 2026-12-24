@@ -5500,7 +5500,7 @@ impl App {
             }
             Event::SyncProgress(percent) => self.sync_percent = Some(percent),
             Event::OlderFetched { chat, more, silent } => {
-                let conversation = self.conversations.entry(chat).or_default();
+                let conversation = self.conversations.entry(chat.clone()).or_default();
                 if silent {
                     // A background page is not an answer to a request the
                     // reader made: it must not clear the spinner of a
@@ -5530,6 +5530,11 @@ impl App {
                 // empty chat has nothing to page from, and staying complete
                 // keeps its chip and the link that retries the phone (#842).
                 conversation.complete = conversation.messages.is_empty();
+                // An answer that came after its request timed out is only in
+                // the archive: read an empty chat again, or it stays empty.
+                if conversation.complete && conversation.requested && more {
+                    self.backend.send(Command::LoadChat { chat, before: None });
+                }
             }
             Event::ReceiptsPrivacy { disabled } => self.account_receipts_off = disabled,
             Event::AccountPrivacy { values, failed } => {
@@ -18787,6 +18792,33 @@ mod tests {
         assert!(
             conversation.phone_waiting(),
             "the retry waits out the phone's cooldown"
+        );
+    }
+
+    /// The phone may answer an empty chat's link after the request timed out.
+    /// Those messages are only filed, so the chat is read again (#842).
+    #[test]
+    fn a_late_phone_answer_fills_an_empty_chat() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "late@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.complete = true;
+        conversation.requested = true;
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                silent: false,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::LoadChat { chat: read, before: None } if read == chat
+            ))
         );
     }
 
