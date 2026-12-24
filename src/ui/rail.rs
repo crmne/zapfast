@@ -30,14 +30,15 @@ const AVATAR: f32 = 32.0;
 /// the avatar, and beside each (the rail is a plate and twice this wide), so a
 /// plate sits as far from the window's top and bottom as from its side.
 const GAP: f32 = 8.0;
+/// The least room between a destination's count and the rail's right edge.
+const BADGE_MARGIN: f32 = 2.0;
 /// The least height the chats' avatars take. If the rail cannot fit this
 /// and both groups, the whole rail scrolls below the window buttons.
 const MIN_AVATARS: f32 = 64.0;
 /// Width of the line between the destinations and the chats' avatars.
 const DIVIDER: f32 = 24.0;
-/// How far below the window's top the macOS traffic lights end, centred as
-/// they are in the 60-point title bar, with a little room under them.
-const LIGHTS_CLEARANCE: f32 = theme::TOP_BAR_HEIGHT / 2.0 + 12.0;
+/// The left margin of the chat list's and the conversation's headers.
+const HEADER_MARGIN: f32 = 14.0;
 
 /// Where the rail was laid out, for layout tests.
 pub(crate) fn rect_id() -> egui::Id {
@@ -54,10 +55,40 @@ pub fn destination_id(destination: Destination) -> egui::Id {
 /// screen. The caption buttons ZapFast draws on the left (GNOME) are not
 /// counted here: headers measure their room from `ui::caption_room`.
 pub fn lights_overhang(ctx: &egui::Context) -> f32 {
+    lights_past(ctx, WIDTH)
+}
+
+/// How far the macOS traffic lights reach into a header that starts `left`
+/// points from the window's edge, past the header's own margin. Their
+/// footprint already ends AppKit's gap after the zoom button, so the margin
+/// is not added to it.
+pub(crate) fn lights_past(ctx: &egui::Context, left: f32) -> f32 {
     if !theme::macos_chrome(ctx) {
         return 0.0;
     }
-    (theme::traffic_light_inset(ctx) - WIDTH).max(0.0)
+    (theme::traffic_light_inset(ctx) - left - HEADER_MARGIN).max(0.0)
+}
+
+/// Where a destination's count was drawn, for layout tests.
+pub(crate) fn badge_rect_id(destination: Destination) -> egui::Id {
+    egui::Id::unique(("nav-rail-badge", destination as u8))
+}
+
+/// The height of the window buttons' row over the rail's top. The first
+/// plate starts [`GAP`] under it, as far as every plate sits from the rail's
+/// side. Beside the list the row is the title bar the buttons share with the
+/// headers. With the list hidden, macOS's lights have a strip of their own
+/// above the rail instead ([`super::macos_title_strip`]), and the caption
+/// buttons ZapFast draws on the left (GNOME's) their own row. Zero when no
+/// buttons sit over the rail.
+pub(crate) fn buttons_row(ctx: &egui::Context, hidden: bool, strip: bool) -> f32 {
+    if strip || theme::traffic_light_inset(ctx) <= 0.0 {
+        0.0
+    } else if !hidden || theme::macos_chrome(ctx) {
+        theme::TOP_BAR_HEIGHT
+    } else {
+        theme::caption_footprint(ctx).height
+    }
 }
 
 /// A place the rail leads to.
@@ -186,30 +217,46 @@ impl Destination {
 /// offers to show it again and stands beside the conversation.
 pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     let palette = app.palette;
+    let strip = super::macos_title_strip(app, ui.ctx());
+    // Beside the list, the window's buttons over the rail (the traffic
+    // lights, or the caption buttons ZapFast draws on the left) sit in one
+    // title bar with the headers, so the rail's top takes the list's colour.
+    let title_bar = !hidden && buttons_row(ui.ctx(), hidden, strip) > 0.0;
     // Its own panel id: sharing the list's would hand that resizable panel
     // this narrow width, and it would save it as the list's width.
     let panel = egui::Panel::left("chat-rail")
         .resizable(false)
         .exact_size(WIDTH)
         .show_separator_line(false)
-        .frame(Frame::new().fill(palette.rail()).inner_margin(Margin::ZERO));
+        .frame(
+            Frame::new()
+                .fill(if title_bar {
+                    egui::Color32::TRANSPARENT
+                } else {
+                    palette.rail()
+                })
+                .inner_margin(Margin::ZERO),
+        );
     let response = panel.show(ui, |ui| {
+        if title_bar {
+            // Side by side, never one over the other: a translucent palette
+            // would show both.
+            let rect = ui.max_rect();
+            let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + theme::TOP_BAR_HEIGHT);
+            ui.painter().rect_filled(bar, 0.0, palette.sidebar());
+            ui.painter().rect_filled(rest, 0.0, palette.rail());
+        }
         // The avatars keep the spacing they always had; the rest is tight.
         let row_gap = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
-        if super::macos_title_strip(app, ui.ctx()) {
-            // The lights have a strip of their own above the rail. Its
-            // destinations stay where they are beside the list.
-            let below = (LIGHTS_CLEARANCE - super::title_strip_height(ui.ctx())).max(GAP);
-            let (strip, _) = ui.allocate_exact_size(vec2(width, below), Sense::hover());
-            super::titlebar_drag(ui, strip);
-        } else if theme::traffic_light_inset(ui.ctx()) > 0.0 {
-            // The traffic lights, or the caption buttons ZapFast draws where
-            // the desktop puts them on the left (GNOME's round ones end 42
-            // points down), take the rail's top; it starts under them.
-            let (strip, _) = ui.allocate_exact_size(vec2(width, LIGHTS_CLEARANCE), Sense::hover());
-            super::titlebar_drag(ui, strip);
+        let above = buttons_row(ui.ctx(), hidden, strip);
+        if above > 0.0 || strip {
+            // The window's buttons take the rail's top, or the strip above
+            // it: the first plate starts as far under them as it sits from
+            // the rail's side, and the room above it drags the window.
+            let (top, _) = ui.allocate_exact_size(vec2(width, above + GAP), Sense::hover());
+            super::titlebar_drag(ui, top);
         } else {
             ui.add_space(GAP);
         }
@@ -453,14 +500,29 @@ fn destination_button(
         };
         theme::paint_icon(ui, icon, plate, ICON * scale, tint);
         if badge > 0 {
-            widgets::unread_indicator(
+            // Ringed in what lies behind it, mostly the plate when it is
+            // lit. A vibrant window's tint, or a translucent rail, would
+            // paint that colour a second time, so the badge has no ring there.
+            let behind = if lit {
+                palette.surface_active
+            } else if hovered {
+                palette.surface_hover
+            } else {
+                palette.rail()
+            };
+            let ring =
+                (behind.is_opaque() && !(palette.vibrant() && (lit || hovered))).then_some(behind);
+            // Inside the rail however wide the count.
+            let drawn = widgets::icon_badge(
                 ui,
                 palette,
-                plate.right_top() + vec2(-3.0, 5.0),
+                Rect::from_center_size(plate.center(), Vec2::splat(ICON)),
                 badge,
-                false,
-                false,
+                ring,
+                cell.right() - BADGE_MARGIN,
             );
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(badge_rect_id(destination), drawn));
         }
     }
     let response = response.on_hover_text(label).tab_stop(stop);

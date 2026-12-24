@@ -161,7 +161,9 @@ fn common_setup(app: &mut App) {
         .conversations
         .get_mut(super::SAMPLES[0].id)
         .and_then(|chat| chat.message_mut("ada-sticker"))
-        && let Content::Sticker { media, animated } = &mut row.content
+        && let Content::Sticker {
+            media, animated, ..
+        } = &mut row.content
     {
         media.path = saved_sticker;
         *animated = false;
@@ -2116,7 +2118,7 @@ mod tests {
             "ringing",
             "video call with both pictures",
             "muted",
-            "device pickers",
+            "device menu",
             "entry in the chat",
             "incoming voice call",
             "voice call answered",
@@ -2147,7 +2149,7 @@ mod tests {
                     && app.call_remote_frame.is_some()
                     && app.call_local_frame.is_some(),
                 call.is_some_and(|call| call.muted),
-                app.call_devices_open,
+                app.call_device_menu_open,
                 app.call.is_none() && filed(app, ada),
                 phase == Some(CallPhase::Incoming) && call.is_some_and(|call| call.chat == grace),
                 phase == Some(CallPhase::Active)
@@ -2181,7 +2183,7 @@ mod tests {
         never_shown(&features, &seen);
         assert!(app.call.is_none(), "every call hung up");
         assert!(filed(&app, grace) && filed(&app, group));
-        assert!(!app.call_devices_open);
+        assert!(!app.call_device_menu_open);
         assert!(app.backend.is_offline());
     }
 
@@ -2347,7 +2349,7 @@ mod tests {
         assert!(matches!(&sent[0].content, Content::Text { text, .. }
             if text.starts_with("See you tonight! ") && !text.contains(':')));
         assert!(
-            matches!(&sent[1].content, Content::Sticker { animated: false, media }
+            matches!(&sent[1].content, Content::Sticker { animated: false, media, .. }
             if media.path.as_ref().unwrap().is_file())
         );
         for row in &ada.messages {

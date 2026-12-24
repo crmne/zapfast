@@ -792,36 +792,83 @@ pub fn call_duration(seconds: u64) -> String {
 
 /// Formats a phone number with a plus sign and country-appropriate grouping.
 pub fn phone(digits: &str) -> String {
+    formatted_phone(digits).to_string()
+}
+
+/// Whether a phone chat without a name matches `needle` (a search key) by its
+/// displayed number. Keeps the formatted title's `+` and word-prefix rules
+/// while caching the formatting, so a phone search does not parse every
+/// number every frame.
+pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
+    if digits.contains(needle) || needle == "+" {
+        return true;
+    }
+    if !needle
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || c.is_ascii_punctuation())
+    {
+        return false;
+    }
+    search_matches(&formatted_phone(digits), needle)
+}
+
+/// The formatted number, remembered in a FIFO cache: the crate keeps only
+/// 100 compiled patterns, so numbers from many countries cost a millisecond
+/// or more each, every time.
+fn formatted_phone(input: &str) -> std::sync::Arc<str> {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
     const E164_MAX_DIGITS: usize = 15;
-    // The crate keeps only 100 compiled patterns, so numbers from many
-    // countries cost a millisecond or more each, every time: the chat list
-    // asks every frame. Starts over when full: a number seen again is
-    // parsed once more.
-    const CACHED_NUMBERS: usize = 4096;
-    static FORMATTED: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<String, String>>,
-    > = std::sync::LazyLock::new(Default::default);
-    let digits: String = digits.chars().filter(char::is_ascii_digit).collect();
+    const CACHED_NUMBERS: usize = 16_384;
+    struct Cache {
+        map: HashMap<Arc<str>, Arc<str>>,
+        order: VecDeque<Arc<str>>,
+    }
+    static FORMATTED: LazyLock<Mutex<Cache>> = LazyLock::new(|| {
+        Mutex::new(Cache {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    });
+    let cleaned;
+    let digits = if !input.is_empty() && input.bytes().all(|b| b.is_ascii_digit()) {
+        input
+    } else {
+        cleaned = input
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>();
+        cleaned.as_str()
+    };
     if digits.is_empty() {
-        return String::new();
+        return Arc::from("");
     }
     if digits.len() > E164_MAX_DIGITS {
-        return grouped(&digits);
+        return Arc::from(grouped(digits));
     }
-    let cache = || {
-        FORMATTED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    if let Some(known) = cache().get(&digits) {
-        return known.clone();
+    let cache = || FORMATTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = cache().map.get(digits) {
+        return Arc::clone(known);
     }
-    let formatted = international_format(&digits).unwrap_or_else(|| grouped(&digits));
+    let formatted: Arc<str> = Arc::from(
+        international_format(digits)
+            .or_else(|| brazilian_eight_digit(digits))
+            .unwrap_or_else(|| grouped(digits)),
+    );
     let mut cache = cache();
-    if cache.len() >= CACHED_NUMBERS {
-        cache.clear();
+    if let Some(known) = cache.map.get(digits) {
+        return Arc::clone(known);
     }
-    cache.entry(digits).or_insert(formatted).clone()
+    if cache.map.len() >= CACHED_NUMBERS
+        && let Some(old) = cache.order.pop_front()
+    {
+        cache.map.remove(&old);
+    }
+    let key: Arc<str> = Arc::from(digits);
+    cache.order.push_back(Arc::clone(&key));
+    cache.map.insert(key, Arc::clone(&formatted));
+    formatted
 }
 
 /// Reads libphonenumber's metadata on a thread of its own, so the first
@@ -841,6 +888,21 @@ fn international_format(digits: &str) -> Option<String> {
             .mode(phonenumber::Mode::International)
             .to_string()
     })
+}
+
+/// Brazilian mobiles gained a leading 9 in 2012-2016, but WhatsApp still
+/// knows many older accounts by the eight-digit number, which libphonenumber
+/// rejects. Shows them as Brazil writes numbers, area code apart:
+/// `+55 41 9876-5432`, not `+55 419 876 5432`. Only behind an area code
+/// that could exist (11 to 99, no zero in it), so a number that is no
+/// Brazilian number at all is not dressed as one.
+fn brazilian_eight_digit(digits: &str) -> Option<String> {
+    let national = digits
+        .strip_prefix("55")
+        .filter(|n| n.len() == 10 && n.bytes().take(2).all(|d| d != b'0'))?;
+    let (area, subscriber) = national.split_at(2);
+    let (first, last) = subscriber.split_at(4);
+    Some(format!("+55 {area} {first}-{last}"))
 }
 
 fn grouped(digits: &str) -> String {
@@ -1387,7 +1449,11 @@ mod tests {
         assert_eq!(phone("551140028922"), "+55 11 4002-8922");
         assert_eq!(phone("551149508333"), "+55 11 4950-8333");
         assert_eq!(phone("+55 (11) 99999-9999"), "+55 11 99999-9999");
-        assert_eq!(phone("551199999999"), "+55 119 999 9999");
+        assert_eq!(phone("551199999999"), "+55 11 9999-9999");
+        assert_eq!(phone("554198765432"), "+55 41 9876-5432");
+        // No Brazilian area code has a zero in it.
+        assert_eq!(phone("550198765432"), "+55 019 876 5432");
+        assert_eq!(phone("551098765432"), "+55 109 876 5432");
         assert_eq!(phone("15551234567"), "+1 555 123 4567");
         assert_eq!(phone("97150123456"), "+971 501 234 56");
         assert_eq!(phone("3361234567"), "+33 612 345 67");

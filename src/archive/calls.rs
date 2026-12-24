@@ -58,6 +58,17 @@ impl Archive {
         ids.collect()
     }
 
+    /// The other chats that hold the call entry `id`, and whether each has it
+    /// as a group call.
+    pub fn call_entry_elsewhere(&self, id: &str, chat: &str) -> Result<Vec<(String, bool)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, COALESCE(json_extract(content, '$.group'), 0) FROM messages
+             WHERE json_extract(content, '$.kind') = 'call' AND id = ?1 AND chat <> ?2",
+        )?;
+        let chats = statement.query_map(params![id, chat], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        chats.collect()
+    }
+
     /// The ids of ZapFast's own call entries in one chat.
     pub fn local_call_entries(&self, chat: &str) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(

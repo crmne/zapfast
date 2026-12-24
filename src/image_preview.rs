@@ -345,6 +345,9 @@ pub struct StickerPreview {
     /// shows them under a sticker.
     pack_name: Option<String>,
     publisher: Option<String>,
+    /// The open chat's message this audio sticker came from, whose sound
+    /// the card plays.
+    pub sound: Option<String>,
 }
 
 /// Longest pack name or publisher shown: WhatsApp's own limit for both.
@@ -403,6 +406,7 @@ impl StickerPreview {
             path,
             pack_name: sticker_label(&info.pack_name),
             publisher: sticker_label(&info.publisher),
+            sound: None,
         }
     }
 
