@@ -733,7 +733,7 @@ fn confirm_send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str, contact: &
         let picture = app.avatar(contact);
         super::widgets::avatar(ui, &palette, &name, contact, 48.0, picture.as_deref());
         ui.add_space(6.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add_space(4.0);
             super::widgets::rich_text(ui, &name, theme::medium(14.5), palette.text);
@@ -755,7 +755,7 @@ fn confirm_send_contact(app: &mut App, ui: &mut egui::Ui, chat: &str, contact: &
     theme::paragraph(ui, question, theme::regular(13.5), palette.text);
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let send =
                 theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Send"), true);
             if std::mem::take(&mut app.focus_send_contact) {

@@ -3403,7 +3403,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // picked, that row's chat at the call.
             // The Missed chip picked, and with no missed call to show.
             "calls" | "calls-chat" | "calls-info" | "new-call" | "calls-missed"
-            | "calls-missed-none" | "calls-link" => {
+            | "calls-missed-none" | "calls-link" | "clear-calls" => {
                 app.page = Page::Calls;
                 if part != "calls-chat" {
                     app.open_chat = None;
@@ -3451,6 +3451,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         .push(crate::model::Action::PickCall { chat, message: id });
                 }
                 app.new_call = part == "new-call";
+                if part == "clear-calls" {
+                    app.dialog = Some(Dialog::ConfirmClearCallLog(app.account().id.clone()));
+                }
                 app.call_log = log;
                 app.call_log_loaded = true;
             }
@@ -3587,6 +3590,17 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 };
             }
             // The location dialog, with a spot pasted in.
+            // The link asking the phone for older messages, at the top of a
+            // short chat, and the wait for them.
+            "history-link" | "history-loading" => {
+                let chat = SAMPLES[0].id;
+                app.open_chat = Some(chat.to_owned());
+                if let Some(conversation) = app.conversations.get_mut(chat) {
+                    conversation.messages.truncate(2);
+                    conversation.phone_exhausted = false;
+                    conversation.fetching_phone = part == "history-loading";
+                }
+            }
             "location" => {
                 app.dialog = app.open_chat.clone().map(Dialog::SendLocation);
                 app.location_draft = "-23.5505, -46.6333".into();
@@ -4293,6 +4307,18 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.focus_composer = true;
             }
             // A draft's markup styled while it is typed, markers dimmed.
+            // The same draft in Arabic, which reads from the right.
+            "composer-markup-rtl" => {
+                app.open_chat = Some(SAMPLES[0].id.to_owned());
+                app.composer = [
+                    "العشاء في *الثامنة* وليس ~السابعة~ 🍝",
+                    "_أحضر الحلوى_ و `projector`",
+                    "> من سيقود السيارة؟",
+                    "* الخبز",
+                ]
+                .join("\n");
+                app.focus_composer = true;
+            }
             "composer-markup" => {
                 app.open_chat = Some(SAMPLES[0].id.to_owned());
                 app.composer = [
@@ -11598,6 +11624,9 @@ mod tests {
             "send-contact,light",
             "send-contact-confirm",
             "send-contact-group,light",
+            "clear-calls",
+            "history-link",
+            "history-loading",
             "accounts",
             "accounts,light",
             "accounts-closed",
@@ -11655,6 +11684,7 @@ mod tests {
             "mention-everyone",
             "emoji-complete",
             "composer-markup",
+            "composer-markup-rtl",
             "composer-markup,light",
             "reply",
             "private-reply",
@@ -13845,6 +13875,36 @@ mod tests {
             .find(|(painted, _)| painted == text)
             .unwrap_or_else(|| panic!("{text:?} is drawn"))
             .1
+    }
+
+    /// Sending a contact names who it is beside their picture and ends with
+    /// its buttons, Send last, on the side the interface reads to.
+    #[test]
+    fn sending_a_contact_reads_in_the_interface_direction() {
+        use crate::i18n::{Locale, gettext};
+        for locale in [Locale::English, Locale::Arabic, Locale::Hebrew] {
+            let (_, drawn) = painted_texts_in(locale, "send-contact-confirm");
+            // The chat list and the header name people too: the dialog is
+            // drawn last.
+            let at = |text: &str| {
+                let rect = drawn
+                    .iter()
+                    .rfind(|(painted, _)| painted == text)
+                    .unwrap_or_else(|| panic!("{text:?} is drawn"))
+                    .1;
+                from_reading_start(locale, rect)
+            };
+            let title = at(&gettext(locale, "Send contact"));
+            let name = at(SAMPLES[2].name);
+            let number = at(&crate::util::phone(
+                crate::model::phone_of(SAMPLES[2].id).unwrap(),
+            ));
+            let cancel = at(&gettext(locale, "Cancel"));
+            let send = at(&gettext(locale, "Send"));
+            assert!(name > title + 48.0, "{locale:?}: beside the picture");
+            assert!((name - number).abs() < 1.0, "{locale:?}: one column");
+            assert!(name < cancel && cancel < send, "{locale:?}: Send last");
+        }
     }
 
     /// A control's device menu starts its title and its devices on the side
