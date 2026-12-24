@@ -31,6 +31,8 @@ to the directory itself. For example, `ZAPFAST_CONFIG_DIR=/data/zap`
 puts settings in `/data/zap/settings.json`. Unset, empty or relative values
 keep the platform default. The runtime lock and socket stay in their usual
 location. Changing a path does not move existing files.
+Use dedicated folders. On Unix, ZapFast sets their permissions to `0700`
+(owner access only), even if the folders already exist.
 
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from

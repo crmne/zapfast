@@ -20,11 +20,7 @@ pub struct AppDirs {
 
 impl AppDirs {
     pub fn discover() -> Self {
-        Self::discover_with(|key| std::env::var_os(key))
-    }
-
-    fn discover_with(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
-        let mut dirs = match Self::of("zapfast") {
+        let dirs = match Self::of("zapfast") {
             Some(dirs) => dirs,
             None => {
                 let fallback = std::env::current_dir().unwrap_or_default();
@@ -36,17 +32,21 @@ impl AppDirs {
                 }
             }
         };
+        dirs.with_overrides(|key| std::env::var_os(key))
+    }
+
+    fn with_overrides(mut self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         // Apply overrides only to the current app, never to migration sources.
         for (key, dir) in [
-            ("ZAPFAST_CONFIG_DIR", &mut dirs.config),
-            ("ZAPFAST_STATE_DIR", &mut dirs.state),
-            ("ZAPFAST_CACHE_DIR", &mut dirs.cache),
+            ("ZAPFAST_CONFIG_DIR", &mut self.config),
+            ("ZAPFAST_STATE_DIR", &mut self.state),
+            ("ZAPFAST_CACHE_DIR", &mut self.cache),
         ] {
             if let Some(path) = lookup(key).map(PathBuf::from).filter(|p| p.is_absolute()) {
                 *dir = path;
             }
         }
-        dirs
+        self
     }
 
     /// Standard platform directories for the app.
@@ -446,14 +446,17 @@ mod tests {
 
     #[test]
     fn directory_overrides_are_independent_and_leave_runtime_alone() {
-        let defaults = AppDirs::discover_with(|_| None);
-        let base = std::env::temp_dir().join("zapfast overrides");
+        let root = tempfile::tempdir().unwrap();
+        let defaults = AppDirs::under(root.path());
+        let base = root.path().join("zapfast overrides");
         for key in [
             "ZAPFAST_CONFIG_DIR",
             "ZAPFAST_STATE_DIR",
             "ZAPFAST_CACHE_DIR",
         ] {
-            let dirs = AppDirs::discover_with(|name| (key == name).then(|| base.clone().into()));
+            let dirs = defaults
+                .clone()
+                .with_overrides(|name| (key == name).then(|| base.clone().into()));
             assert_eq!(dirs.runtime, defaults.runtime);
             for (name, actual, default) in [
                 ("ZAPFAST_CONFIG_DIR", &dirs.config, &defaults.config),
@@ -467,13 +470,38 @@ mod tests {
 
     #[test]
     fn empty_and_relative_directory_overrides_keep_platform_defaults() {
-        let defaults = AppDirs::discover_with(|_| None);
+        let root = tempfile::tempdir().unwrap();
+        let defaults = AppDirs::under(root.path());
         for value in ["", "relative"] {
-            let dirs = AppDirs::discover_with(|_| Some(value.into()));
+            let dirs = defaults.clone().with_overrides(|_| Some(value.into()));
             assert_eq!(dirs.config, defaults.config);
             assert_eq!(dirs.state, defaults.state);
             assert_eq!(dirs.cache, defaults.cache);
         }
+    }
+
+    #[test]
+    fn combined_overrides_route_settings_logs_and_account_files() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("preferences");
+        let state = root.path().join("data");
+        let cache = root.path().join("downloads");
+        let defaults = AppDirs::under(root.path());
+        let dirs = defaults.clone().with_overrides(|name| match name {
+            "ZAPFAST_CONFIG_DIR" => Some(config.clone().into()),
+            "ZAPFAST_STATE_DIR" => Some(state.clone().into()),
+            "ZAPFAST_CACHE_DIR" => Some(cache.clone().into()),
+            _ => None,
+        });
+
+        assert_eq!(dirs.runtime, defaults.runtime);
+        assert_eq!(dirs.settings_file(), config.join("settings.json"));
+        assert_eq!(dirs.accounts_file(), config.join("accounts.json"));
+        assert_eq!(dirs.log_file(), state.join("zapfast.log"));
+        let account = dirs.account(&AccountId::first());
+        assert_eq!(account.session_db(), state.join("accounts/1/session.db"));
+        assert_eq!(account.archive_db(), state.join("accounts/1/archive.db"));
+        assert_eq!(account.media_cache_dir(), cache.join("accounts/1/media"));
     }
 
     fn root(name: &str) -> PathBuf {
