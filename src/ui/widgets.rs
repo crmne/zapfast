@@ -19,11 +19,16 @@ pub struct Line {
     pub galley: std::sync::Arc<egui::Galley>,
     placements: Vec<String>,
     accessible_text: String,
+    elided: bool,
 }
 
 impl Line {
     pub fn size(&self) -> Vec2 {
         self.galley.size()
+    }
+
+    pub fn is_elided(&self) -> bool {
+        self.elided
     }
 
     pub fn paint(&self, ui: &Ui, pos: egui::Pos2, fallback: Color32) {
@@ -75,10 +80,13 @@ pub fn paragraph(
     let mut placements = Vec::new();
     let format = egui::TextFormat::simple(font, color);
     emoji::append(ui, &mut job, &mut placements, text, &format);
+    let galley = bidi::layout_job(ui, job);
+    let elided = galley.elided;
     Line {
-        galley: bidi::layout_job(ui, job),
+        galley,
         placements,
         accessible_text: text.to_owned(),
+        elided,
     }
 }
 
@@ -111,10 +119,12 @@ pub fn line(
         &format,
     );
     let galley = bidi::layout_job(ui, job);
+    let elided = galley.elided;
     Line {
         galley,
         placements,
         accessible_text: text.to_owned(),
+        elided,
     }
 }
 
@@ -142,7 +152,8 @@ fn rtl_line(
         (bidi::layout_job(ui, job), placements)
     };
     let (mut galley, mut placements) = layout(single);
-    if galley.size().x > width {
+    let elided = galley.size().x > width;
+    if elided {
         let ends: Vec<usize> = single
             .char_indices()
             .map(|(at, _)| at)
@@ -169,6 +180,7 @@ fn rtl_line(
         galley,
         placements,
         accessible_text: text.to_owned(),
+        elided,
     }
 }
 

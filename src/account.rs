@@ -39,6 +39,9 @@ pub struct Account {
     pub me_about: Option<String>,
     /// The phone's "Disable link previews", for this account.
     pub link_previews_disabled: bool,
+    /// The warning on screen that this account's phone does not answer. Every
+    /// account shares one toast, taken back once none has it up.
+    pub phone_silent: Option<String>,
     pub chats: Vec<Chat>,
     pub contacts: HashMap<String, Contact>,
     pub conversations: HashMap<ChatId, Conversation>,
@@ -75,6 +78,8 @@ pub struct Account {
     /// microseconds, and repeating it for every chat on every frame made the
     /// whole window slow for as long as the search was open.
     pub search_keys: RefCell<HashMap<String, String>>,
+    /// The open forwarding picker can outgrow the shared phone formatting cache.
+    pub forward_titles: RefCell<HashMap<ChatId, String>>,
     pub typing: HashMap<ChatId, Vec<(String, ChatActivity, Instant)>>,
     pub presence: HashMap<String, crate::app::Presence>,
     pub account_receipts_off: bool,
@@ -254,6 +259,7 @@ impl Account {
             me_name: None,
             me_about: None,
             link_previews_disabled: false,
+            phone_silent: None,
             chats: Vec::new(),
             contacts: HashMap::new(),
             conversations: HashMap::new(),
@@ -275,6 +281,7 @@ impl Account {
             search_hits: Vec::new(),
             search_due: None,
             search_keys: RefCell::new(HashMap::new()),
+            forward_titles: RefCell::default(),
             typing: HashMap::new(),
             presence: HashMap::new(),
             account_receipts_off: false,

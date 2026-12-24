@@ -313,6 +313,12 @@ fn header(
     // again and leaving the viewer.
     let saved = item.and_then(|item| item.path.clone());
     let has_message = item.is_some();
+    // A message the viewer does not hold in memory is left to the worker's check.
+    let forwardable = app
+        .conversations
+        .get(chat)
+        .and_then(|conversation| conversation.message(&message))
+        .is_none_or(crate::app::can_forward);
     // A motion photo's clip, when the photo on screen has one.
     let motion = app
         .conversations
@@ -355,26 +361,27 @@ fn header(
                 {
                     actions.push(Action::OpenFile(path.to_owned()));
                 }
+                let copy_label = if clip { "Copy video" } else { "Copy image" };
                 let copy_hint = format!(
                     "{} ({})",
-                    crate::i18n::gettext(app.locale, "Copy image"),
+                    crate::i18n::gettext(app.locale, copy_label),
                     super::keys::label("Ctrl+C"),
                 );
-                // A clip is played, never decoded as an image, so copying it
-                // could only fail: the action is left out here, and the
-                // shortcut is gated on the same rule in `keys`.
-                if !clip
-                    && theme::icon_button(
-                        ui,
-                        Icon::Copy,
-                        18.0,
-                        palette.secondary,
-                        palette.text,
-                        &copy_hint,
-                    )
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    Icon::Copy,
+                    18.0,
+                    palette.secondary,
+                    palette.text,
+                    &copy_hint,
+                )
+                .clicked()
                 {
-                    actions.push(Action::CopyImage(path.to_owned()));
+                    actions.push(if clip {
+                        Action::CopyFile(preview.clip_path().unwrap_or(path).to_owned())
+                    } else {
+                        Action::CopyImage(path.to_owned())
+                    });
                 }
             }
             if let Some(motion) = &motion {
@@ -468,15 +475,16 @@ fn header(
                         from_list: false,
                     });
                 }
-                if theme::icon_button(
-                    ui,
-                    Icon::Forward,
-                    18.0,
-                    palette.secondary,
-                    palette.text,
-                    crate::i18n::gettext(app.locale, "Forward").as_ref(),
-                )
-                .clicked()
+                if forwardable
+                    && theme::icon_button(
+                        ui,
+                        Icon::Forward,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        crate::i18n::gettext(app.locale, "Forward").as_ref(),
+                    )
+                    .clicked()
                 {
                     actions.push(Action::CloseImagePreview);
                     actions.push(Action::ShowDialog(Dialog::Forward {

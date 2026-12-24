@@ -290,6 +290,12 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             }
         });
     }
+    // The strip's keys work where the strip is: a paused take left behind in
+    // the chat is not sent or discarded from Settings or a search field.
+    let recording = app.recording.is_some()
+        && app.chat_view()
+        && app.open_chat.is_some()
+        && (!editing_text || composer_focused);
     let escape = (!menu_open || app.reaction_target.is_some())
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
     if escape {
@@ -297,7 +303,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             actions.push(Action::CloseUpdate);
         } else if app.dialog.is_some() {
             actions.push(Action::CloseDialog);
-        } else if app.recording.is_some() {
+        } else if recording {
             actions.push(Action::CancelRecording);
         } else if app.picker.is_some() || app.reaction_target.is_some() {
             actions.push(Action::ClosePicker);
@@ -398,8 +404,12 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     if escape {
         keep_focus_on_escape(app, ctx);
     }
-    // Enter sends a recording because the text field is hidden.
-    if app.recording.is_some()
+    // Enter sends a recording because the text field is hidden, unless a
+    // button has the focus, which Enter presses instead.
+    if recording
+        && app.dialog.is_none()
+        && !app.show_update
+        && !on_button(ctx)
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
     {
         actions.push(Action::SendRecording);
@@ -601,6 +611,7 @@ fn message_keys(app: &mut App, ctx: &egui::Context, chat: &str, id: &str) -> Vec
     let record = matches!(message.content, crate::model::Content::Call { .. });
     let mut actions = Vec::new();
     let mut revoke_refused = None;
+    let moderator = app.moderates(chat);
     ctx.input_mut(|input| {
         if take_exact(input, Modifiers::SHIFT, Key::F10) {
             actions.push(Action::OpenMessageMenu(id.to_owned()));
@@ -626,13 +637,13 @@ fn message_keys(app: &mut App, ctx: &egui::Context, chat: &str, id: &str) -> Vec
             let names = |mention: &str| app.mention_name(mention);
             actions.extend(view::copy_key_action(message, &names));
         } else if take_plain(input, Key::F) {
-            if crate::app::can_select(&message.content) {
+            if crate::app::can_forward(message) {
                 actions.push(view::forward_action(chat, id));
             }
         } else if take_delete(input, Modifiers::SHIFT) {
             // Never a deletion: the confirmation that "Delete for everyone"
             // opens, where the menu offers it.
-            match view::revoke_blocker(message, crate::util::now()) {
+            match view::revoke_blocker(message, crate::util::now(), moderator) {
                 None => actions.push(view::delete_for_everyone_action(chat, id)),
                 Some(blocker) => revoke_refused = Some(blocker),
             }
@@ -810,17 +821,20 @@ fn preview_keys(app: &mut App, ctx: &egui::Context) {
         if input.consume_key(Modifiers::NONE, Key::Escape) {
             actions.push(Action::CloseImagePreview);
         }
-        let copy_shortcut = input.consume_key(Modifiers::COMMAND, Key::C)
-            || input.consume_key(Modifiers::CTRL, Key::C);
-        // The header leaves the copy action out while a clip is on screen, so
-        // the shortcut does the same: copying a clip would decode a video as an
-        // image and fail.
-        if copy_shortcut
+        if input.events.iter().any(is_copy_event)
             && let Some(preview) = &app.image_preview
-            && let Some(path) = preview.path()
-            && !preview.shows_video(&app.viewer_media)
+            && let Some(action) = if preview.shows_video(&app.viewer_media) {
+                preview
+                    .clip_path()
+                    .map(|path| Action::CopyFile(path.to_owned()))
+            } else {
+                preview
+                    .path()
+                    .map(|path| Action::CopyImage(path.to_owned()))
+            }
         {
-            actions.push(Action::CopyImage(path.to_owned()));
+            input.events.retain(|event| !is_copy_event(event));
+            actions.push(action);
         }
         let mut event_actions = Vec::new();
         for event in &input.events {
@@ -974,12 +988,14 @@ fn drop_shortcut_text(ctx: &egui::Context) {
 }
 
 /// Handles keys while the cropper covers the window: Escape leaves the
-/// staged picture alone, Enter keeps the crop. Enter on a focused button
-/// the reader can reach, the cropper's own or the window's above it,
-/// presses that button instead, as anywhere else, so Enter on Cancel
-/// cancels and Enter on Turn left turns the picture. A control under the
-/// cropper, such as the message field it was opened over, leaves Enter to
-/// the crop, also in the cropper's first frame, before egui knows it covers
+/// staged picture alone, Enter keeps the edit, Ctrl+Z (Command+Z on macOS)
+/// takes the latest mark back, and Ctrl+Shift+Z or Ctrl+Y puts it back.
+///
+/// Enter on a focused button the reader can reach, the cropper's own or the
+/// window's above it, presses that button instead, as anywhere else, so Enter
+/// on Cancel cancels and Enter on Turn left turns the picture. A control under
+/// the cropper, such as the message field it was opened over, leaves Enter to
+/// the edit, also in the cropper's first frame, before egui knows it covers
 /// that control.
 fn editor_keys(app: &mut App, ctx: &egui::Context) {
     let on_button = on_overlay_button(ctx, super::image_editor::area_id());
@@ -992,7 +1008,46 @@ fn editor_keys(app: &mut App, ctx: &egui::Context) {
             actions.push(Action::ApplyPictureEdit);
         }
     });
+    let mut history = None;
+    ctx.input_mut(|input| {
+        // A pattern without Shift matches with Shift held too, so the redo
+        // spelling is asked for first.
+        if input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            || input.consume_key(Modifiers::COMMAND, Key::Y)
+        {
+            history = Some(Step::Redo);
+        } else if input.consume_key(Modifiers::COMMAND, Key::Z) {
+            history = Some(Step::Undo);
+        }
+    });
+    if let Some(edit) = app
+        .picture_edit
+        .as_mut()
+        .filter(|edit| edit.drawing.is_none())
+    {
+        match history {
+            Some(Step::Undo) => edit.undo(),
+            Some(Step::Redo) => edit.redo(),
+            None => {}
+        }
+    }
     app.actions.extend(actions);
+}
+
+/// Whether the focus is on something Enter presses. The hidden message field
+/// may still hold it.
+fn on_button(ctx: &egui::Context) -> bool {
+    let Some(focused) = ctx.memory(|memory| memory.focused()) else {
+        return false;
+    };
+    focused != egui::Id::unique("composer-text")
+        && ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .get(focused)
+                .is_some_and(|widget| widget.sense.senses_click())
+        })
 }
 
 /// Whether the focus is on a button of the full-window overlay `area`, which
@@ -1020,6 +1075,12 @@ fn on_overlay_button(ctx: &egui::Context, area: egui::Id) -> bool {
                         || layer.order > egui::Order::Foreground)
             })
     })
+}
+
+/// A step through the picture editor's marks.
+enum Step {
+    Undo,
+    Redo,
 }
 
 /// Handles a playing clip's keys while the viewer shows it: Space plays or
@@ -1931,11 +1992,11 @@ mod tests {
         );
     }
 
-    /// Copy is for a picture. The header leaves the action out while a clip is
-    /// on screen, and the shortcut follows the same rule rather than decoding a
-    /// video as an image and failing.
+    /// Ctrl+C / Cmd+C (both Key::C and native egui::Event::Copy) copies images
+    /// as image data and copies videos (including playing motion photo clips)
+    /// as files via `clip_path`.
     #[test]
-    fn ctrl_c_does_not_copy_a_clip_from_the_viewer() {
+    fn ctrl_c_copies_images_and_videos_from_the_viewer() {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::headless(
             crate::paths::AppDirs::under(root.path()),
@@ -1943,21 +2004,24 @@ mod tests {
         )
         .0;
         let ctx = egui::Context::default();
-        let copy = |app: &mut App, ctx: &egui::Context| {
+        let send_events = |app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    events: vec![egui::Event::Key {
-                        key: Key::C,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers::CTRL,
-                    }],
+                    events,
                     ..Default::default()
                 },
                 |ui| handle(app, ui.ctx()),
             );
             output.textures_delta.clear();
+        };
+        let key_copy = || {
+            vec![egui::Event::Key {
+                key: Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }]
         };
         let showing = |path: &str, message: &str| {
             Some(crate::image_preview::PreviewState::new(
@@ -1967,12 +2031,89 @@ mod tests {
             ))
         };
         app.image_preview = showing("/cache/photo.png", "m1");
-        copy(&mut app, &ctx);
-        assert!(matches!(app.actions.as_slice(), [Action::CopyImage(_)]));
+        send_events(&mut app, &ctx, key_copy());
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyImage(std::path::PathBuf::from(
+                "/cache/photo.png"
+            ))]
+        );
+
         app.actions.clear();
         app.image_preview = showing("/cache/clip.mp4", "m2");
-        copy(&mut app, &ctx);
-        assert!(app.actions.is_empty(), "a clip is played, not copied");
+        send_events(&mut app, &ctx, key_copy());
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyFile(std::path::PathBuf::from(
+                "/cache/clip.mp4"
+            ))]
+        );
+
+        app.actions.clear();
+        send_events(&mut app, &ctx, vec![egui::Event::Copy]);
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyFile(std::path::PathBuf::from(
+                "/cache/clip.mp4"
+            ))]
+        );
+
+        app.actions.clear();
+        let mut motion = crate::image_preview::PreviewState::new(
+            Some(std::path::PathBuf::from("/cache/motion.jpg")),
+            "fixture".into(),
+            "m3".into(),
+        );
+        motion.play_motion(std::path::PathBuf::from("/cache/motion.mp4"));
+        app.image_preview = Some(motion);
+        send_events(&mut app, &ctx, vec![egui::Event::Copy]);
+        assert_eq!(
+            app.actions.as_slice(),
+            [Action::CopyFile(std::path::PathBuf::from(
+                "/cache/motion.mp4"
+            ))]
+        );
+    }
+
+    /// A paused take waits in its chat: Enter and Escape pressed in Settings
+    /// or a search field neither send nor discard it.
+    #[test]
+    fn a_waiting_recording_takes_enter_and_escape_only_in_its_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.open_chat = Some("fixture@s.whatsapp.net".into());
+        app.recording = Some(crate::audio::Recorder::paused_rehearsal());
+        let reaches = |app: &mut App| {
+            [Key::Enter, Key::Escape].map(|key| {
+                app.actions.clear();
+                press(app, &ctx, key, Modifiers::NONE);
+                app.actions
+                    .iter()
+                    .any(|action| matches!(action, Action::SendRecording | Action::CancelRecording))
+            })
+        };
+        assert_eq!(reaches(&mut app), [true, true]);
+        app.page = Page::Settings;
+        assert_eq!(reaches(&mut app), [false, false]);
+        app.page = Page::Chats;
+        app.dialog = Some(Dialog::Shortcuts);
+        assert_eq!(reaches(&mut app), [false, false]);
+        app.dialog = None;
+        let search = egui::Id::unique("fixture-search");
+        ctx.memory_mut(|memory| memory.request_focus(search));
+        egui::text_edit::TextEditState::default().store(&ctx, search);
+        assert!(ctx.text_edit_focused());
+        press(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SendRecording))
+        );
     }
 
     /// Under the cropper, Enter on a focused button the reader can reach
@@ -2039,6 +2180,58 @@ mod tests {
             "the button above the cropper takes Enter"
         );
         assert_eq!(enter(&mut app, under), [Action::ApplyPictureEdit]);
+    }
+
+    /// Ctrl+Z takes the latest mark back, and Ctrl+Shift+Z and Ctrl+Y put
+    /// it back: the Shift spelling must not undo again.
+    #[test]
+    fn the_editors_undo_and_redo_keys_step_through_its_marks() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let mut edit = crate::model::PictureEdit::new(
+            0,
+            crate::model::PictureSource::File("photo.png".into()),
+            100,
+            100,
+        );
+        for at in [10.0, 30.0] {
+            edit.begin_mark(crate::model::Brush::default(), [at, at]);
+            edit.finish_mark();
+        }
+        app.picture_edit = Some(edit);
+        let ctx = egui::Context::default();
+        let press = |app: &mut App, key: Key, modifiers: Modifiers| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ui| handle(app, ui.ctx()),
+            );
+            output.textures_delta.clear();
+            app.picture_edit.as_ref().map_or(0, |edit| edit.marks.len())
+        };
+        assert_eq!(press(&mut app, Key::Z, Modifiers::COMMAND), 1);
+        assert_eq!(press(&mut app, Key::Z, Modifiers::COMMAND), 0);
+        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert_eq!(press(&mut app, Key::Z, redo), 1);
+        assert_eq!(press(&mut app, Key::Y, Modifiers::COMMAND), 2);
+        assert_eq!(
+            press(&mut app, Key::Z, Modifiers::NONE),
+            2,
+            "Z alone does nothing"
+        );
+        assert!(app.actions.is_empty());
     }
 
     fn escape(app: &mut App, ctx: &egui::Context) {

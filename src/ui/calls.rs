@@ -624,8 +624,8 @@ fn new_call_list(app: &mut App, ui: &mut egui::Ui) {
                 section(ui, &palette, &gettext(app.locale, "All contacts"));
             }
             for contact in &contacts {
-                ui.push_id(&contact.id, |ui| {
-                    person(app, ui, &contact.id, &mut actions);
+                ui.push_id(contact, |ui| {
+                    person(app, ui, contact, &mut actions);
                 });
             }
             ui.add_space(12.0);

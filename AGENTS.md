@@ -139,6 +139,18 @@ protocol. These notes are for coding agents and new contributors.
   `catch_up_bench::catch_up_bench` (ignored) measures a catch-up.
 - `src/model.rs` holds the app's own types. Views never touch a protobuf;
   the worker translates in `classify()` and `parse_conversation()`.
+- The picture editor (`ui/image_editor.rs`) keeps marks (`model::Mark`) apart
+  from the pixels, in the source's own pixels before any turn, so they stay
+  undoable when it opens again. `backend/picture_edit.rs` draws them with
+  tiny-skia both in the file and in the preview's texture: what shows is what
+  is sent, so never draw a mark with egui's painter. It decodes through
+  `bounded_image::decode_photo`, which turns a photo as its EXIF says, like the
+  loader that shows it. The preview, the block colours and the written file all
+  come from the bytes the editor opened on (`model::PictureFile`), never from
+  the path again. While an edit is written (`App::picture_applying`) the
+  strip still holds the unmarked picture: `send_pending` refuses it, also after
+  a failed write (`App::picture_unsaved`), and the file reaches the attachment
+  even in a draft left meanwhile.
 - A motion photo is a photo plus a short clip sent as a second message in an
   `associatedChildMessage` wrapper. The clip is never a message: its bare
   video message goes to the archive's `motion_clips`, keyed by chat, photo id,

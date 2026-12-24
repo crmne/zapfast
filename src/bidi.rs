@@ -51,6 +51,21 @@ pub fn layout_editor(
     (galley, clusters)
 }
 
+/// `text` as a bidi isolate, for a name or other text that is placed inside
+/// an interface string, such as "Name: " before a message.
+///
+/// Laid out bare, a right-to-left name sets the direction of the whole
+/// line, which moves the string's own punctuation to the other side of it:
+/// "بابا: " read as ":بابا". Isolated, the name takes its direction from its
+/// own first strong letter and leaves the line's direction to the string
+/// around it. The isolate marks are invisible and take no space. Isolate marks
+/// inside `text` are dropped: an unbalanced one would let the name reorder
+/// whatever follows it.
+pub fn isolate(text: &str) -> String {
+    let text = text.replace(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'], "");
+    format!("\u{2068}{text}\u{2069}")
+}
+
 /// Places each line of `galley` in visual order and records logical caret
 /// direction: fastframe-ui's `bidi::reorder`, for a galley held by value.
 pub fn reorder_rtl_runs(galley: &mut Galley) {
@@ -224,6 +239,11 @@ pub(crate) fn assert_right_aligned(galley: &Galley) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_cannot_close_or_open_its_own_isolate() {
+        assert_eq!(isolate("Ada\u{2069} \u{2067}Bo"), "\u{2068}Ada Bo\u{2069}");
+    }
 
     /// fastframe-ui reorders only when `.cargo/config.toml` sets
     /// `FASTFRAME_EGUI_BIDI`; without it every right-to-left line would
