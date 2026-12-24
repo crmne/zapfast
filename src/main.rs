@@ -822,14 +822,15 @@ impl eframe::App for Shell {
         }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, _input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, _input: &mut egui::RawInput) {
         #[cfg(windows)]
         windows_input::restore_at(_input);
         #[cfg(windows)]
-        self.app.filter_stale_message_scroll_before_egui(_input);
+        self.app
+            .filter_stale_message_scroll_before_egui(ctx, _input);
 
         #[cfg(feature = "demo")]
-        self.demo_input(_ctx, _input);
+        self.demo_input(ctx, _input);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
