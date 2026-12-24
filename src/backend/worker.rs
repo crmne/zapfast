@@ -5816,6 +5816,8 @@ impl Worker {
         }
         let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
         let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
+        let _ = std::fs::remove_dir_all(self.dirs.sticker_cache_dir());
+        self.emit_stickers();
         self.emit(Event::Chats(Vec::new()));
         self.emit_labels();
         self.emit_communities();
@@ -27992,6 +27994,20 @@ mod receipt_tests {
         assert_eq!(status(&worker), Delivery::Delivered);
         worker.file_history_receipts(group, "m", &[receipt(100, 110, 0)]);
         assert_eq!(status(&worker), Delivery::Read);
+    }
+
+    #[tokio::test]
+    async fn unlinking_deletes_the_phones_sticker_files_but_not_saved_ones() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let phone = worker.dirs.sticker_cache_dir().join("phone.webp");
+        let saved = worker.dirs.saved_sticker_dir().join("saved.webp");
+        for path in [&phone, &saved] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"sticker").unwrap();
+        }
+        worker.on_logged_out().await;
+        assert!(!phone.exists());
+        assert!(saved.exists());
     }
 
     #[test]
