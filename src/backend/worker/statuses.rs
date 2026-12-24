@@ -377,16 +377,34 @@ impl Worker {
         let commands = self.commands.clone();
         let text_for_file = text.clone();
         tokio::spawn(async move {
-            let result = client
+            let first = client
                 .status()
                 .send_text(
                     &text,
                     background,
                     wa::message::extended_text_message::FontType::SYSTEM,
                     &recipients,
-                    options,
+                    options.clone(),
                 )
                 .await;
+            let result = match first {
+                Ok(sent) => Ok(sent),
+                Err(first_error) => {
+                    log::warn!(
+                        "status text send failed, retrying with refreshed devices: {first_error}"
+                    );
+                    client
+                        .status()
+                        .send_text(
+                            &text,
+                            background,
+                            wa::message::extended_text_message::FontType::SYSTEM,
+                            &recipients,
+                            options.with_device_freshness(whatsapp_rust::Freshness::Refresh),
+                        )
+                        .await
+                }
+            };
             let command = match result {
                 Ok(sent) => Command::StatusPosted {
                     session,
@@ -398,11 +416,14 @@ impl Worker {
                     },
                     background: Some(background),
                 },
-                Err(error) => Command::StatusFailed {
-                    session,
-                    attempt,
-                    error: error.to_string(),
-                },
+                Err(error) => {
+                    log::warn!("status text post failed: {error}");
+                    Command::StatusFailed {
+                        session,
+                        attempt,
+                        error: error.to_string(),
+                    }
+                }
             };
             let _ = commands.send(command);
         });
@@ -435,11 +456,36 @@ impl Worker {
                     .upload(jpeg, MediaType::Image, UploadOptions::default())
                     .await
                     .map_err(|error| error.to_string())?;
-                let sent = client
+                let first = client
                     .status()
-                    .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                    .send_image(
+                        upload.clone(),
+                        thumbnail.clone(),
+                        caption.as_deref(),
+                        &recipients,
+                        options.clone(),
+                    )
+                    .await;
+                let sent = match first {
+                    Ok(sent) => sent,
+                    Err(first_error) => {
+                        log::warn!("status image send failed, retrying with refreshed devices: {first_error}");
+                        client
+                            .status()
+                            .send_image(
+                                upload,
+                                thumbnail,
+                                caption.as_deref(),
+                                &recipients,
+                                options.with_device_freshness(whatsapp_rust::Freshness::Refresh),
+                            )
+                            .await
+                            .map_err(|error| {
+                                log::warn!("status image post failed: {error}");
+                                error.to_string()
+                            })?
+                    }
+                };
                 Ok::<_, String>((sent, width, height))
             }
             .await;
