@@ -154,6 +154,7 @@ mod imp {
         expected: u32,
         seen_slots: u32,
         frame_points: Vec<(f32, f32)>,
+        frame_rejected: bool,
         tracking_two: bool,
         prev_centroid: Option<(f32, f32)>,
         prev_time: Option<f64>,
@@ -405,6 +406,7 @@ mod imp {
             expected: 0,
             seen_slots: 0,
             frame_points: Vec::with_capacity(5),
+            frame_rejected: false,
             tracking_two: false,
             prev_centroid: None,
             prev_time: None,
@@ -452,6 +454,7 @@ mod imp {
 
         let mut packet_points = [(0.0_f32, 0.0_f32); 8];
         let mut packet_point_count = 0usize;
+        let mut packet_rejected = false;
         let mut valid_collections = 0u32;
         let mut usages = [0u16; 16];
         for lc in 1..state.link_collections {
@@ -472,37 +475,39 @@ mod imp {
                 if remaining_contacts.is_some_and(|limit| valid_collections > limit) {
                     continue;
                 }
-                if usages[..len as usize].contains(&HID_USAGE_DIGITIZER_TIP_SWITCH)
-                    && usages[..len as usize].contains(&HID_USAGE_DIGITIZER_CONFIDENCE)
-                    && packet_point_count < packet_points.len()
-                {
-                    let mut x = 0u32;
-                    let mut y = 0u32;
-                    let got_x = unsafe {
-                        HidP_GetUsageValue(
-                            HidP_Input,
-                            HID_USAGE_PAGE_GENERIC,
-                            Some(lc),
-                            HID_USAGE_GENERIC_X,
-                            &mut x,
-                            pp,
-                            report,
-                        ) == HIDP_STATUS_SUCCESS
-                    };
-                    let got_y = unsafe {
-                        HidP_GetUsageValue(
-                            HidP_Input,
-                            HID_USAGE_PAGE_GENERIC,
-                            Some(lc),
-                            HID_USAGE_GENERIC_Y,
-                            &mut y,
-                            pp,
-                            report,
-                        ) == HIDP_STATUS_SUCCESS
-                    };
-                    if got_x && got_y {
-                        packet_points[packet_point_count] = (x as f32, y as f32);
-                        packet_point_count += 1;
+                let active_usages = &usages[..len as usize];
+                if active_usages.contains(&HID_USAGE_DIGITIZER_TIP_SWITCH) {
+                    if !active_usages.contains(&HID_USAGE_DIGITIZER_CONFIDENCE) {
+                        packet_rejected = true;
+                    } else if packet_point_count < packet_points.len() {
+                        let mut x = 0u32;
+                        let mut y = 0u32;
+                        let got_x = unsafe {
+                            HidP_GetUsageValue(
+                                HidP_Input,
+                                HID_USAGE_PAGE_GENERIC,
+                                Some(lc),
+                                HID_USAGE_GENERIC_X,
+                                &mut x,
+                                pp,
+                                report,
+                            ) == HIDP_STATUS_SUCCESS
+                        };
+                        let got_y = unsafe {
+                            HidP_GetUsageValue(
+                                HidP_Input,
+                                HID_USAGE_PAGE_GENERIC,
+                                Some(lc),
+                                HID_USAGE_GENERIC_Y,
+                                &mut y,
+                                pp,
+                                report,
+                            ) == HIDP_STATUS_SUCCESS
+                        };
+                        if got_x && got_y {
+                            packet_points[packet_point_count] = (x as f32, y as f32);
+                            packet_point_count += 1;
+                        }
                     }
                 }
             }
@@ -514,6 +519,7 @@ mod imp {
             state
                 .frame_points
                 .extend_from_slice(&packet_points[..packet_point_count]);
+            state.frame_rejected = packet_rejected;
             complete_frame(state);
             return;
         }
@@ -523,6 +529,7 @@ mod imp {
             state
                 .frame_points
                 .extend_from_slice(&packet_points[..packet_point_count]);
+            state.frame_rejected = packet_rejected;
             if contact_count <= slots {
                 state.expected = 0;
                 state.seen_slots = 0;
@@ -535,6 +542,7 @@ mod imp {
             state
                 .frame_points
                 .extend_from_slice(&packet_points[..packet_point_count]);
+            state.frame_rejected |= packet_rejected;
             state.seen_slots += slots;
             if state.seen_slots >= state.expected {
                 state.expected = 0;
@@ -546,13 +554,15 @@ mod imp {
             state
                 .frame_points
                 .extend_from_slice(&packet_points[..packet_point_count]);
+            state.frame_rejected = packet_rejected;
             complete_frame(state);
         }
     }
 
     fn complete_frame(state: &mut DeviceState) {
         let now = now_secs();
-        if state.frame_points.len() == 2 {
+        let rejected = std::mem::take(&mut state.frame_rejected);
+        if state.frame_points.len() == 2 && !rejected {
             let (x0, y0) = state.frame_points[0];
             let (x1, y1) = state.frame_points[1];
             let centroid = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
@@ -585,7 +595,7 @@ mod imp {
             state.tracking_two = false;
             state.prev_centroid = None;
             state.prev_time = None;
-            if state.frame_points.len() > 2 {
+            if state.frame_points.len() > 2 || rejected {
                 push_event(TouchpadEvent::Cancel);
             } else {
                 push_event(TouchpadEvent::End { at: now });

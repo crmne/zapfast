@@ -260,6 +260,11 @@ pub struct SwipeBack {
     /// or macOS/Linux `TouchPhase::Start`), so it waits for finger lift rather
     /// than timing out while held.
     has_phase: bool,
+    /// Whether an interrupted/discarded native phased gesture is still in
+    /// flight and its remaining `Move` events must be ignored until `Start`,
+    /// `End`, or `Cancel` (preventing fallback conversion into an unphased
+    /// gesture).
+    discard_native_phase: bool,
     /// Whether a Windows HID gesture is currently active (`Start` seen and not
     /// yet ended/cancelled). Eligibility is latched at `Start`.
     hid_in_gesture: bool,
@@ -338,7 +343,7 @@ impl SwipeBack {
             .is_some_and(|at| now - at < SWIPE_BACK_FALLBACK_GAP)
     }
 
-    fn apply_move(&mut self, delta: egui::Vec2, dt: f32, now: f64) {
+    fn apply_move(&mut self, delta: egui::Vec2, dt: f32, min_dt: f32, now: f64) {
         self.last_input = Some(now);
         self.lifted = false;
         if !self.eligible || self.axis == SwipeAxis::LockedOut {
@@ -353,7 +358,7 @@ impl SwipeBack {
             if self.init_x > 0.0 && self.init_x >= self.init_y * SWIPE_BACK_AXIS_RATIO {
                 self.axis = SwipeAxis::Horizontal;
                 self.dx = self.init_x.clamp(0.0, SWIPE_BACK_MAX_TRAVEL);
-                let inst_vx = self.init_x / dt.max(0.016);
+                let inst_vx = delta.x / dt.max(min_dt);
                 self.recent_vx = inst_vx;
                 self.armed = self.dx >= SWIPE_BACK_THRESHOLD;
             } else {
@@ -365,9 +370,56 @@ impl SwipeBack {
         // Once locked onto Horizontal, the user can scrub right -> left -> 0
         // -> right freely as many times as they want until fingers lift.
         self.dx = (self.dx + delta.x).clamp(0.0, SWIPE_BACK_MAX_TRAVEL);
-        let inst_vx = delta.x / dt.max(0.016);
+        let inst_vx = delta.x / dt.max(min_dt);
         self.recent_vx = self.recent_vx * 0.45 + inst_vx * 0.55;
         self.armed = self.dx >= SWIPE_BACK_THRESHOLD;
+    }
+
+    fn extract_wheel_events(ctx: &egui::Context) -> Vec<(egui::Vec2, egui::TouchPhase, bool)> {
+        ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                        phase,
+                        source,
+                    } if !matches!(
+                        source,
+                        egui::MouseWheelSource::Wheel | egui::MouseWheelSource::Momentum
+                    ) =>
+                    {
+                        let pts = match (unit, source) {
+                            (egui::MouseWheelUnit::Point, _) => *delta,
+                            (egui::MouseWheelUnit::Line, egui::MouseWheelSource::Trackpad) => {
+                                *delta * SWIPE_BACK_LINE_POINTS
+                            }
+                            _ => return None,
+                        };
+                        Some((pts, *phase, modifiers.any()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn track_discarded_native_phase(
+        &mut self,
+        wheel_events: &[(egui::Vec2, egui::TouchPhase, bool)],
+    ) {
+        let mut in_phase = self.has_phase || self.discard_native_phase;
+        for &(_, phase, _) in wheel_events {
+            match phase {
+                egui::TouchPhase::Start => in_phase = true,
+                egui::TouchPhase::End | egui::TouchPhase::Cancel => in_phase = false,
+                egui::TouchPhase::Move => {}
+            }
+        }
+        self.discard_native_phase = in_phase;
     }
 
     fn should_trigger_on_release(&self) -> bool {
@@ -392,16 +444,27 @@ impl SwipeBack {
         current_origin: Option<(AccountId, ChatId)>,
     ) -> bool {
         crate::touchpad::sync(ctx, focused);
+        let hid_active = crate::touchpad::active();
+        let wheel_events = if hid_active {
+            Vec::new()
+        } else {
+            Self::extract_wheel_events(ctx)
+        };
         let origin_changed = self.last_origin != current_origin;
         self.last_origin = current_origin.clone();
         if origin_changed {
-            self.reset();
-            if crate::touchpad::active() {
+            if hid_active {
                 let _ = crate::touchpad::drain_events();
+            } else {
+                self.track_discarded_native_phase(&wheel_events);
             }
+            self.reset();
             return false;
         }
         if self.origin.is_some() && self.origin != current_origin {
+            if !hid_active {
+                self.track_discarded_native_phase(&wheel_events);
+            }
             self.reset();
         }
         let now = ctx.input(|input| input.time);
@@ -411,16 +474,22 @@ impl SwipeBack {
             .unwrap_or(0.0);
         self.last_frame = Some(now);
 
-        if crate::touchpad::active() {
+        if !focused {
+            if hid_active {
+                let _ = crate::touchpad::drain_events();
+                self.hid_in_gesture = false;
+            } else {
+                self.track_discarded_native_phase(&wheel_events);
+            }
+            self.clear_gesture();
+            self.lifted = true;
+            self.advance_animation(ctx, dt, false);
+            return false;
+        }
+
+        if hid_active {
             let modifiers_held = ctx.input(|input| input.modifiers.any());
             let events = crate::touchpad::drain_events();
-            if !focused {
-                self.hid_in_gesture = false;
-                self.clear_gesture();
-                self.lifted = true;
-                self.advance_animation(ctx, dt, false);
-                return false;
-            }
             for event in events {
                 match event {
                     crate::touchpad::TouchpadEvent::Start => {
@@ -453,8 +522,14 @@ impl SwipeBack {
                             self.axis = SwipeAxis::LockedOut;
                             continue;
                         }
+                        if let Some(prev_at) = self.last_hid_move_at {
+                            let gap = (at - prev_at).max(0.0) as f32;
+                            if gap > 0.0 {
+                                self.recent_vx *= (-gap * 18.0).exp();
+                            }
+                        }
                         self.last_hid_move_at = Some(at);
-                        self.apply_move(egui::vec2(dx, dy), move_dt, now);
+                        self.apply_move(egui::vec2(dx, dy), move_dt, 0.002, now);
                     }
                     crate::touchpad::TouchpadEvent::End { at } => {
                         let was_in_gesture = self.hid_in_gesture;
@@ -501,55 +576,43 @@ impl SwipeBack {
         // wheel ticks and post-lift momentum sequences. Modified events are
         // kept here so holding a modifier mid-gesture or at lift cancels the
         // active phased gesture cleanly instead of leaving it stuck armed.
-        let wheel_events: Vec<(egui::Vec2, egui::TouchPhase, bool)> = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .filter_map(|event| match event {
-                    egui::Event::MouseWheel {
-                        unit,
-                        delta,
-                        modifiers,
-                        phase,
-                        source,
-                    } if !matches!(
-                        source,
-                        egui::MouseWheelSource::Wheel | egui::MouseWheelSource::Momentum
-                    ) =>
-                    {
-                        let pts = match (unit, source) {
-                            (egui::MouseWheelUnit::Point, _) => *delta,
-                            (egui::MouseWheelUnit::Line, egui::MouseWheelSource::Trackpad) => {
-                                *delta * SWIPE_BACK_LINE_POINTS
-                            }
-                            _ => return None,
-                        };
-                        Some((pts, *phase, modifiers.any()))
-                    }
-                    _ => None,
-                })
-                .collect()
-        });
-
         let mut moved = false;
         for (pts, phase, modified) in wheel_events {
             if modified {
                 match phase {
                     egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                        self.discard_native_phase = false;
                         self.clear_gesture();
                         self.lifted = true;
                     }
                     egui::TouchPhase::Start => {
+                        self.discard_native_phase = true;
                         self.clear_gesture();
                         self.axis = SwipeAxis::LockedOut;
-                        self.has_phase = true;
                     }
                     egui::TouchPhase::Move => {
+                        if self.has_phase {
+                            self.discard_native_phase = true;
+                        }
                         self.clear_gesture();
                         self.axis = SwipeAxis::LockedOut;
                     }
                 }
                 continue;
+            }
+            if self.discard_native_phase {
+                match phase {
+                    egui::TouchPhase::Start => {
+                        self.discard_native_phase = false;
+                    }
+                    egui::TouchPhase::Move => continue,
+                    egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                        self.discard_native_phase = false;
+                        self.clear_gesture();
+                        self.lifted = true;
+                        continue;
+                    }
+                }
             }
             match phase {
                 egui::TouchPhase::Start => {
@@ -563,7 +626,7 @@ impl SwipeBack {
                     self.last_input = Some(now);
                     if pts != egui::Vec2::ZERO {
                         moved = true;
-                        self.apply_move(pts, dt, now);
+                        self.apply_move(pts, dt, 0.016, now);
                     }
                 }
                 egui::TouchPhase::Move => {
@@ -578,13 +641,13 @@ impl SwipeBack {
                             );
                         }
                         moved = true;
-                        self.apply_move(pts, dt, now);
+                        self.apply_move(pts, dt, 0.016, now);
                     }
                 }
                 egui::TouchPhase::End => {
                     if pts != egui::Vec2::ZERO && self.eligible {
                         moved = true;
-                        self.apply_move(pts, dt, now);
+                        self.apply_move(pts, dt, 0.016, now);
                     }
                     if self.eligible
                         && self.origin.is_some()
@@ -18756,7 +18819,156 @@ mod tests {
             "fast two-finger flick right closes the chat immediately: {:?}",
             app.actions
         );
+        // Fast move followed by a 2s hold and a tiny 1pt move ages out the old
+        // velocity and must NOT falsely trigger a flick on release.
+        app.actions.clear();
+        crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Start);
+        crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Move {
+            dx: 60.0,
+            dy: 0.0,
+            dt: 0.04,
+            at: 25.10,
+        });
+        run(&mut app, 25.10, egui::pos2(500.0, 100.0), vec![], false);
+        crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Move {
+            dx: 1.0,
+            dy: 0.0,
+            dt: 0.02,
+            at: 27.10,
+        });
+        crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::End { at: 27.11 });
+        run(&mut app, 27.11, egui::pos2(500.0, 100.0), vec![], false);
+        assert!(
+            app.actions.is_empty(),
+            "stale velocity before a long hold must age out before blending"
+        );
+        // Individual 120Hz HID samples (8ms intervals) preserve real flick speed.
+        app.actions.clear();
+        crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Start);
+        for i in 1..=7 {
+            crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::Move {
+                dx: 10.0,
+                dy: 0.0,
+                dt: 0.008,
+                at: 27.20 + f64::from(i) * 0.008,
+            });
+        }
+        crate::touchpad::push_test_event(crate::touchpad::TouchpadEvent::End { at: 27.26 });
+        run(&mut app, 27.26, egui::pos2(500.0, 100.0), vec![], false);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::CloseChat)),
+            "120Hz HID flick must preserve velocity and close the chat: {:?}",
+            app.actions
+        );
         crate::touchpad::set_test_active(false);
+
+        // Native phased swipe cancelled by focus loss must not stay armed or
+        // close on later End / lingering Move.
+        app.actions.clear();
+        run(
+            &mut app,
+            27.40,
+            egui::pos2(500.0, 100.0),
+            vec![wheel(
+                egui::MouseWheelUnit::Point,
+                egui::Vec2::ZERO,
+                egui::Modifiers::NONE,
+                egui::TouchPhase::Start,
+            )],
+            false,
+        );
+        for i in 0..4 {
+            run(
+                &mut app,
+                27.42 + f64::from(i) * 0.016,
+                egui::pos2(500.0, 100.0),
+                vec![wheel(
+                    egui::MouseWheelUnit::Point,
+                    egui::vec2(40.0, 0.0),
+                    egui::Modifiers::NONE,
+                    egui::TouchPhase::Move,
+                )],
+                false,
+            );
+        }
+        assert!(app.swipe_back.armed, "native swipe armed before focus loss");
+        app.window_focused = false;
+        run(&mut app, 27.50, egui::pos2(500.0, 100.0), vec![], false);
+        assert!(
+            !app.swipe_back.armed,
+            "focus loss must disarm native phased swipe"
+        );
+        app.window_focused = true;
+        run(
+            &mut app,
+            27.52,
+            egui::pos2(500.0, 100.0),
+            vec![wheel(
+                egui::MouseWheelUnit::Point,
+                egui::Vec2::ZERO,
+                egui::Modifiers::NONE,
+                egui::TouchPhase::End,
+            )],
+            false,
+        );
+        assert!(
+            app.actions.is_empty(),
+            "End after focus-loss cancellation must not close chat"
+        );
+
+        // A native Start discarded on the first frame after switching chats
+        // must not turn subsequent Move events into an unphased fallback swipe.
+        app.actions.clear();
+        let saved_chat = app.open_chat.clone();
+        app.open_chat = Some("switched@s.whatsapp.net".into());
+        run(
+            &mut app,
+            27.60,
+            egui::pos2(500.0, 100.0),
+            vec![wheel(
+                egui::MouseWheelUnit::Point,
+                egui::Vec2::ZERO,
+                egui::Modifiers::NONE,
+                egui::TouchPhase::Start,
+            )],
+            false,
+        );
+        for i in 0..4 {
+            run(
+                &mut app,
+                27.62 + f64::from(i) * 0.016,
+                egui::pos2(500.0, 100.0),
+                vec![wheel(
+                    egui::MouseWheelUnit::Point,
+                    egui::vec2(40.0, 0.0),
+                    egui::Modifiers::NONE,
+                    egui::TouchPhase::Move,
+                )],
+                false,
+            );
+        }
+        // Wait past fallback timeout without End.
+        run(&mut app, 28.20, egui::pos2(500.0, 100.0), vec![], false);
+        assert!(
+            app.actions.is_empty(),
+            "discarded native Start must not fall back to unphased swipe on pause"
+        );
+        run(
+            &mut app,
+            28.22,
+            egui::pos2(500.0, 100.0),
+            vec![wheel(
+                egui::MouseWheelUnit::Point,
+                egui::Vec2::ZERO,
+                egui::Modifiers::NONE,
+                egui::TouchPhase::End,
+            )],
+            false,
+        );
+        app.open_chat = saved_chat;
+        run(&mut app, 28.25, egui::pos2(500.0, 100.0), vec![], false);
 
         // 3. Swipe left does NOT close the chat.
         app.actions.clear();
