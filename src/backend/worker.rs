@@ -14543,17 +14543,19 @@ fn is_same_file(source: &Path, target: &Path) -> bool {
     let (Ok(source_path), Ok(target_path)) = (source.canonicalize(), target.canonicalize()) else {
         return false;
     };
-    if source_path == target_path {
-        return true;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(source), std::fs::metadata(target)) {
-            return a.dev() == b.dev() && a.ino() == b.ino();
-        }
+        source_path == target_path
+            || matches!(
+                (std::fs::metadata(source), std::fs::metadata(target)),
+                (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino()
+            )
     }
-    false
+    #[cfg(not(unix))]
+    {
+        source_path == target_path
+    }
 }
 
 /// Reserve each destination atomically, including when another save is racing
