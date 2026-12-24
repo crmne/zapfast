@@ -626,7 +626,8 @@ ZapFast. Pausing releases the sound output so it can
 sleep; playing again resumes from the same position. The chip beside the waveform or seek bar
 cycles the playback speed between 1x, 1.5x, and 2x. Right-click the
 message for every speed, including 1.25x and 1.75x. The choice is remembered
-for later messages. To give one chat its own speed, right-click the chat in the
+for later messages. A message may start at 1x for a moment, also when you
+replay it, while ZapFast prepares the faster sound. To give one chat its own speed, right-click the chat in the
 list and pick **Voice message speed**. That chat then always plays at its own
 speed, and the chip there changes only that chat. Pick **Default** to follow
 the speed of the other chats again. A voice message keeps playing when you
