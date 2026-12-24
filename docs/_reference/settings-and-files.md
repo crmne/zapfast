@@ -372,6 +372,9 @@ update** installs it when convenient. Downloads are checked against the
 release's SHA-256 checksums, whose manifest must carry a valid Ed25519
 publisher signature; a missing or invalid signature stops the update. The
 updater keeps a backup and restores it if the new version cannot start.
+When an update fails, the dialog shows the error in at most four lines; a
+server that answers with an error page instead of a release shows as "The
+update server answered with an error page. Try again later."
 Release builds also carry GitHub provenance attestations
 (`gh attestation verify FILE -R crmne/zapfast`).
 

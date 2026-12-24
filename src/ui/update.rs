@@ -136,7 +136,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 // Idle, failed, or a state this build does not know.
                 _ => {
                     if let DownloadState::Failed(error) = &app.update_download {
-                        message(ui, error, palette.danger);
+                        message(ui, locale, error, palette.danger);
                         ui.add_space(8.0);
                     }
                     match &app.update_support {
@@ -144,7 +144,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             theme::spinner(ui, 16.0, palette.accent);
                         }
                         Some(Err(reason)) => {
-                            message(ui, reason, palette.secondary);
+                            message(ui, locale, reason, palette.secondary);
                             release_link = crate::i18n::gettext(locale, "Download from GitHub");
                         }
                         Some(Ok(_)) => {
@@ -183,15 +183,50 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn message(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+fn message(ui: &mut egui::Ui, locale: crate::i18n::Locale, text: &str, color: egui::Color32) {
+    let text = readable(locale, text);
     let line = super::widgets::line(
         ui,
-        text,
+        &text,
         theme::regular(14.0),
         color,
         ui.available_width(),
-        usize::MAX,
+        MESSAGE_LINES,
     );
     let (rect, _) = ui.allocate_exact_size(line.size(), egui::Sense::hover());
     line.paint(ui, rect.min, color);
+}
+
+/// The most lines an update error takes in the dialog.
+const MESSAGE_LINES: usize = 4;
+
+/// An update error as the dialog shows it. A server that answers with an
+/// error page hands back its whole HTML, which filled the window with code
+/// and covered the composer; that becomes a plain sentence.
+fn readable(locale: crate::i18n::Locale, text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<html") || lower.contains("<!doctype") || lower.contains("<script") {
+        return crate::i18n::gettext(
+            locale,
+            "The update server answered with an error page. Try again later.",
+        )
+        .into_owned();
+    }
+    text.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_page_becomes_a_sentence() {
+        let locale = crate::i18n::Locale::English;
+        let page = "error 502: <!DOCTYPE html><html><body><script>x()</script></body></html>";
+        assert_eq!(
+            readable(locale, page),
+            "The update server answered with an error page. Try again later."
+        );
+        assert_eq!(readable(locale, " timed out \n"), "timed out");
+    }
 }
