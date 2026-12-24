@@ -467,43 +467,36 @@ msgid "Sunday"
 msgstr "יום ראשון"
 
 #: src/util.rs:555
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Monday"
 msgstr "יום שני"
 
 #: src/util.rs:556
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Tuesday"
 msgstr "יום שלישי"
 
 #: src/util.rs:557
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Wednesday"
 msgstr "יום רביעי"
 
 #: src/util.rs:558
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Thursday"
 msgstr "יום חמישי"
 
 #: src/util.rs:559
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Friday"
 msgstr "יום שישי"
 
 #: src/util.rs:560
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Saturday"
 msgstr "שבת"
 
 #: src/util.rs:561
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Sunday"
 msgstr "יום ראשון"
@@ -708,9 +701,8 @@ msgid "New chat"
 msgstr "צ'אט חדש"
 
 #: src/ui/chats.rs:528
-#, fuzzy
 msgid "Clear call history"
-msgstr "ניקוי הצ'אט"
+msgstr "ניקוי היסטוריית השיחות"
 
 #: src/ui/chats.rs:546 src/ui/updates.rs:984
 msgid "New status"
@@ -821,9 +813,9 @@ msgid "Contacts"
 msgstr "אנשי קשר"
 
 #: src/ui/chats.rs:1718
-#, fuzzy, rust-format
+#, rust-format
 msgid "Open chat with {number}"
-msgstr "הודעות עם {name}"
+msgstr "פתיחת צ'אט עם ‎{number}"
 
 #: src/ui/chats.rs:1823 src/ui/conversation.rs:2747 src/ui/conversation.rs:4206
 #: src/ui/conversation.rs:4343 src/ui/conversation.rs:4401
@@ -1012,11 +1004,11 @@ msgstr "הודעה מוצמדת {index} מתוך {count}: {text}"
 
 #: src/ui/conversation.rs:305
 msgid "Your chats appear on the left as they load."
-msgstr "הצ'אטים שלך יופיעו בצד השמאלי ככל שייטענו."
+msgstr "הצ'אטים שלך יופיעו ברשימה ככל שייטענו."
 
 #: src/ui/conversation.rs:307
 msgid "Select a chat on the left."
-msgstr "בחרו צ'אט בצד השמאלי."
+msgstr "בחרו צ'אט מהרשימה."
 
 #: src/ui/conversation.rs:317
 msgid "Ctrl+K to search · ? for keyboard shortcuts"
@@ -1076,9 +1068,8 @@ msgid "Group"
 msgstr "קבוצה"
 
 #: src/ui/conversation.rs:1095 src/ui/info.rs:576
-#, fuzzy
 msgid "online"
-msgstr "מצב מקוון"
+msgstr "מחובר/ת"
 
 #: src/ui/conversation.rs:1615
 msgid "You blocked this contact"
@@ -1202,9 +1193,8 @@ msgid "Send location"
 msgstr "שליחת מיקום"
 
 #: src/ui/conversation.rs:2541 src/ui/dialogs.rs:642 src/ui/dialogs.rs:730
-#, fuzzy
 msgid "Send contact"
-msgstr "שמירת איש הקשר"
+msgstr "שליחת איש קשר"
 
 #: src/ui/conversation.rs:2546 src/ui/polls.rs:17
 msgid "Create poll"
@@ -1290,9 +1280,8 @@ msgid "No messages here yet"
 msgstr "אין כאן עדיין הודעות"
 
 #: src/ui/conversation.rs:5107
-#, fuzzy
 msgid "Load older messages from your phone"
-msgstr "טעינת הודעות ישנות יותר מהטלפון שלך…"
+msgstr "טעינת הודעות ישנות יותר מהטלפון שלך"
 
 #: src/ui/conversation.rs:5425 src/ui/image_preview.rs:499
 msgid "React"
@@ -1363,9 +1352,8 @@ msgid "Pin message"
 msgstr "הצמדת הודעה"
 
 #: src/ui/conversation.rs:8234
-#, fuzzy
 msgid "30 days"
-msgstr "90 ימים"
+msgstr "30 ימים"
 
 #: src/ui/conversation.rs:8246 src/ui/conversation.rs:8595
 msgid "Reply privately"
@@ -1429,9 +1417,8 @@ msgid "Copy image"
 msgstr "העתקת התמונה"
 
 #: src/ui/conversation.rs:8263 src/ui/conversation.rs:8868
-#, fuzzy
 msgid "Copy video"
-msgstr "העתקת הקוד"
+msgstr "העתקת הסרטון"
 
 #: src/ui/conversation.rs:8264 src/ui/conversation.rs:8877
 #: src/ui/image_preview.rs:546 src/ui/image_preview.rs:1170
@@ -1477,9 +1464,8 @@ msgid "Card {number}: {button}"
 msgstr "כרטיס {number}: {button}"
 
 #: src/ui/conversation.rs:9044 src/ui/conversation.rs:11617
-#, fuzzy
 msgid "View invite"
-msgstr "צפייה חד-פעמית"
+msgstr "הצגת ההזמנה"
 
 #: src/ui/conversation.rs:9053
 msgid "Go to replied message"
@@ -1495,9 +1481,8 @@ msgid "Only messages you sent"
 msgstr "רק הודעות שנשלחו ממך"
 
 #: src/ui/conversation.rs:9184
-#, fuzzy
 msgid "It has not been sent yet"
-msgstr "הצבעות קודמות עדיין לא נטענו"
+msgstr "ההודעה עדיין לא נשלחה"
 
 #: src/ui/conversation.rs:9185
 msgid "The time limit has passed"
@@ -1667,19 +1652,16 @@ msgstr[0] "{} עמוד"
 msgstr[1] "{} עמודים"
 
 #: src/ui/conversation.rs:11596
-#, fuzzy
 msgid "WhatsApp group invite"
-msgstr "הזמנה לקבוצה"
+msgstr "הזמנה לקבוצת וואטסאפ"
 
 #: src/ui/conversation.rs:11627
-#, fuzzy
 msgid "Invite expired"
-msgstr "קישור ההזמנה הועתק"
+msgstr "תוקף ההזמנה פג"
 
 #: src/ui/conversation.rs:11629
-#, fuzzy
 msgid "Invite unavailable"
-msgstr "הזמנה באמצעות קישור"
+msgstr "ההזמנה אינה זמינה"
 
 #: src/ui/conversation.rs:11753 src/ui/locations.rs:54
 msgid "Open in a map"
@@ -1734,21 +1716,19 @@ msgstr "מחיקת ההקלטה"
 
 #: src/ui/conversation.rs:13618
 msgid "Pause playback"
-msgstr ""
+msgstr "השהיית ההשמעה"
 
 #: src/ui/conversation.rs:13620
-#, fuzzy
 msgid "Play recording"
-msgstr "הושמעה"
+msgstr "השמעת ההקלטה"
 
 #: src/ui/conversation.rs:13740
-#, fuzzy
 msgid "Resume recording"
-msgstr "הסרת התגובה"
+msgstr "המשך ההקלטה"
 
 #: src/ui/conversation.rs:13775
 msgid "Pause recording"
-msgstr ""
+msgstr "השהיית ההקלטה"
 
 #: src/ui/conversation.rs:13831
 msgid "Cancel selection"
@@ -1880,7 +1860,7 @@ msgstr "אין אנשי קשר תואמים"
 #: src/ui/dialogs.rs:752
 #, rust-format
 msgid "Send {contact}'s contact to {chat}?"
-msgstr ""
+msgstr "לשלוח את איש הקשר ⁨{contact}⁩ אל ⁨{chat}⁩?"
 
 #: src/ui/dialogs.rs:933
 msgid "Forward message"
@@ -2179,9 +2159,8 @@ msgid "Unlink"
 msgstr "ביטול הקישור"
 
 #: src/ui/dialogs.rs:1977
-#, fuzzy
 msgid "Clear call history?"
-msgstr "לנקות את הצ'אט?"
+msgstr "לנקות את היסטוריית השיחות?"
 
 #: src/ui/dialogs.rs:1980
 msgid ""
@@ -2189,6 +2168,8 @@ msgid ""
 "Call entries in chats and the history on your phone stay. New calls will "
 "appear here."
 msgstr ""
+"הפעולה מנקה את כל השיחות של החשבון הזה מרשימת השיחות במחשב הזה. רישומי "
+"השיחות בצ'אטים וההיסטוריה בטלפון שלך יישארו. שיחות חדשות יופיעו כאן."
 
 #: src/ui/dialogs.rs:1982 src/ui/dialogs.rs:2010 src/ui/settings.rs:595
 #: src/ui/widgets.rs:1326
@@ -2247,15 +2228,16 @@ msgid ""
 "Calls don't use your proxy. WhatsApp's call servers will see this computer's "
 "address."
 msgstr ""
+"שיחות אינן עוברות דרך הפרוקסי שלך. שרתי השיחות של וואטסאפ יראו את הכתובת של "
+"המחשב הזה."
 
 #: src/ui/dialogs.rs:2127
 msgid "Call without the proxy?"
-msgstr ""
+msgstr "להתקשר בלי הפרוקסי?"
 
 #: src/ui/dialogs.rs:2139
-#, fuzzy
 msgid "Call anyway"
-msgstr "קישור לשיחה"
+msgstr "להתקשר בכל זאת"
 
 #: src/ui/dialogs.rs:2160
 msgid "Join the call?"
@@ -2406,7 +2388,7 @@ msgstr "במצב \"לפי הגדרות המערכת\" נעשה שימוש בצב
 
 #: src/ui/settings.rs:363
 msgid "Each account keeps its own theme."
-msgstr ""
+msgstr "לכל חשבון ערכת נושא משלו."
 
 #: src/ui/settings.rs:384 src/ui/settings.rs:2594
 msgid "Loading local themes…"
@@ -2709,11 +2691,11 @@ msgstr "צאו מ-ZapFast דרך מגש המערכת או באמצעות Ctrl+Q.
 
 #: src/ui/settings.rs:797
 msgid "Tray icon"
-msgstr ""
+msgstr "סמל במגש המערכת"
 
 #: src/ui/settings.rs:798
 msgid "White or black can match your panel or taskbar."
-msgstr ""
+msgstr "לבן או שחור יכולים להתאים לסרגל או לשורת המשימות שלך."
 
 #: src/ui/settings.rs:804 src/ui/settings.rs:812
 msgid "Start at login"
@@ -2748,6 +2730,8 @@ msgid ""
 "This proxy address can't be used for downloads, so they are blocked. Check "
 "the user name and password."
 msgstr ""
+"לא ניתן להשתמש בכתובת הפרוקסי הזאת להורדות, ולכן הן חסומות. בדקו את שם "
+"המשתמש והסיסמה."
 
 #: src/ui/settings.rs:856
 #, rust-format
@@ -3027,20 +3011,19 @@ msgid "Update to {version}"
 msgstr "עדכון ל-{version}"
 
 #: src/ui/settings.rs:2109
-#, fuzzy
 msgctxt "tray icon"
 msgid "Colour"
-msgstr "צבע"
+msgstr "צבעוני"
 
 #: src/ui/settings.rs:2113
 msgctxt "tray icon"
 msgid "White"
-msgstr ""
+msgstr "לבן"
 
 #: src/ui/settings.rs:2117
 msgctxt "tray icon"
 msgid "Black"
-msgstr ""
+msgstr "שחור"
 
 #: src/ui/settings.rs:2202
 msgid "Mention sound"
@@ -3365,12 +3348,11 @@ msgstr "מענה"
 
 #: src/ui/call.rs:986
 msgid "Answer without the proxy?"
-msgstr ""
+msgstr "לענות בלי הפרוקסי?"
 
 #: src/ui/call.rs:1004
-#, fuzzy
 msgid "Answer anyway"
-msgstr "תשובות"
+msgstr "לענות בכל זאת"
 
 #: src/ui/calls.rs:103
 msgid "Missed group voice call"
@@ -3625,7 +3607,7 @@ msgstr "מטמון המדיה נוקה"
 
 #: src/app.rs:4944 src/backend/worker.rs:3939
 msgid "Couldn't clear call history."
-msgstr ""
+msgstr "לא ניתן לנקות את היסטוריית השיחות."
 
 #: src/app.rs:5022
 #, rust-format
@@ -3646,18 +3628,16 @@ msgid "Star removed"
 msgstr "סימון הכוכב הוסר"
 
 #: src/app.rs:5129
-#, fuzzy
 msgid "Pinned for 24 hours"
-msgstr "הוצמדה ל-7 ימים"
+msgstr "הוצמדה ל-24 שעות"
 
 #: src/app.rs:5132
 msgid "Pinned for 7 days"
 msgstr "הוצמדה ל-7 ימים"
 
 #: src/app.rs:5135
-#, fuzzy
 msgid "Pinned for 30 days"
-msgstr "הוצמדה ל-7 ימים"
+msgstr "הוצמדה ל-30 ימים"
 
 #: src/app.rs:5137
 msgid "Pin removed"
@@ -3681,9 +3661,8 @@ msgid "Loading chat history"
 msgstr "טעינת היסטוריית הצ'אט"
 
 #: src/app.rs:5966 src/app.rs:6004
-#, fuzzy
 msgid "Could not use this sound"
-msgstr "לא ניתן להשתמש בתמונה הזאת"
+msgstr "לא ניתן להשתמש בצליל הזה"
 
 #: src/app.rs:5985
 msgid "Could not use this image"
@@ -3736,14 +3715,12 @@ msgid "Only admins can change disappearing messages."
 msgstr "רק מנהלים יכולים לשנות הודעות נעלמות."
 
 #: src/app.rs:6384 src/backend/worker.rs:11526
-#, fuzzy
 msgid "Connect to WhatsApp to send this contact"
-msgstr "התחברו לוואטסאפ כדי לנקות את הצ'אט הזה"
+msgstr "התחברו לוואטסאפ כדי לשלוח את איש הקשר הזה"
 
 #: src/app.rs:6388 src/backend/worker.rs:11520
-#, fuzzy
 msgid "This contact has no phone number"
-msgstr "קישור באמצעות מספר טלפון"
+msgstr "לאיש הקשר הזה אין מספר טלפון"
 
 #: src/app.rs:6425
 msgid "Connect to WhatsApp to archive this chat"
@@ -3808,13 +3785,15 @@ msgstr "פתחו קודם צ'אט"
 #: src/app.rs:8552
 msgid ""
 "Not sent: the edited picture is still being saved. Try again in a moment."
-msgstr ""
+msgstr "ההודעה לא נשלחה: התמונה הערוכה עדיין נשמרת. נסו שוב בעוד רגע."
 
 #: src/app.rs:8561
 msgid ""
 "Not sent: the changes to a picture could not be saved. Edit it again to save "
 "or discard them."
 msgstr ""
+"ההודעה לא נשלחה: לא ניתן לשמור את השינויים בתמונה. ערכו אותה שוב כדי לשמור "
+"או לבטל אותם."
 
 #: src/app.rs:8682
 #, rust-format
@@ -3888,7 +3867,7 @@ msgstr "קישור ההזמנה הועתק"
 msgid ""
 "This proxy address can't be used for downloads. Check the user name and "
 "password."
-msgstr ""
+msgstr "לא ניתן להשתמש בכתובת הפרוקסי הזאת להורדות. בדקו את שם המשתמש והסיסמה."
 
 #: src/app.rs:12212
 msgid "Enter the phone number with its country code, using digits only"
@@ -4296,9 +4275,8 @@ msgid "Focus the message input"
 msgstr "העברת המיקוד לשדה כתיבת ההודעה"
 
 #: src/ui/keys.rs:1391
-#, fuzzy
 msgid "Emoji picker (in the message input)"
-msgstr "העברת המיקוד לשדה כתיבת ההודעה"
+msgstr "בחירת אמוג'י (בשדה כתיבת ההודעה)"
 
 #: src/ui/keys.rs:1393
 msgid "Previous / next chat"
@@ -4506,9 +4484,8 @@ msgid "Cancel (Esc)"
 msgstr "ביטול (Esc)"
 
 #: src/ui/image_editor.rs:203
-#, fuzzy
 msgid "Keep changes"
-msgstr "עזיבת הערוץ"
+msgstr "שמירת השינויים"
 
 #: src/ui/image_editor.rs:238
 msgid "Reset"
@@ -4524,55 +4501,51 @@ msgstr "סיבוב שמאלה"
 
 #: src/ui/image_editor.rs:640
 msgid "Crop"
-msgstr ""
+msgstr "חיתוך"
 
 #: src/ui/image_editor.rs:641
-#, fuzzy
 msgid "Pen"
-msgstr "הצמדה"
+msgstr "עט"
 
 #: src/ui/image_editor.rs:644
 msgid "Highlighter"
-msgstr ""
+msgstr "מרקר"
 
 #: src/ui/image_editor.rs:646
 msgid "Arrow"
-msgstr ""
+msgstr "חץ"
 
 #: src/ui/image_editor.rs:647
 msgid "Rectangle"
-msgstr ""
+msgstr "מלבן"
 
 #: src/ui/image_editor.rs:648
 msgid "Pixelate"
-msgstr ""
+msgstr "פיקסול"
 
 #: src/ui/image_editor.rs:668
-#, fuzzy
 msgid "Yellow"
 msgstr "צהוב"
 
 #: src/ui/image_editor.rs:672
 msgid "White"
-msgstr ""
+msgstr "לבן"
 
 #: src/ui/image_editor.rs:673
 msgid "Black"
-msgstr ""
+msgstr "שחור"
 
 #: src/ui/image_editor.rs:695
-#, fuzzy
 msgid "Thin line"
-msgstr "מצב מקוון"
+msgstr "קו דק"
 
 #: src/ui/image_editor.rs:700
 msgid "Medium line"
-msgstr ""
+msgstr "קו בינוני"
 
 #: src/ui/image_editor.rs:705
-#, fuzzy
 msgid "Thick line"
-msgstr "החיבור חודש"
+msgstr "קו עבה"
 
 #: src/ui/image_preview.rs:380
 msgid "Close preview (Esc)"
@@ -4758,9 +4731,8 @@ msgid "This picture could not be read"
 msgstr "לא ניתן לקרוא את התמונה הזאת"
 
 #: src/backend/worker.rs:155
-#, fuzzy
 msgid "This picture is too large to draw on"
-msgstr "לא ניתן לקרוא את התמונה הזאת"
+msgstr "התמונה הזאת גדולה מדי לציור עליה"
 
 #: src/backend/worker.rs:157 src/backend/worker.rs:21345
 msgid "A pack needs a name"
@@ -5462,20 +5434,20 @@ msgid "Could not encode the attachment"
 msgstr "לא ניתן לקודד את הקובץ המצורף"
 
 #: src/backend/worker.rs:14218
-#, fuzzy
 msgid "Could not save the message, so it was not sent"
-msgstr "לא ניתן לקרוא את ההודעה המיועדת למחיקה"
+msgstr "לא ניתן לשמור את ההודעה, ולכן היא לא נשלחה"
 
 #: src/backend/worker.rs:14380
 msgid ""
 "Could not send the reaction. If this is an old announcement, choose Reload "
 "earlier messages on a newer message and try again."
 msgstr ""
+"לא ניתן לשלוח את התגובה. אם זו הודעה ישנה לקהילה, בחרו \"טעינה מחדש של "
+"הודעות קודמות\" בהודעה חדשה יותר ונסו שוב."
 
 #: src/backend/worker.rs:14383
-#, fuzzy
 msgid "Could not send the reaction."
-msgstr "לא ניתן לשלוח את העריכה: {error}"
+msgstr "לא ניתן לשלוח את התגובה."
 
 #: src/backend/worker.rs:16160
 msgid "Only admins can change this group's name and photo."
@@ -5602,14 +5574,12 @@ msgid "Could not open the device store"
 msgstr "לא ניתן לפתוח את מאגר המכשיר"
 
 #: src/backend/worker/group_invites.rs:56
-#, fuzzy
 msgid "This group invite is unavailable."
-msgstr "הארכיון אינו זמין"
+msgstr "ההזמנה הזאת לקבוצה אינה זמינה."
 
 #: src/backend/worker/group_invites.rs:94
-#, fuzzy
 msgid "This group invite has expired."
-msgstr "תוקף קישור ההזמנה הזה פג."
+msgstr "תוקף ההזמנה הזאת לקבוצה פג."
 
 #: src/backend/worker/interactive/replies.rs:254
 msgid ""
@@ -6060,9 +6030,8 @@ msgid "Settings (Ctrl+,)"
 msgstr "הגדרות (Ctrl+,)"
 
 #: src/ui/rail.rs:555
-#, fuzzy
 msgid "Mark all as read"
-msgstr "סימון כנקרא"
+msgstr "סימון הכול כנקרא"
 
 #: src/ui/mod.rs:582
 #, rust-format
@@ -6417,9 +6386,8 @@ msgid "Download update"
 msgstr "הורדת העדכון"
 
 #: src/ui/update.rs:208
-#, fuzzy
 msgid "The update server answered with an error page. Try again later."
-msgstr "נוצרו יותר מדי קבוצות לאחרונה. נסו שוב מאוחר יותר."
+msgstr "שרת העדכונים החזיר דף שגיאה. נסו שוב מאוחר יותר."
 
 #: src/a11y.rs:97
 #, rust-format
@@ -6684,7 +6652,7 @@ msgstr "חזרה לקהילות"
 
 #: src/ui/communities.rs:730
 msgid "Choose a community on the left to inspect its announcements and groups."
-msgstr "בחרו קהילה בצד שמאל כדי לראות את ההודעות לקהילה ואת הקבוצות שלה."
+msgstr "בחרו קהילה מהרשימה כדי לראות את ההודעות לקהילה ואת הקבוצות שלה."
 
 #: src/ui/communities.rs:771 src/ui/communities.rs:1239
 msgid "Open Announcements"
