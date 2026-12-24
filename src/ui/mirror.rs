@@ -246,14 +246,32 @@ pub fn in_place(
     ui.ctx().graphics_mut(|graphics| {
         let list = graphics.entry(layer);
         for index in start..list.next_idx().0 {
-            list.mutate_shape(ShapeIdx(index), |clipped| {
-                let clip = clipped.clip_rect;
-                mirror_shape(&mut clipped.shape, axis);
-                clipped.clip_rect = clip;
+            list.mutate_shape(ShapeIdx(index), |clipped| match &mut clipped.shape {
+                // A check mark is an open line, which moves but still reads
+                // as a check.
+                Shape::Path(path) if !path.closed => {
+                    let bounds = Rect::from_points(&path.points);
+                    let shift = mirror_x(bounds.right(), axis) - bounds.left();
+                    for point in &mut path.points {
+                        point.x += shift;
+                    }
+                }
+                shape => mirror_shape(shape, axis),
             });
         }
     });
     response
+}
+
+/// Shows a combo box with its arrow at the reading end and what is picked at
+/// the start, as [`in_place`] mirrors any other widget. The list it opens is
+/// on a layer of its own and mirrors its rows itself.
+pub fn combo<R>(
+    ui: &mut egui::Ui,
+    combo: egui::ComboBox,
+    list: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::Response {
+    in_place(ui, |ui| combo.show_ui(ui, list).response)
 }
 
 /// Paints `paint` as one unit: inside [`mirrored`], what it paints moves as a
@@ -569,6 +587,60 @@ mod tests {
     fn a_row_inside_a_row_is_mirrored_once() {
         let rect = painted_rect(true, |ui, paint| row(ui, |ui| row(ui, |ui| paint(ui))));
         assert_eq!(rect.x_range(), egui::Rangef::new(170.0, 190.0));
+    }
+
+    /// Mirrored, a check box is on the right of its words with its check mark
+    /// still a check, and a combo box's arrow is on the left.
+    #[test]
+    fn check_boxes_and_combo_boxes_are_mirrored_in_place() {
+        fn flat<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| flat(shape, out)),
+                shape => out.push(shape),
+            }
+        }
+        for rtl in [false, true] {
+            let ctx = egui::Context::default();
+            for combo_box in [false, true] {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    set_rtl(ui.ctx(), rtl);
+                    if combo_box {
+                        let widget = egui::ComboBox::from_id_salt("combo")
+                            .selected_text("picked")
+                            .width(200.0);
+                        combo(ui, widget, |_| {});
+                    } else {
+                        in_place(ui, |ui| ui.checkbox(&mut true, crate::bidi::atom("words")));
+                    }
+                });
+                output.textures_delta.clear();
+                let mut shapes = Vec::new();
+                for clipped in &output.shapes {
+                    flat(&clipped.shape, &mut shapes);
+                }
+                let text = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        Shape::Text(text) => {
+                            Some(text.galley.rect.translate(text.pos.to_vec2()).center().x)
+                        }
+                        _ => None,
+                    })
+                    .expect("the words");
+                let mark = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        Shape::Path(path) => Some(&path.points),
+                        _ => None,
+                    })
+                    .expect("the check or the arrow");
+                let start = if combo_box { !rtl } else { rtl };
+                assert_eq!(mark[0].x > text, start, "{rtl} {combo_box}");
+                if !combo_box {
+                    assert!(mark[0].x < mark[2].x && mark[0].y > mark[2].y);
+                }
+            }
+        }
     }
 
     #[test]

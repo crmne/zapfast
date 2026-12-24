@@ -35,13 +35,14 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, mut include_med
     ui.add_space(8.0);
     let busy = app.chat_export.is_some();
     let include = gettext(locale, "Include downloaded attachments (ZIP)");
-    if ui
-        .add_enabled(
+    if super::mirror::in_place(ui, |ui| {
+        ui.add_enabled(
             !busy,
             egui::Checkbox::new(&mut include_media, crate::bidi::atom(&*include)),
         )
-        .bidi_name(&include)
-        .changed()
+    })
+    .bidi_name(&include)
+    .changed()
     {
         app.actions.push(Action::ShowDialog(Dialog::ExportChat {
             chat: chat.into(),
