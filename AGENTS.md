@@ -167,7 +167,9 @@ protocol. These notes are for coding agents and new contributors.
   deadline with a safe image MIME allowlist and falls back to the standard copy
   on failure; a late-arriving HD copy upgrades an already-downloaded standard
   photo in the background (the derived `hd` media slot) when `auto_download` is on, without
-  clobbering it on failure.
+  clobbering it on failure. Each connection queues the photos still shown in
+  standard quality (`queue_stored_hd_upgrades`), since the queue itself is only
+  in memory; a copy that failed is not asked again that session.
   Other wrapped children are not handled.
   An audio sticker (`audioStickerMessage`) reuses the same plumbing:
   `Content::Sticker` carries `audio`, `DownloadMotion` fetches the sticker's

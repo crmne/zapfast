@@ -1663,6 +1663,27 @@ impl Archive {
             .optional()
     }
 
+    /// The downloaded photos that have a filed HD copy: chat, message id, and
+    /// the file each shows now, which may be the HD copy already.
+    pub fn downloaded_hd_photos(&self) -> Result<Vec<(String, String, PathBuf)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT m.chat, m.id, json_extract(m.content, '$.media.path') AS path
+             FROM hd_photos c
+             JOIN messages m ON m.chat = c.chat AND m.id = c.parent
+             WHERE json_valid(m.content)
+               AND json_extract(m.content, '$.kind') = 'image'
+               AND path IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                PathBuf::from(row.get::<_, String>(2)?),
+            ))
+        })?;
+        rows.collect()
+    }
+
     /// Returns whether the photo's updated path was actually written.
     pub fn put_motion_path(&self, chat: &str, id: &str, path: Option<&Path>) -> Result<bool> {
         let Some(mut message) = self.message(chat, id)? else {

@@ -1555,6 +1555,7 @@ pub async fn run(
         auto_download,
         hd_upgrades: HashSet::new(),
         pending_hd_upgrades: HashSet::new(),
+        failed_hd_upgrades: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
@@ -2324,6 +2325,8 @@ struct Worker {
     hd_upgrades: HashSet<(ChatId, String)>,
     /// Photos whose HD copy arrived while their standard download was in flight.
     pending_hd_upgrades: HashSet<(ChatId, String)>,
+    /// Photos whose HD copy could not be fetched, not asked again this session.
+    failed_hd_upgrades: HashSet<(ChatId, String)>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
@@ -5273,6 +5276,7 @@ impl Worker {
                 self.wasa_bot_failure_resynced = false;
                 self.recover_wasa_roots();
                 self.recover_link_previews();
+                self.queue_stored_hd_upgrades();
                 self.drain_pending_hd_upgrades();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
@@ -5968,6 +5972,7 @@ impl Worker {
         // Downloads still running belong to the account that went away.
         self.hd_upgrades.clear();
         self.pending_hd_upgrades.clear();
+        self.failed_hd_upgrades.clear();
         self.status_downloads.clear();
         self.privacy_reveal_at = None;
         self.privacy_attempts = 0;
@@ -12887,6 +12892,33 @@ impl Worker {
         });
     }
 
+    /// Queues the photos still shown in standard quality although the archive
+    /// holds their HD copy: those left waiting when the app last closed, and
+    /// those whose sender's privacy id was matched to a number only later.
+    fn queue_stored_hd_upgrades(&mut self) {
+        if !self.auto_download {
+            return;
+        }
+        let photos = match self.archive.downloaded_hd_photos() {
+            Ok(photos) => photos,
+            Err(error) => {
+                log::warn!("could not look for older HD photo copies: {error}");
+                return;
+            }
+        };
+        for (chat, id, path) in photos {
+            let key = (chat, id);
+            if is_hd_media_path(&key.0, &key.1, &path)
+                || self.failed_hd_upgrades.contains(&key)
+                || self.hd_upgrades.contains(&key)
+                || !matches!(self.archive.hd_photo_raw(&key.0, &key.1), Ok(Some(_)))
+            {
+                continue;
+            }
+            self.pending_hd_upgrades.insert(key);
+        }
+    }
+
     /// Starts any queued HD photo upgrades once connected, up to
     /// [`Self::MAX_IN_FLIGHT_HD_UPGRADES`] in flight at once.
     fn drain_pending_hd_upgrades(&mut self) {
@@ -12933,6 +12965,7 @@ impl Worker {
             Ok(path) => path,
             Err(error) => {
                 log::debug!("HD photo upgrade failed, keeping standard copy: {error}");
+                self.failed_hd_upgrades.insert((chat, id));
                 self.drain_pending_hd_upgrades();
                 return;
             }
@@ -21758,6 +21791,98 @@ mod tests {
         );
     }
 
+    #[test]
+    fn older_photos_get_their_stored_hd_copy_after_a_restart() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        let group = "group@g.us";
+        let phone = "4917663430455@s.whatsapp.net";
+        let private = "167650256810092@lid";
+        worker.archive.ensure_chat(chat, "Peer").unwrap();
+        worker.archive.ensure_chat(group, "Group").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+        let file = |worker: &Worker, chat: &str, id: &str, sender: &str, path: Option<PathBuf>| {
+            let mut photo = crate::archive::tests::message(chat, id, 100, false);
+            photo.sender = sender.to_owned();
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            worker.archive.insert_message(&photo, None).unwrap();
+        };
+        let standard =
+            |chat: &str, id: &str| Some(media_path(&cache, chat, id, "image/jpeg", None));
+        file(&worker, chat, "waiting", chat, standard(chat, "waiting"));
+        file(&worker, chat, "failed", chat, standard(chat, "failed"));
+        file(&worker, chat, "not-downloaded", chat, None);
+        file(
+            &worker,
+            chat,
+            "already-hd",
+            chat,
+            Some(hd_media_path(&cache, chat, "already-hd", "image/jpeg")),
+        );
+        file(&worker, group, "aliased", phone, standard(group, "aliased"));
+        for (chat, id, sender) in [
+            (chat, "waiting", chat),
+            (chat, "failed", chat),
+            (chat, "not-downloaded", chat),
+            (chat, "already-hd", chat),
+            (group, "aliased", private),
+        ] {
+            let (_, raw) = hd_photo(&hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                Some(id),
+                None,
+                &format!("https://mmg.whatsapp.net/{id}"),
+            ))
+            .unwrap();
+            worker
+                .archive
+                .save_hd_photo(chat, id, sender, &raw)
+                .unwrap();
+        }
+        worker.hd_photo_upgraded(chat.to_owned(), "failed".to_owned(), Err("gone".to_owned()));
+
+        // Nothing is queued in memory, as after a restart.
+        assert!(worker.pending_hd_upgrades.is_empty());
+        worker.queue_stored_hd_upgrades();
+        let waiting = (chat.to_owned(), "waiting".to_owned());
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([waiting.clone()]),
+            "a copy from an unknown privacy id has no photo yet, and a failed one is not asked again"
+        );
+
+        // The privacy id turns out to be the sender's phone number.
+        worker
+            .archive
+            .put_lid("167650256810092", "4917663430455")
+            .unwrap();
+        worker.queue_stored_hd_upgrades();
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([waiting, (group.to_owned(), "aliased".to_owned())])
+        );
+
+        // Automatic downloads off: nothing is fetched on its own.
+        worker.pending_hd_upgrades.clear();
+        worker.auto_download = false;
+        worker.queue_stored_hd_upgrades();
+        assert!(worker.pending_hd_upgrades.is_empty());
+    }
+
     #[tokio::test]
     async fn hd_photo_upgrade_replaces_standard_cache_file_and_preserves_it_on_failure() {
         use wa::message_association::AssociationType;
@@ -26576,6 +26701,7 @@ mod receipt_tests {
             auto_download: true,
             hd_upgrades: HashSet::new(),
             pending_hd_upgrades: HashSet::new(),
+            failed_hd_upgrades: HashSet::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
