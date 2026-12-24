@@ -9162,6 +9162,7 @@ dependencies = [
  "tempfile",
  "tiny-skia 0.12.0",
  "tokio",
+ "tokio-rustls",
  "tokio-websockets",
  "tray-icon",
  "unicode-bidi",

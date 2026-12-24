@@ -65,6 +65,18 @@ impl ThemeChoice {
     }
 }
 
+/// How the tray icon is drawn on Linux and Windows: in colour, or white or
+/// black to match the panel. The macOS menu bar always gets the template
+/// image, which it draws black or white to match itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayIcon {
+    #[default]
+    Colour,
+    White,
+    Black,
+}
+
 /// The typeface the interface is drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -466,6 +478,10 @@ pub struct Settings {
     /// Whether Enter sends. Off, Enter adds a line and Ctrl+Enter (Cmd+Enter
     /// on macOS) sends.
     pub enter_sends: bool,
+    /// The picker's tab used last, which the emoji button opens again. A
+    /// value this build does not know reads as Emoji, keeping the rest.
+    #[serde(deserialize_with = "picker_tab_or_emoji")]
+    pub picker_tab: crate::model::PickerTab,
     /// Send read receipts, subject to the account privacy setting.
     pub send_read_receipts: bool,
     /// Send typing state while composing.
@@ -497,6 +513,8 @@ pub struct Settings {
     /// where a closed ZapFast always stays in the Dock, whether it has a
     /// menu-bar item.
     pub keep_running_in_background: bool,
+    /// Linux and Windows: the tray icon's colour.
+    pub tray_icon: TrayIcon,
     /// Desktop notifications while away from the chat.
     pub notifications: bool,
     /// Notifications name the chat and sender and show the message. Off,
@@ -705,6 +723,7 @@ impl Default for Settings {
             search_pane_width: 380.0,
             info_pane_width: 380.0,
             enter_sends: true,
+            picker_tab: crate::model::PickerTab::Emoji,
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,
@@ -718,6 +737,7 @@ impl Default for Settings {
             reaction_emoji: Vec::new(),
             giphy_key: String::new(),
             keep_running_in_background: true,
+            tray_icon: TrayIcon::Colour,
             notifications: true,
             notification_content: true,
             message_sound: NotificationSound::Receive,
@@ -852,6 +872,12 @@ impl Settings {
     }
 
     pub fn load(path: &Path) -> Self {
+        Self::load_checked(path).0
+    }
+
+    /// [`Settings::load`], and whether a file stood behind it: `false` when
+    /// it is missing, or could not be read or parsed, and defaults stand in.
+    pub fn load_checked(path: &Path) -> (Self, bool) {
         match std::fs::read_to_string(path) {
             Ok(contents) => match serde_json::from_str::<Self>(&contents) {
                 Ok(mut settings) => {
@@ -863,17 +889,17 @@ impl Settings {
                             log::warn!("could not replace the legacy locked-chat code: {error}");
                         }
                     }
-                    settings
+                    (settings, true)
                 }
                 Err(_error) => {
                     log::warn!("settings file is unreadable, using defaults");
-                    Self::default()
+                    (Self::default(), false)
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Self::default(), false),
             Err(error) => {
                 log::warn!("could not read settings: {error}");
-                Self::default()
+                (Self::default(), false)
             }
         }
     }
@@ -1204,9 +1230,33 @@ impl AccountRoster {
     }
 }
 
+/// Reads the picker's remembered tab, taking Emoji for a value this build does
+/// not know: a hand-edited or newer tab name must not cost the other settings.
+fn picker_tab_or_emoji<'de, D>(deserializer: D) -> Result<crate::model::PickerTab, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unknown remembered tab opens Emoji and keeps every other setting.
+    #[test]
+    fn an_unknown_picker_tab_keeps_the_other_settings() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"picker_tab":"gif","enter_sends":false}"#).unwrap();
+        assert_eq!(settings.picker_tab, crate::model::PickerTab::Emoji);
+        assert!(!settings.enter_sends);
+        let settings: Settings = serde_json::from_str(r#"{"picker_tab":"stickers"}"#).unwrap();
+        assert_eq!(settings.picker_tab, crate::model::PickerTab::Stickers);
+        let saved = serde_json::to_string(&settings).unwrap();
+        let read: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.picker_tab, crate::model::PickerTab::Stickers);
+    }
 
     #[test]
     fn theme_defaults_to_follow_system_for_new_and_missing_settings() {
@@ -1373,6 +1423,25 @@ mod tests {
             half.window_geometry(),
             fastframe_shell::window::Geometry::default()
         );
+    }
+
+    #[test]
+    fn the_tray_icon_stays_in_colour_unless_chosen_and_round_trips() {
+        assert_eq!(Settings::default().tray_icon, TrayIcon::Colour);
+        for (choice, word) in [
+            (TrayIcon::Colour, "colour"),
+            (TrayIcon::White, "white"),
+            (TrayIcon::Black, "black"),
+        ] {
+            let settings = Settings {
+                tray_icon: choice,
+                ..Settings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["tray_icon"], word);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.tray_icon, choice);
+        }
     }
 
     /// The geometry fastframe-shell remembers lands in the settings' own
@@ -1955,6 +2024,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let roster = AccountRoster::load(&dir.path().join("accounts.json")).unwrap();
         assert_eq!(roster, AccountRoster::default());
+    }
+
+    #[test]
+    fn loading_says_whether_the_file_stood_behind_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(
+            !Settings::load_checked(&path).1,
+            "a missing file is reported"
+        );
+        Settings::default().save(&path).unwrap();
+        assert!(Settings::load_checked(&path).1);
+        std::fs::write(&path, "{ not json").unwrap();
+        let (settings, loaded) = Settings::load_checked(&path);
+        assert!(!loaded, "an unreadable file is reported");
+        assert_eq!(settings, Settings::default());
     }
 }
 

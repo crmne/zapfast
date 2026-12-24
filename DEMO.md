@@ -66,10 +66,13 @@ Use `--demo-page rtl-self` for a self-chat of mixed Hebrew, Arabic, and
 English lines.
 Use `--demo-page composer-tools` to preview the WhatsApp-style composer pill
 and its attachment and poll menu, or `--demo-page location` for the location
-dialog with a spot pasted in. `camera` opens the camera to take a photo,
+dialog with a spot pasted in, and `send-contact` for the contact picker
+(`send-contact-confirm` with a contact picked, `send-contact-group` for a group).
+`camera` opens the camera to take a photo,
 with a stock picture in place of a real one, and `camera-failed` shows it
 without a camera. `typing`, `mention`, and
-`emoji-complete` preview the multiline field and inline suggestions.
+`emoji-complete` preview the multiline field and inline suggestions;
+`composer-markup` a draft whose WhatsApp markup is styled as it is typed.
 `mention-everyone` shows the group's synthetic `@all` message with the
 everyone suggestion at the top of the composer list.
 Use `--demo-page blocked` to preview a blocked conversation, `blocked-contacts`

@@ -343,7 +343,19 @@ fn run() -> eframe::Result<()> {
         name: "ZapFast".into(),
         icon: Some("zapfast".into()),
     });
-    let settings = settings::Settings::load(&dirs.settings_file());
+    let (mut settings, settings_loaded) = settings::Settings::load_checked(&dirs.settings_file());
+    // Before anything imports a sound: follow a moved state folder and delete
+    // the copies no setting names. Files of the person's own, saved by
+    // releases before these copies, are copied later, off this path. A
+    // settings file that is missing or failed to load may still name copies
+    // somewhere: keep them.
+    if !demo
+        && settings_loaded
+        && zapfast::sounds::tidy(&mut settings, &dirs.state)
+        && let Err(error) = settings.save(&dirs.settings_file())
+    {
+        log::warn!("could not save the notification sounds' copies: {error}");
+    }
     zapfast::util::prepare_phone_formats();
     // The drawn title bar (Windows and Linux): GNOME's button layout and
     // icons, read once, and the choice every window is made with.
@@ -382,6 +394,11 @@ fn run() -> eframe::Result<()> {
     // The first launch owns the slot, so no verb reached a running copy and
     // the chat is opened here. The app drains its queue after the frame.
     if let Some(request) = &target {
+        // Following the link is the reader asking, so its first history load
+        // may wake the phone even with Fetch older history off (#842).
+        app.actions.push(zapfast::model::Action::IntendChatHistory(
+            request.chat.clone(),
+        ));
         app.actions.push(zapfast::model::Action::StartChat {
             name: request.display_name(),
             id: request.chat.clone(),

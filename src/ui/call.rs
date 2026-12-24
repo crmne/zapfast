@@ -12,6 +12,7 @@ use std::time::Instant;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, TextureOptions, Vec2, vec2};
 
 use crate::app::{App, CallPerson};
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::calls::{CallOutcome, CallPhase, CallUpdate, DeviceKind, PeerAudio, SilenceReason};
 use crate::i18n::{Locale, gettext};
 use crate::model::Action;
@@ -136,12 +137,15 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked();
-            let mut left_max_x = strip_rect.right();
+            // The buttons sit at the end of the reading direction, and the
+            // name and status take what is left from its start.
+            let rtl = super::mirror::rtl(ui.ctx());
+            let mut lead = strip_rect;
             if call.phase.is_live() {
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(strip_rect)
-                        .layout(Layout::right_to_left(Align::Center)),
+                        .layout(super::mirror::end_to_start(rtl, Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         let hang_up = gettext(locale, "Hang up").into_owned();
@@ -168,11 +172,11 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                             palette.on_accent.gamma_multiply(0.16)
                         };
                         let response = ui.add(
-                            egui::Button::new(
+                            egui::Button::new(crate::bidi::atom(
                                 egui::RichText::new(&back)
                                     .font(theme::semibold(13.0))
                                     .color(palette.on_accent),
-                            )
+                            ))
                             .fill(pill_fill)
                             .stroke(egui::Stroke::NONE)
                             .corner_radius(CornerRadius::same(12))
@@ -180,8 +184,13 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                         );
                         ui.ctx()
                             .data_mut(|data| data.insert_temp(pill_id, response.hovered()));
-                        left_max_x = (response.rect.left() - 12.0).max(strip_rect.left());
+                        if rtl {
+                            lead.min.x = (response.rect.right() + 12.0).min(strip_rect.right());
+                        } else {
+                            lead.max.x = (response.rect.left() - 12.0).max(strip_rect.left());
+                        }
                         if response
+                            .bidi_name(&back)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
@@ -190,19 +199,17 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                     },
                 );
             }
-            let left_rect =
-                Rect::from_min_max(strip_rect.min, egui::pos2(left_max_x, strip_rect.bottom()));
-            if left_rect.width() > 20.0 {
+            if lead.width() > 20.0 {
                 ui.scope_builder(
                     egui::UiBuilder::new()
-                        .max_rect(left_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
+                        .max_rect(lead)
+                        .layout(super::mirror::start_to_end(rtl, Align::Center)),
                     |ui| {
-                        ui.set_clip_rect(left_rect);
+                        ui.set_clip_rect(lead);
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let icon = if call.video { Icon::Video } else { Icon::Phone };
                         theme::icon(ui, icon, 15.0, palette.on_accent);
-                        let status_galley = ui.painter().layout_no_wrap(
+                        let status_galley = ui.painter().bidi_layout_no_wrap(
                             status.clone(),
                             theme::medium(13.0),
                             palette.on_accent,
@@ -210,10 +217,18 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                         let status_w = status_galley.size().x + 8.0;
                         let peer_max = (ui.available_width() - status_w).max(0.0);
                         if peer_max > 12.0 {
-                            ui.allocate_ui(vec2(peer_max, left_rect.height()), |ui| {
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    theme::text(ui, peer, theme::semibold(13.0), palette.on_accent);
-                                });
+                            ui.allocate_ui(vec2(peer_max, lead.height()), |ui| {
+                                ui.with_layout(
+                                    super::mirror::start_to_end(rtl, Align::Center),
+                                    |ui| {
+                                        theme::text(
+                                            ui,
+                                            peer,
+                                            theme::semibold(13.0),
+                                            palette.on_accent,
+                                        );
+                                    },
+                                );
                             });
                         }
                         theme::text(ui, status, theme::medium(13.0), palette.on_accent);
@@ -304,12 +319,16 @@ fn live(
     } else {
         // Over a picture, the name and the length sit on a plate of their own,
         // as wide as they are.
-        let name =
-            ui.painter()
-                .layout_no_wrap(peer.to_owned(), theme::semibold(15.0), Color32::WHITE);
-        let line =
-            ui.painter()
-                .layout_no_wrap(status(locale, call), theme::medium(13.0), Color32::WHITE);
+        let name = ui.painter().bidi_layout_no_wrap(
+            peer.to_owned(),
+            theme::semibold(15.0),
+            Color32::WHITE,
+        );
+        let line = ui.painter().bidi_layout_no_wrap(
+            status(locale, call),
+            theme::medium(13.0),
+            Color32::WHITE,
+        );
         let inner = vec2(
             name.size().x.max(line.size().x),
             name.size().y + line.size().y,
@@ -369,16 +388,23 @@ fn corner_buttons(
         egui::pos2(corner.right() - room.right, corner.bottom() + room.top),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, super::mirror::rtl(ui.ctx()), |ui| {
             if call.phase.is_live() {
                 let back = gettext(locale, "Hide the call screen").into_owned();
-                if theme::icon_button(ui, Icon::ArrowLeft, 20.0, corner_tint, corner_hover, &back)
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
+                    20.0,
+                    corner_tint,
+                    corner_hover,
+                    &back,
+                )
+                .clicked()
                 {
                     app.actions.push(Action::LeaveCallSurface);
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 let (icon, tip) = if app.call_fullscreen {
                     (Icon::Minimize, gettext(locale, "Exit full screen"))
                 } else {
@@ -763,7 +789,10 @@ fn device_menu(
         .width(260.0)
         .frame(widgets::menu_frame(palette))
         .show(|ui| {
-            theme::text(ui, title.as_ref(), theme::medium(12.0), palette.secondary);
+            // Over the names, on the side they start from.
+            super::mirror::column(ui, |ui| {
+                theme::text(ui, title.as_ref(), theme::medium(12.0), palette.secondary)
+            });
             let check = |selected: bool| selected.then_some(Icon::Check);
             if widgets::menu_item(ui, palette, check(current.is_none()), &default_label) {
                 actions.push(None);
@@ -1028,7 +1057,7 @@ fn faces(ui: &mut egui::Ui, palette: &Palette, people: &[&CallPerson]) {
             .circle_filled(at.center(), FACE / 2.0 + 2.0, palette.window);
         ui.painter()
             .circle_filled(at.center(), FACE / 2.0, palette.surface_active);
-        ui.painter().text(
+        ui.painter().bidi_text(
             at.center(),
             egui::Align2::CENTER_CENTER,
             format!("+{extra}"),
@@ -1230,7 +1259,7 @@ fn group_live(
             Tile::More(rest) => {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(14), tile_fill(palette));
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     format!("+{rest}"),
@@ -1298,23 +1327,33 @@ fn video_tile(ui: &mut egui::Ui, name: &str, texture: egui::TextureId, uv: Rect,
         .uv(uv)
         .corner_radius(CornerRadius::same(14))
         .paint_at(ui, rect);
-    let label = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);
-    let width = label.size().x.min(rect.width() - 36.0).max(0.0);
+    // Cut to the plate's width by its end, so a long name keeps its start.
+    let width = rect.width() - 36.0;
+    let label = super::widgets::line(
+        ui,
+        name,
+        theme::semibold(13.0),
+        Color32::WHITE,
+        width.max(0.0),
+        1,
+    );
+    // A tile too narrow for even the ellipsis shows no plate, rather than
+    // one that runs off its edge.
+    if label.size().x > width + 0.5 {
+        return;
+    }
     let plate = Rect::from_min_size(
         egui::pos2(
             rect.left() + 10.0,
             rect.bottom() - 10.0 - label.size().y - 8.0,
         ),
-        vec2(width + 16.0, label.size().y + 8.0),
+        label.size() + vec2(16.0, 8.0),
     );
     ui.painter()
         .rect_filled(plate, CornerRadius::same(8), VIDEO_SCRIM);
-    let clip = ui.painter().with_clip_rect(plate.shrink2(vec2(8.0, 0.0)));
-    clip.galley(
+    label.paint(
+        ui,
         egui::pos2(plate.left() + 8.0, plate.top() + 4.0),
-        label,
         Color32::WHITE,
     );
 }
@@ -1541,5 +1580,38 @@ mod tests {
         assert!((tall.width() - 1.0).abs() < 1e-6);
         assert!((tall.center().y - 0.5).abs() < 1e-6);
         assert!(tall.height() < 1.0);
+    }
+
+    /// A name plate stays on its tile: a tile too narrow for even the
+    /// ellipsis of an Arabic name shows none, and a wide one shows it.
+    #[test]
+    fn a_name_plate_never_leaves_its_tile() {
+        for (width, plate) in [(30.0, false), (300.0, true)] {
+            let ctx = egui::Context::default();
+            let tile = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(width, 200.0));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                video_tile(
+                    ui,
+                    "سارة عبد الله",
+                    egui::TextureId::default(),
+                    WHOLE_PICTURE,
+                    tile,
+                );
+            });
+            output.textures_delta.clear();
+            let shapes: Vec<_> = output
+                .shapes
+                .iter()
+                .map(|clipped| clipped.shape.visual_bounding_rect())
+                .filter(|bounds| bounds.is_positive())
+                .collect();
+            assert_eq!(shapes.len() > 1, plate, "{width}: {shapes:?}");
+            for bounds in shapes {
+                assert!(
+                    tile.expand(0.5).contains_rect(bounds),
+                    "{width}: {bounds:?}"
+                );
+            }
+        }
     }
 }

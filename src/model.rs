@@ -392,13 +392,99 @@ pub struct LastMessage {
     /// Whether `summary` and `full` start with a content label such as
     /// "Photo" rather than the message's own text.
     pub labelled: bool,
+    /// Whether this preview stands in for a missed or unanswered call.
+    pub missed_call: bool,
     pub status: Delivery,
+}
+
+/// Kind of labelled content shown in a chat-list preview row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    MissedCall,
+    Call,
+    Photo,
+    Video,
+    Gif,
+    Voice,
+    Audio,
+    Document,
+    Sticker,
+    Location,
+    Contact,
+    Poll,
+    ViewOnce,
+    Deleted,
+    PhoneOnly,
 }
 
 impl LastMessage {
     /// `full` with its content label in `locale`.
     pub fn full_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
         self.localized(locale, &self.full)
+    }
+
+    /// Which icon-backed content kind this preview represents, if any.
+    pub fn preview_kind(&self) -> Option<PreviewKind> {
+        if self.missed_call {
+            return Some(PreviewKind::MissedCall);
+        }
+        if !self.labelled {
+            return None;
+        }
+        let label = self.preview_label()?;
+        Some(match label {
+            "Missed voice call" | "Missed video call" => PreviewKind::MissedCall,
+            "Voice call" | "Video call" => PreviewKind::Call,
+            "Photo" => PreviewKind::Photo,
+            "Video" | "Video message" => PreviewKind::Video,
+            "GIF" => PreviewKind::Gif,
+            "Voice message" => PreviewKind::Voice,
+            "Audio" => PreviewKind::Audio,
+            "Document" => PreviewKind::Document,
+            "Sticker" | "Sticker pack" => PreviewKind::Sticker,
+            "Location" | "Live location" | "Live location ended" => PreviewKind::Location,
+            "Contact" => PreviewKind::Contact,
+            "Poll" => PreviewKind::Poll,
+            "View once photo"
+            | "View once video"
+            | "View once voice message"
+            | "View once audio"
+            | "View once message" => PreviewKind::ViewOnce,
+            "This message was deleted" => PreviewKind::Deleted,
+            "Message on your phone" => PreviewKind::PhoneOnly,
+            _ => return None,
+        })
+    }
+
+    /// Text to show beside the preview icon in `locale`. When an icon is shown
+    /// and `full` carries a payload after `": "` (such as `"Document: file.pdf"`
+    /// or `"Photo: caption"`), the redundant prefix is dropped so the icon
+    /// stands in for it.
+    pub fn preview_text_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
+        if self.preview_kind().is_some()
+            && let Some(label) = self.preview_label()
+            && let Some(rest) = self.full.strip_prefix(label)
+            && let Some(body) = rest.strip_prefix(": ")
+            && !body.trim().is_empty()
+        {
+            return std::borrow::Cow::Borrowed(body);
+        }
+        self.full_in(locale)
+    }
+
+    fn preview_label(&self) -> Option<&'static str> {
+        if !self.labelled {
+            return None;
+        }
+        SUMMARY_LABELS
+            .iter()
+            .copied()
+            .filter(|label| {
+                self.summary.strip_prefix(label).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(':') || rest.starts_with(" (")
+                })
+            })
+            .max_by_key(|label| label.len())
     }
 
     fn localized<'a>(
@@ -454,6 +540,11 @@ impl Chat {
     /// Newsletter publishing permissions are not supported by this client.
     pub fn can_send(&self) -> bool {
         !self.read_only && !self.left && !self.is_parent_group && self.kind != ChatKind::Broadcast
+    }
+
+    /// Posting restrictions in an announcement group do not forbid reactions.
+    pub fn can_react(&self) -> bool {
+        !self.left && (self.can_send() || self.is_group())
     }
 
     /// A followed WhatsApp channel (newsletter).
@@ -968,6 +1059,16 @@ pub enum Content {
         /// The new duration in seconds; `0` means the timer was turned off.
         seconds: u32,
     },
+    /// A private membership invitation. Its token stays in the archived protobuf.
+    #[serde(rename = "group_invitation")]
+    GroupInvitation {
+        name: Option<String>,
+        caption: Option<String>,
+        /// WhatsApp can retain the deadline after dropping the join credentials.
+        expires: Option<i64>,
+        #[serde(default)]
+        missing_join_fields: bool,
+    },
     /// Unsupported content with a user-facing description.
     Unsupported {
         what: String,
@@ -1416,19 +1517,29 @@ impl Content {
         }
     }
 
-    /// The first line of the text the archive search looks at that contains
-    /// `query`, trimmed, or `None` when no line has it. Case and accents do
+    /// The line with the most words of `query`, trimmed, when the text the
+    /// archive search looks at holds them all, or `None`. Case and accents do
     /// not matter, as in the archive's search.
     pub fn text_matching(&self, query: &str) -> Option<String> {
-        let needle = crate::util::search_key(query.trim());
-        if needle.is_empty() {
-            return None;
-        }
-        self.searchable_fields()
+        let terms = crate::util::search_terms(query);
+        let lines: Vec<(&str, String)> = self
+            .searchable_fields()
             .into_iter()
             .flat_map(str::lines)
-            .find(|line| crate::util::search_key(line).contains(&needle))
-            .map(|line| line.trim().to_owned())
+            .map(|line| (line, crate::util::search_key(line)))
+            .collect();
+        let held = |key: &str| terms.iter().filter(|term| key.contains(*term)).count();
+        let all = terms
+            .iter()
+            .all(|term| lines.iter().any(|(_, key)| key.contains(term)));
+        if terms.is_empty() || !all {
+            return None;
+        }
+        // The first of the lines that tie.
+        lines
+            .iter()
+            .min_by_key(|(_, key)| std::cmp::Reverse(held(key)))
+            .map(|(line, _)| line.trim().to_owned())
     }
 
     /// The text fields the archive search matches (its `SEARCHED_TEXT`), so
@@ -1450,6 +1561,9 @@ impl Content {
             Self::StickerPack { name, caption, .. } => std::iter::once(name.as_str())
                 .chain(caption.as_deref())
                 .collect(),
+            Self::GroupInvitation { name, caption, .. } => {
+                name.iter().chain(caption).map(String::as_str).collect()
+            }
             Self::Poll { question, .. } => vec![question],
             Self::Contact { display_name, .. } => vec![display_name],
             Self::Location { name, .. } => name.as_deref().into_iter().collect(),
@@ -1534,7 +1648,9 @@ impl Content {
             Self::Interactive {
                 card: Some(card), ..
             } => card.document.is_some() && card.body.is_empty() && card.buttons.is_empty(),
-            Self::Text { .. } | Self::Interactive { .. } => false,
+            Self::Text { .. }
+            | Self::Interactive { .. }
+            | Self::GroupInvitation { name: Some(_), .. } => false,
             _ => true,
         }
     }
@@ -1612,6 +1728,11 @@ impl Content {
                     "Live location".to_owned()
                 }
             }
+            Self::GroupInvitation { name, .. } => name
+                .as_deref()
+                .and_then(|name| name.lines().next())
+                .unwrap_or("Invited")
+                .to_owned(),
             Self::Contact { display_name, .. } => format!("Contact: {display_name}"),
             Self::Poll { question, .. } => format!("Poll: {question}"),
             Self::DisappearingTimer { seconds } => {
@@ -1665,6 +1786,17 @@ impl Content {
     /// Whether this stands in for a message this device could not open.
     pub fn is_placeholder(&self) -> bool {
         matches!(self, Self::Unsupported { .. } | Self::PhoneOnly { .. })
+    }
+
+    /// Whether this is a missed incoming call or an unanswered outgoing call.
+    pub fn is_missed_call(&self) -> bool {
+        matches!(
+            self,
+            Self::Call {
+                status: CallStatus::Missed | CallStatus::NoAnswer,
+                ..
+            }
+        )
     }
 
     pub fn media(&self) -> Option<&Media> {
@@ -2017,7 +2149,7 @@ fn video_label(gif: bool, note: bool) -> &'static str {
 /// The labels a summary of content other than text starts with. Summaries
 /// are made in English where the archive and the worker build them, and
 /// [`localized_summary`] translates the label when one is shown.
-const SUMMARY_LABELS: [&str; 26] = [
+const SUMMARY_LABELS: [&str; 27] = [
     "Photo",
     "Video",
     "GIF",
@@ -2027,6 +2159,7 @@ const SUMMARY_LABELS: [&str; 26] = [
     "Document",
     "Sticker",
     "Sticker pack",
+    "Invited",
     "Location",
     "Live location",
     "Live location ended",
@@ -2062,6 +2195,7 @@ fn summary_label(
         "Document" => gettext(locale, "Document"),
         "Sticker" => gettext(locale, "Sticker"),
         "Sticker pack" => gettext(locale, "Sticker pack"),
+        "Invited" => gettext(locale, "Invited"),
         "Location" => gettext(locale, "Location"),
         "Live location" => gettext(locale, "Live location"),
         "Live location ended" => gettext(locale, "Live location ended"),
@@ -2451,8 +2585,10 @@ pub enum CallDirection {
 }
 
 /// The tabs of the picker above the composer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PickerTab {
+    #[default]
     Emoji,
     Gifs,
     Stickers,
@@ -3417,6 +3553,7 @@ pub enum Dialog {
     ConfirmRemoveAccount(AccountId),
     /// Confirms emptying one account's media cache.
     ConfirmClearMediaCache(AccountId),
+    ConfirmClearCallLog(AccountId),
     /// Phone number used for pairing-code linking.
     PairWithPhone,
     /// Contacts and the self-chat shortcut.
@@ -3471,6 +3608,8 @@ pub enum Dialog {
     CreatePoll(ChatId),
     /// Picks the spot to send, from coordinates or a map link.
     SendLocation(ChatId),
+    /// Picks a contact to send to the chat as a contact card.
+    SendContact(ChatId),
     PollResults {
         chat: ChatId,
         message: String,
@@ -3589,10 +3728,17 @@ impl MessageReceipts {
     }
 }
 
-/// A group invite link being previewed or joined.
+/// Public links and invitations addressed to one recipient use different WhatsApp operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InviteTarget {
+    Link(String),
+    Message { chat: ChatId, id: String },
+}
+
+/// A group invitation being previewed or joined.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupInvite {
-    pub code: String,
+    pub target: InviteTarget,
     pub state: InviteState,
 }
 
@@ -3610,7 +3756,7 @@ pub struct InviteInfo {
     pub id: ChatId,
     pub subject: String,
     pub description: Option<String>,
-    pub members: usize,
+    pub members: Option<usize>,
     /// Admins approve new members before they join.
     pub approval: bool,
 }
@@ -3654,6 +3800,29 @@ pub fn forward_limit(frequently_forwarded: bool) -> usize {
         1
     } else {
         FORWARD_LIMIT
+    }
+}
+
+/// How long a pinned message stays pinned, matching WhatsApp's choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinDuration {
+    Hours24,
+    #[default]
+    Days7,
+    Days30,
+}
+
+impl PinDuration {
+    /// Choices in the order WhatsApp presents them.
+    pub const ALL: [Self; 3] = [Self::Hours24, Self::Days7, Self::Days30];
+
+    /// Length in seconds, matching `whatsapp_rust::send::PinDuration`.
+    pub const fn secs(self) -> i64 {
+        match self {
+            Self::Hours24 => 86_400,
+            Self::Days7 => 604_800,
+            Self::Days30 => 2_592_000,
+        }
     }
 }
 
@@ -3762,6 +3931,10 @@ pub enum Action {
         name: String,
         dismiss_dialog: bool,
     },
+    /// The reader followed a link to this chat: its first history load may
+    /// ask the phone even with Fetch older history off. Queued beside the
+    /// `StartChat` it belongs to, so both run in the same account (#842).
+    IntendChatHistory(ChatId),
     /// Puts a template in the named chat's composer without sending it, the
     /// way a share link's `text=` asks. Carries the chat it belongs to, since
     /// a chat the app refuses to open must not put its text in another one.
@@ -3807,6 +3980,20 @@ pub enum Action {
         /// Quoted message, in this chat or, for a private reply, in its group.
         quoting: Option<ReplyTarget>,
     },
+    /// Asks before sending the contact picked in the Send contact dialog.
+    PickContact(ChatId),
+    /// Returns from that question to the list, keeping its search.
+    BackToContacts,
+    /// Sends one of the reader's contacts as a contact card.
+    SendContact {
+        /// The account and chat the picker was opened for.
+        account: AccountId,
+        chat: ChatId,
+        /// The contact's id, a phone-number address.
+        contact: ChatId,
+        /// The name the card shows: how the contact is named here.
+        name: String,
+    },
     ReplyInteractive {
         chat: ChatId,
         message: String,
@@ -3832,6 +4019,7 @@ pub enum Action {
         composing: bool,
     },
     MarkRead(ChatId),
+    MarkAllRead,
     /// Marks a read chat unread, here and on the phone; does not invent a
     /// pending count.
     MarkUnread(ChatId),
@@ -4218,10 +4406,11 @@ pub enum Action {
     ClearChat(ChatId),
     SetPinned(ChatId, bool),
     /// Pins or unpins one message for everyone in the chat.
+    /// `Some(duration)` pins for that length; `None` unpins.
     SetMessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<PinDuration>,
     },
     /// Marks a chat as a favorite, or removes the mark, here and on the phone.
     SetFavorite(ChatId, bool),
@@ -4231,6 +4420,7 @@ pub enum Action {
     SetChatFilter(ChatFilter),
     /// Picks the chip the Calls page's history shows.
     SetCallFilter(CallFilter),
+    ClearCallLog(AccountId),
     /// Picks the label the chat list shows; `None` shows every chat.
     SelectLabel(Option<String>),
     /// Refreshes WhatsApp Communities and their linked subgroups from the server.
@@ -4276,6 +4466,11 @@ pub enum Action {
     },
     /// Mutes (`true`) or unmutes every followed channel.
     MuteAllChannels(bool),
+    /// Opens a private invitation from the conversation without joining.
+    ViewGroupInvitation {
+        chat: ChatId,
+        id: String,
+    },
     /// Joins the group of the invite being previewed.
     JoinGroup,
     /// Gives the New chat dialog's contacts check boxes, to make a group.
@@ -4635,6 +4830,18 @@ mod tests {
             None,
             "an empty query matches nothing"
         );
+        let words = super::Content::text("Oi!\nA reunião é hoje\nReunião de março");
+        assert_eq!(
+            words.text_matching("marco reuniao").as_deref(),
+            Some("Reunião de março"),
+            "the line with the most words"
+        );
+        assert_eq!(
+            words.text_matching("marco hoje").as_deref(),
+            Some("A reunião é hoje"),
+            "the first of two lines with one word each"
+        );
+        assert_eq!(words.text_matching("marco zebra"), None, "every word");
         // A caption is searched too, and previewed the same way.
         let photo = super::Content::Image {
             motion: None,
@@ -5643,6 +5850,7 @@ mod tests {
         // A text message that reads like the label is the sender's words.
         let words = LastMessage {
             from_me: false,
+            missed_call: false,
             sender: "1@s.whatsapp.net".into(),
             sender_name: None,
             summary: "Unsupported message: please call".into(),
@@ -5682,6 +5890,7 @@ mod tests {
             summary: "Photo: look".into(),
             full: "Photo: look\nagain".into(),
             labelled,
+            missed_call: false,
             status: Delivery::Read,
         };
         assert_eq!(last(true).full_in(Locale::Spanish), "Foto: look\nagain");

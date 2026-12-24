@@ -1,7 +1,7 @@
 //! Spoken labels for screen readers: the text NVDA reads for a message, built
 //! from plain data so it can be tested without a UI.
 
-use crate::i18n::{Locale, gettext, ngettext};
+use crate::i18n::{Locale, gettext, ngettext, pgettext_with_fallback};
 use crate::model::{Content, Delivery, OnceMedia, Reaction};
 
 /// Everything read for one message, in reading order.
@@ -109,7 +109,7 @@ pub fn message_label(locale: Locale, label: &MessageLabel<'_>) -> String {
     }
     parts.extend(label.notices.iter().cloned());
     if label.unread {
-        parts.push(gettext(locale, "Unread").into_owned());
+        parts.push(pgettext_with_fallback(locale, "message status", "Unread").into_owned());
     }
     parts.push(spoken(without_push_marker(label.sender)));
     parts.push(spoken(label.body));
@@ -260,6 +260,11 @@ pub fn content_description(locale: Locale, content: &Content, text: &str) -> Str
             address.clone().unwrap_or_default(),
         ]),
         Content::LiveLocation { ended: false, .. } => gettext(locale, "Live location").into_owned(),
+        Content::GroupInvitation { name, .. } => join(vec![
+            gettext(locale, "Group invite").into_owned(),
+            name.clone().unwrap_or_default(),
+            text.to_owned(),
+        ]),
         Content::Contact { display_name, .. } => join(vec![
             gettext(locale, "Contact").into_owned(),
             display_name.clone(),

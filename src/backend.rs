@@ -263,6 +263,12 @@ pub enum Command {
         longitude: f64,
         quoting: Option<crate::model::ReplyTarget>,
     },
+    /// Sends a contact card for `contact`, named `name`, to `chat`.
+    SendContact {
+        chat: ChatId,
+        contact: ChatId,
+        name: String,
+    },
     ReplyInteractive {
         chat: ChatId,
         message: String,
@@ -617,6 +623,11 @@ pub enum Command {
     RefreshCallDevices,
     /// Reads the account's call entries for the Calls page.
     LoadCallLog,
+    /// Clears this account’s Calls page on this computer, not its chat entries.
+    ClearCallLog {
+        through: i64,
+        session: u64,
+    },
     /// Reads the account's status updates for the Updates page.
     LoadStatuses,
     /// Posts a text status, painted on `background` (0xAARRGGBB). `attempt`
@@ -742,10 +753,26 @@ pub enum Command {
     },
     /// Selects and imports a .wastickers or zip archive.
     PickStickerArchive,
-    /// Asks for an audio file to use as a notification sound.
+    /// Asks for an audio file to use as a notification sound, copied under
+    /// `root` (`sounds::settings_root`, in the app's state folder).
     PickNotificationSound {
         mention: bool,
+        root: std::path::PathBuf,
     },
+    /// Copies a message (`false`) or mention (`true`) sound that names a
+    /// file of the person's own under `root`, answered with
+    /// `Event::SoundAdopted`.
+    AdoptSound {
+        mention: bool,
+        from: std::path::PathBuf,
+        root: std::path::PathBuf,
+    },
+    /// Copies the chats' own sounds that name a file of the person's own,
+    /// once at startup and off its path.
+    AdoptChatSounds,
+    /// The copies `AdoptChatSounds` made: the chat, the file it named, and
+    /// the copy.
+    ChatSoundsAdopted(Vec<(ChatId, std::path::PathBuf, std::path::PathBuf)>),
     /// Stores a chat's own notification sound.
     SetChatSound {
         chat: ChatId,
@@ -1107,16 +1134,17 @@ pub enum Command {
     },
     SetPinned(ChatId, bool),
     /// Pins or unpins one message for everyone in the chat.
+    /// `Some(duration)` pins for that length; `None` unpins.
     SetMessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
     },
     /// Result of a pin or unpin request.
     MessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
         /// When the click was made. An older answer cannot overwrite a newer one.
         at: i64,
         /// Which attempt this answer belongs to.
@@ -1270,6 +1298,23 @@ pub enum Command {
         lids: Vec<(String, String)>,
         stored: tokio::sync::mpsc::UnboundedSender<bool>,
     },
+    /// Internal protocol fallback, scoped to the connection that requested it.
+    ResolveMessageSecret {
+        session: u64,
+        chat: ChatId,
+        sender: String,
+        message: String,
+        reply: tokio::sync::oneshot::Sender<
+            Option<whatsapp_rust::wacore::msg_secret::ResolvedMessageSecret>,
+        >,
+    },
+    /// Whether WhatsApp took the reaction being sent to a message.
+    ReactionSent {
+        session: u64,
+        chat: ChatId,
+        message: String,
+        succeeded: bool,
+    },
     /// Internal group metadata result.
     GroupInfo {
         chat: ChatId,
@@ -1376,12 +1421,15 @@ pub enum Command {
     /// could not be read.
     ChannelPictures(Option<Vec<(ChatId, ChannelPicture)>>),
     /// Looks up the group behind an invite code without joining.
-    PreviewInvite(String),
+    PreviewInvite(crate::model::InviteTarget),
     /// Joins the group behind an invite code.
-    JoinInvite(String),
+    JoinInvite(crate::model::InviteTarget),
     /// Internal result of joining through an invite.
     InviteJoined {
-        code: String,
+        /// The account session that asked, so an answer that comes after a
+        /// logout files no group in the account linked next.
+        session: u64,
+        target: crate::model::InviteTarget,
         result: Result<(ChatId, bool), String>,
     },
     /// Ask GitHub whether a newer release exists.
@@ -1517,7 +1565,7 @@ pub enum Event {
     PinChanged {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
     },
     /// Chat messages in ascending order. `older` prepends them; `complete`
     /// means the archive has no earlier rows.
@@ -1566,6 +1614,15 @@ pub enum Event {
         /// Whether it should raise a notification: unread, and not replayed
         /// during history sync.
         notify: bool,
+    },
+    /// Live read or played receipts from another of our devices, so a desktop
+    /// notification still waiting for read sync can be cancelled without waiting
+    /// for the whole chat to become read.
+    ReadElsewhere {
+        chat: ChatId,
+        ids: Vec<String>,
+        /// Timestamp of the newest known message named in `ids`, when archived.
+        read_through: Option<i64>,
     },
     Contacts(Vec<Contact>),
     /// Message search results with their query, newest first.
@@ -1725,29 +1782,38 @@ pub enum Event {
     /// The followed message's receipts, sent when following starts and
     /// whenever one arrives.
     Receipts(crate::model::MessageReceipts),
-    /// An audio file chosen for one chat's notifications.
+    /// ZapFast's copy of an audio file chosen for one chat's notifications,
+    /// or why it could not be used.
     ChatSoundPicked {
         chat: ChatId,
-        path: std::path::PathBuf,
+        result: Result<std::path::PathBuf, String>,
     },
     /// A folder chosen for new downloads.
     DownloadFolderPicked(std::path::PathBuf),
     /// The copy of a chosen wallpaper image, or why it could not be used.
     WallpaperImagePicked(Result<std::path::PathBuf, String>),
-    /// An audio file chosen as a notification sound.
+    /// ZapFast's copy of an audio file chosen as a notification sound, or why
+    /// it could not be used.
     NotificationSoundPicked {
         mention: bool,
-        path: std::path::PathBuf,
+        result: Result<std::path::PathBuf, String>,
+    },
+    /// A copy of a message or mention sound that named a file of the
+    /// person's own, stored only while the sound still names `from`.
+    SoundAdopted {
+        mention: bool,
+        from: std::path::PathBuf,
+        to: std::path::PathBuf,
     },
     /// The group behind an invite link.
     InvitePreview {
-        code: String,
+        target: crate::model::InviteTarget,
         result: Result<crate::model::InviteInfo, String>,
     },
     /// Joining through an invite finished; `pending` means admins must
     /// approve first.
     InviteJoined {
-        code: String,
+        target: crate::model::InviteTarget,
         result: Result<(ChatId, bool), String>,
     },
     /// A picture picked for a group being created, staged as a JPEG.
@@ -1802,7 +1868,11 @@ pub enum Event {
     /// The devices the call screen can offer.
     CallDevices(Box<crate::calls::DeviceList>),
     /// The account's call entries, newest first, for the Calls page.
-    CallLog(Vec<Message>),
+    CallLog {
+        entries: Vec<Message>,
+        session: u64,
+    },
+    CallLogClearFailed,
     /// The account's status updates, newest first, for the Updates page.
     Statuses(Vec<StatusUpdate>),
     /// Our status post `attempt` went out: its draft can go.
