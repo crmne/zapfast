@@ -1860,7 +1860,7 @@ msgstr "אין אנשי קשר תואמים"
 #: src/ui/dialogs.rs:752
 #, rust-format
 msgid "Send {contact}'s contact to {chat}?"
-msgstr "לשלוח את איש הקשר ⁨{contact}⁩ אל ⁨{chat}⁩?"
+msgstr "לשלוח את איש הקשר ‎{contact} אל ‎{chat}?"
 
 #: src/ui/dialogs.rs:933
 msgid "Forward message"
