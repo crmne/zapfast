@@ -1114,10 +1114,11 @@ fn still(
     match image.load_for_size(ui.ctx(), canvas) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             preview.set_held_photo(crate::util::image_uri(path));
-            let size = display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
-            if preview.is_fit() && texture.size.x > 0.0 {
-                preview.set_fit_scale(size.x / texture.size.x);
+            if texture.size.x > 0.0 {
+                let fitted = display_size(texture.size, canvas, true, 1.0);
+                preview.set_fit_scale(fitted.x / texture.size.x);
             }
+            let size = display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
             let scroll_id = ui.make_persistent_id(egui::IdSalt::new("image-preview-scroll"));
             let trackpad = app.scrolling.from_trackpad();
             // Read before the scroll area, which would otherwise take the

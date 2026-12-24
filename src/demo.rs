@@ -19063,6 +19063,11 @@ mod tests {
         app.attach(ctx);
         render(app, ctx);
         let (photo, _) = sample_files(app);
+        open_preview_of(app, ctx, photo)
+    }
+
+    /// [`open_sample_preview`] with another picture in the sample's place.
+    fn open_preview_of(app: &mut App, ctx: &egui::Context, photo: std::path::PathBuf) -> f32 {
         let uri = crate::util::image_uri(&photo);
         app.actions.push(crate::model::Action::PreviewImage {
             card: None,
@@ -19458,12 +19463,27 @@ mod tests {
     /// zoom, not only when the picture fits the window (#1268).
     #[test]
     fn a_click_beside_a_zoomed_picture_closes_the_viewer() {
-        // Zooming out stops at the fitted size, so the zoom goes in.
-        for steps in [1] {
+        // Zooming out stops at the fitted size, so the zoom goes in, on a
+        // picture narrow enough to leave the field free beside it.
+        let directory = tempfile::tempdir().unwrap();
+        let narrow = directory.path().join("narrow.png");
+        image::RgbImage::from_pixel(400, 1600, image::Rgb([40, 120, 200]))
+            .save(&narrow)
+            .unwrap();
+        for steps in [1, 3] {
             let mut app = app();
             let ctx = egui::Context::default();
-            let fit = open_sample_preview(&mut app, &ctx);
-            let fitted = preview_frame(&mut app, &ctx, vec![]);
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            let fit = open_preview_of(&mut app, &ctx, narrow.clone());
+            // Told by its shape: the chat behind draws larger pictures.
+            let fitted = frame_sized(&mut app, &ctx, 780.0, vec![])
+                .iter()
+                .filter(|clipped| clipped.shape.texture_id() != egui::TextureId::default())
+                .map(|clipped| clipped.shape.visual_bounding_rect())
+                .filter(|rect| (rect.height() / rect.width() - 4.0).abs() < 0.05)
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+                .expect("the viewer draws the narrow picture");
             for _ in 0..steps {
                 app.actions.push(crate::model::Action::ZoomImageIn);
             }
@@ -19471,8 +19491,8 @@ mod tests {
             preview_frame(&mut app, &ctx, vec![]);
             let preview = app.image_preview.as_ref().unwrap();
             assert!(!preview.is_fit());
-            // Smaller than the chat's own copy of the photo once zoomed far
-            // enough out, so placed from the fitted picture rather than found.
+            // Taller than the stage once zoomed, so placed from the fitted
+            // picture rather than found.
             let picture =
                 egui::Rect::from_center_size(fitted.center(), fitted.size() * preview.zoom() / fit);
             let beside = egui::pos2(picture.left() - 20.0, picture.center().y);
@@ -19485,9 +19505,45 @@ mod tests {
             render(&mut app, &ctx);
             assert!(
                 app.image_preview.is_none(),
-                "{steps} steps out, a click beside {picture:?} left the viewer open"
+                "{steps} steps in, a click beside {picture:?} left the viewer open"
             );
         }
+    }
+
+    /// Zooming out goes back to the size the window fits the picture at now,
+    /// not to the one it had when it was opened.
+    #[test]
+    fn zooming_out_stops_at_the_size_the_resized_window_fits() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let fit = open_sample_preview(&mut app, &ctx);
+        let settle = |app: &mut App, height: f32| {
+            for _ in 0..2 {
+                frame_sized(app, &ctx, height, Vec::new());
+            }
+        };
+        // A shorter window leaves the zoomed picture as it is, and fits it
+        // smaller once zoomed all the way out.
+        app.actions.push(crate::model::Action::ZoomImageIn);
+        settle(&mut app, 780.0);
+        settle(&mut app, 500.0);
+        let zoomed = app.image_preview.as_ref().unwrap().scale();
+        assert!(zoomed > fit);
+        for _ in 0..8 {
+            app.actions.push(crate::model::Action::ZoomImageOut);
+            settle(&mut app, 500.0);
+        }
+        let preview = app.image_preview.as_ref().unwrap();
+        assert!(preview.is_fit());
+        assert!(preview.scale() < fit);
+        // Enlarged again, zooming out never makes the picture larger.
+        app.actions.push(crate::model::Action::ZoomImageIn);
+        settle(&mut app, 500.0);
+        settle(&mut app, 780.0);
+        let before = app.image_preview.as_ref().unwrap().scale();
+        app.actions.push(crate::model::Action::ZoomImageOut);
+        settle(&mut app, 780.0);
+        assert!(app.image_preview.as_ref().unwrap().scale() <= before);
     }
 
     /// Zoomed in, a click on the picture itself leaves the viewer open.

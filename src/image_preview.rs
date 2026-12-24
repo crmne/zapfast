@@ -357,10 +357,15 @@ impl PreviewState {
         if self.fit { self.fit_scale } else { self.zoom }
     }
 
-    /// Records the scale the view fitted the image at.
+    /// Records the scale the image fits the window at now, which the view
+    /// measures on every frame, zoomed or not. A window enlarged past a zoomed
+    /// picture fits it again, since a picture is never smaller than fitted.
     pub fn set_fit_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0.0 {
             self.fit_scale = scale;
+            if !self.fit && self.zoom < scale {
+                self.fit();
+            }
         }
     }
 
@@ -601,6 +606,28 @@ mod tests {
         assert_eq!(preview.scale(), 0.5);
         preview.zoom_out();
         assert_eq!(preview.scale(), 0.5);
+    }
+
+    /// The fitted size follows the window: a zoomed picture the window has
+    /// outgrown is fitted again, and zooming out never makes one larger.
+    #[test]
+    fn an_enlarged_window_fits_a_picture_it_outgrew() {
+        let mut preview = fixture();
+        preview.set_fit_scale(0.4);
+        preview.zoom_in();
+        assert_eq!(preview.scale(), 0.5);
+        preview.set_fit_scale(0.45);
+        assert!(!preview.is_fit(), "still larger than the window fits it");
+        assert_eq!(preview.scale(), 0.5);
+        preview.set_fit_scale(0.8);
+        assert!(preview.is_fit());
+        assert_eq!(preview.scale(), 0.8);
+        preview.zoom_out();
+        assert_eq!(preview.scale(), 0.8);
+        // The original size is the largest a picture is ever fitted at.
+        preview.actual_size();
+        preview.set_fit_scale(1.0);
+        assert!(!preview.is_fit());
     }
 
     #[test]
