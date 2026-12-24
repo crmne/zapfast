@@ -2907,7 +2907,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "keyring" => {
                 unlink(app);
-                app.link = LinkStatus::Failed("The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed".into());
+                app.link = LinkStatus::KeyLost("The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed".into());
             }
             "receipts-off" => {
                 app.account_receipts_off = true;
@@ -15332,6 +15332,22 @@ mod tests {
             texts(&shape.shape, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn a_lost_archive_key_offers_to_start_over_in_every_language() {
+        for locale in [crate::i18n::Locale::English, crate::i18n::Locale::Polish] {
+            let mut app = app();
+            apply_flags(&mut app, Some("keyring"));
+            app.locale = locale;
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let start_over = crate::i18n::gettext(locale, "Start over…").into_owned();
+            let size = (900.0, 700.0);
+            info_frame(&mut app, &ctx, size, Vec::new());
+            let shapes = info_frame(&mut app, &ctx, size, Vec::new());
+            assert!(drawn_text(&shapes).contains(&start_over), "{start_over}");
+        }
     }
 
     #[test]

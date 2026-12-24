@@ -636,7 +636,7 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
             true,
             None,
         ),
-        LinkStatus::Failed(message) => (
+        LinkStatus::Failed(message) | LinkStatus::KeyLost(message) => (
             Icon::CircleAlert,
             message.clone(),
             palette.danger,

@@ -6689,7 +6689,9 @@ impl App {
                 ));
                 return;
             }
-            LinkStatus::Failed(message) => self.toast_error(message.clone()),
+            LinkStatus::Failed(message) | LinkStatus::KeyLost(message) => {
+                self.toast_error(message.clone())
+            }
             _ => {}
         }
         self.link = status;

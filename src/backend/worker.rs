@@ -246,6 +246,25 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
     .into_owned()
 }
 
+/// The link state for an archive that could not be opened: whether its key is
+/// lost is read from the reason as written, before it is translated.
+fn archive_status(locale: crate::i18n::Locale, error: &anyhow::Error) -> LinkStatus {
+    let said = archive_failure(locale, error);
+    let key_lost = error.chain().any(|cause| {
+        matches!(
+            cause.to_string().as_str(),
+            "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed"
+                | "The archive key in the OS keyring is invalid"
+                | "The archive could not be unlocked with its OS keyring key"
+        )
+    });
+    if key_lost {
+        LinkStatus::KeyLost(said)
+    } else {
+        LinkStatus::Failed(said)
+    }
+}
+
 /// Why the archive could not be opened, said in the interface's language.
 /// The archive and the keyring name their reasons in English, since they
 /// have no language, each link of the failure's chain on its own as the chain
@@ -1261,15 +1280,17 @@ pub async fn run(
         match opened {
             Ok(Ok(archive)) => break archive,
             result => {
-                let error = match result {
-                    Ok(Err(error)) => archive_failure(locale, &error),
-                    Err(_) => {
-                        crate::i18n::gettext(locale, "Archive unlock worker failed").into_owned()
-                    }
+                let status = match result {
+                    Ok(Err(error)) => archive_status(locale, &error),
+                    Err(_) => LinkStatus::Failed(
+                        crate::i18n::gettext(locale, "Archive unlock worker failed").into_owned(),
+                    ),
                     Ok(Ok(_)) => unreachable!(),
                 };
-                log::error!("could not unlock the message archive: {error}");
-                let _ = events.send(Event::Link(LinkStatus::Failed(error)));
+                if let LinkStatus::Failed(error) | LinkStatus::KeyLost(error) = &status {
+                    log::error!("could not unlock the message archive: {error}");
+                }
+                let _ = events.send(Event::Link(status));
                 waker.wake();
                 // Do not connect with a disposable archive: history is replayed
                 // only once and would be lost if the keyring were locked.
@@ -21383,6 +21404,31 @@ mod tests {
             ]
             .join(": ")
         );
+    }
+
+    /// Starting over is offered for a lost key in every language, and never
+    /// for a keyring that only has to be unlocked.
+    #[test]
+    fn a_lost_archive_key_is_told_apart_in_every_language() {
+        for locale in [crate::i18n::Locale::English, crate::i18n::Locale::Polish] {
+            for lost in [
+                "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed",
+                "The archive key in the OS keyring is invalid",
+                "The archive could not be unlocked with its OS keyring key",
+            ] {
+                let error = anyhow::anyhow!("file is not a database").context(lost);
+                let said = archive_failure(locale, &error);
+                assert_eq!(archive_status(locale, &error), LinkStatus::KeyLost(said));
+            }
+            for recoverable in [
+                "Unlock your OS keyring and restart ZapFast",
+                "The OS keyring could not open ZapFast's archive key",
+            ] {
+                let error = anyhow::anyhow!("locked").context(recoverable);
+                let said = archive_failure(locale, &error);
+                assert_eq!(archive_status(locale, &error), LinkStatus::Failed(said));
+            }
+        }
     }
 
     /// Every sentence the archive, the keyring and the sticker and picture

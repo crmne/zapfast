@@ -52,6 +52,9 @@ pub enum LinkStatus {
     /// Device unlinked by the phone.
     LoggedOut,
     Failed(String),
+    /// The archive's key is gone for good, rather than the keyring being
+    /// locked or unavailable, which trying again can fix.
+    KeyLost(String),
 }
 
 impl LinkStatus {
@@ -69,6 +72,7 @@ impl LinkStatus {
             Self::Disconnected { .. } => "disconnected",
             Self::LoggedOut => "logged out",
             Self::Failed(_) => "failed",
+            Self::KeyLost(_) => "archive key lost",
         }
     }
 }
