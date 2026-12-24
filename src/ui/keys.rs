@@ -306,7 +306,9 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         } else if recording {
             actions.push(Action::CancelRecording);
         } else if app.picker.is_some() || app.reaction_target.is_some() {
-            actions.push(Action::ClosePicker);
+            if !super::picker::dismiss_skin_tones(ctx) {
+                actions.push(Action::ClosePicker);
+            }
         } else if app.selection.is_some() {
             // Taken here, the key never reaches the selection bar, and
             // would otherwise fall through to closing the chat.

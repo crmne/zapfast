@@ -3108,9 +3108,11 @@ impl App {
         // the next: three passes keep it from showing a frame out of place.
         ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(3).unwrap());
         // Load and index the color emoji font outside the frame loop.
+        let config = self.dirs.config.clone();
+        let window = ctx.clone();
         std::thread::Builder::new()
             .name("emoji-font".into())
-            .spawn(crate::emoji::warm_up)
+            .spawn(move || crate::emoji::warm_up_window(window, config))
             .ok();
         self.applied_dark = None;
         self.theme_transition = fastframe_theme::Transition::default();
@@ -10093,6 +10095,7 @@ impl App {
                 self.backend.send(Command::SetLocked(chat, locked));
             }
             Action::TogglePicker(tab) => {
+                crate::ui::picker::dismiss_skin_tones(ctx);
                 self.composer_tools_open = false;
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -10125,6 +10128,7 @@ impl App {
                 }
             }
             Action::ClosePicker => {
+                crate::ui::picker::dismiss_skin_tones(ctx);
                 let was_reaction = self.reaction_target.is_some();
                 if let Some((chat, message)) = &self.reaction_target {
                     egui::Popup::close_id(
@@ -10147,6 +10151,7 @@ impl App {
                 beside_menu,
                 from_list,
             } => {
+                crate::ui::picker::dismiss_skin_tones(ctx);
                 self.reaction_from_list = from_list;
                 self.focus_composer = false;
                 self.emoji_start = None;
@@ -10180,6 +10185,16 @@ impl App {
                 self.insert_in_composer(ctx, &emoji);
                 self.remember_emoji(&emoji);
                 self.focus_composer = true;
+            }
+            Action::SetSkinTone { base, variant } => {
+                if crate::emoji::tone_base(&variant) == Some(base.as_str()) {
+                    if variant == base {
+                        self.settings.skin_tones.remove(&base);
+                    } else {
+                        self.settings.skin_tones.insert(base, variant);
+                    }
+                    self.mark_settings_dirty();
+                }
             }
             Action::InsertEmojiCompletion { emoji, start, end } => {
                 let starts_with_colon = start
@@ -17622,6 +17637,46 @@ mod tests {
         app.focus_messages = true;
         app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
         assert!(!app.focus_messages);
+    }
+
+    /// A chosen skin tone is saved by its default emoji, and choosing the
+    /// yellow default again forgets the choice.
+    #[test]
+    fn choosing_a_skin_tone_is_saved_and_can_be_undone() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) =
+            App::headless(AppDirs::under(directory.path()), Settings::default());
+        let ctx = egui::Context::default();
+        app.apply(
+            Action::SetSkinTone {
+                base: "👍".into(),
+                variant: "👍🏽".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.settings.skin_tones.get("👍").map(String::as_str),
+            Some("👍🏽")
+        );
+        app.apply(
+            Action::SetSkinTone {
+                base: "👍".into(),
+                variant: "👍".into(),
+            },
+            &ctx,
+        );
+        assert!(!app.settings.skin_tones.contains_key("👍"));
+        app.apply(
+            Action::SetSkinTone {
+                base: "👍".into(),
+                variant: "😀".into(),
+            },
+            &ctx,
+        );
+        assert!(
+            !app.settings.skin_tones.contains_key("👍"),
+            "a tone that is not the emoji's own is ignored"
+        );
     }
 
     /// A reaction picker the message list opened is not handed back to the
