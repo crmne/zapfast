@@ -3413,6 +3413,9 @@ impl App {
             }
         }
         self.video.attach(ctx);
+        if let Some(preview) = &mut self.image_preview {
+            preview.clear_prefetch();
+        }
         #[cfg(any(test, feature = "demo"))]
         for account in &self.accounts {
             account.backend.attach_demo_window(ctx);
@@ -7435,8 +7438,35 @@ impl App {
         if self.events_hidden || self.viewer_media_chat.as_deref() != Some(chat) {
             return;
         }
-        self.viewer_media.retain(|item| item.id != id);
+        let held_uri = self
+            .image_preview
+            .as_ref()
+            .and_then(|preview| preview.held_photo())
+            .map(str::to_owned);
+        let mut removed_any = false;
+        let mut removed_held = false;
+        self.viewer_media.retain(|item| {
+            if item.id == id {
+                removed_any = true;
+                if let (Some(held), Some(path)) = (held_uri.as_deref(), item.path.as_deref())
+                    && crate::util::image_uri(path) == held
+                {
+                    removed_held = true;
+                }
+                false
+            } else {
+                true
+            }
+        });
         self.viewer_media_state.remove(id);
+        if let Some(preview) = self.image_preview.as_mut() {
+            if removed_any {
+                preview.clear_prefetch();
+            }
+            if removed_held {
+                preview.clear_held_photo();
+            }
+        }
     }
 
     fn handle_media(
@@ -13047,6 +13077,10 @@ impl App {
         self.voice_chat = None;
         self.voice_wanted = None;
         self.video_wanted = None;
+        if let Some(preview) = &mut self.image_preview {
+            preview.clear_held_photo();
+            preview.clear_prefetch();
+        }
         // A replied message is never found over the lock screen.
         self.pending_follow = None;
         self.dropping = false;
@@ -22740,6 +22774,95 @@ mod tests {
             &app.call_member_frames["member"],
             &image
         ));
+    }
+
+    #[test]
+    fn forgetting_a_viewer_album_item_clears_prefetch_plan() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        let path_a = std::path::PathBuf::from("/tmp/a.png");
+        let path_b = std::path::PathBuf::from("/tmp/b.png");
+        let path_c = std::path::PathBuf::from("/tmp/c.png");
+        let uri_a = crate::util::image_uri(&path_a);
+        let mut preview = PreviewState::new(Some(path_c.clone()), chat.into(), "c".into());
+        preview.set_held_photo(uri_a.clone());
+        *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Planned(Vec::new());
+        app.image_preview = Some(preview);
+        app.viewer_media_chat = Some(chat.into());
+        app.viewer_media = vec![
+            crate::model::MediaItem {
+                id: "a".into(),
+                card: None,
+                timestamp: 1,
+                video: false,
+                path: Some(path_a),
+                thumbnail: None,
+                sender: String::new(),
+                sender_name: None,
+            },
+            crate::model::MediaItem {
+                id: "b".into(),
+                card: None,
+                timestamp: 2,
+                video: false,
+                path: Some(path_b),
+                thumbnail: None,
+                sender: String::new(),
+                sender_name: None,
+            },
+            crate::model::MediaItem {
+                id: "c".into(),
+                card: None,
+                timestamp: 3,
+                video: false,
+                path: Some(path_c),
+                thumbnail: None,
+                sender: String::new(),
+                sender_name: None,
+            },
+        ];
+
+        // Removing an unrelated item clears the prefetch plan but keeps held_photo.
+        app.forget_viewer_item(chat, "b");
+
+        let preview = app.image_preview.as_ref().unwrap();
+        assert_eq!(
+            preview.prefetch_state(),
+            &crate::image_preview::PrefetchState::Unplanned
+        );
+        assert_eq!(preview.held_photo(), Some(uri_a.as_str()));
+        assert_eq!(app.viewer_media.len(), 2);
+
+        // Removing the item backing held_photo clears it so a deleted photo is
+        // not painted as a loading placeholder.
+        app.forget_viewer_item(chat, "a");
+        assert_eq!(app.image_preview.as_ref().unwrap().held_photo(), None);
+        assert_eq!(app.viewer_media.len(), 1);
+    }
+
+    #[test]
+    fn attaching_a_new_window_clears_image_preview_prefetch_while_keeping_preview_state() {
+        let mut app = app();
+        let path = std::path::PathBuf::from("/tmp/photo.png");
+        let mut preview =
+            PreviewState::new(Some(path.clone()), "1@s.whatsapp.net".into(), "m1".into());
+        preview.zoom_in();
+        *preview.prefetch_state_mut() = crate::image_preview::PrefetchState::Planned(Vec::new());
+        app.image_preview = Some(preview);
+
+        app.attach(&egui::Context::default());
+
+        let preview = app
+            .image_preview
+            .as_mut()
+            .expect("attaching a replacement window keeps the open preview");
+        assert_eq!(
+            preview.prefetch_state(),
+            &crate::image_preview::PrefetchState::Unplanned
+        );
+        assert_eq!(preview.path(), Some(path.as_path()));
+        assert_eq!(preview.message(), "m1");
+        assert_eq!(preview.zoom(), PreviewState::ZOOM_STEP);
     }
 
     #[test]
@@ -33622,6 +33745,28 @@ mod app_lock_tests {
             shown.sound, app.settings.message_sound,
             "the chat's own sound would name it"
         );
+    }
+
+    #[test]
+    fn lock_app_clears_held_preview_photo_while_keeping_preview_open() {
+        let mut app = unlocked_app();
+        let mut preview = PreviewState::new(
+            Some(std::path::PathBuf::from("/tmp/photo.jpg")),
+            CHAT.into(),
+            "m1".into(),
+        );
+        preview.set_held_photo("file:///tmp/prev.jpg".into());
+        preview.zoom_in();
+        app.image_preview = Some(preview);
+
+        app.lock_app();
+        let preview = app
+            .image_preview
+            .as_ref()
+            .expect("lock keeps the open preview for after unlock");
+        assert_eq!(preview.held_photo(), None);
+        assert_eq!(preview.message(), "m1");
+        assert_eq!(preview.zoom(), PreviewState::ZOOM_STEP);
     }
 
     #[test]

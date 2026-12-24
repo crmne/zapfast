@@ -135,6 +135,28 @@ pub fn anchored_offset(
     vec2(axis(0), axis(1))
 }
 
+/// Neighbor prefetch lifecycle for the currently active viewer photo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PrefetchState {
+    /// Prefetching has not been planned for the current photo yet.
+    #[default]
+    Unplanned,
+    /// Off-thread header dimension probes are in flight for the current
+    /// photo's neighbors.
+    Probing,
+    /// Prefetching has been planned; holds neighbor URIs whose texture upload
+    /// is still pending. Once empty, later frames do not re-touch unseen
+    /// neighbors.
+    Planned(Vec<String>),
+}
+
+#[cfg(test)]
+impl PrefetchState {
+    pub(crate) fn is_done(&self) -> bool {
+        matches!(self, Self::Planned(pending) if pending.is_empty())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviewState {
     /// The file being shown, or `None` for an album item whose attachment is
@@ -157,6 +179,13 @@ pub struct PreviewState {
     clip: bool,
     /// A motion photo's clip, playing over its photo, when one is.
     motion: Option<PathBuf>,
+    /// URI of the last full-resolution photo drawn during this open viewer
+    /// session, held briefly while stepping to another album photo with no
+    /// ready preview yet. Owned by `PreviewState` so closing, locking, or
+    /// opening another chat or account drops it automatically.
+    held_photo: Option<String>,
+    /// Neighbor prefetch lifecycle for the current active photo.
+    prefetch: PrefetchState,
 }
 
 impl PreviewState {
@@ -175,6 +204,8 @@ impl PreviewState {
             fit_scale: 1.0,
             clip: false,
             motion: None,
+            held_photo: None,
+            prefetch: PrefetchState::Unplanned,
         }
     }
 
@@ -190,6 +221,40 @@ impl PreviewState {
     /// Plays a motion photo's clip over the photo on screen.
     pub fn play_motion(&mut self, clip: PathBuf) {
         self.motion = Some(clip);
+        self.held_photo = None;
+        self.prefetch = PrefetchState::Unplanned;
+    }
+
+    /// The last full-resolution photo URI painted in this open viewer session.
+    pub fn held_photo(&self) -> Option<&str> {
+        self.held_photo.as_deref()
+    }
+
+    /// Records the URI of the full-resolution photo currently painted on screen.
+    pub fn set_held_photo(&mut self, uri: String) {
+        self.held_photo = Some(uri);
+    }
+
+    /// Clears any held previous photo from this viewer session.
+    pub fn clear_held_photo(&mut self) {
+        self.held_photo = None;
+    }
+
+    /// Neighbor prefetch state for the current photo.
+    #[cfg(test)]
+    pub(crate) fn prefetch_state(&self) -> &PrefetchState {
+        &self.prefetch
+    }
+
+    /// Mutable neighbor prefetch state for the current photo.
+    pub(crate) fn prefetch_state_mut(&mut self) -> &mut PrefetchState {
+        &mut self.prefetch
+    }
+
+    /// Clears neighbor prefetch tracking so the current photo is not polled
+    /// again until the viewer is drawn after returning.
+    pub(crate) fn clear_prefetch(&mut self) {
+        self.prefetch = PrefetchState::Unplanned;
     }
 
     /// The motion photo clip playing over the photo, when one is.
@@ -261,6 +326,10 @@ impl PreviewState {
 
     /// Points the viewer at an album item, a card picture included.
     pub fn show_album_item(&mut self, path: Option<PathBuf>, message: String, card: Option<usize>) {
+        if path.as_deref().is_none_or(is_video) {
+            self.held_photo = None;
+        }
+        self.prefetch = PrefetchState::Unplanned;
         self.path = path;
         self.message = message;
         self.card = card;
@@ -865,5 +934,42 @@ mod tests {
             vec2(10.0, 20.0),
         );
         assert_eq!(offset, Vec2::ZERO);
+    }
+
+    #[test]
+    fn held_photo_is_scoped_to_an_open_preview_session() {
+        let mut preview = fixture();
+        assert_eq!(preview.held_photo(), None);
+
+        preview.set_held_photo("file:///photo-1.jpg".into());
+        assert_eq!(preview.held_photo(), Some("file:///photo-1.jpg"));
+
+        // Stepping to another downloaded item in the same viewer session keeps
+        // the previous photo available while the new one loads.
+        preview.show_album_item(Some(PathBuf::from("/photo-2.jpg")), "m2".into(), None);
+        assert_eq!(preview.held_photo(), Some("file:///photo-1.jpg"));
+
+        // Stepping to an undownloaded item, video, or motion clip clears it.
+        preview.show_album_item(Some(PathBuf::from("/clip.mp4")), "m-clip".into(), None);
+        assert_eq!(preview.held_photo(), None);
+
+        preview.set_held_photo("file:///photo-2.jpg".into());
+        preview.show_album_item(None, "m3".into(), None);
+        assert_eq!(preview.held_photo(), None);
+
+        preview.set_held_photo("file:///photo-2.jpg".into());
+        preview.play_motion(PathBuf::from("/motion.mp4"));
+        assert_eq!(preview.held_photo(), None);
+
+        // Opening a fresh preview session never carries over a prior URI.
+        let fresh = PreviewState::new(
+            Some(PathBuf::from("/other.jpg")),
+            "other".into(),
+            "m".into(),
+        );
+        assert_eq!(fresh.held_photo(), None);
+        let fresh_clip =
+            PreviewState::new_clip(PathBuf::from("/clip.mp4"), "other".into(), "c".into());
+        assert_eq!(fresh_clip.held_photo(), None);
     }
 }

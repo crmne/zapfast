@@ -612,7 +612,11 @@ fitting the window and the original size) and **Copy image**. **Open in the
 viewer** in a photo's or a video's menu does the same. The chat's photos,
 videos and interactive-card images run along the bottom: click one, press the
 Left and Right arrow keys, or hover over the viewer and click the previous and
-next arrows at the window’s edges to move between them. Downloaded photos and
+next arrows at the window’s edges to move between them. Photos scale smoothly
+when fitted to the window or zoomed out, keep an already-loaded preview on
+screen while the full file finishes loading, and preload the next and previous
+downloaded photos within the image memory budget so stepping feels immediate.
+Downloaded photos and
 videos get a small local preview when the message did not include a thumbnail.
 Very large sources may keep a placeholder in the strip to limit memory use. In a
 group the header names the sender before the group’s own name, so an album that

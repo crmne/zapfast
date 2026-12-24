@@ -19075,7 +19075,7 @@ mod tests {
             if matches!(
                 ctx.try_load_texture(
                     &uri,
-                    egui::TextureOptions::default(),
+                    crate::ui::image_preview::VIEWER_TEXTURE_OPTIONS,
                     egui::SizeHint::default(),
                 ),
                 Ok(egui::load::TexturePoll::Ready { .. })

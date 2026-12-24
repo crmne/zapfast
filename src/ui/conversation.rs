@@ -10599,7 +10599,7 @@ fn carousel_picture(
                     thumbnail_uri(
                         ui.ctx(),
                         &message.chat,
-                        &format!("{}-card-{index}", message.id),
+                        &carousel_thumbnail_key(&message.id, index),
                         bytes,
                     )
                 })
@@ -11754,14 +11754,22 @@ fn paint_tile_notice(
     );
 }
 
-pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[u8]) -> String {
-    let uri = format!(
+pub(crate) fn carousel_thumbnail_key(message: &str, card: usize) -> String {
+    format!("{message}-card-{card}")
+}
+
+pub(crate) fn thumbnail_uri_key(chat: &str, id: &str) -> String {
+    format!(
         "bytes://thumb-{}-{}",
         chat.chars()
             .filter(char::is_ascii_alphanumeric)
             .collect::<String>(),
         id
-    );
+    )
+}
+
+pub(crate) fn thumbnail_uri(ctx: &egui::Context, chat: &str, id: &str, bytes: &[u8]) -> String {
+    let uri = thumbnail_uri_key(chat, id);
     crate::image_cache::include(ctx, &uri, bytes);
     uri
 }
