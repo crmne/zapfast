@@ -5137,6 +5137,7 @@ impl Worker {
                 if let Some(client) = self.client.clone() {
                     let me = self.me_pn.clone().and_then(|pn| Self::jid_of(&pn));
                     let commands = self.commands.clone();
+                    let session = self.account_session;
                     self.presence_generation = self.presence_generation.wrapping_add(1);
                     self.online_sent = None;
                     self.presence_in_flight = false;
@@ -5202,7 +5203,7 @@ impl Worker {
                                         .get(&me)
                                         .and_then(|info| info.status.clone())
                                         .filter(|about| !about.is_empty());
-                                    let _ = commands.send(Command::MeInfo { about });
+                                    let _ = commands.send(Command::MeInfo { session, about });
                                 }
                                 Err(error) => log::debug!("own info not fetched: {error}"),
                             }
@@ -5644,6 +5645,7 @@ impl Worker {
             return;
         };
         let commands = self.commands.clone();
+        let session = self.account_session;
         let events = self.events.clone();
         let waker = self.waker.clone();
         let locale = self.locale;
@@ -5681,6 +5683,7 @@ impl Worker {
             }
             if saved_name.is_some() || saved_about.is_some() {
                 let _ = commands.send(Command::ProfileSaved {
+                    session,
                     name: saved_name,
                     about: saved_about,
                     picture: false,
@@ -9256,6 +9259,7 @@ impl Worker {
                     return;
                 };
                 let commands = self.commands.clone();
+                let session = self.account_session;
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 let locale = self.locale;
@@ -9263,6 +9267,7 @@ impl Worker {
                     match client.profile().set_profile_picture(bytes).await {
                         Ok(_) => {
                             let _ = commands.send(Command::ProfileSaved {
+                                session,
                                 name: None,
                                 about: None,
                                 picture: true,
@@ -9370,10 +9375,14 @@ impl Worker {
                 result,
             } => self.timer_set(chat, session, seconds, result),
             Command::ProfileSaved {
+                session,
                 name,
                 about,
                 picture,
             } => {
+                if session != self.account_session {
+                    return;
+                }
                 if let Some(name) = name {
                     let _ = self.archive.set_meta("me_name", &name);
                     self.me_name = Some(name);
@@ -10273,7 +10282,10 @@ impl Worker {
                 self.fetch_missing_stickers();
                 self.picker_sticker_settled(arrived);
             }
-            Command::MeInfo { about } => {
+            Command::MeInfo { session, about } => {
+                if session != self.account_session {
+                    return;
+                }
                 self.me_about = about;
                 match &self.me_about {
                     Some(about) => {
@@ -21103,6 +21115,7 @@ mod tests {
         let (mut worker, events, _, _) = receipt_tests::worker();
         worker
             .handle_command(Command::ProfileSaved {
+                session: worker.account_session,
                 name: Some("Carmine".into()),
                 about: Some("Busy".into()),
                 picture: false,
@@ -21118,6 +21131,7 @@ mod tests {
         // Clearing the About keeps the name.
         worker
             .handle_command(Command::ProfileSaved {
+                session: worker.account_session,
                 name: None,
                 about: Some(String::new()),
                 picture: false,
@@ -27863,6 +27877,31 @@ mod receipt_tests {
                 .contains("edited")
         );
         assert!(row("reacted").reactions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_profile_answer_for_an_unlinked_account_is_dropped() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let session = worker.account_session;
+        worker.on_logged_out().await;
+        worker
+            .handle_command(Command::ProfileSaved {
+                session,
+                name: Some("Earlier".into()),
+                about: Some("Earlier".into()),
+                picture: false,
+            })
+            .await;
+        worker
+            .handle_command(Command::MeInfo {
+                session,
+                about: Some("Earlier".into()),
+            })
+            .await;
+        assert_eq!(worker.me_name, None);
+        assert_eq!(worker.me_about, None);
+        assert_eq!(worker.archive.meta("me_name").unwrap(), None);
+        assert_eq!(worker.archive.meta("me_about").unwrap(), None);
     }
 
     #[test]

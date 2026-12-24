@@ -893,8 +893,10 @@ pub enum Command {
         session: u64,
         result: Result<(), String>,
     },
-    /// Internal: the server accepted a profile change.
+    /// Internal: the server accepted a profile change. `session` is the
+    /// account session it was sent under; a departed session's is discarded.
     ProfileSaved {
+        session: u64,
         name: Option<String>,
         about: Option<String>,
         picture: bool,
@@ -1230,8 +1232,9 @@ pub enum Command {
         /// The failed attempt's number, which the retry counts.
         attempt: u32,
     },
-    /// Internal account about-text result.
+    /// Internal account about-text result, for the account session that asked.
     MeInfo {
+        session: u64,
         about: Option<String>,
     },
     /// Internal GIPHY result.
