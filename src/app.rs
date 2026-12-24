@@ -859,9 +859,6 @@ pub struct App {
     voice_wanted: Option<(ChatId, String, Instant)>,
     /// Active voice recorder.
     pub recording: Option<Recorder>,
-    /// A voice message the worker refused, kept with its chat so it can be
-    /// sent again from that chat or discarded.
-    pub(crate) unsent_voice: Option<(ChatId, Vec<f32>)>,
     /// Keeps other apps' music paused while recording or playing audio.
     media_hold: Option<crate::media_pause::Hold>,
     /// Only the real app pauses other apps' media, never tests or demos.
@@ -1962,7 +1959,6 @@ impl App {
             mention_selected: 0,
             reply_to: None,
             editing: None,
-            unsent_voice: None,
             composing: false,
             last_keystroke: None,
             chat_search_open: false,
@@ -6624,6 +6620,7 @@ impl App {
                 if matches!(&self.dialog, Some(Dialog::ConfirmClearCallLog(id)) if id == &account) {
                     self.dialog = None;
                 }
+                self.unsent_voice = None;
                 // So do the status feed, its viewer and the composer's draft.
                 self.statuses.clear();
                 self.statuses_loaded = false;
@@ -28188,6 +28185,61 @@ mod tests {
         assert!(app.unsent_voice.is_none());
         app.apply(Action::SendRecording, &ctx);
         assert!(commands.try_recv().is_err());
+    }
+
+    /// Accounts can share a chat id, so a refused voice message stays with the
+    /// account that recorded it.
+    #[test]
+    fn a_refused_voice_message_stays_with_its_account() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, mut other_commands) = two_accounts(root.path());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "fixture@s.whatsapp.net";
+        let other = AccountId::parse("2").unwrap();
+        let clip = vec![0.25; crate::voice::RATE as usize];
+        app.open_chat = Some(chat.into());
+        app.accounts[1].open_chat = Some(chat.into());
+        app.apply_backend_event(
+            refused(chat, None, Unsent::Voice(clip.clone()), Refusal::Offline),
+            true,
+        );
+
+        app.apply(Action::SwitchAccount(other.clone()), &ctx);
+        let _ = std::iter::from_fn(|| other_commands.try_recv().ok()).count();
+        app.apply(Action::SendRecording, &ctx);
+        assert!(
+            !std::iter::from_fn(|| other_commands.try_recv().ok())
+                .any(|command| matches!(command, Command::SendVoice { .. })),
+            "another account sent the recording"
+        );
+        app.apply(Action::DiscardUnsentVoice, &ctx);
+
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        let _ = std::iter::from_fn(|| commands.try_recv().ok()).count();
+        app.apply(Action::SendRecording, &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(command,
+                Command::SendVoice { samples, .. } if samples == clip)),
+            "its own account still sends it"
+        );
+
+        // A refusal for the account off screen waits there too, and unlinking
+        // that account forgets it.
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(
+            refused(chat, None, Unsent::Voice(clip.clone()), Refusal::Offline),
+            false,
+        );
+        app.events_hidden = false;
+        app.active = 0;
+        assert!(app.unsent_voice.is_none(), "shown in the account on screen");
+        app.apply(Action::SwitchAccount(other), &ctx);
+        assert!(app.unsent_voice.is_some());
+        app.handle_link(LinkStatus::LoggedOut, true);
+        assert!(app.unsent_voice.is_none());
     }
 
     #[test]
