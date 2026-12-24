@@ -109,7 +109,9 @@ every person grouped by emoji, each with their emoji at the right when people
 chose different ones. In a chat you can send to, click an emoji in the
 summary at the top of that list to react with the same emoji (yours is
 ringed, and clicking it takes your reaction back), or click **You** in the
-list to remove your reaction.
+list to remove your reaction. Members can react in groups where only
+admins can post, too. A reaction shows at once; if WhatsApp does not get it,
+the one you had before comes back and ZapFast says so.
 Editing uses the composer. Press Escape to cancel. If WhatsApp refuses an
 edit, the message keeps its earlier text.
 
@@ -1380,15 +1382,3 @@ reactions and chat rows are not stops. The React, Reply and Forward buttons
 that appear beside a hovered message are for the pointer only; keyboard and
 screen-reader users reach them from the message menu. Alt+Up/Down switches
 conversations.
-
-### Reactions in announcement groups
-
-Members may add, change or remove reactions even when only admins can post
-messages. Reaction sends use whatsapp-rust's encrypted announcement protocol.
-If the session store no longer retains an older announcement's key, the library
-can recover it from this account's encrypted message archive. Deleted messages,
-a different author, and a previous account session never supply a key.
-
-A failed send reports an error and keeps the previous reaction. When the
-original announcement was never received with its message secret, reload its
-history before trying again; the client cannot invent that key.

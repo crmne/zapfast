@@ -65,108 +65,135 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn failed_and_stale_reactions_do_not_replace_the_confirmed_reaction() {
-        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
-        let chat = "announcements@g.us";
-        let id = "announcement";
-        worker.archive.ensure_chat(chat, "Announcements").unwrap();
-        worker
-            .archive
-            .set_group_info(chat, None, &["member@s.whatsapp.net".into()], true)
-            .unwrap();
-        let group = worker.archive.chat(chat).unwrap().unwrap();
-        assert!(!group.can_send());
-        assert!(group.can_react());
-        let row = crate::archive::tests::message(chat, id, 100, false);
+    const CHAT: &str = "announcements@g.us";
+    const ID: &str = "announcement";
+
+    /// A worker with a message we reacted to with a thumb, whose next
+    /// reaction, a heart, is shown and on its way out.
+    fn sending(chat: &str) -> (Worker, std::sync::mpsc::Receiver<Event>) {
+        let (worker, events, _, _) = super::super::receipt_tests::worker();
+        let mut worker = worker;
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let row = crate::archive::tests::message(chat, ID, 100, false);
         worker.archive.insert_message(&row, None).unwrap();
-        let me = worker.me();
-        worker
-            .archive
-            .set_reaction(chat, id, &me, true, "👍")
-            .unwrap();
-        worker
-            .reaction_generation
-            .insert((chat.into(), id.into()), 2);
-        worker.reaction_inflight.insert((chat.into(), id.into()));
-        for (generation, succeeded) in [(1, true), (2, false)] {
-            worker
-                .handle_command(Command::ReactionSent {
-                    session: worker.account_session,
-                    generation,
-                    chat: chat.into(),
-                    message: id.into(),
-                    emoji: "❤️".into(),
-                    succeeded,
-                })
-                .await;
-            assert_eq!(
-                worker.archive.message(chat, id).unwrap().unwrap().reactions[0].emoji,
-                "👍"
-            );
-        }
-        assert!(events.try_iter().any(|event| matches!(
-            event,
-            Event::Error(message) if message == crate::backend::REACTION_FAILED_ANNOUNCEMENT
-        )));
-        worker.reaction_inflight.insert((chat.into(), id.into()));
-        worker
-            .handle_command(Command::ReactionSent {
-                session: worker.account_session,
-                generation: 2,
-                chat: chat.into(),
-                message: id.into(),
-                emoji: String::new(),
-                succeeded: true,
-            })
-            .await;
-        assert!(
-            worker
-                .archive
-                .message(chat, id)
-                .unwrap()
-                .unwrap()
-                .reactions
-                .is_empty()
+        worker.file_own_reaction(chat, ID, "❤️");
+        worker.reactions_sending.insert(
+            (chat.into(), ID.into()),
+            SendingReaction {
+                confirmed: "👍".into(),
+                sending: "❤️".into(),
+                next: None,
+            },
         );
+        events.try_iter().for_each(drop);
+        (worker, events)
     }
 
-    #[tokio::test]
-    async fn a_success_is_retained_when_the_next_queued_intent_cannot_send() {
-        let (mut worker, _, _, _) = super::super::receipt_tests::worker();
-        let chat = "announcements@g.us";
-        let id = "post";
-        worker.archive.ensure_chat(chat, "Announcements").unwrap();
-        worker
-            .archive
-            .insert_message(&crate::archive::tests::message(chat, id, 100, false), None)
-            .unwrap();
-        worker
-            .archive
-            .set_reaction(chat, id, &worker.me(), true, "👍")
-            .unwrap();
-        let key = (chat.to_owned(), id.to_owned());
-        worker.reaction_generation.insert(key.clone(), 1);
-        worker.reaction_inflight.insert(key.clone());
-        worker.reaction_pending.insert(key.clone(), "😂".into());
+    fn own(worker: &Worker, chat: &str) -> Option<String> {
+        let row = worker.archive.message(chat, ID).unwrap().unwrap();
+        row.reactions.first().map(|own| own.emoji.clone())
+    }
+
+    async fn answer(worker: &mut Worker, chat: &str, session: u64, succeeded: bool) {
         worker
             .handle_command(Command::ReactionSent {
-                session: worker.account_session,
-                generation: 1,
+                session,
                 chat: chat.into(),
-                message: id.into(),
-                emoji: "❤️".into(),
-                succeeded: true,
+                message: ID.into(),
+                succeeded,
             })
             .await;
-        // This synthetic worker is disconnected: the queued request fails,
-        // preserving the successful first send rather than reverting to 👍.
-        assert_eq!(
-            worker.archive.message(chat, id).unwrap().unwrap().reactions[0].emoji,
-            "❤️"
-        );
-        assert!(!worker.reaction_inflight.contains(&key));
-        assert!(!worker.reaction_pending.contains_key(&key));
+    }
+
+    fn errors(events: &std::sync::mpsc::Receiver<Event>) -> Vec<String> {
+        events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Error(error) => Some(error),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// In every chat: a reaction WhatsApp takes stays, and one it does not
+    /// goes back to the one it has, with a word about it.
+    #[tokio::test]
+    async fn a_reaction_that_fails_is_taken_back() {
+        for (chat, admins_only, said) in [
+            ("1@s.whatsapp.net", false, "Could not send the reaction."),
+            ("friends@g.us", false, "Could not send the reaction."),
+            (
+                CHAT,
+                true,
+                "Could not send the reaction. If this is an old announcement, choose Reload earlier messages on a newer message and try again.",
+            ),
+        ] {
+            let (mut worker, events) = sending(chat);
+            if admins_only {
+                worker
+                    .archive
+                    .set_group_info(chat, None, &["member@s.whatsapp.net".into()], true)
+                    .unwrap();
+                let group = worker.archive.chat(chat).unwrap().unwrap();
+                assert!(!group.can_send() && group.can_react());
+            }
+            let session = worker.account_session;
+            // Another account's answer decides nothing.
+            answer(&mut worker, chat, session + 1, false).await;
+            assert_eq!(own(&worker, chat).as_deref(), Some("❤️"));
+            answer(&mut worker, chat, session, false).await;
+            assert_eq!(own(&worker, chat).as_deref(), Some("👍"), "{chat}");
+            assert_eq!(errors(&events), [said]);
+            assert!(worker.reactions_sending.is_empty());
+
+            let (mut worker, events) = sending(chat);
+            answer(&mut worker, chat, session, true).await;
+            assert_eq!(own(&worker, chat).as_deref(), Some("❤️"));
+            assert!(errors(&events).is_empty());
+            assert!(worker.reactions_sending.is_empty());
+        }
+    }
+
+    /// A first reaction that fails leaves none, and a removal that fails
+    /// brings the reaction back.
+    #[tokio::test]
+    async fn a_failed_first_reaction_goes_and_a_failed_removal_returns() {
+        for (confirmed, sending_now, left) in [("", "❤️", None), ("👍", "", Some("👍"))] {
+            let (mut worker, _events) = sending(CHAT);
+            worker.file_own_reaction(CHAT, ID, sending_now);
+            let key = (CHAT.to_owned(), ID.to_owned());
+            let state = worker.reactions_sending.get_mut(&key).unwrap();
+            state.confirmed = confirmed.into();
+            state.sending = sending_now.into();
+            let session = worker.account_session;
+            answer(&mut worker, CHAT, session, false).await;
+            assert_eq!(own(&worker, CHAT).as_deref(), left);
+        }
+    }
+
+    /// The disconnected worker cannot send the change that waited: what
+    /// WhatsApp took before it stays.
+    #[tokio::test]
+    async fn a_waiting_change_that_cannot_go_leaves_the_last_reaction_sent() {
+        let (mut worker, events) = sending(CHAT);
+        let key = (CHAT.to_owned(), ID.to_owned());
+        worker.file_own_reaction(CHAT, ID, "😂");
+        worker.reactions_sending.get_mut(&key).unwrap().next = Some("😂".into());
+        let session = worker.account_session;
+        answer(&mut worker, CHAT, session, true).await;
+        assert_eq!(own(&worker, CHAT).as_deref(), Some("❤️"));
+        assert_eq!(errors(&events).len(), 1);
+        assert!(worker.reactions_sending.is_empty());
+    }
+
+    /// A reaction made on the phone while ours was failing is newer.
+    #[tokio::test]
+    async fn a_failure_leaves_a_newer_reaction_from_the_phone() {
+        let (mut worker, _events) = sending(CHAT);
+        worker.file_own_reaction(CHAT, ID, "🎉");
+        let session = worker.account_session;
+        answer(&mut worker, CHAT, session, false).await;
+        assert_eq!(own(&worker, CHAT).as_deref(), Some("🎉"));
     }
 
     #[test]

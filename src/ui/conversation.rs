@@ -8037,7 +8037,7 @@ fn summary_chip(
 ) -> bool {
     let palette = view.palette;
     let ours = own == Some(emoji);
-    let enabled = view.chat.can_send();
+    let enabled = view.chat.can_react();
     let line = widgets::line(
         ui,
         &format!("{emoji} {count}"),

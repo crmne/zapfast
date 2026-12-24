@@ -1395,9 +1395,7 @@ pub async fn run(
         communities_refresh_generation: 0,
         early_acks: HashMap::new(),
         pin_generation: HashMap::new(),
-        reaction_generation: HashMap::new(),
-        reaction_inflight: HashSet::new(),
-        reaction_pending: HashMap::new(),
+        reactions_sending: HashMap::new(),
         withheld_pages: Vec::new(),
         dirs,
         events,
@@ -1960,6 +1958,16 @@ struct PendingAvatar {
     force: bool,
 }
 
+/// Our own reaction to one message while it is on its way out.
+struct SendingReaction {
+    /// The reaction WhatsApp has from us, empty for none.
+    confirmed: String,
+    /// The one being sent.
+    sending: String,
+    /// The latest one chosen since, to send after it.
+    next: Option<String>,
+}
+
 struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
@@ -1998,9 +2006,8 @@ struct Worker {
     /// Latest pin or unpin attempt per message. A finished request whose
     /// generation is older than this is dropped.
     pin_generation: HashMap<(String, String), u64>,
-    reaction_generation: HashMap<(String, String), u64>,
-    reaction_inflight: HashSet<(String, String)>,
-    reaction_pending: HashMap<(String, String), String>,
+    /// Our reactions on their way out, by chat and message.
+    reactions_sending: HashMap<(String, String), SendingReaction>,
     /// Transcript pages asked for while private content was withheld. Their
     /// answers never reached the interface, which still waits for them, so
     /// they are read again once content is shown (#180).
@@ -5704,9 +5711,7 @@ impl Worker {
         self.star_generation.clear();
         self.archive_requests.clear();
         self.pin_generation.clear();
-        self.reaction_generation.clear();
-        self.reaction_inflight.clear();
-        self.reaction_pending.clear();
+        self.reactions_sending.clear();
         // Pin answers carry the same session as star answers.
         self.star_session = self.star_session.wrapping_add(1);
         // A change or ack sent under the old account belongs to that account:
@@ -8494,52 +8499,12 @@ impl Worker {
             }
             Command::ReactionSent {
                 session,
-                generation,
                 chat,
                 message,
-                emoji,
                 succeeded,
             } => {
-                if session != self.account_session
-                    || self
-                        .reaction_generation
-                        .get(&(chat.clone(), message.clone()))
-                        != Some(&generation)
-                {
-                    return;
-                }
-                let key = (chat.clone(), message.clone());
-                if !self.reaction_inflight.remove(&key) {
-                    return;
-                }
-                if succeeded {
-                    let me = self.me();
-                    if let Ok(Some(updated)) = self
-                        .archive
-                        .set_reaction(&chat, &message, &me, true, &emoji)
-                    {
-                        self.emit(Event::MessageUpdated(Box::new(updated)));
-                    }
-                } else {
-                    // Only an announcement needs its original's secret; other
-                    // chats get the plain failure.
-                    let announcement = self
-                        .archive
-                        .chat(&chat)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|chat| chat.is_group() && !chat.can_send());
-                    self.emit(Event::Error(
-                        if announcement {
-                            super::REACTION_FAILED_ANNOUNCEMENT
-                        } else {
-                            super::REACTION_FAILED
-                        }
-                        .to_owned(),
-                    ));
-                }
-                if let Some(next) = self.reaction_pending.remove(&key) {
-                    self.react(chat, message, next);
+                if session == self.account_session {
+                    self.reaction_sent(chat, message, succeeded);
                 }
             }
             Command::FetchBlocklist => self.fetch_blocklist(),
@@ -14219,50 +14184,132 @@ impl Worker {
         let Ok(Some(target)) = self.archive.message(&chat, &id) else {
             return;
         };
-        if !self.privacy_ready
-            || !self
-                .archive
-                .chat(&chat)
-                .ok()
-                .flatten()
-                .is_some_and(|chat| chat.can_react())
-        {
-            return;
-        }
-        // Only one send per message may be in flight. Rapid changes replace
-        // the queued intent, while every completed success is retained.
+        let me = self.me();
+        let before = target
+            .reactions
+            .iter()
+            .find(|reaction| reaction.sender == me)
+            .map(|reaction| reaction.emoji.clone())
+            .unwrap_or_default();
+        // Shown at once, and taken back if WhatsApp never gets it.
+        self.file_own_reaction(&chat, &id, &emoji);
+        // One send at a time per message, so they arrive in order: a change
+        // made meanwhile waits, and only the latest of them goes out.
         let key = (chat.clone(), id.clone());
-        if !self.reaction_inflight.insert(key.clone()) {
-            self.reaction_pending.insert(key, emoji);
+        if let Some(sending) = self.reactions_sending.get_mut(&key) {
+            sending.next = Some(emoji);
             return;
         }
-        let generation = self
-            .reaction_generation
-            .entry((chat.clone(), id.clone()))
-            .or_default();
-        *generation += 1;
-        let generation = *generation;
+        self.reactions_sending.insert(
+            key,
+            SendingReaction {
+                confirmed: before,
+                sending: emoji.clone(),
+                next: None,
+            },
+        );
+        self.send_reaction(client, jid, chat, target, emoji);
+    }
+
+    /// Files our own reaction to a message, or its removal, and shows it.
+    fn file_own_reaction(&self, chat: &str, id: &str, emoji: &str) {
+        let me = self.me();
+        if let Ok(Some(updated)) = self.archive.set_reaction(chat, id, &me, true, emoji) {
+            self.emit(Event::MessageUpdated(Box::new(updated)));
+        }
+    }
+
+    fn send_reaction(
+        &self,
+        client: Arc<Client>,
+        jid: Jid,
+        chat: ChatId,
+        target: Message,
+        emoji: String,
+    ) {
         let session = self.account_session;
         let commands = self.commands.clone();
+        let id = target.id;
         let key = {
             let mut proto = wa::MessageKey::default();
             proto.remote_jid = Some(chat.clone());
             proto.from_me = Some(target.from_me);
             proto.id = Some(id.clone());
-            proto.participant = (jid.is_group() && !target.from_me).then(|| target.sender.clone());
+            proto.participant = (jid.is_group() && !target.from_me).then_some(target.sender);
             proto
         };
         tokio::spawn(async move {
             let succeeded = client.send_reaction_raw(jid, key, &emoji).await.is_ok();
+            if !succeeded {
+                log::warn!("could not send a reaction");
+            }
             let _ = commands.send(Command::ReactionSent {
                 session,
-                generation,
                 chat,
                 message: id,
-                emoji,
                 succeeded,
             });
         });
+    }
+
+    /// WhatsApp took our reaction or did not. The latest change made while it
+    /// was on its way goes out next; with none left, a reaction that failed
+    /// gives way to the last one WhatsApp has.
+    fn reaction_sent(&mut self, chat: ChatId, message: String, succeeded: bool) {
+        let key = (chat.clone(), message.clone());
+        let Some(mut reaction) = self.reactions_sending.remove(&key) else {
+            return;
+        };
+        if succeeded {
+            reaction.confirmed = std::mem::take(&mut reaction.sending);
+        }
+        let shown = match reaction.next.take() {
+            Some(next) if next != reaction.confirmed => {
+                if let (Some(client), Some(jid), Ok(Some(target))) = (
+                    self.client.clone(),
+                    Self::jid_of(&chat),
+                    self.archive.message(&chat, &message),
+                ) {
+                    reaction.sending = next.clone();
+                    self.reactions_sending.insert(key, reaction);
+                    self.send_reaction(client, jid, chat, target, next);
+                    return;
+                }
+                next
+            }
+            // Changed back to what WhatsApp already has.
+            Some(_) => return,
+            None if succeeded => return,
+            None => reaction.sending,
+        };
+        // A reaction made on the phone meanwhile is newer than ours.
+        let me = self.me();
+        let Ok(Some(target)) = self.archive.message(&chat, &message) else {
+            return;
+        };
+        let current = target
+            .reactions
+            .iter()
+            .find(|reaction| reaction.sender == me)
+            .map_or("", |reaction| reaction.emoji.as_str());
+        if current == shown {
+            self.file_own_reaction(&chat, &message, &reaction.confirmed);
+        }
+        // Only an announcement needs its original's secret; other chats get
+        // the plain failure.
+        let announcement = matches!(
+            self.archive.chat(&chat),
+            Ok(Some(chat)) if chat.is_group() && !chat.can_send()
+        );
+        self.emit(Event::Error(if announcement {
+            crate::i18n::gettext(
+                self.locale,
+                "Could not send the reaction. If this is an old announcement, choose Reload earlier messages on a newer message and try again.",
+            )
+        } else {
+            crate::i18n::gettext(self.locale, "Could not send the reaction.")
+        }
+        .into_owned()));
     }
 
     /// Pins or unpins one message for everyone in the chat.
@@ -24236,9 +24283,7 @@ mod receipt_tests {
             communities_refresh_generation: 0,
             early_acks: HashMap::new(),
             pin_generation: HashMap::new(),
-            reaction_generation: HashMap::new(),
-            reaction_inflight: HashSet::new(),
-            reaction_pending: HashMap::new(),
+            reactions_sending: HashMap::new(),
             withheld_pages: Vec::new(),
             dirs: crate::paths::AppDirs::under(&root).as_account(),
             events,
