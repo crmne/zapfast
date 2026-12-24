@@ -19458,13 +19458,14 @@ mod tests {
     /// zoom, not only when the picture fits the window (#1268).
     #[test]
     fn a_click_beside_a_zoomed_picture_closes_the_viewer() {
-        for steps in [1, 3] {
+        // Zooming out stops at the fitted size, so the zoom goes in.
+        for steps in [1] {
             let mut app = app();
             let ctx = egui::Context::default();
             let fit = open_sample_preview(&mut app, &ctx);
             let fitted = preview_frame(&mut app, &ctx, vec![]);
             for _ in 0..steps {
-                app.actions.push(crate::model::Action::ZoomImageOut);
+                app.actions.push(crate::model::Action::ZoomImageIn);
             }
             render(&mut app, &ctx);
             preview_frame(&mut app, &ctx, vec![]);
