@@ -62,6 +62,11 @@ newer. The Microsoft Basic Display Adapter, some virtual machines and some
 remote desktop sessions offer none, and Windows then shows a message instead
 of starting {{ app }}. Install the driver from the maker of your graphics chip.
 
+{{ app }} 0.22.1 and older also need Microsoft's
+[Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+If Windows reports that `VCRUNTIME140.dll` or `MSVCP140.dll` is missing,
+install the one for your PC's processor (x64 or ARM64), or update {{ app }}.
+
 ## If the installer doesn't work
 
 These install one release by hand. Most don't update with your system:

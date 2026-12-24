@@ -359,11 +359,10 @@ fn run() -> eframe::Result<()> {
     {
         log::warn!("could not set the Dock icon: {error}");
     }
-    let demo_persistence = demo.then(|| dirs.state.join("window.ron"));
 
     #[allow(unused_mut)]
     let mut app = if demo {
-        app::App::headless(dirs, settings).0
+        demo_app(&waker, dirs, settings)
     } else {
         app::App::new(&waker, dirs, settings, app::AppOptions { tray: true })
             .map_err(|error| eframe::Error::AppCreation(error.into()))?
@@ -451,7 +450,7 @@ fn run() -> eframe::Result<()> {
                 )
             });
             zapfast::backdrop::set_window_transparent(transparent);
-            let geometry = if demo_persistence.is_some() {
+            let geometry = if demo {
                 fastframe_shell::window::Geometry::default()
             } else {
                 lease.peek(|app: &app::App| app.settings.window_geometry())
@@ -485,7 +484,7 @@ fn run() -> eframe::Result<()> {
             drop(activation);
             eframe::run_native(
                 "ZapFast",
-                native_options(demo_persistence.clone(), geometry, transparent),
+                native_options(demo, geometry, transparent),
                 Box::new(move |cc| {
                     let mut app = lease.take(&cc.egui_ctx);
                     app.attach(&cc.egui_ctx);
@@ -501,6 +500,9 @@ fn run() -> eframe::Result<()> {
                     let links = zapfast::opener::Links::default();
                     #[cfg(all(unix, not(target_os = "macos")))]
                     cc.egui_ctx.add_plugin(links.plugin());
+                    #[cfg(target_os = "windows")]
+                    cc.egui_ctx
+                        .add_plugin(zapfast::opener::SystemLinks::default());
                     #[cfg(feature = "demo")]
                     if cli.demo_macos {
                         zapfast::theme::preview_macos(&cc.egui_ctx);
@@ -646,6 +648,26 @@ fn demo_size_arg() -> Option<[f32; 2]> {
     Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])
 }
 
+/// The offline app of a demo run, repainting through the shell's waker.
+#[cfg(feature = "demo")]
+fn demo_app(
+    waker: &backend::Waker,
+    dirs: paths::AppDirs,
+    settings: settings::Settings,
+) -> app::App {
+    app::App::demo(waker, dirs, settings)
+}
+
+/// Without the `demo` feature no run is a demo.
+#[cfg(not(feature = "demo"))]
+fn demo_app(
+    _waker: &backend::Waker,
+    dirs: paths::AppDirs,
+    settings: settings::Settings,
+) -> app::App {
+    app::App::headless(dirs, settings).0
+}
+
 /// The tour `--demo-tour-script` names; clap has already checked the name.
 #[cfg(feature = "demo")]
 fn tour_script(name: &str) -> zapfast::demo::tour::Script {
@@ -653,12 +675,11 @@ fn tour_script(name: &str) -> zapfast::demo::tour::Script {
 }
 
 fn native_options(
-    demo_persistence: Option<std::path::PathBuf>,
+    demo: bool,
     geometry: fastframe_shell::window::Geometry,
     transparent: bool,
 ) -> eframe::NativeOptions {
     let default_size = demo_size_arg().unwrap_or([1180.0, 780.0]);
-    let demo = demo_persistence.is_some();
     let viewport = egui::ViewportBuilder::default()
         .with_title(if demo { "ZapFast Demo" } else { "ZapFast" })
         .with_app_id(if demo {
@@ -690,14 +711,14 @@ fn native_options(
         // Windows and Linux: no frame when ZapFast draws its own title bar.
         // Fixed for the window's life; a new choice replaces the window.
         .with_decorations(!fastframe_titlebar::enabled());
+    // ZapFast keeps no eframe storage of its own (the `persistence` feature is
+    // off). eframe loaded the window it had saved at every start, whatever the
+    // settings remembered, so the window opened where a release before 0.20
+    // left it (#874), and egui's memory brought back a zoom that scaled that
+    // geometry a second time. The settings hold the window, in logical pixels,
+    // and the zoom.
     eframe::NativeOptions {
         viewport,
-        persistence_path: demo_persistence,
-        // The settings remember the window (fastframe_shell::window::Geometry),
-        // in logical pixels. eframe's own copy is in points at the zoom of the
-        // time, and opened smaller at every launch with the interface zoomed,
-        // since its zoom comes back only once the window exists.
-        persist_window: false,
         ..Default::default()
     }
 }
@@ -809,13 +830,6 @@ impl eframe::App for Shell {
         self.demo_input(_ctx, _input);
     }
 
-    /// Does not persist egui interaction state across windows. The zoom and
-    /// the window's geometry live in the settings: egui's memory would bring
-    /// back a zoom that scales the remembered geometry a second time.
-    fn persist_egui_memory(&self) -> bool {
-        false
-    }
-
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let mut stalls = std::mem::take(&mut self.stalls);
         stalls.logic(|| self.window_logic(ctx, frame));
@@ -848,6 +862,11 @@ impl Shell {
         app.window_logic(ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
         self.links.drive(ctx, frame);
+        #[cfg(target_os = "windows")]
+        if std::mem::take(&mut app.raise_window) && !raise_window(frame) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         #[cfg(target_os = "windows")]
         if let (Some(window), Some(count)) = (frame.winit_window(), app.taskbar_badge_count())
             && let Some(at) = self.taskbar.show(
@@ -921,6 +940,36 @@ impl Shell {
             // itself, since there is no backend to answer them.
             None => zapfast::demo::tour::respond(app),
         }
+    }
+}
+
+/// Restores and raises the window through Win32. winit's own focus presses
+/// and releases a synthetic Alt first, which other apps' global hotkeys see
+/// as Right Alt. A tray click or another launch lets this process come
+/// forward; returns whether the window is now in front, so the caller can
+/// fall back to winit's focus when Windows refuses.
+#[cfg(target_os = "windows")]
+fn raise_window(frame: &eframe::Frame) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+    // SAFETY: a live top-level window of this process, on its own thread.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        GetForegroundWindow() == hwnd
     }
 }
 
@@ -1320,5 +1369,27 @@ mod log_filter_tests {
             log::Level::Warn,
             "arboard::platform::linux"
         ));
+    }
+}
+
+#[cfg(test)]
+mod eframe_storage_tests {
+    /// ZapFast builds no eframe storage, so nothing eframe saved for it is
+    /// read at start (#874) and the window comes from the settings alone.
+    /// eframe's `persistence` feature is what brings `ron` in, through any
+    /// crate that asks for it, so its absence from eframe's own dependencies
+    /// in the lock file is the proof that the feature is off.
+    #[test]
+    fn eframe_keeps_no_storage_of_its_own() {
+        let lock = include_str!("../Cargo.lock");
+        // By line: a Windows checkout ends them with CRLF.
+        let package = lock
+            .split("[[package]]")
+            .find(|package| package.lines().any(|line| line == "name = \"eframe\""))
+            .expect("eframe is a dependency");
+        assert!(
+            !package.contains("\"ron\""),
+            "eframe has the persistence feature back, and reads the window a release before 0.20 saved (#874)"
+        );
     }
 }

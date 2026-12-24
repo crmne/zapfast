@@ -27,6 +27,8 @@ On Linux:
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.
+Each cached file's name starts with a digest of its chat and message, so one
+message's download never replaces another's; a document's own name follows it.
 A message deleted for everyone, or deleted for you, takes its downloaded file
 out of the media cache, unless another message uses the same file; a deleted
 for everyone message also keeps no copy of its original in the archive. Files
@@ -71,7 +73,8 @@ On macOS, settings, state, and the logs are in
 
 On first start, ZapFast moves the corresponding `fastsapp` directories (or
 `fastwhatsapp` from earlier versions), including the session, archive, saved
-stickers, and window state. Existing ZapFast directories are never overwritten.
+stickers, and the remembered window size and position. Existing ZapFast
+directories are never overwritten.
 Quit FastsApp first; launching ZapFast while it is running brings the existing
 window forward. A single-number setup from before 0.19 moves into
 `accounts/1/` on first start, keyring key included; if that cannot finish (a
@@ -245,7 +248,9 @@ Settings opens.
   setting below. When account read receipts are off, read ticks are also hidden
   on outgoing direct messages in the conversation, chat list, and Message info,
   as on the phone. Group receipts and voice-message played receipts are
-  unaffected.
+  unaffected. With account read receipts off, reading a direct message still
+  tells your own devices, so your phone stops counting it as unread; the sender
+  is not told.
 - **Show when you are typing**: send typing and recording state.
 - **Last seen**, **Online**, **Profile photo**, **About**, **Groups**, **Read
   receipts**, **Calls**: your WhatsApp account privacy, stored on WhatsApp's

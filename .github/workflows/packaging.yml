@@ -35,7 +35,8 @@ on:
         required: false
       # The signed apt, dnf and pacman repositories at pkgs.plenty.is: the
       # repositories' OpenPGP key and the bucket's R2 credentials. Used only
-      # for a stable release while the variable PUBLISH_HOSTED is true.
+      # while the variable PUBLISH_HOSTED is true: a stable release goes to
+      # the stable and the beta channel, a prerelease to the beta one alone.
       NATIVE_PACKAGES_GPG_KEY:
         required: false
       NATIVE_PACKAGES_GPG_PASSPHRASE:
@@ -52,9 +53,9 @@ jobs:
   packaging:
     permissions:
       contents: write
-    # v0.16.1 and the step that publishes the hosted repositories (apt, dnf
+    # v0.17.0 and the step that publishes the hosted repositories (apt, dnf
     # and pacman in native-packages.yaml) when PUBLISH_HOSTED is true.
-    uses: crmne/native-packages/.github/workflows/package.yml@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+    uses: crmne/native-packages/.github/workflows/package.yml@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
     with:
       targets: linux-amd64,linux-arm64
       version: ${{ inputs.version || 'v0.13.1' }}
@@ -89,7 +90,7 @@ jobs:
       - name: Package as the release does
         shell: pwsh
         run: |
-          gem install native-packages --version 0.16.1 --no-document
+          gem install native-packages --version 0.17.0 --no-document
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $payload = "dist\windows-input-x86_64-pc-windows-msvc"
           New-Item -ItemType Directory -Force $payload | Out-Null

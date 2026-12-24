@@ -1,6 +1,6 @@
 [package]
 name = "zapfast"
-version = "0.22.1"
+version = "0.22.2"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
@@ -42,8 +42,10 @@ phonenumber = "0.3.10"
 log = "0.4"
 directories = "6"
 # UI framework. glow avoids the larger wgpu dependency. The clipboard is a
-# feature of its own since 0.37.
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11", "persistence"] }
+# feature of its own since 0.37. `persistence` stays off: eframe loads the
+# window it saved at every start even with `persist_window` off, and that file
+# opened the window where a release before 0.20 left it (#874).
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11"] }
 # egui 0.37 and later bundle their monochrome emoji faces only behind
 # `monochrome_emoji_fonts`. fastframe-emoji paints the colour picture over
 # their glyphs, which give each emoji its width and stand in while a picture
@@ -267,21 +269,22 @@ fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # edges (emilk/egui#8990), and text at a new size no longer re-analyses an
 # auto-hinted font (emilk/egui#8911, merged after 0.38.0). Accessibility
 # bookkeeping is skipped while AccessKit is off (emilk/egui#9014), and a scroll
-# target shows on the frame it lands (emilk/egui#9015). A text field no
+# target shows on the frame it lands (emilk/egui#9015). On Windows, a character
+# typed with Ctrl+Alt is text, not a shortcut (emilk/egui#8970). A text field no
 # longer clips marks and descenders that reach past its row (crmne/egui#11,
 # emilk/egui#8812), and a long unbroken run no longer lays out in quadratic
 # time (crmne/egui#8). Every egui crate
 # comes from the same revision so they share one emath and epaint. Drop this once egui releases them all.
-ecolor = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-eframe = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui-wgpu = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui-winit = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui_extras = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-egui_glow = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-emath = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-epaint = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
-epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "b6bb69b899a7dac61bda919a47aa95aa10def5c0" }
+ecolor = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+eframe = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+egui = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+egui-wgpu = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+egui-winit = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+egui_extras = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+egui_glow = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+emath = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+epaint = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
+epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e0ceaf0437986a3a7f4f2a8fc8dcefd2" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
@@ -357,7 +360,7 @@ raw-window-handle = "0.6"
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 # Pauses other apps' media through the system media transport controls while
 # recording or playing voice messages. The same version cpal already uses.
-windows = { version = "0.62", features = ["Media_Control", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Media_Control", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # The icon and version information Windows shows for the executable.
 [target.'cfg(windows)'.build-dependencies]
