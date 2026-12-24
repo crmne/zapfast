@@ -388,6 +388,14 @@ protocol. These notes are for coding agents and new contributors.
   History request timestamps are Unix seconds: the library argument and wire
   field misleadingly end in `Ms`. Do not multiply archive timestamps by 1,000.
   A repeated poll question with no usable vote snapshot cannot finish recovery.
+- A scheduled message is never a message of its own: WhatsApp sends an encrypted
+  envelope, and a later notification carries the key that opens it.
+  `archive/scheduled.rs` keeps the envelope, and any key that arrives first, in
+  its own tables until `backend/worker/scheduled.rs` files the real message
+  through `ingest` under the envelope's id, sender and reveal time. A pending
+  schedule has no row, no unread count and no notification. Our own stay hidden
+  until the phone reports them posted. ZapFast never schedules, sends or
+  cancels one.
 - Chat ids are canonical strings: a chat behind a privacy id (`@lid`) is
   filed under its phone number once the mapping is known. Use
   `Worker::canonical` for anything that arrives as a `Jid`.

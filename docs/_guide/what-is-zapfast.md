@@ -32,6 +32,8 @@ RAM, compared with 1.13 GB for WhatsApp Web and its Chromium processes.
   reactions, forwards, pictures, files, stickers, GIFs, and recorded voice
   messages. You can add captions to attachments and send one photo as a
   WhatsApp view-once message.
+- **Waits for scheduled messages.** A message someone scheduled appears in its
+  chat when WhatsApp posts it, and a schedule cancelled before then never shows.
 - **Makes calls.** Place and answer one-to-one voice and video calls, with
   mute, camera and a choice of microphone, speaker and camera, and see every
   call, group calls included, in its chat and on the Calls page.
