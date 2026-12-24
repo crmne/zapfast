@@ -236,6 +236,44 @@ pub fn resolve(interface_language: Option<Locale>) -> Locale {
 mod tests {
     use super::*;
 
+    /// A translation into a right-to-left language that opens with a Latin
+    /// word, such as a key's name, needs a right-to-left mark before it, or
+    /// the whole line is laid out left to right.
+    #[test]
+    fn right_to_left_translations_read_right_to_left() {
+        for (name, catalog) in [
+            ("ar", include_str!("../assets/i18n/ar.po")),
+            ("he", include_str!("../assets/i18n/he.po")),
+        ] {
+            for entry in catalog.split("\n\n").skip(1) {
+                if entry
+                    .lines()
+                    .any(|line| line.starts_with("#,") && line.contains("fuzzy"))
+                {
+                    continue;
+                }
+                let Some(at) = entry.find("msgstr") else {
+                    continue;
+                };
+                for text in entry[at..].split("msgstr").skip(1) {
+                    let text = text
+                        .lines()
+                        .filter_map(|line| Some(line.split_once('"')?.1.rsplit_once('"')?.0))
+                        .collect::<String>()
+                        .replace("\\n", "\n");
+                    if text.contains(crate::bidi::is_rtl) {
+                        // What fills a placeholder brings its own direction.
+                        let words: String = text
+                            .split('{')
+                            .map(|part| part.split_once('}').map_or(part, |(_, after)| after))
+                            .collect();
+                        assert!(!crate::bidi::starts_left_to_right(&words), "{name}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn hebrew_is_detected_and_preserved_as_a_language_choice() {
         for identifier in ["he", "he-IL", "he_IL.UTF-8", "iw", "iw-IL"] {

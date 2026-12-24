@@ -964,7 +964,7 @@ msgstr "בחרו צ'אט בצד השמאלי."
 
 #: src/ui/conversation.rs:314
 msgid "Ctrl+K to search · ? for keyboard shortcuts"
-msgstr "Ctrl+K לחיפוש · ? לקיצורי מקלדת"
+msgstr "‏Ctrl+K לחיפוש · ? לקיצורי מקלדת"
 
 #: src/ui/conversation.rs:652
 msgid "Select messages"
@@ -1108,12 +1108,12 @@ msgid ""
 "Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V "
 "pastes a picture"
 msgstr ""
-"Enter שולח · Shift+Enter לשורה חדשה · *מודגש* _נטוי_ ~חוצה~ · Ctrl+V מדביק "
+"‏Enter שולח · Shift+Enter לשורה חדשה · *מודגש* _נטוי_ ~חוצה~ · Ctrl+V מדביק "
 "תמונה"
 
 #: src/ui/conversation.rs:2274
 msgid "Ctrl+Enter sends · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture"
-msgstr "Ctrl+Enter שולח · *מודגש* _נטוי_ ~חוצה~ · Ctrl+V מדביק תמונה"
+msgstr "‏Ctrl+Enter שולח · *מודגש* _נטוי_ ~חוצה~ · Ctrl+V מדביק תמונה"
 
 #: src/ui/conversation.rs:2285
 msgid "Hide shortcut hints (bring them back from Keyboard shortcuts)"
@@ -1948,7 +1948,7 @@ msgid ""
 "your phone. Afterwards, remove the old ZapFast entry under Linked devices on "
 "your phone."
 msgstr ""
-"ZapFast שומר את הארכיון שאינו קריא כקובץ נפרד, יוצר אחד חדש, ומבקש לקשר שוב. "
+"‏ZapFast שומר את הארכיון שאינו קריא כקובץ נפרד, יוצר אחד חדש, ומבקש לקשר שוב. "
 "קישור מחדש מחזיר את ההיסטוריה מהתקופה האחרונה מהטלפון שלך. לאחר מכן הסירו את "
 "רשומת ZapFast הישנה תחת מכשירים מקושרים בטלפון שלך."
 
@@ -2320,7 +2320,7 @@ msgstr "זום"
 
 #: src/ui/settings.rs:417
 msgid "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it."
-msgstr "Ctrl+Plus ו-Ctrl+Minus עובדים בכל מקום, ו-Ctrl+0 מאפס."
+msgstr "‏Ctrl+Plus ו-Ctrl+Minus עובדים בכל מקום, ו-Ctrl+0 מאפס."
 
 #: src/ui/settings.rs:426
 msgid "Larger"
@@ -2345,7 +2345,7 @@ msgstr "הצגת שורת הכותרת וכפתורי החלון של ZapFast ב
 
 #: src/ui/settings.rs:467
 msgid "Enter sends"
-msgstr "Enter שולח"
+msgstr "‏Enter שולח"
 
 #: src/ui/settings.rs:468
 msgid "When off, Ctrl+Enter sends."
@@ -3504,7 +3504,7 @@ msgstr ""
 #: src/app.rs:5667 src/app.rs:9073
 msgid "ZapFast can't join group calls yet: open the link on your phone."
 msgstr ""
-"ZapFast עדיין אינו יכול להצטרף לשיחות קבוצתיות: פתחו את הקישור בטלפון שלך."
+"‏ZapFast עדיין אינו יכול להצטרף לשיחות קבוצתיות: פתחו את הקישור בטלפון שלך."
 
 #: src/app.rs:5673
 msgid "Connect to WhatsApp to change disappearing messages."
@@ -4322,7 +4322,7 @@ msgstr "פתיחה באפליקציה חיצונית"
 
 #: src/ui/lock.rs:17
 msgid "ZapFast is locked"
-msgstr "ZapFast נעול"
+msgstr "‏ZapFast נעול"
 
 #: src/ui/lock.rs:23
 msgid "Unlinking this computer…"
@@ -4436,7 +4436,7 @@ msgid ""
 "\n"
 "The log may say more: {log}"
 msgstr ""
-"{summary}\n"
+"‏{summary}\n"
 "\n"
 "פרטים: {details}\n"
 "\n"
@@ -4916,7 +4916,7 @@ msgstr "לא ניתן לעדכן את הגדרות הפרטיות."
 #: src/backend/worker/calls.rs:267 src/backend/worker/calls.rs:342
 #: src/backend/worker/calls.rs:425
 msgid "ZapFast is not connected to WhatsApp"
-msgstr "ZapFast אינו מחובר לוואטסאפ"
+msgstr "‏ZapFast אינו מחובר לוואטסאפ"
 
 #: src/backend/worker.rs:9644
 #, rust-format
@@ -5175,7 +5175,7 @@ msgstr "הבקשה ל-GIPHY נכשלה: {error}"
 #: src/backend/worker.rs:15572
 #, rust-format
 msgid "GIPHY rejected the API key (error {code})."
-msgstr "GIPHY דחה את מפתח ה-API (שגיאה {code})."
+msgstr "‏GIPHY דחה את מפתח ה-API (שגיאה {code})."
 
 #: src/backend/worker.rs:15586
 #, rust-format
@@ -5743,7 +5743,7 @@ msgstr "טעינת היסטוריית הצ'אט…"
 #: src/ui/mod.rs:606
 #, rust-format
 msgid "ZapFast {version} is available"
-msgstr "ZapFast {version} זמין"
+msgstr "‏ZapFast {version} זמין"
 
 #: src/ui/mod.rs:623
 #, rust-format
