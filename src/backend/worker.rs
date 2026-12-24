@@ -13682,15 +13682,21 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
-        let uploaded = self
+        let candidate = self
             .listed_sticker_message(&path)
             .and_then(|message| self.uploaded_sticker(&message));
 
         tokio::spawn(async move {
             let outcome = async {
+                // The file is read once, and the reused references are
+                // approved against these very bytes: a file replaced between
+                // a separate validation read and this one would otherwise
+                // go out with the original picture's references and its own
+                // dimensions and bytes.
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
+                let uploaded = candidate.filter(|sticker| upload_matches_bytes(sticker, &bytes));
                 let prepared = prepare_sticker(&client, bytes, uploaded).await?;
                 quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
             }
@@ -13718,15 +13724,11 @@ impl Worker {
         });
     }
 
-    /// The message the picker listed this sticker file from, when its
-    /// picture is still the one on disk.
+    /// The message the picker listed this sticker file from. Its picture is
+    /// checked against the bytes being sent where they are read, so the one
+    /// read of the file is also its validation.
     fn listed_sticker_message(&self, path: &Path) -> Option<wa::Message> {
-        use sha2::{Digest, Sha256};
-        let message = wa::Message::decode_from_slice(self.sticker_raws.get(path)?).ok()?;
-        let digest = Sha256::digest(std::fs::read(path).ok()?).to_vec();
-        let same =
-            sticker_of(message.base_message())?.file_sha256.as_deref() == Some(digest.as_slice());
-        same.then_some(message)
+        wa::Message::decode_from_slice(self.sticker_raws.get(path)?).ok()
     }
 
     /// The CDN references of a sticker with this picture that was sent or
@@ -15962,6 +15964,13 @@ async fn prepare_document(
 /// How old, in seconds, an upload may be to point at it again: well inside
 /// the time WhatsApp keeps media on its servers.
 const STICKER_REUSE_FOR: i64 = 7 * 24 * 60 * 60;
+
+/// Reused upload references apply only to the bytes they were made for:
+/// the picture's hash is part of the references themselves.
+fn upload_matches_bytes(sticker: &wa::message::StickerMessage, bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    sticker.file_sha256.as_deref() == Some(Sha256::digest(bytes).as_slice())
+}
 
 /// Builds a sticker message for `bytes`, pointing at `uploaded`, the
 /// references of the same picture already on WhatsApp's servers, or else

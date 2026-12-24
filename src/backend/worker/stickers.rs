@@ -362,6 +362,17 @@ impl Worker {
                     }
                     if let Some(&index) = listed.get(&hash) {
                         list[index].0 = list[index].0.max(sticker.last_used);
+                        // The tile keeps the phone's path, so the sent copy's
+                        // message answers its tap too: the file-hash check
+                        // before reuse passes, the two being the one picture.
+                        if let Some(raw) = &sticker.raw {
+                            let retained = list[index].1.clone();
+                            if retained != sticker.path {
+                                self.sticker_raws
+                                    .entry(retained)
+                                    .or_insert_with(|| raw.clone());
+                            }
+                        }
                     } else if !hidden(&hash, sticker.last_used) && seen.insert(hash.clone()) {
                         listed.insert(hash.clone(), list.len());
                         list.push((sticker.last_used, sticker.path, hash));
@@ -1459,6 +1470,41 @@ mod tests {
         assert_eq!(recent, [ours_path, other_path]);
     }
 
+    /// The tile of a sticker the phone also lists keeps the phone's path,
+    /// so the sent copy's message is cached under that path too: a tap on
+    /// the tile finds it and points at the recent upload instead of
+    /// uploading again.
+    #[tokio::test]
+    async fn a_sent_copys_message_answers_the_phone_tiles_path() {
+        let (mut worker, root, _bot, _commands, _events) = picker_worker().await;
+        let hash = super::super::sticker_hash(Some(&[3; 32]), Some(&[2; 32])).unwrap();
+        let phone_path = root.path().join("phone.webp");
+        std::fs::write(&phone_path, b"webp").unwrap();
+        let sent_path = root.path().join("sent.webp");
+        std::fs::write(&sent_path, b"webp").unwrap();
+        worker
+            .archive
+            .upsert_phone_sticker(&hash, b"", 10, 0.5)
+            .expect("stored");
+        worker
+            .archive
+            .set_sticker_path(&hash, &phone_path)
+            .expect("path");
+        sent_sticker(
+            &worker,
+            "a@s.whatsapp.net",
+            "s1",
+            1_000,
+            Some(sent_path.clone()),
+        );
+        worker.emit_stickers();
+        assert!(worker.sticker_raws.contains_key(&sent_path), "sent copy");
+        assert!(
+            worker.sticker_raws.contains_key(&phone_path),
+            "the path the tile shows"
+        );
+    }
+
     /// An audio sticker removed from Recent while it was known by its file
     /// stays removed now that it is known by its picture, until it is used
     /// again.
@@ -2268,9 +2314,14 @@ mod tests {
         let other = root.path().join("other.webp");
         std::fs::write(&other, b"other").expect("writes");
         assert!(worker.listed_sticker_message(&other).is_none());
+        // The references are approved against the bytes being sent, where
+        // the file is read once: the same picture passes, another does not.
+        let bytes = std::fs::read(&fresh).expect("reads");
+        assert!(super::super::upload_matches_bytes(&reused, &bytes));
         std::fs::write(&fresh, b"changed").expect("writes");
+        let bytes = std::fs::read(&fresh).expect("reads");
         assert!(
-            worker.listed_sticker_message(&fresh).is_none(),
+            !super::super::upload_matches_bytes(&reused, &bytes),
             "the file no longer holds the listed picture"
         );
     }
