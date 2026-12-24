@@ -353,7 +353,11 @@ pub(crate) fn from_env(host: &str) -> Option<Proxy> {
         .and_then(|value| match Proxy::parse(&value) {
             Ok(proxy) => Some(proxy),
             Err(error) => {
-                log::warn!("ignoring the proxy environment variable: {error}");
+                // Asked on every frame of a ringing call: said once is enough.
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    log::warn!("ignoring the proxy environment variable: {error}");
+                });
                 None
             }
         })
