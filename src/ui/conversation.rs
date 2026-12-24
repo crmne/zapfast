@@ -5647,6 +5647,10 @@ fn message_copy_row(
         } if card.image.is_some() || card.carousel.iter().any(|card| card.image.is_some()) => {
             Some("[photo]".to_owned())
         }
+        Content::Interactive { .. } => message
+            .content
+            .document_name()
+            .map(|name| format!("[document: {name}]")),
         _ => None,
     };
     let reactions = if message.reactions.is_empty() {
@@ -6030,6 +6034,9 @@ fn opens_with_box(message: &Message) -> bool {
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
             Content::Document { .. } => true,
+            Content::Interactive {
+                card: Some(card), ..
+            } => card.document.is_some(),
             Content::Video { note, .. } => !note && message.thumbnail.is_none(),
             _ => false,
         }
@@ -9111,9 +9118,10 @@ fn content(
     // Add non-text messages to cross-message transcript copies.
     let has_body = match &message.content {
         Content::Text { .. } => true,
-        // Image-only cards and carousels without a body draw no text.
+        // Attachment-only cards and carousels without a body draw no text.
         Content::Interactive { card, .. } => card.as_ref().is_none_or(|card| {
-            !card.body.is_empty() || (card.image.is_none() && card.carousel.is_empty())
+            !card.body.is_empty()
+                || (card.image.is_none() && card.document.is_none() && card.carousel.is_empty())
         }),
         Content::Image { caption, .. }
         | Content::Video { caption, .. }
@@ -9142,6 +9150,24 @@ fn content(
                 if card.body.is_empty() {
                     return None;
                 }
+            }
+            if let Some(document) = &card.document
+                && card.image.is_none()
+            {
+                document_row(
+                    ui,
+                    view,
+                    message,
+                    &document.media,
+                    &document.file_name,
+                    document.pages,
+                    width,
+                    actions,
+                );
+                if card.body.is_empty() {
+                    return None;
+                }
+                ui.add_space(4.0);
             }
             let fallback = crate::i18n::gettext(view.locale, "Interactive message");
             let body = if card.body.is_empty() {
@@ -9258,20 +9284,7 @@ fn content(
             caption,
             pages,
         } => {
-            let mut detail = Vec::new();
-            detail.extend(page_count(view.locale, *pages));
-            detail.push(crate::util::bytes(media.size));
-            attachment(
-                ui,
-                view,
-                message,
-                media,
-                Icon::FileText,
-                file_name,
-                &detail.join(" · "),
-                width,
-                actions,
-            );
+            document_row(ui, view, message, media, file_name, *pages, width, actions);
             caption.as_ref().and_then(|caption| {
                 rich_body(
                     ui,
@@ -10987,6 +11000,33 @@ pub(super) fn page_count(locale: crate::i18n::Locale, pages: Option<u32>) -> Opt
         crate::i18n::ngettext(locale, "{} page", "{} pages", pages)
             .replace("{}", &pages.to_string())
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn document_row(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    media: &Media,
+    file_name: &str,
+    pages: Option<u32>,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    let mut detail = Vec::new();
+    detail.extend(page_count(view.locale, pages));
+    detail.push(crate::util::bytes(media.size));
+    attachment(
+        ui,
+        view,
+        message,
+        media,
+        Icon::FileText,
+        file_name,
+        &detail.join(" · "),
+        width,
+        actions,
+    );
 }
 
 /// Link preview with image, title, and description.
@@ -13301,9 +13341,12 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
 /// a crafted name cannot point the dialog somewhere else, and invisible
 /// controls so it cannot disguise its extension.
 fn attachment_name(content: &Content, path: &Path) -> String {
-    let name = match content {
-        Content::Document { file_name, .. } if !file_name.trim().is_empty() => file_name.clone(),
-        _ => path
+    let name = match content
+        .document_name()
+        .filter(|name| !name.trim().is_empty())
+    {
+        Some(file_name) => file_name.to_owned(),
+        None => path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "attachment".to_owned()),
@@ -13845,6 +13888,114 @@ END:VCARD"
             "invoice_fdp.scr"
         );
         assert_eq!(attachment_name(&document("  "), cached), "abc123.pdf");
+    }
+
+    #[test]
+    fn interactive_document_draws_the_filename_and_uses_download_and_open_actions() {
+        fn drawn(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(label) => label.galley.text() == text,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| drawn(shape, text)),
+                _ => false,
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut row = message(Content::Interactive {
+            text: "Body\n\n• Reply".into(),
+            card: Some(Box::new(crate::model::InteractiveCard {
+                body: "Body".into(),
+                buttons: vec![crate::model::InteractiveButton {
+                    label: "Reply".into(),
+                    url: None,
+                    action: crate::model::InteractiveAction::Reply,
+                }],
+                document: Some(crate::model::InteractiveDocument {
+                    media: Media {
+                        mime: "application/pdf".into(),
+                        ..media(None, None)
+                    },
+                    file_name: "Invoice.pdf".into(),
+                    pages: Some(3),
+                }),
+                ..Default::default()
+            })),
+        });
+        row.chat = "1@s.whatsapp.net".into();
+        let run = |row: &Message, events: Vec<egui::Event>| {
+            let mut actions = Vec::new();
+            let mut shapes = Vec::new();
+            with_still_view(|view| {
+                let view = View {
+                    auto_download: false,
+                    ..*view
+                };
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(600.0, 500.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        bubble(
+                            ui,
+                            &view,
+                            row,
+                            None,
+                            RunPlace {
+                                show_sender: false,
+                                show_avatar: false,
+                                tailed: false,
+                            },
+                            &mut actions,
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            });
+            (actions, shapes)
+        };
+        let (_, shapes) = run(&row, Vec::new());
+        for text in ["Invoice.pdf", "3 pages · 1 B", "Body", "Reply"] {
+            assert!(
+                shapes.iter().any(|shape| drawn(&shape.shape, text)),
+                "{text}"
+            );
+        }
+        run(&row, Vec::new());
+        let id = bubble_id(&row.chat, &row.id);
+        let rect = ctx
+            .data(|data| data.get_temp::<Rect>(id.with("card")))
+            .unwrap();
+        assert!(
+            ctx.data(|data| data.get_temp::<Rect>(id.with(("interactive-button", 0usize))))
+                .is_some()
+        );
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pos = rect.center();
+        run(&row, vec![egui::Event::PointerMoved(pos), press(pos, true)]);
+        let actions = run(&row, vec![press(pos, false)]).0;
+        assert!(actions.iter().any(|action| matches!(action, Action::Download { manual: true, card: None, chat, message } if chat == &row.chat && message == &row.id)), "{actions:?}");
+        let path = PathBuf::from("/synthetic/invoice.pdf");
+        row.content.media_mut().unwrap().path = Some(path.clone());
+        run(&row, vec![egui::Event::PointerMoved(pos), press(pos, true)]);
+        let actions = run(&row, vec![press(pos, false)]).0;
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::OpenFile(opened) if opened == &path)),
+            "{actions:?}"
+        );
+        assert_eq!(attachment_name(&row.content, &path), "Invoice.pdf");
     }
 
     /// Builds synthetic attachment metadata for media-state and album regression tests.
@@ -15012,12 +15163,14 @@ END:VCARD"
                     body: String::new(),
                     buttons: Vec::new(),
                     image: None,
+                    document: None,
                     needs_phone: false,
                     carousel: vec![
                         crate::model::InteractiveCard {
                             body: card_text.into(),
                             buttons: Vec::new(),
                             image: None,
+                            document: None,
                             needs_phone: false,
                             carousel: Vec::new(),
                             thumbnail: None,
@@ -15026,6 +15179,7 @@ END:VCARD"
                             body: clipped_text.into(),
                             buttons: Vec::new(),
                             image: None,
+                            document: None,
                             needs_phone: false,
                             carousel: Vec::new(),
                             thumbnail: None,

@@ -41,8 +41,9 @@ RAM, compared with 1.13 GB for WhatsApp Web and its Chromium processes.
   after downloading to the local cache; other formats open in your system
   player. [Download limits and playback controls](/using-zapfast/#videos-and-photos).
 - **Uses interactive messages.** Business templates show their text, images,
-  and options. Reply buttons and simple lists send the selected response with
-  a quote, web links open in your browser, and copy-code buttons use the clipboard. [See examples and limitations](/using-zapfast/#interactive-messages).
+  documents, and options. Reply buttons and simple lists send the selected
+  response with a quote, web links open in your browser, and copy-code buttons
+  use the clipboard. [See examples and limitations](/using-zapfast/#interactive-messages).
 - **Uses consistent names.** Address-book names take priority over public
   WhatsApp profile names for chats, mentions, replies, and notifications.
 - **Runs in the background.** Closing the window keeps ZapFast in the system
@@ -73,7 +74,7 @@ ZapFast does not currently support:
   them, never automatically.
 - Interactive forms, payments, shopping flows, carousel selections, or forwarding
   interactive messages. Use these in WhatsApp Web or on your phone. Embedded
-  videos, documents, and templates without readable text
+  videos, carousel documents, and templates without readable text
   also need another client.
 
 In **0.19.0**, **Delete for me** for individual messages affects only the local
