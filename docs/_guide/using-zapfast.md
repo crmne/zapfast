@@ -869,6 +869,10 @@ leaving the chat list in place. In a narrow window showing only the list,
 the notice appears below the list header. Retry and update actions stay
 available in the notice.
 
+A narrow window shows the chat list or the open chat, not both. The **Back**
+arrow at the left of the chat's header, before its picture, returns to the list,
+as Escape does.
+
 To message someone without saving their number, open **New chat**, choose
 **Add contact**, enter the number with its country code, leave the name blank,
 and choose **Message**. A leading `+`, spaces, hyphens and brackets are fine;
