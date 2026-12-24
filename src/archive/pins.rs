@@ -76,7 +76,8 @@ impl Archive {
     /// an unpin so that time is not forgotten. A message that is gone, deleted
     /// here or revoked for everyone, takes no pin at all: its row went with
     /// it, and a replayed pin would otherwise come back and hold one of the
-    /// chat's three slots with nothing to show for it.
+    /// chat's three slots with nothing to show for it. The same goes for a pin
+    /// made before its chat was cleared, whose message went with the clear.
     pub fn set_pin(
         &self,
         chat: &str,
@@ -87,6 +88,14 @@ impl Archive {
         by: &Pinner,
     ) -> Result<bool> {
         if pinned && self.message_gone(chat, id)? {
+            return Ok(false);
+        }
+        if pinned
+            && self
+                .removal_point(chat)?
+                .is_some_and(|through| at <= through)
+            && self.message(chat, id)?.is_none()
+        {
             return Ok(false);
         }
         let changed = self.connection.execute(

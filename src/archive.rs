@@ -2730,6 +2730,11 @@ impl Archive {
             let media =
                 self.cached_media("m.chat = ?1 AND m.timestamp <= ?2", params![chat, through])?;
             self.connection.execute(
+                "DELETE FROM message_pins WHERE chat = ?1 AND id IN
+                 (SELECT id FROM messages WHERE chat = ?1 AND timestamp <= ?2)",
+                params![chat, through],
+            )?;
+            self.connection.execute(
                 "DELETE FROM messages WHERE chat = ?1 AND timestamp <= ?2",
                 params![chat, through],
             )?;
@@ -2809,6 +2814,7 @@ impl Archive {
             "local_chat_labels",
             "drafts",
             "stars",
+            "message_pins",
         ] {
             self.connection.execute(
                 &format!("DELETE FROM {table} WHERE chat = ?1"),
@@ -4627,6 +4633,46 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert!(archive.pinned_ids(chat, 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn clearing_a_chat_frees_its_pins() {
+        let chat = "1-2@g.us";
+        let by = Pinner {
+            by_me: false,
+            sender: "2@s.whatsapp.net".into(),
+        };
+        // Cleared whole, and with a message newer than the clear.
+        for newer in [false, true] {
+            let archive = Archive::in_memory().unwrap();
+            archive.ensure_chat(chat, "Fixture").unwrap();
+            for id in ["a", "b", "c"] {
+                archive
+                    .insert_message(&message(chat, id, 100, false), None)
+                    .unwrap();
+                archive.pin_from(chat, id, 110, 9_000, &by).unwrap();
+            }
+            if newer {
+                archive
+                    .insert_message(&message(chat, "d", 300, false), None)
+                    .unwrap();
+            }
+            archive.remove_chat_through(chat, 200, false).unwrap();
+            assert!(archive.pinned_ids(chat, 400).unwrap().is_empty());
+            // History brings the cleared messages' pins again.
+            for id in ["a", "b", "c"] {
+                assert!(!archive.pin_from(chat, id, 110, 9_000, &by).unwrap());
+            }
+            if !newer {
+                archive
+                    .insert_message(&message(chat, "d", 300, false), None)
+                    .unwrap();
+            }
+            assert!(!archive.pin_full(chat, "d", 400).unwrap());
+            assert!(archive.pin(chat, "d", 310, 9_000).unwrap());
+            archive.remove_chat_through(chat, 250, false).unwrap();
+            assert!(archive.pinned_ids(chat, 400).unwrap().contains("d"));
+        }
     }
 
     #[test]
