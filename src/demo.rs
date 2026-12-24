@@ -21539,6 +21539,29 @@ mod tests {
         assert!(label.contains("Bring warm clothes."), "{label}");
     }
 
+    /// The keyboard's menu opens an invitation's preview, as its card's View
+    /// invite does, and offers nothing once the invitation expired.
+    #[test]
+    fn the_keyboard_menu_views_a_group_invitation() {
+        let mut on = app_on_attachment(invitation(86_400));
+        on.ctx.enable_accesskit();
+        on.app.backend.record_demo_commands();
+        open_menu_by_keys(&mut on.app, &on.ctx);
+        choose_menu_item(&mut on.app, &on.ctx, "View invite");
+        assert_eq!(on.app.dialog, Some(Dialog::JoinGroup));
+        let commands = on.app.backend.take_demo_commands();
+        assert!(commands.iter().any(|command| matches!(command,
+            crate::backend::Command::PreviewInvite(crate::model::InviteTarget::Message { id, .. })
+                if id == "key-fixture")));
+
+        let mut on = app_on_attachment(invitation(-60));
+        on.ctx.enable_accesskit();
+        open_menu_by_keys(&mut on.app, &on.ctx);
+        let nodes = accessible_nodes(&mut on.app, &on.ctx, Vec::new());
+        assert!(nodes.iter().any(|(label, ..)| label == "Copy text"));
+        assert!(!nodes.iter().any(|(label, ..)| label == "View invite"));
+    }
+
     /// "Go to replied message" goes where clicking the quote goes, and
     /// the list keeps focus on the replied message.
     #[test]

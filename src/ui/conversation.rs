@@ -8959,7 +8959,8 @@ fn button_entries(
 }
 
 /// The entries the message menu adds for what the keys reach nowhere else,
-/// in reading order: an interactive card's buttons, then what is about the
+/// in reading order: an interactive card's buttons or an invitation's View
+/// invite, then what is about the
 /// message rather than in it, each as its click target does: the quote,
 /// and a group sender's name and picture. The links, cards, poll options
 /// and files in the message are the item cursor's; a video fills the window
@@ -8977,6 +8978,15 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
             let row = carousel_row(message, index, child);
             button_entries(view, &row, child, Some(index), &mut entries);
         }
+    }
+    if can_view_invitation(view, message) {
+        entries.push(InnerEntry {
+            label: crate::i18n::gettext(view.locale, "View invite").into_owned(),
+            icon: Icon::Users,
+            action: Some(view_invitation_action(message)),
+            enabled: true,
+            hint: None,
+        });
     }
     if let Some(quoted) = &message.quoted {
         entries.push(InnerEntry {
@@ -11436,6 +11446,32 @@ fn preview_card(
     }
 }
 
+/// Whether an invitation can be opened to join its group: one a person sent
+/// us in their own chat, unexpired, with what joining needs still there.
+fn can_view_invitation(view: &View<'_>, message: &Message) -> bool {
+    let Content::GroupInvitation {
+        expires: Some(until),
+        missing_join_fields: false,
+        ..
+    } = message.content
+    else {
+        return false;
+    };
+    until > view.now
+        && !message.from_me
+        && !message.forwarded
+        && !message.edited
+        && view.chat.kind == crate::model::ChatKind::Direct
+}
+
+/// What View invite does, on the card and in the keyboard's menu.
+fn view_invitation_action(message: &Message) -> Action {
+    Action::ViewGroupInvitation {
+        chat: message.chat.clone(),
+        id: message.id.clone(),
+    }
+}
+
 /// The invitation and its status form an inset card; the optional note belongs to the bubble.
 #[expect(clippy::too_many_arguments)]
 fn group_invitation_card(
@@ -11457,12 +11493,7 @@ fn group_invitation_card(
     }
     let expired = remaining.is_some_and(|seconds| seconds <= 0);
     let unavailable = expires.is_none() || missing_join_fields;
-    let can_preview = !expired
-        && !unavailable
-        && !message.from_me
-        && !message.forwarded
-        && !message.edited
-        && view.chat.kind == crate::model::ChatKind::Direct;
+    let can_preview = can_view_invitation(view, message);
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
         Frame::new()
@@ -11520,10 +11551,7 @@ fn group_invitation_card(
                                 )
                                 .clicked()
                                 {
-                                    actions.push(Action::ViewGroupInvitation {
-                                        chat: message.chat.clone(),
-                                        id: message.id.clone(),
-                                    });
+                                    actions.push(view_invitation_action(message));
                                 }
                             } else {
                                 let status = if expired {
