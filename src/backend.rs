@@ -1148,6 +1148,8 @@ pub enum Command {
     },
     /// Internal profile-picture result.
     AvatarFetched {
+        /// The account it was asked for, which may have logged out since.
+        session: u64,
         id: String,
         full: bool,
         path: Option<PathBuf>,
@@ -1156,6 +1158,8 @@ pub enum Command {
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
+        /// The account it was asked for, which may have logged out since.
+        session: u64,
         id: String,
         full: bool,
         force: bool,

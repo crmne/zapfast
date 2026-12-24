@@ -1441,7 +1441,7 @@ pub async fn run(
         older_warned: HashSet::new(),
         phone_silence_shown: false,
         pending_avatars: HashMap::new(),
-        avatar_lookups: HashMap::new(),
+        avatar_lookups: HashSet::new(),
         avatar_pace: Default::default(),
         channel_pictures: Default::default(),
         sticker_fetches: HashSet::new(),
@@ -1916,7 +1916,8 @@ enum AwaitingAck {
 /// Profile-picture lookups in flight at once. The chat list asks for every
 /// row's picture together, and WhatsApp answers a burst with `429`.
 const AVATARS_IN_FLIGHT: usize = 4;
-/// How long a profile-picture lookup may hold its place among those.
+/// How long a profile-picture lookup, and then its download, may take while
+/// it holds a place among those.
 const AVATAR_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A profile-picture lookup waiting for the connection or its turn, and how
@@ -2121,8 +2122,8 @@ struct Worker {
     phone_silence_shown: bool,
     /// Deferred profile-picture requests and how to retry them.
     pending_avatars: HashMap<(String, bool), PendingAvatar>,
-    /// Profile-picture lookups in flight, to stop them at logout.
-    avatar_lookups: HashMap<(String, bool), tokio::task::AbortHandle>,
+    /// Profile-picture lookups in flight.
+    avatar_lookups: HashSet<(String, bool)>,
     /// Holds every profile-picture lookup back after a rate limit.
     avatar_pace: sticker_pace::Pace,
     /// Followed channels' pictures, which no profile-picture lookup finds.
@@ -5615,10 +5616,7 @@ impl Worker {
         // No phone is linked to be silent any more.
         self.retract_phone_silence();
         self.pending_avatars.clear();
-        // A late answer must not touch the next account's lookups or pictures.
-        for (_, lookup) in self.avatar_lookups.drain() {
-            lookup.abort();
-        }
+        self.avatar_lookups.clear();
         self.avatar_pace = Default::default();
         // A star request belongs to the account that just left. A task that
         // finishes after logout must not write the next account, whose
@@ -10415,11 +10413,15 @@ impl Worker {
                     result,
                 });
             }
+            // An answer for the account that logged out.
+            Command::AvatarFetched { session, .. } | Command::AvatarFailed { session, .. }
+                if session != self.account_session => {}
             Command::AvatarFetched {
                 id,
                 full,
                 path,
                 changed,
+                ..
             } => {
                 self.avatar_lookups.remove(&(id.clone(), full));
                 self.emit(Event::Avatar {
@@ -10436,6 +10438,7 @@ impl Worker {
                 force,
                 attempt,
                 limited,
+                ..
             } => {
                 self.avatar_failed(id, full, force, attempt, limited);
                 self.start_waiting_avatars();
@@ -12529,10 +12532,12 @@ impl Worker {
             pending.force |= force;
             return;
         };
+        self.avatar_lookups.insert(key);
         let commands = self.commands.clone();
         let community = self.archive.is_community(&id);
-        let lookup = tokio::spawn(async move {
-            let fetched = tokio::time::timeout(AVATAR_TIMEOUT, async {
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let found = tokio::time::timeout(AVATAR_TIMEOUT, async {
                 let mut picture = None;
                 let mut failed = false;
                 'lookup: for jid in &candidates {
@@ -12573,52 +12578,47 @@ impl Worker {
                         }
                     }
                 }
-                let Some(picture) = picture else {
-                    return if failed {
-                        Err("lookup failed".to_owned())
-                    } else {
-                        Ok(None)
-                    };
-                };
-                download_avatar(picture.url, path)
-                    .await
-                    .map(|(path, changed)| Some((path, changed)))
+                match picture {
+                    None if failed => Err("lookup failed".to_owned()),
+                    picture => Ok(picture.map(|picture| picture.url)),
+                }
             })
             .await
             .unwrap_or_else(|_| Err("timed out".to_owned()));
-            match fetched {
+            match finish_avatar(found, path).await {
                 Ok(found) => {
                     let (path, changed) = match found {
                         Some((path, changed)) => (Some(path), changed),
                         None => (None, false),
                     };
                     let _ = commands.send(Command::AvatarFetched {
+                        session,
                         id,
                         full,
                         path,
                         changed,
                     });
                 }
-                Err(error) => {
+                Err((error, limited)) => {
                     log::debug!("no picture for {id} yet: {error}");
                     let _ = commands.send(Command::AvatarFailed {
+                        session,
                         id,
                         full,
                         force,
                         attempt,
-                        limited: sticker_pace::rate_limited(&error),
+                        limited,
                     });
                 }
             }
         });
-        self.avatar_lookups.insert(key, lookup.abort_handle());
     }
 
     /// Whether a profile-picture lookup may start now: not while another asks
     /// for the same picture, enough are in flight, or WhatsApp asked to wait.
     fn avatar_admitted(&self, key: &(String, bool), now: Instant) -> bool {
         self.avatar_lookups.len() < AVATARS_IN_FLIGHT
-            && !self.avatar_lookups.contains_key(key)
+            && !self.avatar_lookups.contains(key)
             && self.avatar_pace.open(now)
     }
 
@@ -12681,12 +12681,14 @@ impl Worker {
         for key in due {
             // Channels' pictures come from the media servers, not a lookup.
             let paced = !key.0.ends_with("@newsletter");
-            if paced && !self.avatar_admitted(&key, now) {
+            // Giving up asks for nothing, so it needs no place.
+            let given_up = self.pending_avatars[&key].attempts >= 3;
+            if paced && !given_up && !self.avatar_admitted(&key, now) {
                 continue;
             }
             let pending = self.pending_avatars.remove(&key).unwrap_or_default();
             let (id, full) = key;
-            if pending.attempts >= 3 {
+            if given_up {
                 let path = last_avatar(&self.avatar_file(&id, full));
                 self.emit(Event::Avatar {
                     id,
@@ -15529,10 +15531,39 @@ fn avatar_lookup_due(age: Option<Duration>, force: bool) -> bool {
     force || age.is_none_or(|age| age >= AVATAR_FRESH)
 }
 
-async fn download_avatar(url: String, path: PathBuf) -> Result<(PathBuf, bool), String> {
+/// Downloads the picture a lookup found. An error also says whether WhatsApp
+/// refused the lookup for asking too fast; a media server's refusal does not
+/// count, as it says nothing about lookups.
+async fn finish_avatar(
+    found: Result<Option<String>, String>,
+    path: PathBuf,
+) -> Result<Option<(PathBuf, bool)>, (String, bool)> {
+    match found {
+        Ok(Some(url)) => download_avatar(url, path, AVATAR_TIMEOUT)
+            .await
+            .map(Some)
+            .map_err(|error| (error, false)),
+        Ok(None) => Ok(None),
+        Err(error) => {
+            let limited = sticker_pace::rate_limited(&error);
+            Err((error, limited))
+        }
+    }
+}
+
+/// Downloads a picture into the cache. The request itself ends at `limit`, as
+/// dropping this future would leave its thread waiting for a stalled server.
+async fn download_avatar(
+    url: String,
+    path: PathBuf,
+    limit: Duration,
+) -> Result<(PathBuf, bool), String> {
     let bytes = tokio::task::spawn_blocking(move || {
         crate::proxy::agent()
             .get(&url)
+            .config()
+            .timeout_global(Some(limit))
+            .build()
             .call()
             .and_then(|mut response| response.body_mut().read_to_vec())
             .map_err(|error| error.to_string())
@@ -23696,7 +23727,7 @@ mod receipt_tests {
             older_warned: HashSet::new(),
             phone_silence_shown: false,
             pending_avatars: HashMap::new(),
-            avatar_lookups: HashMap::new(),
+            avatar_lookups: HashSet::new(),
             avatar_pace: Default::default(),
             channel_pictures: Default::default(),
             sticker_fetches: HashSet::new(),
@@ -28436,6 +28467,7 @@ mod receipt_tests {
         for _ in 0..3 {
             worker
                 .handle_command(Command::AvatarFailed {
+                    session: worker.account_session,
                     id: PEER.to_owned(),
                     full: false,
                     force: true,
@@ -28509,15 +28541,14 @@ mod receipt_tests {
 
     /// The chat list asks for every row's picture at once; only a few lookups
     /// go out together, and never two for the same picture.
-    #[tokio::test]
-    async fn only_a_few_avatar_lookups_run_at_once() {
+    #[test]
+    fn only_a_few_avatar_lookups_run_at_once() {
         let (mut worker, _events, _, _) = worker();
         let now = Instant::now();
         let key = |n: usize| (format!("{n}@s.whatsapp.net"), false);
         for n in 0..AVATARS_IN_FLIGHT {
             assert!(worker.avatar_admitted(&key(n), now));
-            let lookup = tokio::spawn(std::future::pending::<()>());
-            worker.avatar_lookups.insert(key(n), lookup.abort_handle());
+            worker.avatar_lookups.insert(key(n));
             assert!(!worker.avatar_admitted(&key(n), now), "never twice");
         }
         assert!(!worker.avatar_admitted(&key(99), now));
@@ -28553,16 +28584,14 @@ mod receipt_tests {
     async fn a_changed_avatar_is_asked_for_again_after_a_lookup_in_flight() {
         let (mut worker, events, _, _) = worker();
         let key = (PEER.to_owned(), false);
-        let lookup = tokio::spawn(std::future::pending::<()>());
-        worker
-            .avatar_lookups
-            .insert(key.clone(), lookup.abort_handle());
+        worker.avatar_lookups.insert(key.clone());
         worker.refresh_avatar(PEER.to_owned(), false);
         let path = worker.avatar_file(PEER, false);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"old picture").unwrap();
         worker
             .handle_command(Command::AvatarFetched {
+                session: worker.account_session,
                 id: PEER.to_owned(),
                 full: false,
                 path: Some(path),
@@ -28579,18 +28608,91 @@ mod receipt_tests {
 
     /// An answer for the account that left must not reach the next one.
     #[tokio::test]
-    async fn logging_out_stops_avatar_lookups() {
-        let (mut worker, _events, _, _) = worker();
-        let lookup = tokio::spawn(std::future::pending::<()>());
-        worker
-            .avatar_lookups
-            .insert((PEER.to_owned(), false), lookup.abort_handle());
+    async fn logging_out_ignores_late_avatar_answers() {
+        let (mut worker, events, _, _) = worker();
+        let session = worker.account_session;
         worker.on_logged_out().await;
-        assert!(worker.avatar_lookups.is_empty());
-        let ended = tokio::time::timeout(Duration::from_secs(5), lookup)
+        let key = (PEER.to_owned(), false);
+        worker.avatar_lookups.insert(key.clone());
+        while events.try_recv().is_ok() {}
+        worker
+            .handle_command(Command::AvatarFetched {
+                session,
+                id: PEER.to_owned(),
+                full: false,
+                path: None,
+                changed: false,
+            })
+            .await;
+        worker
+            .handle_command(Command::AvatarFailed {
+                session,
+                id: PEER.to_owned(),
+                full: false,
+                force: false,
+                attempt: 0,
+                limited: true,
+            })
+            .await;
+        assert!(worker.avatar_lookups.contains(&key), "the new one goes on");
+        assert!(worker.avatar_pace.open(Instant::now()), "nothing pauses");
+        assert!(worker.pending_avatars.is_empty());
+        assert!(events.try_recv().is_err());
+    }
+
+    /// Giving up sends no request, so it does not wait out a pause.
+    #[test]
+    fn an_avatar_given_up_on_does_not_wait_for_a_place() {
+        let (mut worker, events, _, _) = worker();
+        worker.avatar_failed(PEER.to_owned(), false, false, 2, false);
+        worker.avatar_pace.limited(Instant::now());
+        worker.retry_pending_avatars();
+        assert!(worker.pending_avatars.is_empty());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Avatar { path: None, .. })
+        ));
+    }
+
+    /// Answers one request with `head`, then holds the connection for a while.
+    fn media_server(head: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/picture", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(head.as_bytes());
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        url
+    }
+
+    /// Only WhatsApp refusing a lookup pauses lookups; the servers that hold
+    /// the pictures count as an ordinary failure.
+    #[tokio::test]
+    async fn a_media_server_limit_does_not_pause_avatar_lookups() {
+        let path = std::env::temp_dir().join("zapfast-avatar-limit-test");
+        let url = media_server("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n");
+        let (error, limited) = finish_avatar(Ok(Some(url)), path.clone())
             .await
-            .expect("the lookup stops");
-        assert!(ended.unwrap_err().is_cancelled());
+            .unwrap_err();
+        assert!(sticker_pace::rate_limited(&error), "it is a 429: {error}");
+        assert!(!limited);
+        let refused = Err("code=429 rate-overlimit".to_owned());
+        assert!(finish_avatar(refused, path).await.unwrap_err().1);
+    }
+
+    /// A server that stops part-way ends the request itself, not only the
+    /// wait for it.
+    #[tokio::test]
+    async fn a_stalled_avatar_download_ends() {
+        let path = std::env::temp_dir().join("zapfast-avatar-stall-test");
+        let url = media_server("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf");
+        let started = Instant::now();
+        let download = download_avatar(url, path, Duration::from_millis(300)).await;
+        assert!(download.is_err());
+        assert!(started.elapsed() < Duration::from_secs(4), "it ran on");
     }
 
     /// A picture past its freshness shows while it is looked up again, and
