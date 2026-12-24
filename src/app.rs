@@ -1076,6 +1076,11 @@ pub struct App {
     pub focus_settings_search: bool,
     pub quit_requested: bool,
     pub window_focused: bool,
+    /// Whether the chat on screen is only the one reopened at launch: nobody
+    /// has pressed a key, clicked or scrolled here yet, nor asked for a chat.
+    /// Until then its messages stay unread, so starting ZapFast (at login,
+    /// say) never tells the other side they were read (#1520).
+    launch_untouched: bool,
     /// The live call, or the outcome of the one that just ended. One call at
     /// a time across every account: there is one microphone.
     pub call: Option<crate::calls::CallUpdate>,
@@ -1916,6 +1921,7 @@ impl App {
         // With a password set, ZapFast starts locked.
         let app_lock = crate::app_lock::AppLock::new(settings.app_lock_hash.is_some());
         let tray_lockable = settings.app_lock_hash.is_some();
+        let launch_untouched = accounts.iter().any(|account| account.open_chat.is_some());
         let mut app = Self {
             dirs,
             settings,
@@ -2136,6 +2142,7 @@ impl App {
             focus_settings_search: false,
             quit_requested: false,
             window_focused: false,
+            launch_untouched,
             call: None,
             call_account: None,
             call_surface_until: None,
@@ -3146,6 +3153,18 @@ impl App {
         });
     }
 
+    /// Whether the person has this chat in front of them, so a message in it
+    /// needs no notification. The chat a launch reopened does not count until
+    /// someone touches the window.
+    fn reading_chat(&self, chat_id: &str, window_focused: bool) -> bool {
+        !self.events_hidden
+            && !self.window_hidden
+            && window_focused
+            && !self.launch_untouched
+            && self.chat_view()
+            && self.open_chat.as_deref() == Some(chat_id)
+    }
+
     fn queue_notification(&mut self, chat_id: &str, message: &Message, now: Instant) {
         if !self.account().settings.notifications || self.power.conditions().display_off {
             return;
@@ -3156,12 +3175,7 @@ impl App {
         if !notification_eligible(chat, crate::util::now(), message.timestamp) {
             return;
         }
-        let reading = !self.events_hidden
-            && !self.window_hidden
-            && self.window_focused
-            && self.chat_view()
-            && self.open_chat.as_deref() == Some(chat_id);
-        if reading {
+        if self.reading_chat(chat_id, self.window_focused) {
             return;
         }
         self.pending_notifications.push(PendingNotification {
@@ -3246,12 +3260,7 @@ impl App {
         if !chat_notifiable(chat, now) || now - message.timestamp > max_age {
             return;
         }
-        let reading = !self.events_hidden
-            && !self.window_hidden
-            && window_focused
-            && self.chat_view()
-            && self.open_chat.as_deref() == Some(chat_id);
-        if reading {
+        if self.reading_chat(chat_id, window_focused) {
             return;
         }
         // A chat notifies once for a burst of messages, and a limited chat
@@ -6716,6 +6725,7 @@ impl App {
             && (!chat.locked || self.locked_folder_open())
             && chat.unread > 0
             && self.window_focused
+            && !self.launch_untouched
             && !self.window_hidden
         {
             chat.unread = 0;
@@ -7791,6 +7801,26 @@ impl App {
         }
     }
 
+    /// The first key press, click or scroll after launch has had its effect:
+    /// the reopened chat is being read, unless that input left it for another
+    /// chat or account. On another page it still waits to be seen.
+    fn launch_touched(&mut self, reopened: &(AccountId, Option<ChatId>)) {
+        if self.account().id != reopened.0 || self.open_chat != reopened.1 {
+            self.launch_untouched = false;
+            return;
+        }
+        if !self.chat_view() {
+            return;
+        }
+        self.launch_untouched = false;
+        if self.window_focused
+            && let Some(open) = self.open_chat.clone()
+            && self.chat(&open).is_some_and(|chat| chat.unread > 0)
+        {
+            self.mark_read(&open);
+        }
+    }
+
     fn mark_read(&mut self, chat: &str) {
         // Every account's unread list may hold it: write the list again.
         self.all_unread_stale = true;
@@ -8014,6 +8044,8 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         self.set_open_chat(Some(id.clone()));
+        // Asked for, by a click, a key, a notification or another launch.
+        self.launch_untouched = false;
         // A picture changed on the phone shows without waiting out the
         // worker's cache, which holds one for a day (#1062).
         self.revalidate_avatar(&id, false, Instant::now());
@@ -14104,8 +14136,15 @@ impl App {
         // coming back to the window.
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true)) && !locked;
         let regained_focus = focused && !self.window_focused;
-        // Mark messages received while hidden as read on window return.
+        // Mark messages received while hidden as read on window return, but
+        // not in the chat a launch reopened before anyone touches the window.
+        // Typing the password does not count: it shows the chat only after.
+        let first_touch = (self.launch_untouched
+            && !locked
+            && ctx.input(|input| input.events.iter().any(is_first_touch)))
+        .then(|| (self.account().id.clone(), self.open_chat.clone()));
         if regained_focus
+            && !self.launch_untouched
             && self.chat_view()
             && let Some(open) = self.open_chat.clone()
             && self.chat(&open).is_some_and(|chat| chat.unread > 0)
@@ -14157,6 +14196,9 @@ impl App {
         self.refresh_all_unread();
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
+        if let Some(reopened) = first_touch {
+            self.launch_touched(&reopened);
+        }
         // After the view and its actions, so a change this frame starts the
         // pause from now. Nobody types behind the lock screen.
         if !locked && let Some(wait) = self.watch_link_preview(ctx.input(|input| input.time)) {
@@ -15250,6 +15292,27 @@ fn is_user_input(event: &egui::Event) -> bool {
             | egui::Event::Touch { .. }
             | egui::Event::Ime(_)
     )
+}
+
+/// Input that shows someone is at the window, not merely that the pointer
+/// passed over it or a key was still held from starting ZapFast. A click
+/// counts once released, when it has done what it does: one that picks
+/// another chat must not first mark the reopened one read.
+fn is_first_touch(event: &egui::Event) -> bool {
+    match event {
+        egui::Event::Key {
+            pressed, repeat, ..
+        } => *pressed && !repeat,
+        egui::Event::PointerButton { pressed, .. } => !pressed,
+        egui::Event::MouseWheel { delta, .. } => *delta != egui::Vec2::ZERO,
+        egui::Event::Text(_)
+        | egui::Event::Copy
+        | egui::Event::Cut
+        | egui::Event::Paste(_)
+        | egui::Event::Zoom(_)
+        | egui::Event::AccessKitActionRequest(_) => true,
+        _ => false,
+    }
 }
 
 /// A new window's remembered maximized state, until the window shows it.
@@ -33695,6 +33758,162 @@ mod app_lock_tests {
         assert!(!app.locked_folder);
         assert!(app.chat_lock_entry.is_empty());
         assert!(!app.window_focused);
+    }
+
+    /// An app started with an unread last chat, and what it tells its worker.
+    fn launched(password: Option<&str>) -> (App, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let mut app = app_with(Settings {
+            last_chat: Some(CHAT.into()),
+            ..settings(password)
+        });
+        let (backend, commands) = Backend::recording();
+        app.backend = backend;
+        app.link = crate::backend::LinkStatus::Connected;
+        let mut other = Chat::new(OTHER.into(), "Grace Hopper".into());
+        other.unread = 1;
+        let _ = incoming(&mut app);
+        app.chats.push(other);
+        (app, commands)
+    }
+
+    const OTHER: &str = "2@s.whatsapp.net";
+
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+    }
+
+    fn click(pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: egui::pos2(700.0, 300.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key(repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::F20,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn scroll() -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn told_read(commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<ChatId> {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::MarkRead { chat, .. } => Some(chat),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_chat_reopened_at_launch_stays_unread_until_the_window_is_touched() {
+        for touch in [key(false), click(false), scroll()] {
+            let ctx = egui::Context::default();
+            let (mut app, mut commands) = launched(None);
+            app.attach(&ctx);
+            let moved = egui::Event::PointerMoved(egui::pos2(700.0, 300.0));
+            frame(&mut app, &ctx, vec![]);
+            frame(&mut app, &ctx, vec![moved]);
+            assert_eq!(app.open_chat.as_deref(), Some(CHAT));
+            assert_eq!(app.chat(CHAT).unwrap().unread, 1);
+            // Nor does a message that arrives meanwhile read it.
+            let mut chat = app.chat(CHAT).unwrap().clone();
+            chat.unread = 2;
+            app.handle_chat_updated(chat, true);
+            assert_eq!(app.chat(CHAT).unwrap().unread, 2);
+            let message = incoming(&mut app);
+            app.maybe_notify(CHAT, &message);
+            assert_eq!(app.notifications.shown.len(), 1, "nobody saw it");
+            // The one held back for a read on the phone is not lost either.
+            app.notifications.shown.clear();
+            app.reset_notification_throttle(CHAT);
+            let now = Instant::now();
+            app.queue_notification(CHAT, &message, now);
+            app.flush_pending_notifications(now + READ_SYNC_GRACE);
+            assert_eq!(app.notifications.shown.len(), 1, "nor its delayed one");
+            assert!(told_read(&mut commands).is_empty());
+
+            frame(&mut app, &ctx, vec![touch.clone()]);
+            assert_eq!(told_read(&mut commands), [CHAT], "{touch:?}");
+            assert_eq!(app.chat(CHAT).unwrap().unread, 0);
+            // From then on it is read as it always was.
+            let mut chat = app.chat(CHAT).unwrap().clone();
+            chat.unread = 1;
+            app.handle_chat_updated(chat, true);
+            assert_eq!(told_read(&mut commands), [CHAT]);
+        }
+    }
+
+    #[test]
+    fn going_straight_to_another_chat_never_reads_the_one_reopened_at_launch() {
+        let ctx = egui::Context::default();
+        let (mut app, mut commands) = launched(None);
+        app.attach(&ctx);
+        frame(&mut app, &ctx, vec![]);
+        // The press alone does nothing yet; the release picks the chat.
+        frame(&mut app, &ctx, vec![click(true)]);
+        assert!(told_read(&mut commands).is_empty());
+        app.actions.push(Action::OpenChat(OTHER.into()));
+        frame(&mut app, &ctx, vec![click(false)]);
+        assert_eq!(told_read(&mut commands), [OTHER]);
+        assert_eq!(app.chat(CHAT).unwrap().unread, 1);
+    }
+
+    #[test]
+    fn a_notification_for_the_chat_reopened_at_launch_reads_it() {
+        let ctx = egui::Context::default();
+        let (mut app, mut commands) = launched(None);
+        // Started hidden, with messages arriving before any window exists.
+        app.window_gone();
+        app.background_frame(&ctx);
+        assert!(told_read(&mut commands).is_empty());
+        app.window_hidden = false;
+        app.attach(&ctx);
+        frame(&mut app, &ctx, vec![]);
+        assert!(told_read(&mut commands).is_empty(), "shown, not touched");
+        app.apply(Action::OpenChat(CHAT.into()), &ctx);
+        assert_eq!(told_read(&mut commands), [CHAT]);
+    }
+
+    #[test]
+    fn unlocking_does_not_read_the_chat_reopened_at_launch() {
+        let ctx = egui::Context::default();
+        let (mut app, mut commands) = launched(Some(PASSWORD));
+        app.attach(&ctx);
+        frame(&mut app, &ctx, vec![key(false), click(false)]);
+        try_password(&mut app, &ctx, PASSWORD);
+        assert!(!app.app_lock.is_locked());
+        // The key that sent the password is still held.
+        frame(&mut app, &ctx, vec![key(true)]);
+        assert!(told_read(&mut commands).is_empty());
+        frame(&mut app, &ctx, vec![scroll()]);
+        assert_eq!(told_read(&mut commands), [CHAT]);
     }
 
     #[test]

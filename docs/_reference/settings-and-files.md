@@ -272,6 +272,9 @@ Settings opens.
   unaffected. With account read receipts off, reading a direct message still
   tells your own devices, so your phone stops counting it as unread; the sender
   is not told.
+  The chat ZapFast reopens when it starts stays unread until you press a key,
+  click, or scroll in the window, so starting ZapFast never sends receipts by
+  itself. Unlocking the app lock does not count.
 - **Show when you are typing**: send typing and recording state.
 - **Last seen**, **Online**, **Profile photo**, **About**, **Groups**, **Read
   receipts**, **Calls**: your WhatsApp account privacy, stored on WhatsApp's
