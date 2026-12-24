@@ -13907,6 +13907,41 @@ mod tests {
         }
     }
 
+    /// An invitation's card starts on the side the interface reads from, its
+    /// picture before the group's name and its status under the picture,
+    /// whoever sent it.
+    #[test]
+    fn a_group_invitation_reads_in_the_interface_direction() {
+        use crate::i18n::{Locale, gettext};
+        for locale in [Locale::English, Locale::Arabic, Locale::Hebrew] {
+            let (_, drawn) = painted_texts_in(locale, "group-invitation");
+            let labels: Vec<f32> = {
+                let label = gettext(locale, "WhatsApp group invite");
+                drawn
+                    .iter()
+                    .filter(|(painted, _)| *painted == label)
+                    .map(|(_, rect)| from_reading_start(locale, *rect))
+                    .collect()
+            };
+            for (name, status) in [
+                ("Weekend walkers", "View invite"),
+                ("Book club", "Invite expired"),
+            ] {
+                let name = from_reading_start(locale, painted_rect(&drawn, name));
+                let status =
+                    from_reading_start(locale, painted_rect(&drawn, &gettext(locale, status)));
+                assert!(
+                    (status + 42.0..status + 60.0).contains(&name),
+                    "{locale:?}: the name at {name}, past the picture over {status}"
+                );
+                assert!(
+                    labels.iter().any(|label| (label - name).abs() < 1.0),
+                    "{locale:?}: the name at {name} over its label, at {labels:?}"
+                );
+            }
+        }
+    }
+
     /// A control's device menu starts its title and its devices on the side
     /// the interface reads from, with the device in use checked before its
     /// name. The controls themselves keep their order.

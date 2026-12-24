@@ -11557,7 +11557,13 @@ fn group_invitation_card(
     let expired = remaining.is_some_and(|seconds| seconds <= 0);
     let unavailable = expires.is_none() || missing_join_fields;
     let can_preview = can_view_invitation(view, message);
-    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+    // The card starts on the reading side, whichever side the bubble is on.
+    let column = Layout::top_down(if view.locale.rtl() {
+        Align::Max
+    } else {
+        Align::Min
+    });
+    ui.allocate_ui_with_layout(vec2(width, 0.0), column, |ui| {
         ui.set_width(width);
         Frame::new()
             .fill(Color32::from_black_alpha(30))
@@ -11580,7 +11586,7 @@ fn group_invitation_card(
                             let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
                             paint_cover(ui, uri, rect, rect.width() / 2.0);
                         }
-                        ui.vertical(|ui| {
+                        super::mirror::vertical(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             if let Some(name) = name {
                                 widgets::rich_text(ui, name, theme::semibold(15.0), palette.text);
