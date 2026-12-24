@@ -27,7 +27,7 @@ use whatsapp_rust::prelude::{
 };
 use whatsapp_rust::send::{PinDuration, RevokeType};
 use whatsapp_rust::types::events as wa_events;
-use whatsapp_rust::types::message::{EncMediaType, MessageInfo, MessageSource};
+use whatsapp_rust::types::message::{AddressingMode, EncMediaType, MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore::download::{DownloadWriter, Downloadable};
@@ -148,6 +148,9 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
         }
         "This picture could not be read" => {
             crate::i18n::gettext(locale, "This picture could not be read")
+        }
+        "This picture is too large to draw on" => {
+            crate::i18n::gettext(locale, "This picture is too large to draw on")
         }
         "A pack needs a name" => crate::i18n::gettext(locale, "A pack needs a name"),
         "Missing pack_id. Copy the full signal.art link" => {
@@ -1483,6 +1486,9 @@ pub async fn run(
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
         send_turns: HashMap::new(),
+        sticker_turns: HashMap::new(),
+        sticker_filings: HashMap::new(),
+        sticker_uploads: HashMap::new(),
         receipts_watch: None,
         receipts_pruned: Instant::now(),
         early: Default::default(),
@@ -1616,6 +1622,7 @@ pub async fn run(
     }
     worker.stop_chat_export().await;
     worker.shutdown_call().await;
+    worker.settle_sticker_uploads();
     worker.stop_bot().await;
 }
 
@@ -1976,6 +1983,13 @@ struct Worker {
     awaiting_ack: HashMap<String, AwaitingAck>,
     /// Per chat, resolved when the attachment queued last has gone out.
     send_turns: HashMap<ChatId, oneshot::Receiver<()>>,
+    /// Stickers keep their own line, so one never waits behind a video.
+    sticker_turns: HashMap<ChatId, oneshot::Receiver<()>>,
+    /// Per chat, resolved once the sticker picked last is in the chat, so
+    /// bubbles show in click order even when a later one is read sooner.
+    sticker_filings: HashMap<ChatId, oneshot::Receiver<()>>,
+    /// Stickers shown in a chat but not handed to the send yet, by message id.
+    sticker_uploads: HashMap<String, ChatId>,
     /// The group message whose "Message info" is open.
     receipts_watch: Option<(ChatId, String)>,
     /// When receipts that never found their message were last dropped.
@@ -2816,6 +2830,12 @@ impl Worker {
         }
     }
 
+    /// Whether the chat would not keep this message: it was deleted, or its
+    /// chat was cleared past it.
+    fn removed_from_chat(&self, chat: &str, id: &str, timestamp: i64) -> bool {
+        self.predates_removal(chat, timestamp) || self.message_was_removed(chat, id)
+    }
+
     fn emit_chats(&mut self) {
         self.emit_chats_mapped(None);
     }
@@ -3030,7 +3050,7 @@ impl Worker {
     }
 
     /// Hands the starred list to the interface.
-    fn emit_starred(&mut self) {
+    fn emit_starred(&self) {
         match self.archive.starred(STARRED_LIMIT) {
             Ok(list) => self.emit(Event::StarredList(list)),
             Err(error) => self.emit(Event::Error(error.to_string())),
@@ -4237,6 +4257,16 @@ impl Worker {
         self.lid_to_pn.insert(lid.to_owned(), pn.to_owned());
         let chat = format!("{pn}@s.whatsapp.net");
         let lid_chat = format!("{lid}@lid");
+        // What is sent next still follows what is on its way.
+        for line in [
+            &mut self.send_turns,
+            &mut self.sticker_turns,
+            &mut self.sticker_filings,
+        ] {
+            if let Some(last) = line.remove(&lid_chat) {
+                line.entry(chat.clone()).or_insert(last);
+            }
+        }
         let blocks_changed = self.blocklist.ids.as_mut().is_some_and(|ids| {
             let removed = ids.remove(&lid_chat);
             if removed {
@@ -4391,10 +4421,7 @@ impl Worker {
         let (chat, id) = (message.chat.clone(), message.id.clone());
         if let Some(list) = &list {
             let held = matches!(self.archive.message(&chat, &id), Ok(Some(_)));
-            if !held
-                && (self.predates_removal(list, message.timestamp)
-                    || self.message_was_removed(list, &id))
-            {
+            if !held && self.removed_from_chat(list, &id, message.timestamp) {
                 return;
             }
             if let Some(played) = self.early.take_read(list, &id) {
@@ -5566,6 +5593,9 @@ impl Worker {
         self.bot_edit_placeholders.clear();
         self.message_removals_in_flight.clear();
         self.send_turns.clear();
+        self.sticker_turns.clear();
+        self.sticker_filings.clear();
+        self.sticker_uploads.clear();
         // End any call the old account was on before its data is cleared. A runtime left standing
         // would keep running for an account that is gone, hold the next account's calls off, and
         // later write its record into the archive this logout is about to clear.
@@ -6163,8 +6193,8 @@ impl Worker {
             match protocol.r#type {
                 Some(Type::REVOKE) => {
                     let old = self.archive.message(&chat, &target).ok().flatten();
-                    // A late answer to an edit sent from here must not
-                    // replace what the phone did since.
+                    // A late answer to an edit or a delete for everyone sent
+                    // from here must not replace what the phone did since.
                     self.edits.remove(&(chat.clone(), target.clone()));
                     if self.revoke_here(&chat, &target) {
                         self.emit_message(&chat, &target);
@@ -6954,8 +6984,14 @@ impl Worker {
     }
 
     /// Archives a message and emits chat and row updates.
-    fn store_message(&mut self, message: Message, raw: Option<Vec<u8>>, push_name: Option<&str>) {
-        self.archive_message(message, raw, push_name, false);
+    /// Returns whether the row was stored.
+    fn store_message(
+        &mut self,
+        message: Message,
+        raw: Option<Vec<u8>>,
+        push_name: Option<&str>,
+    ) -> bool {
+        self.archive_message(message, raw, push_name, false)
     }
 
     /// The phone's "Keep chats archived" once it has said, else Settings'.
@@ -6984,11 +7020,9 @@ impl Worker {
         raw: Option<Vec<u8>>,
         push_name: Option<&str>,
         poll_baseline: bool,
-    ) {
-        if self.predates_removal(&message.chat, message.timestamp)
-            || self.message_was_removed(&message.chat, &message.id)
-        {
-            return;
+    ) -> bool {
+        if self.removed_from_chat(&message.chat, &message.id, message.timestamp) {
+            return false;
         }
         let chat = message.chat.clone();
         self.ensure_chat(&chat, if message.from_me { None } else { push_name });
@@ -7011,7 +7045,7 @@ impl Worker {
         }
         if let Err(error) = self.archive.insert_message(&message, raw.as_deref()) {
             log::warn!("could not store a message: {error}");
-            return;
+            return false;
         }
         // Only a stored message can be moved to the server's time.
         if message.from_me && message.status == Delivery::Pending {
@@ -7103,6 +7137,7 @@ impl Worker {
                 notify,
             });
         }
+        true
     }
 
     /// Parses a protocol quote, preserving its source chat separately from the containing conversation.
@@ -8830,6 +8865,13 @@ impl Worker {
                 path,
                 quoting,
             } => self.send_sticker(chat, path, quoting),
+            Command::StickerFiled { pick, sticker } => self.sticker_filed(*pick, sticker),
+            Command::StickerUploadFailed {
+                chat,
+                id,
+                turn,
+                error,
+            } => self.sticker_upload_failed(&chat, &id, &turn, &error),
             Command::SaveSticker { path } => self.favorite_sticker(&path),
             Command::RemoveRecentSticker { path } => self.remove_recent_sticker(&path),
             Command::ForgetSticker { path } => self.unfavorite_sticker(&path),
@@ -9408,7 +9450,7 @@ impl Worker {
                 tokio::task::spawn_blocking(move || {
                     let result = std::fs::read(&path)
                         .map_err(|error| error.to_string())
-                        .and_then(|bytes| super::picture_edit::inspect(&bytes));
+                        .and_then(super::picture_edit::inspect);
                     let _ = commands.send(Command::PictureInspected { target, result });
                 });
             }
@@ -9416,19 +9458,21 @@ impl Worker {
                 let result = result.map_err(|error| sticker_failure(self.locale, &error));
                 self.emit(Event::PictureInspected { target, result });
             }
-            Command::ApplyPictureEdit {
-                target,
-                source,
-                width,
-                height,
-                crop,
-                turns,
-            } => {
+            Command::SamplePicture { target, origin } => {
+                let commands = self.commands.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = super::picture_edit::sample(&origin);
+                    let _ = commands.send(Command::PictureSampled { target, result });
+                });
+            }
+            Command::PictureSampled { target, result } => {
+                self.emit(Event::PictureSampled { target, result });
+            }
+            Command::ApplyPictureEdit { target, origin } => {
                 let commands = self.commands.clone();
                 let dir = self.dirs.media_cache_dir().join("edited");
                 tokio::task::spawn_blocking(move || {
-                    let result =
-                        super::picture_edit::write(&source, width, height, crop, turns, &dir);
+                    let result = super::picture_edit::write(&origin, &dir);
                     let _ = commands.send(Command::PictureEdited { target, result });
                 });
             }
@@ -10357,6 +10401,9 @@ impl Worker {
                     }
                     return;
                 }
+                // A row filed before its upload may have moved to the chat's
+                // phone number since.
+                let chat = self.canonical_str(&chat);
                 let status = match &error {
                     Some(_) => Delivery::Failed,
                     None => Delivery::Sent,
@@ -11512,7 +11559,8 @@ impl Worker {
                 | Content::Poll { .. }
                 | Content::Interactive { .. }
                 | Content::DisappearingTimer { .. }
-        ) {
+        ) || source.unsent_media()
+        {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "This message cannot be forwarded").into_owned(),
             ));
@@ -11813,25 +11861,17 @@ impl Worker {
             return;
         };
         let original = message.base_message();
-        let base = match interactive::image_at(original, card) {
-            Some(image) => {
-                let mut proto = wa::Message::default();
-                proto.image_message = MessageField::some(image.clone());
-                proto
-            }
-            None if card.is_none() => original.clone(),
-            None => {
-                self.downloaded(
-                    chat,
-                    id,
-                    card,
-                    Err(
-                        crate::i18n::gettext(self.locale, "This card has no downloadable image")
-                            .into_owned(),
-                    ),
-                );
-                return;
-            }
+        let Some(base) = interactive::download_base(original, card) else {
+            self.downloaded(
+                chat,
+                id,
+                card,
+                Err(
+                    crate::i18n::gettext(self.locale, "This card has no downloadable image")
+                        .into_owned(),
+                ),
+            );
+            return;
         };
         let (downloadable, mime, file_name): (Box<dyn Downloadable>, String, Option<String>) =
             if let Some(image) = base.image_message.as_option() {
@@ -13079,6 +13119,28 @@ impl Worker {
         }
     }
 
+    /// Whether the user asked to delete this message: its deletion is under
+    /// way, or waits to be retried after an unconfirmed attempt. Fails closed
+    /// if the queue cannot be read.
+    fn removal_requested(&self, chat: &str, id: &str) -> bool {
+        if self.message_removal_in_flight(chat, id) {
+            return true;
+        }
+        let Some(account) = self.me_pn.as_deref() else {
+            return false;
+        };
+        let canonical = self.canonical_str(chat);
+        match self.archive.pending_message_removals(account) {
+            Ok(queued) => queued.iter().any(|(queued_chat, message)| {
+                message == id && self.canonical_str(queued_chat) == canonical
+            }),
+            Err(_) => {
+                log::warn!("could not check a message's pending deletion");
+                true
+            }
+        }
+    }
+
     /// Mapping can change while an attempt is running, but it is still one message.
     fn message_removal_in_flight(&self, chat: &str, id: &str) -> bool {
         let canonical = self.canonical_str(chat);
@@ -13182,14 +13244,48 @@ impl Worker {
             ));
             return;
         };
+        let old = self.archive.message(&chat, &id).ok().flatten();
+        // A member's message goes as an admin revoke naming its sender; the
+        // server refuses it unless we administer the group.
+        let admin_sender = match old.as_ref().filter(|old| old.admin_revocable()) {
+            Some(old) => match Self::jid_of(&old.sender) {
+                // The privacy id this worker learned for the member, which
+                // the library may not know (history imports teach only us).
+                Some(sender) => {
+                    let known_lid = self.known_lid(&sender);
+                    Some((sender, known_lid))
+                }
+                None => {
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not delete the message for everyone: {error}",
+                        )
+                        .replace("{error}", "unknown sender"),
+                    ));
+                    return;
+                }
+            },
+            None => None,
+        };
         let (files, restore) = self.start_revoke(&chat, &id);
         let commands = self.commands.clone();
         let locale = self.locale;
         tokio::spawn(async move {
-            let command = match client
-                .revoke_message_raw(jid, id.clone(), RevokeType::Sender)
-                .await
-            {
+            let kind = match admin_sender {
+                Some((sender, known_lid)) => original_participant(&client, &jid, sender, known_lid)
+                    .await
+                    .map(|original_sender| RevokeType::Admin { original_sender }),
+                None => Ok(RevokeType::Sender),
+            };
+            let sent = match kind {
+                Ok(kind) => client
+                    .revoke_message_raw(jid, id.clone(), kind)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            };
+            let command = match sent {
                 Ok(_) => Command::RevokeAccepted { chat, id, files },
                 Err(error) => Command::RevokeFailed {
                     chat,
@@ -13199,7 +13295,7 @@ impl Worker {
                         locale,
                         "Could not delete the message for everyone: {error}",
                     )
-                    .replace("{error}", &error.to_string()),
+                    .replace("{error}", &error),
                 },
             };
             let _ = commands.send(command);
@@ -13268,21 +13364,38 @@ impl Worker {
             self.emit_message(chat, id);
             self.emit_chat(chat);
             self.media_changed(chat, None, Some(&content));
+            // The interface dropped this message's star when the deletion
+            // started; the message is back, so its stars are sent again.
+            if let Ok(ids) = self.archive.starred_ids(chat) {
+                let starred = ids.contains(id);
+                self.emit(Event::Stars {
+                    chat: chat.to_owned(),
+                    ids: ids.into_iter().collect(),
+                });
+                // The open starred list dropped its row too.
+                if starred {
+                    self.emit_starred();
+                }
+            }
         }
         self.emit(Event::Error(error));
     }
 
-    /// Takes the chat's next place for an attachment: the first value resolves
-    /// once the attachment queued before it has gone out or failed, and the
-    /// second goes in its `Command::Outbound` for the one queued after.
+    /// The privacy id this worker learned for a member it files under their
+    /// phone number, which the library may not know: history imports teach
+    /// only this worker.
+    fn known_lid(&self, sender: &Jid) -> Option<String> {
+        if !sender.is_pn() {
+            return None;
+        }
+        self.lid_to_pn
+            .iter()
+            .find(|(_, pn)| **pn == sender.user)
+            .map(|(lid, _)| lid.clone())
+    }
+
     fn send_turn(&mut self, chat: &ChatId) -> (Option<oneshot::Receiver<()>>, SendTurn) {
-        let (done, next) = oneshot::channel();
-        let turn = SendTurn {
-            done,
-            generation: self.privacy_generation,
-            gate: UploadGate::default(),
-        };
-        (self.send_turns.insert(chat.clone(), next), turn)
+        take_turn(&mut self.send_turns, self.privacy_generation, chat)
     }
 
     /// Dispatches selected files with the first attachment carrying the caption and quote.
@@ -13656,61 +13769,6 @@ impl Worker {
         });
     }
 
-    /// Dispatches a sticker with its explicit quote and returns both on refusal.
-    fn send_sticker(
-        &mut self,
-        chat: ChatId,
-        path: PathBuf,
-        quoting: Option<crate::model::ReplyTarget>,
-    ) {
-        let quote = match self.quote_target(&chat, quoting.as_ref()) {
-            Ok(quote) => quote,
-            Err(reason) => {
-                self.refuse(chat, quoting, Unsent::Sticker, reason);
-                return;
-            }
-        };
-        let Some(client) = self.connected_client() else {
-            self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);
-            return;
-        };
-        let commands = self.commands.clone();
-        let dir = self.dirs.media_cache_dir();
-        let me = self.me();
-        let locale = self.locale;
-
-        tokio::spawn(async move {
-            let outcome = async {
-                let bytes = tokio::fs::read(&path)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
-            }
-            .await;
-            match outcome {
-                Ok((row, raw)) => {
-                    let _ = commands.send(Command::Outbound {
-                        chat,
-                        row: Box::new(row),
-                        raw,
-                        turn: None,
-                    });
-                }
-                Err(error) => {
-                    let _ = commands.send(Command::Sent {
-                        chat,
-                        id: String::new(),
-                        error: Some(
-                            crate::i18n::gettext(locale, "Could not send the sticker: {error}")
-                                .replace("{error}", &failure_text(locale, &error.to_string())),
-                        ),
-                    });
-                }
-            }
-        });
-    }
-
     /// Dispatches a selected GIF with its explicit quote and returns both on refusal.
     fn send_gif(&mut self, chat: ChatId, gif: Gif, quoting: Option<crate::model::ReplyTarget>) {
         let quote = match self.quote_target(&chat, quoting.as_ref()) {
@@ -13795,22 +13853,59 @@ impl Worker {
             Some(turn) => Some(turn.done),
             None => None,
         };
-        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
-            self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
-            ));
+        self.sticker_uploads.remove(&row.id);
+        // A row filed before its upload, like a sticker's, may have moved to
+        // the chat's phone number since.
+        let chat = self.canonical_str(&chat);
+        let row = Message {
+            chat: chat.clone(),
+            ..row
+        };
+        // It may also have been deleted or cleared since: what the chat would
+        // not keep is not sent.
+        if self.removal_requested(&chat, &row.id)
+            || self.removed_from_chat(&chat, &row.id, row.timestamp)
+        {
+            self.settle_unsent(&chat, &row.id);
             return;
+        }
+        let id = row.id.clone();
+        if let Err(error) = self.store_and_send(chat.clone(), row, raw, done) {
+            self.emit(Event::Error(error));
+            self.settle_unsent(&chat, &id);
+        }
+    }
+
+    /// Stores a row with its final body and sends it, or says why it could not.
+    fn store_and_send(
+        &mut self,
+        chat: ChatId,
+        row: Message,
+        raw: Vec<u8>,
+        done: Option<oneshot::Sender<()>>,
+    ) -> Result<(), String> {
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            return Err(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            );
         };
         let Ok(mut message) = wa::Message::decode_from_slice(&raw) else {
-            self.emit(Event::Error(
+            return Err(
                 crate::i18n::gettext(self.locale, "Could not encode the attachment").into_owned(),
-            ));
-            return;
+            );
         };
         let expiration = self.apply_ephemeral(&chat, &mut message);
         let raw = attachment_archive_raw(&message);
         let id = row.id.clone();
-        self.store_message(row, Some(raw), None);
+        // The upload's download keys live only in this write, so a row that
+        // could not keep them is not sent.
+        if !self.store_message(row, Some(raw), None) {
+            return Err(crate::i18n::gettext(
+                self.locale,
+                "Could not save the message, so it was not sent",
+            )
+            .into_owned());
+        }
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
@@ -13821,6 +13916,22 @@ impl Worker {
             expiration,
             done,
         ));
+        Ok(())
+    }
+
+    /// Marks a filed row whose send was dropped as failed, so its clock does
+    /// not wait for a send that never comes.
+    fn settle_unsent(&mut self, chat: &str, id: &str) {
+        if !matches!(self.archive.message(chat, id), Ok(Some(row)) if row.status == Delivery::Pending)
+        {
+            return;
+        }
+        self.awaiting_ack.remove(id);
+        let _ = self
+            .archive
+            .set_status(chat, id, Delivery::Failed, crate::util::now());
+        self.emit_message(chat, id);
+        self.emit_chat(chat);
     }
 
     fn react(&mut self, chat: ChatId, id: String, emoji: String) {
@@ -14616,6 +14727,22 @@ fn media(
     }
 }
 
+fn document_attachment(
+    document: &wa::message::DocumentMessage,
+) -> crate::model::InteractiveDocument {
+    crate::model::InteractiveDocument {
+        media: media(document.mimetype.as_ref(), document.file_length, None, None),
+        file_name: non_empty(&document.file_name)
+            .or_else(|| non_empty(&document.title))
+            .map_or_else(
+                || Content::UNNAMED_DOCUMENT.to_owned(),
+                |name| crate::safety::plain_file_name(&name),
+            ),
+        // Archives and other files without pages arrive with a count of 0.
+        pages: document.page_count.filter(|&pages| pages > 0),
+    }
+}
+
 fn non_empty(text: &Option<String>) -> Option<String> {
     text.clone().filter(|text| !text.trim().is_empty())
 }
@@ -14824,7 +14951,11 @@ fn thumbnail_of(base: &wa::Message) -> Option<Vec<u8>> {
     } else if let Some(text) = base.extended_text_message.as_option() {
         text.jpeg_thumbnail.clone()
     } else {
-        interactive::image(base).and_then(|image| image.jpeg_thumbnail.clone())
+        interactive::image(base)
+            .and_then(|image| image.jpeg_thumbnail.clone())
+            .or_else(|| {
+                interactive::document(base).and_then(|document| document.jpeg_thumbnail.clone())
+            })
     };
     bytes.filter(|bytes| !bytes.is_empty())
 }
@@ -15015,6 +15146,55 @@ impl BaseMessage for wa::Message {
     }
 }
 
+/// A group member as their message's own key names them, for an admin
+/// revoke. The archive files a member under their phone number once it is
+/// known, but a group that addresses its members by privacy id (LID) keyed
+/// the message with that id, and a revoke naming the number matches nothing
+/// on the other devices: WhatsApp accepts it and nobody's copy goes away.
+async fn original_participant(
+    client: &Client,
+    group: &Jid,
+    sender: Jid,
+    known_lid: Option<String>,
+) -> Result<Jid, String> {
+    if !sender.is_pn() {
+        return Ok(sender);
+    }
+    // Without the group's addressing mode the number might name nobody, and
+    // WhatsApp would accept a revoke that deletes nothing: better to say so.
+    let routing = client
+        .groups()
+        .routing_info(group)
+        .await
+        .map_err(|error| format!("could not read the group: {error}"))?;
+    let mut lid = routing
+        .lid_user_for_phone_user(&sender.user)
+        .map(|lid| lid.to_string());
+    if lid.is_none() && routing.addressing_mode == AddressingMode::Lid {
+        lid = client
+            .get_lid_pn_entry(&sender)
+            .await
+            .ok()
+            .flatten()
+            .map(|entry| entry.lid.to_string())
+            .or(known_lid);
+    }
+    keyed_participant(sender, routing.addressing_mode, lid.as_deref())
+        .ok_or_else(|| "unknown sender".to_owned())
+}
+
+/// The participant a group message was keyed with: the member's privacy id
+/// in a group addressed by privacy ids, otherwise the id the archive has.
+/// None when that privacy id is unknown: WhatsApp would accept a revoke
+/// naming the number, and nobody's copy would go.
+fn keyed_participant(sender: Jid, mode: AddressingMode, lid: Option<&str>) -> Option<Jid> {
+    if mode == AddressingMode::Lid && sender.is_pn() {
+        lid.map(Jid::lid)
+    } else {
+        Some(sender)
+    }
+}
+
 fn classify(message: &wa::Message) -> Option<Content> {
     let content = classify_base(message.base_message())?;
     // Interactive messages travel in the same wrapper, so only media turns
@@ -15113,18 +15293,13 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
         });
     }
     if let Some(document) = base.document_message.as_option() {
-        let file_name = non_empty(&document.file_name)
-            .or_else(|| non_empty(&document.title))
-            .map_or_else(
-                || Content::UNNAMED_DOCUMENT.to_owned(),
-                |name| crate::safety::plain_file_name(&name),
-            );
+        let caption = non_empty(&document.caption);
+        let document = document_attachment(document);
         return Some(Content::Document {
-            media: media(document.mimetype.as_ref(), document.file_length, None, None),
-            file_name,
-            caption: non_empty(&document.caption),
-            // Archives and other files without pages arrive with a count of 0.
-            pages: document.page_count.filter(|&pages| pages > 0),
+            media: document.media,
+            file_name: document.file_name,
+            caption,
+            pages: document.pages,
         });
     }
     if let Some(sticker) = sticker_of(base) {
@@ -15919,60 +16094,31 @@ async fn prepare_document(
     })
 }
 
-/// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
-    let (animated, width, height) = tokio::task::spawn_blocking({
-        let bytes = bytes.clone();
-        move || {
-            let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
-                .map_err(|error| error.to_string())?;
-            let animated = decoder.has_animation();
-            let (width, height) = image::ImageDecoder::dimensions(&decoder);
-            Ok::<_, String>((animated, width, height))
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let upload = client
-        .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
-        .await
-        .map_err(|error| error.to_string())?;
-    let message = {
-        let mut proto = wa::Message::default();
-        proto.sticker_message = MessageField::some({
-            let mut proto = wa::message::StickerMessage::default();
-            proto.url = Some(upload.url);
-            proto.direct_path = Some(upload.direct_path);
-            proto.media_key = Some(upload.media_key.to_vec());
-            proto.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            proto.file_sha256 = Some(upload.file_sha256.to_vec());
-            proto.file_length = Some(upload.file_length);
-            proto.mimetype = Some("image/webp".to_owned());
-            proto.media_key_timestamp = Some(upload.media_key_timestamp);
-            proto.is_animated = Some(animated);
-            proto.width = Some(width);
-            proto.height = Some(height);
-            proto
-        });
-        proto
+/// Takes the chat's next place in a line of sends: the first value resolves
+/// once the send queued before it has gone out or failed, and the second goes
+/// in its `Command::Outbound` for the one queued after.
+fn take_turn(
+    line: &mut HashMap<ChatId, oneshot::Receiver<()>>,
+    generation: u64,
+    chat: &ChatId,
+) -> (Option<oneshot::Receiver<()>>, SendTurn) {
+    let (previous, done) = join_line(line, chat);
+    let turn = SendTurn {
+        done,
+        generation,
+        gate: UploadGate::default(),
     };
-    Ok(Prepared {
-        message,
-        content: Content::Sticker {
-            media: media(
-                Some(&"image/webp".to_owned()),
-                Some(bytes.len() as u64),
-                Some(width),
-                Some(height),
-            ),
-            animated,
-            audio: None,
-        },
-        thumbnail: None,
-        bytes,
-        mime: "image/webp".to_owned(),
-        file_name: None,
-    })
+    (previous, turn)
+}
+
+/// Joins the end of a chat's line: the receiver resolves once the one before
+/// is done, and dropping the sender tells the one after.
+fn join_line(
+    line: &mut HashMap<ChatId, oneshot::Receiver<()>>,
+    chat: &ChatId,
+) -> (Option<oneshot::Receiver<()>>, oneshot::Sender<()>) {
+    let (done, next) = oneshot::channel();
+    (line.insert(chat.clone(), next), done)
 }
 
 fn percent_encode(text: &str) -> String {
@@ -17058,6 +17204,31 @@ fn clear_boundary(read: crate::archive::Result<Vec<Message>>) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_admin_revoke_names_a_member_by_privacy_id_in_a_lid_group() {
+        use super::{AddressingMode, Jid, keyed_participant};
+        let number: Jid = "5511900000000@s.whatsapp.net".parse().unwrap();
+        let lid: Jid = "123456789@lid".parse().unwrap();
+        assert_eq!(
+            keyed_participant(number.clone(), AddressingMode::Lid, Some("123456789")),
+            Some(lid.clone())
+        );
+        assert_eq!(
+            keyed_participant(number.clone(), AddressingMode::Pn, Some("123456789")),
+            Some(number.clone()),
+            "a group addressed by numbers keyed it by number"
+        );
+        assert_eq!(
+            keyed_participant(number, AddressingMode::Lid, None),
+            None,
+            "a revoke naming the number would delete nothing"
+        );
+        assert_eq!(
+            keyed_participant(lid.clone(), AddressingMode::Lid, Some("987")),
+            Some(lid)
+        );
+    }
+
     use super::*;
     use std::io::Cursor;
 
@@ -23661,6 +23832,9 @@ mod receipt_tests {
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
             send_turns: HashMap::new(),
+            sticker_turns: HashMap::new(),
+            sticker_filings: HashMap::new(),
+            sticker_uploads: HashMap::new(),
             receipts_watch: None,
             receipts_pruned: Instant::now(),
             early: Default::default(),
@@ -29667,6 +29841,23 @@ mod receipt_tests {
         );
         assert!(worker.archive.message(PEER, "old").unwrap().is_none());
     }
+
+    #[test]
+    fn an_admin_revoke_can_use_a_privacy_id_only_the_worker_knows() {
+        let (mut worker, _e, _i, _w) = worker();
+        worker.learn_lid("167650256810092", "4917663430455");
+        let number: Jid = "4917663430455@s.whatsapp.net".parse().unwrap();
+        let known = worker.known_lid(&number);
+        assert_eq!(known.as_deref(), Some("167650256810092"));
+        assert_eq!(
+            keyed_participant(number, AddressingMode::Lid, known.as_deref()),
+            Some("167650256810092@lid".parse::<Jid>().unwrap())
+        );
+        let lid: Jid = "167650256810092@lid".parse().unwrap();
+        assert_eq!(worker.known_lid(&lid), None, "already a privacy id");
+        let stranger: Jid = "4917600000000@s.whatsapp.net".parse().unwrap();
+        assert_eq!(worker.known_lid(&stranger), None);
+    }
 }
 
 #[cfg(test)]
@@ -30846,6 +31037,36 @@ mod missing_attachment_tests {
         let row = stored(&worker, &other);
         assert!(worker.revoke_here(&row.chat, &row.id));
         assert!(!other.exists());
+    }
+
+    /// The interface drops a message's star while its deletion is in flight,
+    /// so a refused deletion sends the chat's stars again.
+    #[test]
+    fn a_refused_revoke_gives_a_starred_message_its_star_back() {
+        let (worker, events, _, _) = receipt_tests::worker();
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).unwrap();
+        let file = cache.join("starred.jpg");
+        std::fs::write(&file, b"jpeg").unwrap();
+        let row = stored(&worker, &file);
+        // The starred list leaves out chats it does not know.
+        worker.archive.ensure_chat(&row.chat, "Demo").unwrap();
+        worker.archive.star(&row.chat, &row.id, 100).unwrap();
+        let (_, restore) = worker.start_revoke(&row.chat, &row.id);
+        worker.revoke_failed(&row.chat, &row.id, restore, "offline".to_owned());
+        let (mut stars, mut list) = (None, None);
+        for event in events.try_iter() {
+            match event {
+                Event::Stars { chat, ids } if chat == row.chat => stars = Some(ids),
+                Event::StarredList(rows) => list = Some(rows),
+                _ => {}
+            }
+        }
+        let stars = stars.expect("stars sent again");
+        assert_eq!(stars, [row.id.as_str()], "the star comes back");
+        let list = list.expect("the starred list sent again");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].message.content, row.content, "its row comes back");
     }
 
     #[test]

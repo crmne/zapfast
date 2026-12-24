@@ -991,6 +991,12 @@ pub(crate) struct Sweep {
     base: Vec<String>,
 }
 
+/// Whether a message may be forwarded: one that can be selected, unless
+/// it is our own media still on its way.
+pub(crate) fn can_forward(message: &Message) -> bool {
+    can_select(&message.content) && !message.unsent_media()
+}
+
 /// Whether a message can join a selection, matching `Worker::forward_job`.
 pub(crate) fn can_select(content: &Content) -> bool {
     !matches!(
@@ -1338,6 +1344,9 @@ pub struct App {
     /// Demo/test: keep the selection bar's delete menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_selection_delete_menu: bool,
+    /// Demo/test: override the effective proxy key for call warnings.
+    #[cfg(any(test, feature = "demo"))]
+    pub proxy_for_calls: Option<Option<crate::proxy::CallProxyKey>>,
     /// Emoji-grid header to scroll into view.
     pub emoji_jump: Option<&'static str>,
     /// Attachments pending in the composer.
@@ -1434,6 +1443,12 @@ pub struct App {
     /// overtaken by a cancellation or by another picture, and opening the
     /// cropper on it would take the window off whoever has it now.
     pub picture_inspecting: Option<AttachmentId>,
+    /// Edits that failed to write. The staged picture is still the one without
+    /// them, so it cannot be sent until they are kept again or given up.
+    pub picture_unsaved: std::collections::HashMap<AttachmentId, crate::model::PictureOrigin>,
+    /// A picture to open in the editor once its last edit is written, so two
+    /// writes of one picture never race.
+    pub picture_reopen: Option<AttachmentId>,
     /// Whether the cropper asked for follows focus: asked for from the keys
     /// or with a screen reader, as `ui::overlay::followed` says at the time
     /// of asking. A file opens the cropper only once its size is read, in a
@@ -1450,6 +1465,10 @@ pub struct App {
     /// they came from. Cropping a pasted picture leaves a file where the strip
     /// had the pixels, so the cropper has to draw from the buffer itself.
     pub picture_texture: Option<(usize, egui::TextureHandle)>,
+    /// The picture editor's last tool, ink and thickness, for this session.
+    pub picture_brush: crate::model::Brush,
+    /// The open editor's marks, drawn as a texture.
+    pub(crate) picture_marks: crate::ui::image_editor::MarksLayers,
     /// A pack shared in a chat, being viewed: the pack and its publisher.
     pub sticker_preview: Option<(StickerPack, String)>,
     /// Whether the viewed pack is still downloading.
@@ -1593,6 +1612,9 @@ pub struct App {
     /// Whether the full call screen is put aside so a chat can be read while
     /// the call runs. The call itself is untouched; a bar offers the way back.
     pub call_surface_hidden: bool,
+    /// Raise the call surface layer once on the frame it is restored from
+    /// `call_surface_hidden`, without covering popups/dialogs on later frames.
+    pub call_surface_raise: bool,
     /// Whether the call surface has taken the whole screen. A window state:
     /// leaving it never touches the call, and a call that ends puts the
     /// window back itself.
@@ -1608,6 +1630,8 @@ pub struct App {
     /// takes seconds, and the call keeps ringing on screen until it is up, so
     /// Accept stays disabled meanwhile and a second click is not sent.
     call_answering: Option<u64>,
+    /// The incoming call and proxy waiting for explicit confirmation.
+    pub(crate) call_proxy_asked: Option<(u64, crate::proxy::CallProxyKey)>,
     /// The ringback and ringtone, played on the default output in the real
     /// app and only tracked in tests and demos.
     call_tones: crate::call_tones::Tones,
@@ -1775,6 +1799,8 @@ pub(crate) struct AttachmentDraft {
     pub(crate) pending: Vec<Staged>,
     pub(crate) view_once: bool,
     quoting: Option<crate::model::ReplyTarget>,
+    /// A voice recording left unsent, paused.
+    recording: Option<Recorder>,
 }
 
 /// Localizes known number-lookup failures while preserving unknown failure details.
@@ -1896,6 +1922,20 @@ impl App {
         self.pending.iter().position(|staged| staged.id == id)
     }
 
+    /// A staged attachment by name, in the composer or parked with the draft of
+    /// any chat in any account.
+    fn staged_anywhere(&mut self, id: AttachmentId) -> Option<&mut Staged> {
+        let parked = self
+            .accounts
+            .iter_mut()
+            .flat_map(|account| account.attachment_drafts.values_mut())
+            .flat_map(|draft| &mut draft.pending);
+        self.pending
+            .iter_mut()
+            .chain(parked)
+            .find(|staged| staged.id == id)
+    }
+
     /// Forgets what was remembered about attachments that are no longer staged,
     /// so neither map keeps an entry for every picture ever cropped, and a
     /// removed picture's original does not outlive it. Attachments waiting in
@@ -1913,6 +1953,8 @@ impl App {
         }
         self.picture_origins.retain(|id, _| live.contains(id));
         self.picture_applying.retain(|id, _| live.contains(id));
+        self.picture_unsaved.retain(|id, _| live.contains(id));
+        self.picture_reopen = self.picture_reopen.filter(|id| live.contains(id));
     }
 }
 
@@ -2183,6 +2225,7 @@ impl App {
             .unwrap_or(0)
             .min(accounts.len() - 1);
         let mut app = Self::with_accounts(dirs, settings, roster, accounts, active, waker.clone());
+        app.clear_stale_call_proxy();
         app.pauses_media = true;
         app.call_tones = crate::call_tones::Tones::new(true);
         app.badge = Some(crate::notify::Badge::new(fastframe_desktop::desktop_entry(
@@ -2326,6 +2369,31 @@ impl App {
         active: usize,
         waker: Waker,
     ) -> Self {
+        let mut settings = settings;
+        let mut accounts = accounts;
+        // A theme chosen in `settings.json` by something other than ZapFast
+        // (Home Manager, a hand edit, an older release) is the active
+        // account's now. Accounts from before themes were per account keep
+        // the theme on screen too.
+        let on_screen = settings.account_theme();
+        let chosen_elsewhere = settings.theme_chosen_elsewhere();
+        for (index, account) in accounts.iter_mut().enumerate() {
+            let take = account.settings.theme.is_none()
+                || (index == active
+                    && chosen_elsewhere
+                    && account.settings.theme.as_ref() != Some(&on_screen));
+            if take {
+                account.settings.theme = Some(on_screen.clone());
+                account.mark_settings_dirty();
+            }
+        }
+        // Otherwise the file holds the theme ZapFast last showed, which a
+        // switch of account cut short before its next save leaves behind:
+        // the active account shows its own.
+        let theme_shown = accounts
+            .get(active)
+            .and_then(|account| account.settings.theme.as_ref())
+            .is_some_and(|theme| settings.show_account_theme(theme));
         let palette = settings
             .cached_palette()
             .unwrap_or_else(|| match settings.theme {
@@ -2341,7 +2409,7 @@ impl App {
             dirs,
             settings,
             locale,
-            settings_dirty: false,
+            settings_dirty: theme_shown,
             last_settings_save: Instant::now(),
             files: fastframe_file::Writer::new(),
             clipboard_reader: ClipboardReader::default(),
@@ -2439,6 +2507,8 @@ impl App {
             open_timer_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_selection_delete_menu: false,
+            #[cfg(any(test, feature = "demo"))]
+            proxy_for_calls: None,
             emoji_jump: None,
             pending: Vec::new(),
             pending_view_once: false,
@@ -2484,10 +2554,14 @@ impl App {
             camera_texture: None,
             picture_edit: None,
             picture_inspecting: None,
+            picture_unsaved: Default::default(),
+            picture_reopen: None,
             picture_edit_followed: None,
             picture_applying: Default::default(),
             picture_origins: Default::default(),
             picture_texture: None,
+            picture_brush: Default::default(),
+            picture_marks: Default::default(),
             scrolling: fastframe_scroll::Scrolling::default(),
             scroll_route: ScrollRoute::default(),
             page: Page::Chats,
@@ -2550,10 +2624,12 @@ impl App {
             call_devices: crate::calls::DeviceList::default(),
             call_device_menu_open: false,
             call_surface_hidden: false,
+            call_surface_raise: false,
             call_fullscreen: false,
             call_notified: None,
             call_rings: None,
             call_answering: None,
+            call_proxy_asked: None,
             call_tones: Default::default(),
             call_dismissed: None,
             call_cancel: None,
@@ -2720,7 +2796,6 @@ impl App {
         self.forget_unstaged_pictures();
         self.reply_to = None;
         self.editing = None;
-        self.recording = None;
         self.camera = None;
         self.emoji_start = None;
         self.mention_start = None;
@@ -2738,10 +2813,12 @@ impl App {
             self.pending = attachments.pending;
             self.pending_view_once = attachments.view_once;
             self.reply_to = attachments.quoting;
+            self.recording = attachments.recording;
         } else {
             self.composer.clear();
             self.composer_mentions.clear();
             self.pending_view_once = false;
+            self.recording = None;
         }
         self.focus_composer = self.open_chat.is_some();
     }
@@ -2792,15 +2869,44 @@ impl App {
         }
         self.save_roster();
         self.wallpaper_image.reload();
+        self.show_account_theme();
         self.report_presence();
         // Chats belong to the account that owns them; another account's chat
         // cannot be restored into this one.
         self.nav_history.clear();
     }
 
+    /// Shows the account on screen in its own theme. An account shown for
+    /// the first time keeps the theme already on screen as its own.
+    fn show_account_theme(&mut self) {
+        if let Some(theme) = self.account().settings.theme.clone()
+            && self.settings.show_account_theme(&theme)
+        {
+            // The palette's file may have changed since the account kept it.
+            if let Some(filename) = &self.settings.custom_theme
+                && let Some(fresh) = self.custom_themes.find(filename)
+            {
+                self.settings.custom_theme_cache = Some(fresh.clone());
+            }
+            self.mark_settings_dirty();
+        }
+        self.remember_account_theme();
+    }
+
+    /// Keeps the theme on screen as the active account's own.
+    fn remember_account_theme(&mut self) {
+        let theme = self.settings.account_theme();
+        let account = self.account_mut();
+        if account.settings.theme.as_ref() != Some(&theme) {
+            account.settings.theme = Some(theme);
+            account.mark_settings_dirty();
+        }
+    }
+
     /// Drops App-owned pointers into the previous account's chats and media.
     fn clear_account_ui(&mut self) {
         self.invalidate_composer_undo();
+        self.picture_reopen = None;
         self.gif_request = self.gif_request.wrapping_add(1);
         self.gif_query.clear();
         self.gif_results.clear();
@@ -2934,6 +3040,7 @@ impl App {
         self.accounts.push(account);
         self.active = self.accounts.len() - 1;
         self.revoke_message_scroll_if_owner_changed();
+        self.show_account_theme();
         self.adding_account = true;
         self.page = Page::Chats;
         self.restore_composer();
@@ -3003,6 +3110,7 @@ impl App {
             self.restore_composer();
             self.page = Page::Chats;
             self.wallpaper_image.reload();
+            self.show_account_theme();
             self.nav_history.clear();
         }
         self.save_roster();
@@ -3581,6 +3689,7 @@ impl App {
         self.call_member_textures.clear();
         self.camera_texture = None;
         self.picture_texture = None;
+        self.picture_marks = Default::default();
         for staged in self.pending.iter_mut().chain(
             self.accounts
                 .iter_mut()
@@ -4264,6 +4373,9 @@ impl App {
     /// One-line plain-text message summary with resolved mentions.
     pub fn message_text(&self, message: &Message) -> String {
         match &message.content {
+            Content::Interactive { .. } if message.content.labelled() => {
+                message.summary_in(self.locale)
+            }
             Content::Text { text, .. } | Content::Interactive { text, .. } => {
                 crate::markup::plain(text, &self.mention_list(message))
             }
@@ -4775,9 +4887,16 @@ impl App {
             && crate::util::now() - message.timestamp <= EDIT_WINDOW.as_secs() as i64
     }
 
-    /// Whether an outgoing message can still be revoked for everyone.
+    /// Whether we administer `chat`, a group, so we may delete its members'
+    /// messages for everyone.
+    pub fn moderates(&self, chat: &str) -> bool {
+        self.chat(chat).is_some_and(Chat::can_manage_group)
+    }
+
+    /// Whether a message can still be revoked for everyone: our own, or a
+    /// member's in a group we administer.
     pub fn can_revoke(&self, message: &Message) -> bool {
-        message.from_me
+        (message.from_me || self.moderates(&message.chat) && message.admin_revocable())
             && !matches!(message.content, Content::Revoked)
             && crate::util::now() - message.timestamp <= REVOKE_WINDOW.as_secs() as i64
     }
@@ -4790,7 +4909,7 @@ impl App {
             || self
                 .attachment_drafts
                 .get(chat)
-                .is_some_and(|draft| !draft.pending.is_empty())
+                .is_some_and(|draft| !draft.pending.is_empty() || draft.recording.is_some())
     }
 
     /// Opening a draft keeps its priority until the reader leaves. New
@@ -4828,7 +4947,11 @@ impl App {
         if !line.is_empty() {
             return Some(line);
         }
-        let attachment = &self.attachment_drafts.get(chat)?.pending.first()?.item;
+        let draft = self.attachment_drafts.get(chat)?;
+        if draft.recording.is_some() {
+            return Some(crate::i18n::gettext(self.locale, "Voice message").into_owned());
+        }
+        let attachment = &draft.pending.first()?.item;
         Some(match attachment {
             Pending::File(path) | Pending::Document(path) => path.file_name().map_or_else(
                 || "📎".to_owned(),
@@ -4976,7 +5099,7 @@ impl App {
         }
     }
 
-    fn apply_backend_event(&mut self, event: Event, live: bool) {
+    pub(crate) fn apply_backend_event(&mut self, event: Event, live: bool) {
         match event {
             Event::StorageStats {
                 stats,
@@ -6257,7 +6380,7 @@ impl App {
                 if self.picture_inspecting == Some(target) {
                     self.picture_inspecting = None;
                     match result {
-                        Ok((width, height)) => {
+                        Ok(read) => {
                             // The attachment may have been removed while its
                             // size was being read, so it is found by name
                             // rather than by place.
@@ -6268,43 +6391,67 @@ impl App {
                                 }
                             });
                             if let Some(path) = source {
-                                self.picture_edit = Some(crate::model::PictureEdit::new(
-                                    target,
-                                    crate::model::PictureSource::File(path),
-                                    width,
-                                    height,
-                                ));
+                                // The strip may still show an older picture
+                                // under this name than the one just read.
+                                self.stale_images.push(crate::util::image_uri(&path));
+                                self.picture_edit =
+                                    Some(crate::model::PictureEdit::of_file(target, path, read));
                             }
                         }
                         Err(error) => self.toast_error(error),
                     }
                 }
             }
+            Event::PictureSampled { target, result } => {
+                if let Some(edit) = &mut self.picture_edit
+                    && edit.target == target
+                {
+                    // Keeping the edit reports the error. Until then the preview
+                    // paints the blocks in a plain colour.
+                    edit.blocks = match result {
+                        Ok(blocks) => crate::model::BlockColours::Read(std::sync::Arc::new(blocks)),
+                        Err(error) => {
+                            log::debug!("picture sample failed: {error}");
+                            crate::model::BlockColours::Failed
+                        }
+                    };
+                }
+            }
             Event::PictureEdited { target, result } => {
-                // The window is left alone: applying a crop takes the editor
-                // with it, so an editor open here belongs to another picture
-                // and closing it would throw away a crop nobody finished.
-                match result {
-                    // Applied only while that attachment is still staged. A
-                    // result that arrives after its attachment was removed, or
-                    // after another account took over the composer, is dropped
-                    // rather than landing on whatever sits in its place now.
-                    Ok(path) => match self.staged_at(target) {
-                        Some(at) => {
-                            self.pending[at].item = Pending::File(path);
-                            self.pending[at].preview = None;
-                            if let Some(origin) = self.picture_applying.remove(&target) {
-                                self.picture_origins.insert(target, origin);
+                // An editor open here belongs to another picture, since applying
+                // an edit closes its own.
+                let kept = self.picture_applying.remove(&target);
+                let asked = self.picture_reopen.take_if(|id| *id == target).is_some();
+                let reopen = match result {
+                    // A draft parked in another chat is updated too: left as
+                    // it was, it would send the name that was pixelated.
+                    Ok(path) => match self.staged_anywhere(target) {
+                        Some(staged) => {
+                            staged.item = Pending::File(path);
+                            staged.preview = None;
+                            if let Some(origin) = &kept {
+                                self.picture_origins.insert(target, origin.clone());
                             }
+                            kept.filter(|_| asked)
                         }
-                        None => {
-                            self.picture_applying.remove(&target);
-                        }
+                        None => None,
                     },
                     Err(error) => {
-                        self.picture_applying.remove(&target);
                         self.toast_error(error);
+                        if let Some(origin) = &kept
+                            && self.staged_anywhere(target).is_some()
+                        {
+                            self.picture_unsaved.insert(target, origin.clone());
+                        }
+                        kept
                     }
+                };
+                if let Some(origin) = reopen
+                    && self.picture_edit.is_none()
+                    && self.picture_inspecting.is_none()
+                    && self.staged_at(target).is_some()
+                {
+                    self.picture_edit = Some(crate::model::PictureEdit::reopened(target, origin));
                 }
             }
             Event::StickerPackPreview(result) => {
@@ -7897,6 +8044,7 @@ impl App {
             self.close_chat_search();
             self.close_info();
             self.reply_to = attachments.quoting;
+            self.recording = attachments.recording;
             self.editing = None;
             // A starred row's pending quote belongs to its own chat too.
             if self
@@ -8351,22 +8499,30 @@ impl App {
         (text, mentions)
     }
 
-    /// Parks staged attachments, and the reply they carry, before leaving a
-    /// chat or account. A reply without attachments is not kept, as before,
-    /// except a private reply: its quote comes from a group and cannot be
-    /// picked again in this chat.
+    /// Parks staged attachments and an unsent recording, and the reply they
+    /// carry, before leaving a chat or account. A recording waits paused: it
+    /// is for this chat only, and nothing shows it elsewhere. A reply without
+    /// either is not kept, as before, except a private reply: its quote comes
+    /// from a group and cannot be picked again in this chat.
     fn save_attachment_draft(&mut self, chat: &str) {
         let private = self
             .reply_to
             .as_ref()
             .is_some_and(|target| target.chat.is_some());
-        if self.pending.is_empty() && !private {
+        let recording = self.recording.take().and_then(|mut recorder| {
+            recorder.hold_playback();
+            recorder.pause();
+            // One whose microphone never woke has nothing to keep.
+            recorder.is_paused().then_some(recorder)
+        });
+        if self.pending.is_empty() && !private && recording.is_none() {
             self.attachment_drafts.remove(chat);
         } else {
             let draft = AttachmentDraft {
                 pending: std::mem::take(&mut self.pending),
                 view_once: self.pending_view_once,
                 quoting: self.reply_to.take(),
+                recording,
             };
             self.attachment_drafts.insert(chat.to_owned(), draft);
         }
@@ -8430,19 +8586,41 @@ impl App {
         if self.pending.is_empty() {
             return;
         }
-        if self.pending_view_once && !self.pending_supports_view_once() {
+        let refusal = if self.pending_view_once && !self.pending_supports_view_once() {
+            Some(crate::i18n::gettext(
+                self.locale,
+                "Not sent: view-once mode is available for one photo at a time.",
+            ))
+        } else if self
+            .pending
+            .iter()
+            .any(|staged| self.picture_applying.contains_key(&staged.id))
+        {
+            // What is staged until the edit lands is the picture without it,
+            // so a name just pixelated would go out readable.
+            Some(crate::i18n::gettext(
+                self.locale,
+                "Not sent: the edited picture is still being saved. Try again in a moment.",
+            ))
+        } else if self
+            .pending
+            .iter()
+            .any(|staged| self.picture_unsaved.contains_key(&staged.id))
+        {
+            Some(crate::i18n::gettext(
+                self.locale,
+                "Not sent: the changes to a picture could not be saved. Edit it again to save or discard them.",
+            ))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
             let restore_mentions = self.composer.trim().is_empty() && self.editing.is_none();
             self.restore_text(&chat, caption);
             if restore_mentions {
                 self.composer_mentions = selected;
             }
-            self.toast_error(
-                crate::i18n::gettext(
-                    self.locale,
-                    "Not sent: view-once mode is available for one photo at a time.",
-                )
-                .into_owned(),
-            );
+            self.toast_error(refusal);
             return;
         }
         let view_once = self.pending_view_once;
@@ -8790,11 +8968,17 @@ impl App {
 
     pub fn load_custom_themes(&mut self) {
         let waker = self.waker.clone();
-        self.custom_themes.start(
-            self.dirs.config.join("themes"),
-            self.settings.custom_theme.clone(),
-            move || waker.wake(),
+        // Every account's palette is read first, so switching to one shows
+        // its file as it is now.
+        let selected = self.settings.custom_theme.clone().into_iter().chain(
+            self.accounts
+                .iter()
+                .filter_map(|account| account.settings.theme.as_ref()?.custom.clone()),
         );
+        self.custom_themes
+            .start(self.dirs.config.join("themes"), selected, move || {
+                waker.wake()
+            });
     }
 
     fn poll_custom_themes(&mut self) {
@@ -8815,6 +8999,7 @@ impl App {
             && self.settings.custom_theme_cache.as_ref() != Some(theme)
         {
             self.settings.custom_theme_cache = Some(theme.clone());
+            self.remember_account_theme();
             changed = true;
         }
         if self.custom_themes.follows_omarchy() {
@@ -9150,7 +9335,9 @@ impl App {
             }
             // Applied by `apply_call_action` before anything else.
             Action::StartCall(_)
+            | Action::CallWithoutProxy { .. }
             | Action::AnswerCall
+            | Action::AnswerCallWithoutProxy(..)
             | Action::DeclineCall
             | Action::HangupCall
             | Action::StartVideoCall(_)
@@ -9836,7 +10023,12 @@ impl App {
             Action::OpenUrl(url) => {
                 if let Some((token, video)) = crate::safety::call_link(&url) {
                     if crate::calls::group_calls_enabled() {
-                        self.dialog = Some(Dialog::ConfirmJoinCallLink { token, video });
+                        let proxy = self.call_proxy_to_confirm();
+                        self.dialog = Some(Dialog::ConfirmJoinCallLink {
+                            token,
+                            video,
+                            proxy,
+                        });
                     } else {
                         self.toast(crate::i18n::gettext(
                             self.locale,
@@ -9859,15 +10051,30 @@ impl App {
                     ));
                 }
             }
-            Action::JoinCallLink { token, video } => {
+            Action::JoinCallLink {
+                token,
+                video,
+                proxy,
+            } => {
                 let asked = Dialog::ConfirmJoinCallLink {
                     token: token.clone(),
                     video,
+                    proxy,
                 };
-                if self.dialog.as_ref() == Some(&asked) {
-                    self.dialog = None;
+                if self.dialog.as_ref() != Some(&asked) {
+                    return;
                 }
-                self.join_call_link(token, video);
+                let current = self.call_proxy_to_confirm();
+                if current == proxy {
+                    self.dialog = None;
+                    self.join_call_link(token, video, proxy);
+                } else {
+                    self.dialog = Some(Dialog::ConfirmJoinCallLink {
+                        token,
+                        video,
+                        proxy: current,
+                    });
+                }
             }
             Action::CopyText(text) => {
                 ctx.copy_text(text);
@@ -9875,6 +10082,9 @@ impl App {
             }
             Action::CopyImage(path) => {
                 self.backend.send(Command::PrepareClipboardImage(path));
+            }
+            Action::CopyFile(path) => {
+                self.handle_clipboard_file(&path, write_clipboard_file);
             }
             Action::DismissToast(index) => {
                 if index < self.toasts.len() {
@@ -10325,6 +10535,7 @@ impl App {
             Action::EditPicture(target) => {
                 // Whatever was being waited for is not what is wanted now.
                 self.picture_inspecting = None;
+                self.picture_reopen = None;
                 self.picture_edit_followed = Some(crate::ui::overlay::followed(ctx));
                 // Read out before anything is written back, so the borrow of
                 // the strip ends here.
@@ -10347,7 +10558,11 @@ impl App {
                     },
                     None => None,
                 };
-                if let Some((width, height, rgba)) = pasted {
+                if self.picture_applying.contains_key(&target) {
+                    self.picture_reopen = Some(target);
+                } else if let Some(origin) = self.picture_unsaved.get(&target).cloned() {
+                    self.picture_edit = Some(crate::model::PictureEdit::reopened(target, origin));
+                } else if let Some((width, height, rgba)) = pasted {
                     self.picture_edit = Some(crate::model::PictureEdit::new(
                         target,
                         crate::model::PictureSource::Pasted(rgba),
@@ -10359,14 +10574,8 @@ impl App {
                     // with the crop it had, so cropping it again does not
                     // stack another lossy pass on the one before it.
                     if let Some(origin) = self.picture_origins.get(&target).cloned() {
-                        self.picture_edit = Some(crate::model::PictureEdit {
-                            target,
-                            source: origin.source,
-                            width: origin.width,
-                            height: origin.height,
-                            crop: origin.crop,
-                            turns: origin.turns,
-                        });
+                        self.picture_edit =
+                            Some(crate::model::PictureEdit::reopened(target, origin));
                     } else if Pending::is_picture_file(&path) {
                         // Its size has to be read before the cropper can open
                         // on it, and only this answer may open it.
@@ -10376,32 +10585,36 @@ impl App {
                 }
             }
             Action::ApplyPictureEdit => {
-                if let Some(edit) = self.picture_edit.take() {
+                if let Some(mut edit) = self.picture_edit.take() {
+                    // Enter can keep the edit with the pointer still down.
+                    edit.finish_mark();
                     // Held against the attachment until the file lands, so a
                     // second edit started meanwhile cannot take its origin.
-                    self.picture_applying.insert(
-                        edit.target,
-                        crate::model::PictureOrigin {
-                            source: edit.source.clone(),
-                            width: edit.width,
-                            height: edit.height,
-                            crop: edit.crop,
-                            turns: edit.turns,
-                        },
-                    );
+                    let origin = edit.origin();
+                    self.picture_unsaved.remove(&edit.target);
+                    self.picture_applying.insert(edit.target, origin.clone());
                     self.backend.send(Command::ApplyPictureEdit {
                         target: edit.target,
-                        source: edit.source,
-                        width: edit.width,
-                        height: edit.height,
-                        crop: edit.crop,
-                        turns: edit.turns,
+                        origin,
                     });
                 }
             }
+            Action::SamplePicture => {
+                if let Some(edit) = &mut self.picture_edit {
+                    edit.blocks = crate::model::BlockColours::Reading;
+                    let command = Command::SamplePicture {
+                        target: edit.target,
+                        origin: edit.origin(),
+                    };
+                    self.backend.send(command);
+                }
+            }
             Action::CancelPictureEdit => {
-                self.picture_edit = None;
+                if let Some(edit) = self.picture_edit.take() {
+                    self.picture_unsaved.remove(&edit.target);
+                }
                 self.picture_inspecting = None;
+                self.picture_reopen = None;
             }
             Action::ClearPending => {
                 self.pending.clear();
@@ -10427,6 +10640,7 @@ impl App {
                 // One sound at a time, and the clip the reader picked wins
                 // over one a run is still fetching.
                 self.video.stop();
+                self.hold_recording_playback();
                 self.voice_wanted = None;
                 self.cancel_sticker_sound();
                 self.voice_chat = self.open_chat.clone();
@@ -10440,6 +10654,9 @@ impl App {
             Action::ToggleVoice => {
                 if let Err(error) = self.player.toggle_current() {
                     self.toast_error(error);
+                } else if self.player.is_playing() {
+                    // One sound at a time, from whichever bar started it.
+                    self.hold_recording_playback();
                 }
             }
             Action::StopVoice => {
@@ -10483,6 +10700,24 @@ impl App {
                 self.send_recording();
                 self.refocus_composer(ctx);
             }
+            Action::PauseRecording => {
+                if let Some(recorder) = self.recording.as_mut() {
+                    recorder.pause();
+                }
+            }
+            Action::ResumeRecording => {
+                if let Some(recorder) = self.recording.as_mut() {
+                    if recorder.ended() {
+                        // What is said now would be lost without a word; the
+                        // take so far can still be sent.
+                        self.recording_failed("The microphone stopped delivering audio");
+                    } else {
+                        recorder.resume();
+                    }
+                }
+            }
+            Action::PlayRecording => self.play_recording(None),
+            Action::SeekRecording(fraction) => self.play_recording(Some(fraction)),
             Action::DiscardUnsentVoice => self.unsent_voice = None,
             Action::CancelUpload(id) => {
                 // Too late if the worker has committed the send: the strip
@@ -11557,6 +11792,7 @@ impl App {
                 self.settings.custom_theme = None;
                 self.settings.custom_theme_cache = None;
                 self.mark_settings_dirty();
+                self.remember_account_theme();
                 self.apply_theme(ctx);
             }
             Action::SetFont(choice) => {
@@ -11600,6 +11836,7 @@ impl App {
                     self.settings.custom_theme_cache = Some(theme.clone());
                     self.settings.custom_theme = Some(filename);
                     self.mark_settings_dirty();
+                    self.remember_account_theme();
                     self.apply_theme(ctx);
                 }
             }
@@ -11887,6 +12124,7 @@ impl App {
                 self.settings.proxy = value.clone();
                 self.mark_settings_dirty();
                 crate::proxy::configure(&value);
+                self.clear_stale_call_proxy();
                 for account in &self.accounts {
                     account.backend.send(Command::SetProxy(value.clone()));
                 }
@@ -12663,8 +12901,13 @@ impl App {
         if self.app_lock.is_locked() {
             return;
         }
-        // Recording a voice message is using ZapFast, keys or not.
-        if self.recording.is_some() {
+        // Recording a voice message, or listening back to it, is using
+        // ZapFast, keys or not. A paused take left alone is not.
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(|recorder| !recorder.is_paused() || recorder.is_playing_back())
+        {
             self.app_lock.note_input();
         }
         let left = self
@@ -12695,6 +12938,11 @@ impl App {
         self.window_focused = false;
         self.flush_open_draft();
         self.recording = None;
+        for account in &mut self.accounts {
+            for draft in account.attachment_drafts.values_mut() {
+                draft.recording = None;
+            }
+        }
         self.camera = None;
         self.player.stop();
         self.video.stop();
@@ -12892,13 +13140,23 @@ impl App {
             self.recording = None;
             self.recording_failed(&error);
         }
+        if let Some(Err(error)) = self.recording.as_mut().map(Recorder::poll_playback) {
+            self.toast_error(error);
+        }
         // The playback bar, the recording light and the waveform only show
         // progress, so they step while a screen reader is attached.
         let stepped = crate::motion::screen_reader_attached(ctx);
         if let Some(recorder) = &self.recording {
             recorder.set_stepped(stepped);
         }
-        if self.player.is_playing() || self.recording.is_some() {
+        // A paused take sits still, unless it is playing back or its
+        // playback is still being prepared.
+        let recording_moves = self.recording.as_ref().is_some_and(|recorder| {
+            !recorder.is_paused()
+                || recorder.is_playing_back()
+                || recorder.so_far().is_none() && !recorder.ended()
+        });
+        if self.player.is_playing() || recording_moves {
             self.waker.wake_after(if stepped {
                 crate::motion::STEP
             } else {
@@ -12962,6 +13220,7 @@ impl App {
         // A status's video plays in the Updates viewer, which no chat owns.
         if self.showing_status(&message) {
             self.player.stop();
+            self.hold_recording_playback();
             self.voice_chat = None;
             self.voice_wanted = None;
             // A chat video still downloading would start once it lands and
@@ -12980,6 +13239,7 @@ impl App {
         };
         // One sound at a time; a video also ends a run of voice messages.
         self.player.stop();
+        self.hold_recording_playback();
         self.voice_chat = None;
         self.voice_wanted = None;
         self.cancel_sticker_sound();
@@ -13097,6 +13357,7 @@ impl App {
             return;
         }
         self.video.stop();
+        self.hold_recording_playback();
         self.voice_wanted = None;
         self.cancel_sticker_sound();
         self.voice_chat = self.open_chat.clone();
@@ -13568,6 +13829,50 @@ impl App {
                 self.follow_sent_chat();
             }
             Err(error) => self.recording_failed(&error),
+        }
+    }
+
+    /// Plays or pauses a paused recording, or plays it from `fraction`. One
+    /// sound at a time: a voice message or video that is playing pauses.
+    fn play_recording(&mut self, fraction: Option<f32>) {
+        let Some(recorder) = self.recording.as_mut() else {
+            return;
+        };
+        if !recorder.is_paused() {
+            return;
+        }
+        if fraction.is_some() || !recorder.is_playing_back() {
+            self.cancel_sticker_sound();
+        }
+        let Some(recorder) = self.recording.as_mut() else {
+            return;
+        };
+        let played = match fraction {
+            Some(fraction) => recorder.seek_playback(fraction),
+            None => recorder.toggle_playback(),
+        };
+        if let Err(error) = played {
+            self.toast_error(error);
+            return;
+        }
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(Recorder::is_playing_back)
+        {
+            self.video.stop();
+            self.voice_wanted = None;
+            if let Err(error) = self.player.hold() {
+                self.toast_error(error);
+            }
+        }
+    }
+
+    /// Pauses playback of a paused take, which plays from the recorder's own
+    /// player: one sound at a time, and only in the chat it is for.
+    fn hold_recording_playback(&mut self) {
+        if let Some(recorder) = self.recording.as_mut() {
+            recorder.hold_playback();
         }
     }
 
@@ -14441,6 +14746,20 @@ impl App {
         self.conversations.get(chat)?.message(id)?.content.media()
     }
 
+    fn handle_clipboard_file(
+        &mut self,
+        path: &std::path::Path,
+        writer: impl FnOnce(&std::path::Path) -> Result<(), String>,
+    ) {
+        match writer(path) {
+            Ok(()) => self.toast(crate::i18n::gettext(self.locale, "Copied")),
+            Err(error) => {
+                log::warn!("failed to write file to clipboard");
+                self.toast_error(error);
+            }
+        }
+    }
+
     fn handle_clipboard_image(
         &mut self,
         result: Result<crate::model::DecodedImage, String>,
@@ -14885,12 +15204,14 @@ fn clipboard_image() -> Result<(usize, usize, Vec<u8>), String> {
     Ok((image.width, image.height, image.bytes.into_owned()))
 }
 
-/// Writes decoded straight-alpha RGBA image bytes to the system clipboard.
+/// Runs `f` with a thread-local arboard clipboard handle.
 ///
 /// The handle stays open: on X11 the copying process serves the data, and
-/// dropping arboard's last handle leaves the image only to a clipboard
+/// dropping arboard's last handle leaves the data only to a clipboard
 /// manager, if there is one.
-fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), String> {
+fn with_clipboard<T>(
+    f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, String>,
+) -> Result<T, String> {
     thread_local! {
         static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> =
             const { std::cell::RefCell::new(None) };
@@ -14900,12 +15221,34 @@ fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), Strin
             Some(clipboard) => clipboard,
             None => slot.insert(arboard::Clipboard::new().map_err(|error| error.to_string())?),
         };
+        f(clipboard)
+    })
+}
+
+/// Writes decoded straight-alpha RGBA image bytes to the system clipboard.
+fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), String> {
+    with_clipboard(|clipboard| {
         clipboard
             .set_image(arboard::ImageData {
                 width: image.width,
                 height: image.height,
                 bytes: std::borrow::Cow::Borrowed(&image.bytes),
             })
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// Writes a file path to the system clipboard's file list.
+fn write_clipboard_file(path: &std::path::Path) -> Result<(), String> {
+    let resolved = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    if !resolved.is_file() {
+        return Err(format!("file not found: {}", path.display()));
+    }
+    with_clipboard(|clipboard| {
+        clipboard.clear().map_err(|error| error.to_string())?;
+        clipboard
+            .set()
+            .file_list(&[resolved.as_path()])
             .map_err(|error| error.to_string())
     })
 }
@@ -16384,10 +16727,12 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::File(source),
+                file: None,
                 width: 8,
                 height: 6,
                 crop: crate::model::PictureCrop::full(8, 6),
                 turns: 0,
+                marks: Vec::new(),
             },
         );
         let first_id = app.account().id.clone();
@@ -17613,6 +17958,202 @@ mod tests {
         app.accounts.push(second);
         app.active = 0;
         (app, commands)
+    }
+
+    /// Each account shows the theme chosen while it was on screen, and an
+    /// account shown for the first time keeps the theme already shown.
+    #[test]
+    fn each_account_keeps_its_own_theme() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let theme_of = |app: &App, index: usize| {
+            app.accounts[index]
+                .settings
+                .theme
+                .as_ref()
+                .map(|theme| theme.theme)
+        };
+        app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
+        assert_eq!(theme_of(&app, 0), Some(ThemeChoice::Light));
+        assert_eq!(
+            theme_of(&app, 1),
+            None,
+            "the second account was not shown yet"
+        );
+
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert_eq!(theme_of(&app, 1), Some(ThemeChoice::Light));
+        assert!(app.accounts[1].settings_dirty);
+        app.apply(Action::SetTheme(ThemeChoice::Dark), &ctx);
+        assert_eq!(
+            theme_of(&app, 0),
+            Some(ThemeChoice::Light),
+            "only the account on screen"
+        );
+        assert_eq!(theme_of(&app, 1), Some(ThemeChoice::Dark));
+
+        app.settings_dirty = false;
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert!(
+            app.settings_dirty,
+            "the theme on screen is saved for the next start"
+        );
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Dark);
+    }
+
+    /// An account's local palette comes back with it, read as its file is
+    /// now rather than as it was when the account was last on screen.
+    #[test]
+    fn an_accounts_custom_theme_comes_back_as_its_file_is_now() {
+        use crate::theme::{Catalog, CustomTheme};
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let mut mine = CustomTheme {
+            filename: "mine.json".into(),
+            palette: Palette::dark(),
+        };
+        mine.palette.accent = egui::Color32::RED;
+        app.custom_themes = Catalog::preview(vec![mine.clone()], false);
+        app.apply(Action::SetCustomTheme(mine.filename.clone()), &ctx);
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
+        assert!(app.settings.custom_theme.is_none());
+        assert!(app.settings.custom_theme_cache.is_none());
+
+        mine.palette.accent = egui::Color32::GREEN;
+        app.custom_themes = Catalog::preview(vec![mine.clone()], false);
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        assert_eq!(app.settings.custom_theme.as_deref(), Some("mine.json"));
+        assert_eq!(app.settings.custom_theme_cache.as_ref(), Some(&mine));
+        assert_eq!(
+            app.accounts[0]
+                .settings
+                .theme
+                .as_ref()
+                .and_then(|theme| theme.custom_cache.as_ref()),
+            Some(&mine),
+            "the account keeps the fresh copy"
+        );
+    }
+
+    /// Two accounts at start, the first with no theme of its own, the second
+    /// in `second`, under a `settings.json` whose theme is `on_screen` and
+    /// which ZapFast last wrote with `written` (`None`: a file from before
+    /// themes were per account).
+    fn starting_accounts(
+        directory: &std::path::Path,
+        on_screen: ThemeChoice,
+        written: Option<ThemeChoice>,
+        second: ThemeChoice,
+        active: usize,
+    ) -> App {
+        use crate::settings::{AccountSettings, AccountTheme, Written, WrittenTheme};
+        let dirs = AppDirs::under(directory);
+        let settings = Settings {
+            theme: on_screen,
+            theme_written: Written(written.map(|theme| WrittenTheme {
+                theme,
+                custom: None,
+            })),
+            ..Settings::default()
+        };
+        let older = Account::detached(&dirs, AccountId::first(), AccountSettings::default())
+            .unwrap()
+            .0;
+        let own = AccountSettings {
+            theme: Some(AccountTheme {
+                theme: second,
+                custom: None,
+                custom_cache: None,
+            }),
+            ..AccountSettings::default()
+        };
+        let second = Account::detached(&dirs, AccountId::parse("2").unwrap(), own)
+            .unwrap()
+            .0;
+        App::with_accounts(
+            dirs,
+            settings,
+            AccountRoster::default(),
+            vec![older, second],
+            active,
+            Waker::default(),
+        )
+    }
+
+    fn starting_theme(app: &App, index: usize) -> ThemeChoice {
+        app.accounts[index].settings.theme.as_ref().unwrap().theme
+    }
+
+    /// Accounts from before themes were per account keep the theme that was
+    /// on screen; an account with a theme of its own keeps it.
+    #[test]
+    fn accounts_without_a_theme_keep_the_one_on_screen_at_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = starting_accounts(
+            directory.path(),
+            ThemeChoice::Light,
+            None,
+            ThemeChoice::Dark,
+            0,
+        );
+        assert_eq!(starting_theme(&app, 0), ThemeChoice::Light);
+        assert!(app.accounts[0].settings_dirty);
+        assert_eq!(starting_theme(&app, 1), ThemeChoice::Dark);
+        assert!(!app.accounts[1].settings_dirty);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert!(!app.palette.dark);
+    }
+
+    /// A theme put in `settings.json` by something other than ZapFast (Home
+    /// Manager, a hand edit, an older release) becomes the active account's;
+    /// the other accounts keep their own.
+    #[test]
+    fn a_theme_written_to_settings_elsewhere_is_the_active_accounts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = starting_accounts(
+            directory.path(),
+            ThemeChoice::Light,
+            Some(ThemeChoice::Dark),
+            ThemeChoice::Dark,
+            1,
+        );
+        let ctx = egui::Context::default();
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        assert_eq!(starting_theme(&app, 1), ThemeChoice::Light);
+        assert!(app.accounts[1].settings_dirty);
+        assert!(!app.palette.dark);
+
+        app.apply(Action::SetTheme(ThemeChoice::Messages), &ctx);
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Light);
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        assert_eq!(app.settings.theme, ThemeChoice::Messages);
+    }
+
+    /// A switch of account cut short before the settings were saved leaves
+    /// the previous account's theme in `settings.json`, as ZapFast wrote it.
+    /// That is no choice: the active account shows its own theme.
+    #[test]
+    fn a_switch_cut_short_shows_the_active_accounts_own_theme() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = starting_accounts(
+            directory.path(),
+            ThemeChoice::Light,
+            Some(ThemeChoice::Light),
+            ThemeChoice::Dark,
+            1,
+        );
+        assert_eq!(starting_theme(&app, 1), ThemeChoice::Dark);
+        assert!(!app.accounts[1].settings_dirty);
+        assert_eq!(app.settings.theme, ThemeChoice::Dark);
+        assert!(app.settings_dirty, "the file catches up with the screen");
+        assert!(app.palette.dark);
     }
 
     /// A chat for the unread lists, `unread` messages waiting, last active
@@ -23242,7 +23783,7 @@ mod tests {
                 _ => unreachable!(),
             }
             let mut reads = 0;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     events: vec![paste_release()],
                     ..Default::default()
@@ -23264,7 +23805,9 @@ mod tests {
                     });
                     assert!(ui.memory(|memory| memory.has_focus(control)), "{state}");
                 },
-            );
+            )
+            .textures_delta
+            .clear();
             assert_eq!(reads, 0, "{state}");
             assert!(app.pending.is_empty(), "{state}");
         }
@@ -24421,6 +24964,28 @@ mod tests {
             commands.try_recv(),
             Ok(Command::PrepareClipboardImage(p)) if p == path
         ));
+    }
+
+    #[test]
+    fn copy_file_toasts_on_success_and_error() {
+        let mut app = app();
+        let path = std::path::PathBuf::from("sample-video.mp4");
+        let mut written = None;
+        app.handle_clipboard_file(&path, |p| {
+            written = Some(p.to_path_buf());
+            Ok(())
+        });
+
+        assert_eq!(written.as_deref(), Some(path.as_path()));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].message, "Copied");
+        assert_eq!(app.toasts[0].kind, ToastKind::Info);
+
+        app.toasts.clear();
+        app.handle_clipboard_file(&path, |_| Err("clipboard unavailable".to_owned()));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].message, "clipboard unavailable");
+        assert_eq!(app.toasts[0].kind, ToastKind::Error);
     }
 
     #[test]
@@ -29332,10 +29897,12 @@ mod tests {
             target,
             crate::model::PictureOrigin {
                 source: crate::model::PictureSource::File(source),
+                file: None,
                 width: 4,
                 height: 4,
                 crop: crate::model::PictureCrop::full(4, 4),
                 turns: 0,
+                marks: Vec::new(),
             },
         );
         // Unstaged while its crop is still being written.
@@ -29391,6 +29958,404 @@ mod tests {
         );
     }
 
+    /// Enter can keep the edit while the pointer is still down, and the
+    /// line being drawn is written with the rest.
+    #[test]
+    fn keeping_an_edit_mid_stroke_writes_that_stroke() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        );
+        edit.begin_mark(crate::model::Brush::default(), [10.0, 10.0]);
+        edit.extend_mark([40.0, 30.0], 1.0);
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        let written: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::ApplyPictureEdit { origin, .. } => Some(origin.marks),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(written.as_slice(), [marks] if matches!(marks.as_slice(),
+                [crate::model::Mark::Pen { points, .. }] if points.len() == 2)),
+            "the stroke under the pointer was written, got {written:?}"
+        );
+    }
+
+    /// An edit that could not be written opens again as it was kept, so its
+    /// marks need not be drawn again.
+    #[test]
+    fn an_edit_that_fails_to_write_opens_again_with_its_marks() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        )
+        .turned(true);
+        edit.begin_mark(crate::model::Brush::default(), [10.0, 10.0]);
+        edit.extend_mark([40.0, 30.0], 1.0);
+        edit.finish_mark();
+        let kept = edit.origin();
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        assert!(app.picture_edit.is_none(), "keeping closes the editor");
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        let again = app.picture_edit.as_ref().expect("the editor opened again");
+        assert_eq!(again.target, target);
+        assert_eq!(again.origin(), kept, "with the marks, turn and crop kept");
+        assert!(
+            !app.picture_applying.contains_key(&target),
+            "nothing is still being written"
+        );
+    }
+
+    /// A failed write for a picture no longer staged, or while another
+    /// picture's editor is open, opens nothing.
+    #[test]
+    fn a_failed_write_leaves_another_editor_and_a_removed_picture_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let first = app.stage(Pending::File("/fixture/one.png".into()));
+        let second = app.stage(Pending::File("/fixture/two.png".into()));
+        let editor = |target, path: &str| {
+            crate::model::PictureEdit::new(
+                target,
+                crate::model::PictureSource::File(path.into()),
+                12,
+                6,
+            )
+        };
+        app.picture_edit = Some(editor(first, "/fixture/one.png"));
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        let open = editor(second, "/fixture/two.png");
+        app.picture_edit = Some(open.clone());
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target: first,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert_eq!(app.picture_edit, Some(open), "the open editor stays");
+        app.apply(Action::EditPicture(first), &ctx);
+        assert_eq!(
+            app.picture_edit.as_ref().map(|edit| edit.target),
+            Some(first),
+            "and the first opens again when asked for"
+        );
+        app.picture_edit = Some(editor(second, "/fixture/two.png"));
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        app.pending.clear();
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target: second,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert!(
+            app.picture_edit.is_none(),
+            "a removed picture opens nothing"
+        );
+    }
+
+    /// Editing a picture again waits for its last edit to be written, so two
+    /// writes of one picture never race.
+    #[test]
+    fn editing_a_picture_again_waits_for_its_last_edit_to_land() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let rgba = std::sync::Arc::new(vec![200u8; 8 * 6 * 4]);
+        let target = app.stage(Pending::Picture {
+            width: 8,
+            height: 6,
+            rgba: rgba.clone(),
+            texture: None,
+        });
+        let mut edit =
+            crate::model::PictureEdit::new(target, crate::model::PictureSource::Pasted(rgba), 8, 6);
+        edit.begin_mark(crate::model::Brush::default(), [1.0, 1.0]);
+        edit.extend_mark([5.0, 4.0], 1.0);
+        edit.finish_mark();
+        let kept = edit.origin();
+        let results: [Result<std::path::PathBuf, String>; 2] =
+            [Ok("/fixture/edited.png".into()), Err("disk full".into())];
+        for result in results {
+            app.picture_edit = Some(crate::model::PictureEdit::reopened(target, kept.clone()));
+            app.apply(Action::ApplyPictureEdit, &ctx);
+            app.apply(Action::EditPicture(target), &ctx);
+            assert!(
+                app.picture_edit.is_none(),
+                "nothing opens on the picture before its edit lands"
+            );
+            app.apply(Action::ApplyPictureEdit, &ctx);
+            let writes = std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, Command::ApplyPictureEdit { .. }))
+                .count();
+            assert_eq!(writes, 1, "one write of the picture at a time");
+            app.apply_backend_event(Event::PictureEdited { target, result }, true);
+            let again = app
+                .picture_edit
+                .as_ref()
+                .expect("the editor opens once the edit lands");
+            assert_eq!(again.origin(), kept, "on the edit that was written");
+        }
+    }
+
+    /// Only pixelating asks for the block colours, once, and only the answer
+    /// for the picture still open fills them in.
+    #[test]
+    fn the_editor_takes_the_colours_read_for_its_own_picture() {
+        use crate::model::{BlockColours, PictureTool};
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            8,
+            6,
+        ));
+        let mut frame = |app: &mut App| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::ui::image_editor::show(app, ui.ctx());
+            });
+            output.textures_delta.clear();
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| {
+                    matches!(command, Command::SamplePicture { target: asked, origin }
+                        if *asked == target && (origin.width, origin.height) == (8, 6))
+                })
+                .count()
+        };
+        assert_eq!(frame(&mut app), 0, "the pen needs no block colours");
+        app.picture_brush.tool = PictureTool::Pixelate;
+        assert_eq!(frame(&mut app), 1, "pixelating asks for them");
+        assert_eq!(frame(&mut app), 0, "once");
+        let blocks = || crate::model::PictureBlocks::new(8, 6, |_| [1, 2, 3, 255]);
+        app.apply_backend_event(
+            Event::PictureSampled {
+                target: target + 1,
+                result: Ok(blocks()),
+            },
+            true,
+        );
+        assert_eq!(
+            app.picture_edit.as_ref().unwrap().blocks,
+            BlockColours::Reading
+        );
+        app.apply_backend_event(
+            Event::PictureSampled {
+                target,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert_eq!(frame(&mut app), 0, "a failure is not asked for every frame");
+        let brush = app.picture_brush;
+        app.picture_edit
+            .as_mut()
+            .unwrap()
+            .begin_mark(brush, [1.0, 1.0]);
+        assert_eq!(frame(&mut app), 1, "the next region asks again");
+        // Another account may be on screen by the time the answer comes.
+        app.events_hidden = true;
+        app.apply_backend_event(
+            Event::PictureSampled {
+                target,
+                result: Ok(blocks()),
+            },
+            true,
+        );
+        assert_eq!(
+            app.picture_edit.as_ref().unwrap().blocks.read(),
+            Some(&blocks())
+        );
+    }
+
+    /// Sending right after keeping an edit waits for it to be written: what is
+    /// staged until then is the picture without its marks.
+    #[test]
+    fn a_picture_whose_edit_is_still_being_written_is_not_sent_without_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net".to_owned();
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        );
+        edit.begin_mark(
+            crate::model::Brush {
+                tool: crate::model::PictureTool::Pixelate,
+                ..Default::default()
+            },
+            [10.0, 10.0],
+        );
+        edit.extend_mark([40.0, 30.0], 1.0);
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        let send = |app: &mut App| Action::SendPending {
+            account: app.account().id.clone(),
+            chat: chat.clone(),
+            caption: "Caption fixture".into(),
+            mentions: Vec::new(),
+        };
+        let mut sent = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::SendFiles { paths, .. } => Some(paths),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let action = send(&mut app);
+        app.apply(action, &ctx);
+        assert!(sent().is_empty(), "the unmarked picture stays here");
+        assert_eq!(app.composer, "Caption fixture", "the caption comes back");
+        assert!(app.staged_at(target).is_some());
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Ok("/fixture/edited.jpg".into()),
+            },
+            true,
+        );
+        let action = send(&mut app);
+        app.apply(action, &ctx);
+        assert_eq!(sent(), [[PathBuf::from("/fixture/edited.jpg")]]);
+    }
+
+    /// An edit that could not be written holds its picture back, also after its
+    /// chat was left, until it is kept again or given up.
+    #[test]
+    fn a_picture_whose_edit_failed_is_not_sent_without_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net".to_owned();
+        app.open_chat = Some(chat.clone());
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        let mut edit = crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        );
+        edit.begin_mark(crate::model::Brush::default(), [10.0, 10.0]);
+        edit.finish_mark();
+        let kept = edit.origin();
+        app.picture_edit = Some(edit);
+        app.apply(Action::ApplyPictureEdit, &ctx);
+        app.save_attachment_draft(&chat);
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Err("disk full".into()),
+            },
+            true,
+        );
+        assert!(app.picture_edit.is_none(), "the chat was left");
+        app.pending = app.attachment_drafts.remove(&chat).unwrap().pending;
+        let mut sent = |app: &mut App| {
+            app.apply(
+                Action::SendPending {
+                    account: app.account().id.clone(),
+                    chat: chat.clone(),
+                    caption: String::new(),
+                    mentions: Vec::new(),
+                },
+                &ctx,
+            );
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, Command::SendFiles { .. }))
+                .count()
+        };
+        assert_eq!(sent(&mut app), 0, "the unmarked picture stays here");
+        app.apply(Action::EditPicture(target), &ctx);
+        assert_eq!(
+            app.picture_edit.as_ref().map(|edit| edit.origin()),
+            Some(kept),
+            "the editor opens on the marks"
+        );
+        app.apply(Action::CancelPictureEdit, &ctx);
+        assert_eq!(sent(&mut app), 1, "given up, it goes as it was picked");
+    }
+
+    /// An edit that lands after its chat was left replaces the picture parked
+    /// with that chat's draft, so coming back never finds it unmarked.
+    #[test]
+    fn an_edit_that_lands_after_its_chat_was_left_reaches_the_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            target,
+            crate::model::PictureSource::File("/fixture/photo.png".into()),
+            80,
+            60,
+        ));
+        app.apply(Action::ApplyPictureEdit, &egui::Context::default());
+        app.save_attachment_draft("1@s.whatsapp.net");
+        assert!(app.pending.is_empty());
+        app.apply_backend_event(
+            Event::PictureEdited {
+                target,
+                result: Ok("/fixture/edited.jpg".into()),
+            },
+            true,
+        );
+        let draft = &app.attachment_drafts["1@s.whatsapp.net"].pending;
+        assert!(
+            matches!(&draft[0].item, Pending::File(path) if path == std::path::Path::new("/fixture/edited.jpg"))
+        );
+        assert!(app.picture_origins.contains_key(&target));
+        assert!(app.picture_edit.is_none(), "and opens nothing");
+    }
+
     #[test]
     fn a_size_only_opens_the_cropper_while_it_is_still_being_waited_for() {
         let root = tempfile::tempdir().unwrap();
@@ -29401,7 +30366,14 @@ mod tests {
         app.apply_backend_event(
             Event::PictureInspected {
                 target,
-                result: Ok((8, 6)),
+                result: Ok(crate::model::InspectedPicture {
+                    width: 8,
+                    height: 6,
+                    file: crate::model::PictureFile {
+                        hash: String::new(),
+                        bytes: Vec::new().into(),
+                    },
+                }),
             },
             true,
         );
@@ -29409,13 +30381,27 @@ mod tests {
             app.picture_edit.is_some(),
             "the size that was asked for opened the cropper"
         );
+        assert_eq!(
+            app.stale_images,
+            [crate::util::image_uri(std::path::Path::new(
+                "/fixture/photo.png"
+            ))],
+            "and the strip draws the file afresh"
+        );
         // Cancelled, so a later answer for anything else opens nothing.
         app.picture_edit = None;
         app.picture_inspecting = None;
         app.apply_backend_event(
             Event::PictureInspected {
                 target,
-                result: Ok((8, 6)),
+                result: Ok(crate::model::InspectedPicture {
+                    width: 8,
+                    height: 6,
+                    file: crate::model::PictureFile {
+                        hash: String::new(),
+                        bytes: Vec::new().into(),
+                    },
+                }),
             },
             true,
         );
@@ -29446,6 +30432,161 @@ mod tests {
             matches!(&staged.item, Pending::File(path) if *path == staying),
             "the late result did not replace the picture that moved into its place"
         );
+    }
+
+    #[test]
+    fn a_paused_recording_resumes_and_sends_as_one_message() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "fixture@s.whatsapp.net";
+        app.open_chat = Some(chat.into());
+        app.recording = Some(Recorder::simulated(app.waker.clone()));
+        let segment = crate::voice::RATE as usize / 20;
+        let recorded = |app: &App| app.recording.as_ref().map_or(0, |r| r.levels().len());
+        let wait = |app: &App, ready: &dyn Fn(&App) -> bool| {
+            let started = std::time::Instant::now();
+            while !ready(app) && started.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(ready(app));
+        };
+        // Longer than the half second a voice message needs at the least.
+        wait(&app, &|app| recorded(app) >= 8);
+        app.apply(Action::PauseRecording, &ctx);
+        wait(&app, &|app| {
+            app.recording.as_ref().is_some_and(|r| r.so_far().is_some())
+        });
+        let before = recorded(&app);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(recorded(&app), before, "nothing is recorded while paused");
+        app.apply(Action::ResumeRecording, &ctx);
+        assert!(app.recording.as_ref().is_some_and(|r| !r.is_paused()));
+        wait(&app, &|app| recorded(app) >= before + 6);
+        app.apply(Action::SendRecording, &ctx);
+        assert!(app.recording.is_none());
+        let sent = match commands.try_recv() {
+            Ok(Command::SendVoice {
+                chat: sent,
+                samples,
+                ..
+            }) if sent == chat => samples,
+            other => panic!("expected the voice message, got {other:?}"),
+        };
+        assert!(sent.len() >= (before + 6) * segment, "both parts are sent");
+        assert!(commands.try_recv().is_err(), "as one message");
+    }
+
+    #[test]
+    fn discarding_a_paused_recording_drops_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.open_chat = Some("fixture@s.whatsapp.net".into());
+        app.recording = Some(Recorder::paused_rehearsal());
+        // Recording only moves on while it records: a paused take is still.
+        app.apply(Action::CancelRecording, &ctx);
+        assert!(app.recording.is_none());
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_recording_waits_paused_in_its_own_chat_and_never_reaches_another() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let (ada, bo) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        for (id, name) in [(ada, "Ada"), (bo, "Bo")] {
+            app.chats.push(Chat::new(id.into(), name.into()));
+        }
+        let sent = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::SendVoice { .. }))
+        };
+        app.apply(Action::OpenChat(ada.into()), &ctx);
+        app.recording = Some(Recorder::rehearsal());
+        app.apply(Action::OpenChat(bo.into()), &ctx);
+        assert!(app.recording.is_none(), "the take is not Bo's");
+        assert!(app.draft_preview(ada).is_some(), "the list shows it waits");
+        app.apply(Action::SendRecording, &ctx);
+        assert!(!sent(&mut commands));
+        app.apply(Action::OpenChat(ada.into()), &ctx);
+        assert!(app.recording.as_ref().is_some_and(Recorder::is_paused));
+
+        app.apply(Action::CloseChat, &ctx);
+        assert!(app.recording.is_none());
+        app.apply(Action::SendRecording, &ctx);
+        assert!(!sent(&mut commands));
+        app.apply(Action::OpenChat(ada.into()), &ctx);
+        assert!(app.recording.as_ref().is_some_and(Recorder::is_paused));
+    }
+
+    #[test]
+    fn switching_accounts_keeps_a_paused_recording_in_its_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        app.open_chat = Some("fixture@s.whatsapp.net".into());
+        app.recording = Some(Recorder::paused_rehearsal());
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        assert!(app.recording.is_none());
+        app.apply(Action::SwitchAccount(AccountId::first()), &ctx);
+        assert!(app.recording.as_ref().is_some_and(Recorder::is_paused));
+    }
+
+    #[test]
+    fn a_take_whose_microphone_went_away_is_kept_but_not_resumed() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let ctx = egui::Context::default();
+        app.open_chat = Some("fixture@s.whatsapp.net".into());
+        app.recording = Some(Recorder::ended_rehearsal());
+        app.apply(Action::ResumeRecording, &ctx);
+        assert!(app.recording.as_ref().is_some_and(Recorder::is_paused));
+        assert!(!app.toasts.is_empty(), "and says why");
+    }
+
+    #[test]
+    fn listening_back_drops_a_sticker_sound_still_downloading() {
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        for action in [Action::PlayRecording, Action::SeekRecording(0.5)] {
+            let mut app = app_fetching_a_sticker_sound(chat, &ctx);
+            app.recording = Some(Recorder::paused_rehearsal());
+            app.apply(action, &ctx);
+            app.apply_backend_event(
+                Event::Motion {
+                    chat: chat.into(),
+                    message: "sticker".into(),
+                    result: Ok("/sound.ogg".into()),
+                },
+                true,
+            );
+            assert!(
+                !app.actions
+                    .iter()
+                    .any(|action| matches!(action, Action::PlayVoice { .. }))
+            );
+        }
+    }
+
+    #[test]
+    fn playback_of_a_recording_waits_for_a_pause() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let ctx = egui::Context::default();
+        app.open_chat = Some("fixture@s.whatsapp.net".into());
+        app.recording = Some(Recorder::rehearsal());
+        app.apply(Action::PlayRecording, &ctx);
+        app.apply(Action::SeekRecording(0.5), &ctx);
+        let recorder = app.recording.as_ref().unwrap();
+        assert!(!recorder.is_playing_back());
+        assert_eq!(recorder.playback().state, crate::audio::State::Idle);
     }
 
     #[test]
@@ -29779,6 +30920,7 @@ mod tests {
                     pending: Vec::new(),
                     view_once: false,
                     quoting: Some(quote.clone()),
+                    recording: None,
                 },
             );
             if delete {
@@ -34348,6 +35490,40 @@ mod app_lock_tests {
         advance(&now, Duration::from_secs(2));
         app.background_frame(&ctx);
         assert!(app.app_lock.is_locked());
+    }
+
+    #[test]
+    fn recording_holds_off_the_lock_but_a_paused_take_left_alone_does_not() {
+        let ctx = egui::Context::default();
+        let mut app = unlocked_app();
+        app.settings.app_lock_after = crate::settings::AutoLock::OneMinute;
+        let now = manual_clock(&mut app);
+        app.recording = Some(Recorder::rehearsal());
+        advance(&now, Duration::from_secs(61));
+        app.background_frame(&ctx);
+        assert!(!app.app_lock.is_locked(), "recording is using ZapFast");
+        app.recording = Some(Recorder::paused_rehearsal());
+        advance(&now, Duration::from_secs(61));
+        app.background_frame(&ctx);
+        assert!(
+            app.app_lock.is_locked(),
+            "a paused take does not keep it open"
+        );
+    }
+
+    #[test]
+    fn locking_discards_a_recording_waiting_in_another_chat() {
+        let mut app = unlocked_app();
+        app.attachment_drafts.insert(
+            "waiting".into(),
+            AttachmentDraft {
+                recording: Some(Recorder::paused_rehearsal()),
+                ..Default::default()
+            },
+        );
+        app.lock_app();
+        assert!(app.app_lock.is_locked());
+        assert!(app.attachment_drafts["waiting"].recording.is_none());
     }
 
     #[test]
