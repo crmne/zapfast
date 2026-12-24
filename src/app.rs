@@ -211,7 +211,8 @@ impl ScrollRoute {
         if input.moved {
             let trackpad_owns_movement =
                 input.trackpad_moved && !input.moved_after_lift && !input.independent_moved;
-            if (input.momentum_moved && input.independent_moved)
+            if input.independent_scroll_took_over
+                || (input.momentum_moved && input.independent_moved)
                 || (!input.momentum_moved
                     && (self.lifted
                         || input.moved_after_lift
@@ -261,6 +262,9 @@ struct ScrollEventSummary {
     momentum_moved: bool,
     /// A regular wheel event can arrive with stale momentum from an older gesture.
     independent_moved: bool,
+    /// An independent wheel superseded momentum removed before egui processed
+    /// this frame, so it must pick its pane without waiting for a terminal.
+    independent_scroll_took_over: bool,
     /// A new contact starts a gesture even if its first frame has no delta.
     trackpad_started: bool,
     /// Whether the touchpad contact remains active after this frame. A
@@ -277,8 +281,29 @@ fn apply_windows_scrolling(
     ctx: &egui::Context,
     stale_message_scroll: bool,
     wheel_action: &mut NativeWheelActionState,
-) {
+) -> bool {
     let original_events = ctx.input(|input| input.events.clone());
+    let independent_scroll_took_over = !stale_message_scroll
+        && original_events.iter().any(|event| match event {
+            egui::Event::MouseWheel { delta, source, .. } => {
+                *delta != egui::Vec2::ZERO
+                    && !matches!(
+                        source,
+                        egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum
+                    )
+            }
+            _ => false,
+        })
+        && original_events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    delta,
+                    source: egui::MouseWheelSource::Momentum,
+                    ..
+                } if *delta != egui::Vec2::ZERO
+            )
+        });
     let events = filter_stale_native_momentum(&original_events, stale_message_scroll, false);
     let options = ctx.options(|options| options.input_options);
     let original_scroll = ctx.input(|input| input.smooth_scroll_delta);
@@ -299,7 +324,7 @@ fn apply_windows_scrolling(
             input.smooth_scroll_delta = other_scroll;
         });
         scrolling.apply(ctx);
-        return;
+        return independent_scroll_took_over;
     }
     let other_events = events
         .iter()
@@ -317,6 +342,7 @@ fn apply_windows_scrolling(
         input.smooth_scroll_delta += native_scroll;
     });
     scrolling.stop();
+    independent_scroll_took_over
 }
 
 #[cfg(windows)]
@@ -13159,7 +13185,7 @@ impl App {
             self.dropping = false;
         } else {
             #[cfg(windows)]
-            {
+            let independent_scroll_took_over = {
                 let current_chat = self.scroll_chat_identity();
                 let stale_message_scroll = self
                     .scroll_route
@@ -13171,11 +13197,14 @@ impl App {
                     ctx,
                     stale_message_scroll,
                     &mut self.scroll_route.native_wheel_action,
-                );
-            }
+                )
+            };
             #[cfg(not(windows))]
-            self.scrolling.apply(ctx);
-            self.route_scroll(ctx);
+            let independent_scroll_took_over = {
+                self.scrolling.apply(ctx);
+                false
+            };
+            self.route_scroll(ctx, independent_scroll_took_over);
             // A menu paste joins the frame's input as the keyboard's own
             // would, so files and pictures still go through the same path.
             // It belongs to the draft that asked for it: a notification or
@@ -13779,8 +13808,9 @@ impl App {
         }
     }
 
-    fn route_scroll(&mut self, ctx: &egui::Context) {
-        let input = ctx.input(|input| Self::scroll_event_summary(&input.events));
+    fn route_scroll(&mut self, ctx: &egui::Context, independent_scroll_took_over: bool) {
+        let mut input = ctx.input(|input| Self::scroll_event_summary(&input.events));
+        input.independent_scroll_took_over = independent_scroll_took_over;
         let gliding = self.scrolling.gliding();
         self.scroll_route
             .route_for_chat(ctx, input, gliding, self.scroll_chat_identity());
@@ -17873,7 +17903,7 @@ mod tests {
                 |ui| {
                     let ctx = ui.ctx().clone();
                     app.scrolling.apply(&ctx);
-                    app.route_scroll(&ctx);
+                    app.route_scroll(&ctx, false);
                 },
             );
             output.textures_delta.clear();
@@ -18323,6 +18353,79 @@ mod tests {
         assert_eq!(observed, independent);
         assert!(summary.moved_after_lift);
         assert_eq!(summary.trackpad_contact_active, Some(false));
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_wheel_takes_over_when_old_momentum_has_no_terminal() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let independent = egui::vec2(0.0, -1.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut summary = ScrollEventSummary::default();
+        let mut scroll_took_over = false;
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.99),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        route.place(
+            ScrollPane::Messages,
+            egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0)),
+        );
+
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -3.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: independent,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                scroll_took_over =
+                    apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                ui.input(|input| {
+                    summary = App::scroll_event_summary(&input.events);
+                    observed = input.smooth_scroll_delta();
+                });
+                summary.independent_scroll_took_over = scroll_took_over;
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, independent, "old inertia is discarded");
+        assert!(summary.independent_moved);
+        assert!(!summary.momentum_moved, "the old momentum was filtered");
+        assert!(scroll_took_over);
         assert_eq!(route.owner, Some(ScrollPane::Chats));
     }
 
@@ -19031,7 +19134,9 @@ mod tests {
                 ],
                 ..Default::default()
             },
-            |ui| apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action),
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+            },
         );
         output.textures_delta.clear();
 
