@@ -6209,7 +6209,8 @@ impl Worker {
                 (Delivery::Read, receipt.read_timestamp),
                 (Delivery::Played, receipt.played_timestamp),
             ] {
-                if let Some(at) = at {
+                // A zero is a time the phone does not have, not a receipt.
+                if let Some(at) = at.filter(|&at| at > 0) {
                     rows.push((recipient.clone(), status, at));
                 }
             }
@@ -27959,6 +27960,38 @@ mod receipt_tests {
             })
             .collect();
         assert_eq!(told, [("one".to_owned(), Delivery::Read)]);
+    }
+
+    /// History writes a zero for a time it does not know (#369).
+    #[test]
+    fn a_zero_receipt_time_in_group_history_is_no_receipt() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let group = "123-456@g.us";
+        worker.archive.ensure_chat(group, "Group").unwrap();
+        worker.store_message(
+            Message {
+                chat: group.into(),
+                ..own_message("m", 90)
+            },
+            None,
+            None,
+        );
+        assert!(worker.save_group_recipients(group, "m", &[ME.into(), PEER.into()]));
+        let receipt = |delivered, read, played| {
+            let mut proto = wa::UserReceipt::default();
+            proto.user_jid = PEER.into();
+            proto.receipt_timestamp = Some(delivered);
+            proto.read_timestamp = Some(read);
+            proto.played_timestamp = Some(played);
+            proto
+        };
+        let status = |worker: &Worker| worker.archive.message(group, "m").unwrap().unwrap().status;
+        worker.file_history_receipts(group, "m", &[receipt(0, 0, 0)]);
+        assert_eq!(status(&worker), Delivery::Sent);
+        worker.file_history_receipts(group, "m", &[receipt(100, 0, 0)]);
+        assert_eq!(status(&worker), Delivery::Delivered);
+        worker.file_history_receipts(group, "m", &[receipt(100, 110, 0)]);
+        assert_eq!(status(&worker), Delivery::Read);
     }
 
     #[test]
