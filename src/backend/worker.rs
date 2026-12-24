@@ -18710,10 +18710,12 @@ mod tests {
             Command::SetKeepChatsArchived(false),
             Command::SearchMessages { query: "a".into() },
             Command::SetDownloadFolder(Some("new".into())),
+            Command::SetAutoDownload(false),
         ] {
             keep_locked_setting(&mut kept, command);
         }
-        assert_eq!(kept.len(), 2, "only the newest of each setting is kept");
+        assert_eq!(kept.len(), 3, "only the newest of each setting is kept");
+        assert_eq!(take_newest_auto_download(&mut kept), Some(false));
         assert!(matches!(kept[0], Command::SetKeepChatsArchived(false)));
         assert!(matches!(
             &kept[1],
@@ -21457,7 +21459,7 @@ mod tests {
         // is_hd_media_path distinguishes HD paths even if the message id ends in "-hd".
         let chat = "peer@s.whatsapp.net";
         let std_path = media_path(Path::new("/cache"), chat, "photo-hd", "image/jpeg", None);
-        let hd_path = media_path(Path::new("/cache"), chat, "photo-hd-hd", "image/jpeg", None);
+        let hd_path = hd_media_path(Path::new("/cache"), chat, "photo-hd", "image/jpeg");
         assert!(!is_hd_media_path(chat, "photo-hd", &std_path));
         assert!(is_hd_media_path(chat, "photo-hd", &hd_path));
     }
