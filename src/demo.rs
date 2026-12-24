@@ -23955,6 +23955,72 @@ mod tests {
         assert!("A forgiving selection target".contains(copied.trim()));
     }
 
+    /// Dragged files open the chat they rest on only where its row can be
+    /// seen, with no dialog over it and no unfinished edit to lose.
+    #[test]
+    fn files_open_only_a_chat_row_within_reach() {
+        for case in ["open", "scrolled", "dialog", "edit"] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let [chat, open, ..] = sample_ids()[..] else {
+                panic!("two chats");
+            };
+            app.open_chat = Some(open.to_owned());
+            let mut time = 10.0;
+            let mut frame = |app: &mut App, files: bool, events: Vec<egui::Event>| {
+                time += 0.4;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 420.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    hovered_files: vec![egui::HoveredFile::default(); usize::from(files)],
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                });
+                output.textures_delta.clear();
+                ctx.data(|data| data.get_temp::<egui::Rect>(crate::ui::chats::chat_row_id(chat)))
+                    .expect("the row is laid out")
+            };
+            frame(&mut app, false, vec![]);
+            let row = frame(&mut app, false, vec![]);
+            let mut at = row.center();
+            match case {
+                "scrolled" => {
+                    let wheel = egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -30.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    };
+                    frame(&mut app, false, vec![egui::Event::PointerMoved(at), wheel]);
+                    frame(&mut app, false, vec![]);
+                    let scrolled = frame(&mut app, false, vec![]);
+                    at.y = row.top() - 10.0;
+                    assert!(scrolled.contains(at), "{scrolled:?} from {row:?}");
+                }
+                "dialog" => app.dialog = Some(crate::model::Dialog::NewContact),
+                "edit" => app.editing = Some("an-edit".into()),
+                _ => {}
+            }
+            frame(&mut app, false, vec![]);
+            app.drop_pointer = Some(at);
+            for _ in 0..4 {
+                frame(&mut app, true, vec![]);
+            }
+            let opened = app.open_chat.as_deref() == Some(chat);
+            assert_eq!(opened, case == "open", "{case}");
+        }
+    }
+
     /// Link navigation uses the painted text bounds, while padding remains
     /// available for selection and reply without opening a browser.
     #[test]

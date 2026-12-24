@@ -1874,7 +1874,20 @@ fn person_row(
 /// once they have rested there long enough, ready for the drop.
 fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, rect: Rect) {
     let now = ui.input(|input| input.time);
-    if app.spring_load(chat, rect, now) {
+    // Not the part of a row scrolled out of view, nor one under a dialog. An
+    // unfinished edit would be lost with its chat, so that one stays open.
+    let reachable = ui.is_enabled()
+        && app.editing.is_none()
+        && app
+            .drop_pointer
+            .and_then(|pointer| ui.ctx().layer_id_at(pointer))
+            .is_none_or(|layer| layer == ui.layer_id());
+    let over = if reachable {
+        rect.intersect(ui.clip_rect())
+    } else {
+        Rect::NOTHING
+    };
+    if app.spring_load(chat, over, now) {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             theme::RADIUS,
