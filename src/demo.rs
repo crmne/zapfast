@@ -3591,6 +3591,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.dialog = app.open_chat.clone().map(Dialog::SendLocation);
                 app.location_draft = "-23.5505, -46.6333".into();
             }
+            "send-contact" => {
+                app.dialog = app.open_chat.clone().map(Dialog::SendContact);
+            }
             "shortcuts" => app.dialog = Some(Dialog::Shortcuts),
             "about" => app.dialog = Some(Dialog::About),
             "failed" => {
@@ -11306,6 +11309,8 @@ mod tests {
             "delete-selection",
             "select-delete",
             "new-contact",
+            "send-contact",
+            "send-contact,light",
             "accounts",
             "accounts,light",
             "accounts-closed",
@@ -28430,8 +28435,8 @@ mod tests {
             (id, ctx.read_response(id).unwrap().rect.center())
         };
         // Row 0 sends files, row 1 takes a photo, row 2 documents, row 3
-        // sends a location, row 4 creates a poll.
-        for row in [0.0, 1.0, 2.0, 3.0, 4.0] {
+        // sends a location, row 4 sends a contact, row 5 creates a poll.
+        for row in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0] {
             let mut app = app();
             app.settings.show_shortcut_hints = false;
             let chat = app.open_chat.clone().unwrap();
@@ -28451,7 +28456,7 @@ mod tests {
             );
             let item = egui::pos2(
                 menu.center().x,
-                menu.top() + menu.height() * (1.0 + 2.0 * row) / 10.0,
+                menu.top() + menu.height() * (1.0 + 2.0 * row) / 12.0,
             );
             click(&mut app, &ctx, item);
             assert!(
@@ -28479,6 +28484,9 @@ mod tests {
             } else if row == 3.0 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::SendLocation(chat)));
+            } else if row == 4.0 {
+                assert_eq!(picked, None);
+                assert_eq!(app.dialog, Some(crate::model::Dialog::SendContact(chat)));
             } else {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::CreatePoll(chat)));
