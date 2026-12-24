@@ -31,8 +31,9 @@ emoji: arrow keys choose, Enter or Tab inserts, and Escape or a space leaves
 the text as typed. A single letter after the colon suggests nothing, so
 emoticons such as `:D` and `:P` send as typed.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
-like WhatsApp, and a message of nothing but emoji shows large. Right-click in
-the composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
+like WhatsApp, and a message of nothing but emoji shows large. The composer
+shows the formatting as you type, with the markers dimmed. Right-click in the
+composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
 **Select all** and **Paste**. Cut and Copy need a selection; Select all and
 Paste are always available, and Paste here stages copied files and pictures the
 same way Ctrl+V (Command+V on macOS) does. Below them are the formatting items:
