@@ -3049,7 +3049,7 @@ impl Worker {
     }
 
     /// Hands the starred list to the interface.
-    fn emit_starred(&mut self) {
+    fn emit_starred(&self) {
         match self.archive.starred(STARRED_LIMIT) {
             Ok(list) => self.emit(Event::StarredList(list)),
             Err(error) => self.emit(Event::Error(error.to_string())),
@@ -13354,10 +13354,15 @@ impl Worker {
             // The interface dropped this message's star when the deletion
             // started; the message is back, so its stars are sent again.
             if let Ok(ids) = self.archive.starred_ids(chat) {
+                let starred = ids.contains(id);
                 self.emit(Event::Stars {
                     chat: chat.to_owned(),
                     ids: ids.into_iter().collect(),
                 });
+                // The open starred list dropped its row too.
+                if starred {
+                    self.emit_starred();
+                }
             }
         }
         self.emit(Event::Error(error));
@@ -15158,20 +15163,19 @@ async fn original_participant(
             .map(|entry| entry.lid.to_string())
             .or(known_lid);
     }
-    Ok(keyed_participant(
-        sender,
-        routing.addressing_mode,
-        lid.as_deref(),
-    ))
+    keyed_participant(sender, routing.addressing_mode, lid.as_deref())
+        .ok_or_else(|| "unknown sender".to_owned())
 }
 
 /// The participant a group message was keyed with: the member's privacy id
-/// in a group addressed by privacy ids, when it is known, otherwise the id
-/// the archive has.
-fn keyed_participant(sender: Jid, mode: AddressingMode, lid: Option<&str>) -> Jid {
-    match (mode, lid) {
-        (AddressingMode::Lid, Some(lid)) if sender.is_pn() => Jid::lid(lid),
-        _ => sender,
+/// in a group addressed by privacy ids, otherwise the id the archive has.
+/// None when that privacy id is unknown: WhatsApp would accept a revoke
+/// naming the number, and nobody's copy would go.
+fn keyed_participant(sender: Jid, mode: AddressingMode, lid: Option<&str>) -> Option<Jid> {
+    if mode == AddressingMode::Lid && sender.is_pn() {
+        lid.map(Jid::lid)
+    } else {
+        Some(sender)
     }
 }
 
@@ -17191,21 +17195,21 @@ mod tests {
         let lid: Jid = "123456789@lid".parse().unwrap();
         assert_eq!(
             keyed_participant(number.clone(), AddressingMode::Lid, Some("123456789")),
-            lid
+            Some(lid.clone())
         );
         assert_eq!(
             keyed_participant(number.clone(), AddressingMode::Pn, Some("123456789")),
-            number,
+            Some(number.clone()),
             "a group addressed by numbers keyed it by number"
         );
         assert_eq!(
-            keyed_participant(number.clone(), AddressingMode::Lid, None),
-            number,
-            "an unknown privacy id leaves the number"
+            keyed_participant(number, AddressingMode::Lid, None),
+            None,
+            "a revoke naming the number would delete nothing"
         );
         assert_eq!(
             keyed_participant(lid.clone(), AddressingMode::Lid, Some("987")),
-            lid
+            Some(lid)
         );
     }
 
@@ -29830,7 +29834,7 @@ mod receipt_tests {
         assert_eq!(known.as_deref(), Some("167650256810092"));
         assert_eq!(
             keyed_participant(number, AddressingMode::Lid, known.as_deref()),
-            "167650256810092@lid".parse::<Jid>().unwrap()
+            Some("167650256810092@lid".parse::<Jid>().unwrap())
         );
         let lid: Jid = "167650256810092@lid".parse().unwrap();
         assert_eq!(worker.known_lid(&lid), None, "already a privacy id");
@@ -31028,18 +31032,24 @@ mod missing_attachment_tests {
         let file = cache.join("starred.jpg");
         std::fs::write(&file, b"jpeg").unwrap();
         let row = stored(&worker, &file);
+        // The starred list leaves out chats it does not know.
+        worker.archive.ensure_chat(&row.chat, "Demo").unwrap();
         worker.archive.star(&row.chat, &row.id, 100).unwrap();
         let (_, restore) = worker.start_revoke(&row.chat, &row.id);
         worker.revoke_failed(&row.chat, &row.id, restore, "offline".to_owned());
-        let stars = events
-            .try_iter()
-            .filter_map(|event| match event {
-                Event::Stars { chat, ids } if chat == row.chat => Some(ids),
-                _ => None,
-            })
-            .last()
-            .expect("stars sent again");
+        let (mut stars, mut list) = (None, None);
+        for event in events.try_iter() {
+            match event {
+                Event::Stars { chat, ids } if chat == row.chat => stars = Some(ids),
+                Event::StarredList(rows) => list = Some(rows),
+                _ => {}
+            }
+        }
+        let stars = stars.expect("stars sent again");
         assert_eq!(stars, [row.id.as_str()], "the star comes back");
+        let list = list.expect("the starred list sent again");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].message.content, row.content, "its row comes back");
     }
 
     #[test]
