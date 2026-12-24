@@ -1,9 +1,9 @@
 //! Draws on, crops and turns a staged picture over the whole window, before
 //! it is sent.
 
-use egui::{Align, Color32, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Align, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
-use super::widgets;
+use super::{mirror, widgets};
 use crate::app::{App, Pending};
 use crate::bidi::ResponseExt as _;
 use crate::model::{
@@ -109,6 +109,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut marks_layers = std::mem::take(&mut app.picture_marks);
     let palette = app.palette;
     let locale = app.locale;
+    let rtl = locale.rtl();
     let mut brush = app.picture_brush;
     // Captured before the edit is borrowed mutably, so the closure does not
     // need the whole app.
@@ -171,7 +172,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(top)
-                    .layout(Layout::left_to_right(Align::Center)),
+                    .layout(mirror::start_to_end(rtl, Align::Center)),
                 |ui| {
                     if let Some(tool) = tools(ui, palette, locale, brush.tool) {
                         edit.pick_tool(&mut brush, tool);
@@ -184,7 +185,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(top)
-                    .layout(Layout::right_to_left(Align::Center)),
+                    .layout(mirror::end_to_start(rtl, Align::Center)),
                 |ui| {
                     let close = crate::i18n::gettext(locale, "Cancel (Esc)");
                     if theme::icon_button(
@@ -225,20 +226,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(inks_row)
-                        .layout(Layout::left_to_right(Align::Center)),
+                        .layout(mirror::start_to_end(rtl, Align::Center)),
                     |ui| inks(ui, palette, locale, &mut brush),
                 );
             }
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(buttons_row)
-                    .layout(Layout::right_to_left(Align::Center)),
+                    .layout(mirror::end_to_start(rtl, Align::Center)),
                 |ui| {
                     let reset = crate::i18n::gettext(locale, "Reset");
                     if theme::pill_button(ui, &palette, &reset, false).clicked() {
                         change = Some(Change::Reset);
                     }
-                    for (icon, label, step) in [
+                    // A turn is a side of the picture, not of the reading
+                    // direction: Turn left stays left of Turn right.
+                    let mut turns = [
                         (
                             Icon::RotateRight,
                             crate::i18n::gettext(locale, "Turn right"),
@@ -249,7 +252,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             crate::i18n::gettext(locale, "Turn left"),
                             Change::Turn { clockwise: false },
                         ),
-                    ] {
+                    ];
+                    if rtl {
+                        turns.reverse();
+                    }
+                    for (icon, label, step) in turns {
                         if theme::icon_button(
                             ui,
                             icon,
@@ -287,7 +294,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             let faded = palette.dim.gamma_multiply(0.5);
                             (faded, faded)
                         };
-                        if theme::icon_button(ui, icon, 18.0, color, hover, &label).clicked() {
+                        if theme::icon_button(
+                            ui,
+                            mirror::icon(icon, rtl),
+                            18.0,
+                            color,
+                            hover,
+                            &label,
+                        )
+                        .clicked()
+                        {
                             change = Some(step);
                         }
                     }

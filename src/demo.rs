@@ -13909,6 +13909,26 @@ mod tests {
         }
     }
 
+    /// Mirrored, the picture editor's tools start on the right and its keep
+    /// and reset buttons end on the left; turning left stays on the left.
+    #[test]
+    fn the_picture_editor_is_mirrored_for_right_to_left_languages() {
+        use crate::i18n::{Locale, gettext};
+        for locale in [Locale::English, Locale::Arabic] {
+            let (ctx, _) = painted_texts_in(locale, "picture-marks");
+            let x = |tip: &'static str| {
+                let id = crate::ui::focus::named_button(&ctx, &gettext(locale, tip))
+                    .unwrap_or_else(|| panic!("{tip} is drawn"));
+                let x = ctx.read_response(id).expect("a response").rect.center().x;
+                if locale.rtl() { 1180.0 - x } else { x }
+            };
+            let across = ["Crop", "Pen", "Pixelate", "Keep changes", "Cancel (Esc)"].map(x);
+            assert!(across.is_sorted(), "{locale:?}: {across:?}");
+            assert!(x("Undo") < x("Redo"), "{locale:?}");
+            assert_eq!(x("Turn left") < x("Turn right"), !locale.rtl());
+        }
+    }
+
     /// The community overview's header is the chat header's height, and its
     /// contents keep the same room on the left and the right.
     #[test]

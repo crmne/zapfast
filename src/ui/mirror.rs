@@ -130,6 +130,8 @@ pub fn icon(icon: crate::theme::Icon, rtl: bool) -> crate::theme::Icon {
         Icon::ArrowRight => Icon::ArrowLeft,
         Icon::ChevronLeft => Icon::ChevronRight,
         Icon::ChevronRight => Icon::ChevronLeft,
+        Icon::Undo => Icon::Redo,
+        Icon::Redo => Icon::Undo,
         other => other,
     }
 }
