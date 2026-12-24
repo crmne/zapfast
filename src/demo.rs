@@ -19700,6 +19700,17 @@ mod tests {
                     panic!("the empty conversation space offers Close chat: {nodes:?}")
                 })
                 .2;
+            let menu = ctx
+                .memory(|memory| {
+                    memory.area_rect(crate::ui::conversation::background_menu_id(
+                        app.open_chat.as_deref().expect("a chat is open"),
+                    ))
+                })
+                .expect("the menu is on screen");
+            assert!(
+                menu.width() < 250.0,
+                "the menu fits its one item, not the whole conversation: {menu:?}"
+            );
             click(&mut app, &ctx, close, egui::PointerButton::Primary);
             assert!(
                 app.open_chat.is_none(),

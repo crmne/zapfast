@@ -4513,11 +4513,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             if secondary.is_some() && over_row {
                 egui::Popup::close_id(ui.ctx(), background_menu_id(&chat.id));
             } else {
+                let close_label = crate::i18n::gettext(view.locale, "Close chat");
                 egui::Popup::context_menu(&background)
                     .id(background_menu_id(&chat.id))
+                    .width(widgets::menu_width(ui, &[close_label.as_ref()], true))
                     .frame(widgets::menu_frame(&palette))
                     .show(|ui| {
-                        let close_label = crate::i18n::gettext(view.locale, "Close chat");
                         if widgets::menu_item(ui, &palette, Some(Icon::X), close_label.as_ref()) {
                             actions.push(Action::CloseChat);
                             ui.close();
