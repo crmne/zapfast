@@ -2209,12 +2209,13 @@ fn confirm_remove_member(app: &mut App, ui: &mut egui::Ui, chat: &str, member: &
     );
     theme::paragraph(
         ui,
-        crate::i18n::gettext(
-            locale,
-            "{name} will no longer receive messages from {group}. You can add them again later.",
-        )
-        .replace("{name}", &name)
-        .replace("{group}", &group),
+        crate::i18n::fill(
+            &crate::i18n::gettext(
+                locale,
+                "{name} will no longer receive messages from {group}. You can add them again later.",
+            ),
+            &[("name", &name), ("group", &group)],
+        ),
         theme::regular(13.5),
         palette.text,
     );

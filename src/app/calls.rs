@@ -682,12 +682,16 @@ impl App {
             .unwrap_or_else(|| update.chat.clone());
         let caller = self.display_name(&caller);
         if crate::model::ChatKind::from_id(&update.chat) == crate::model::ChatKind::Group {
-            crate::i18n::gettext(
-                self.locale,
-                "{caller} is calling {group}. ZapFast can't join group calls yet: answer on your phone.",
+            crate::i18n::fill(
+                &crate::i18n::gettext(
+                    self.locale,
+                    "{caller} is calling {group}. ZapFast can't join group calls yet: answer on your phone.",
+                ),
+                &[
+                    ("caller", &caller),
+                    ("group", &self.chat_title_of(&update.chat)),
+                ],
             )
-            .replace("{caller}", &caller)
-            .replace("{group}", &self.chat_title_of(&update.chat))
         } else {
             // A call among several people with no group behind it.
             crate::i18n::gettext(

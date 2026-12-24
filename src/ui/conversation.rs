@@ -4217,19 +4217,21 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                                 .chars()
                                                 .take(120)
                                                 .collect();
-                                            let label = crate::i18n::gettext(
+                                            let time = crate::util::moment_stamp(
                                                 view.locale,
-                                                "Select message from {sender}, {time}: {summary}",
-                                            )
-                                            .replace("{sender}", &sender)
-                                            .replace(
-                                                "{time}",
-                                                &crate::util::moment_stamp(
+                                                message.timestamp,
+                                            );
+                                            let label = crate::i18n::fill(
+                                                &crate::i18n::gettext(
                                                     view.locale,
-                                                    message.timestamp,
+                                                    "Select message from {sender}, {time}: {summary}",
                                                 ),
-                                            )
-                                            .replace("{summary}", &summary);
+                                                &[
+                                                    ("sender", &sender),
+                                                    ("time", &time),
+                                                    ("summary", &summary),
+                                                ],
+                                            );
                                             egui::WidgetInfo::selected(
                                                 egui::Role::CheckBox,
                                                 pick.enabled(),

@@ -5495,10 +5495,11 @@ impl App {
                     match result {
                         Ok(Some((path, counts))) => self.toast(
                             crate::i18n::gettext(self.locale, "Saved {path}. Messages: {messages}; attachments: {files}; unavailable: {missing}.")
-                                .replace("{path}", &path.display().to_string())
                                 .replace("{messages}", &counts.messages.to_string())
                                 .replace("{files}", &counts.files.to_string())
-                                .replace("{missing}", &counts.missing.to_string()),
+                                .replace("{missing}", &counts.missing.to_string())
+                                // Last: the folder's name may hold any of these.
+                                .replace("{path}", &path.display().to_string()),
                         ),
                         Ok(None) => {}
                         Err(error) => self.toast_error(error),
