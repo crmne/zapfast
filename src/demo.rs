@@ -6177,6 +6177,60 @@ mod tests {
         );
     }
 
+    /// The reaction chip shows only emoji and a count, so who reacted is its
+    /// description for a screen reader, whether or not the tooltip is open.
+    #[test]
+    fn a_reaction_chip_describes_who_reacted() {
+        let mut app = app();
+        let group = SAMPLES[1].id;
+        app.open_chat = Some(group.into());
+        let mut row = message(
+            group,
+            "fixture-reaction",
+            false,
+            crate::util::now(),
+            Content::text("Hello"),
+        );
+        row.reactions = vec![crate::model::Reaction {
+            sender: "me".into(),
+            from_me: true,
+            emoji: "👍".into(),
+        }];
+        app.conversations.get_mut(group).unwrap().messages = vec![row];
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let mut described = false;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            described = output
+                .platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.description()
+                        .is_some_and(|text| text.starts_with("👍: ") && text.contains("You"))
+                });
+        }
+        assert!(described, "the chip says who reacted");
+    }
+
     #[test]
     fn phone_number_link_opens_its_actions_from_the_keyboard() {
         let mut app = app();

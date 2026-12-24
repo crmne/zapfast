@@ -7666,6 +7666,10 @@ fn reactions(ui: &mut egui::Ui, view: &View<'_>, message: &Message, actions: &mu
             }
         });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    // A drawn tooltip describes nothing to a screen reader, as a text one does.
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(reaction_tooltip_lines(&groups, name).join("\n"));
+    });
     egui::Popup::menu(&response)
         .id(bubble_id(&message.chat, &message.id).with("reaction-list"))
         .width(280.0)
