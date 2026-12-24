@@ -13660,7 +13660,8 @@ struct PasteKeys {
     /// `App::paste_shift_insert` turned a Shift+Insert press of this frame
     /// into a `Paste`.
     shift_insert: bool,
-    /// When Shift was last seen down without Ctrl/Cmd.
+    /// When Shift was last seen down without Ctrl/Cmd, forgotten once
+    /// Ctrl/Cmd goes down: Ctrl+Insert copies.
     shift_at: Option<f64>,
     /// An Insert press reached us since its last release, so that release is
     /// not Shift+Insert, whose press Windows' egui-winit swallows.
@@ -13673,6 +13674,9 @@ struct PasteKeys {
     insert_pasted: bool,
     /// The held Shift+Insert staged an attachment.
     insert_staged: bool,
+    /// This frame repeated a press that staged an attachment, even if its
+    /// release came in the same frame.
+    repeated_staged: bool,
 }
 
 impl PasteKeys {
@@ -13683,6 +13687,7 @@ impl PasteKeys {
     fn read(&mut self, input: &egui::InputState) -> bool {
         let now = input.time;
         let shift_insert = std::mem::take(&mut self.shift_insert);
+        self.repeated_staged = false;
         if !input.focused {
             *self = Self::default();
             return false;
@@ -13707,6 +13712,7 @@ impl PasteKeys {
                     self.shift = true;
                     self.shift_at = Some(now);
                     requested |= !self.insert_held;
+                    self.repeated_staged |= self.insert_held && self.insert_staged;
                     self.insert_held = true;
                     self.insert_pasted = true;
                 }
@@ -13714,6 +13720,7 @@ impl PasteKeys {
                     // egui-winit turns every repeat of a held Ctrl/Cmd+V
                     // into another `Paste`; only the first one asks.
                     if self.held {
+                        self.repeated_staged |= self.staged;
                         continue;
                     }
                     self.held = self.command;
@@ -13737,12 +13744,8 @@ impl PasteKeys {
                             self.typed_insert = true;
                             continue;
                         }
-                        // Ctrl+Insert copies, and its press is swallowed on
-                        // Windows too.
-                        requested |= !self.typed_insert
-                            && !self.insert_pasted
-                            && recent(self.shift_at)
-                            && !recent(self.command_at);
+                        requested |=
+                            !self.typed_insert && !self.insert_pasted && recent(self.shift_at);
                         self.typed_insert = false;
                         self.insert_pasted = false;
                         self.shift_at = None;
@@ -13812,6 +13815,9 @@ impl PasteKeys {
             // Nothing repeats once Shift is up.
             self.release_insert();
         }
+        if down {
+            self.shift_at = None;
+        }
         self.command = down;
         self.shift = modifiers.shift;
     }
@@ -13835,7 +13841,7 @@ impl PasteKeys {
     /// A repeat of a press that staged an attachment: its text must not
     /// reach the composer either.
     fn repeating_staged(&self) -> bool {
-        (self.held && self.staged) || (self.insert_held && self.insert_staged)
+        self.repeated_staged
     }
 }
 
@@ -19607,9 +19613,41 @@ mod tests {
             keys.staged();
             assert!(!paste_request(&mut keys, &ctx, 3.1, vec![paste()]));
             assert!(keys.repeating_staged());
-            assert!(!paste_request(&mut keys, &ctx, 3.2, release));
+            assert!(!paste_request(&mut keys, &ctx, 3.2, release.clone()));
             assert!(!keys.repeating_staged());
+
+            // The last repeat and the release may share a frame.
+            assert!(paste_request(
+                &mut keys,
+                &ctx,
+                4.0,
+                vec![up(), down(), paste()]
+            ));
+            keys.staged();
+            let last = [vec![paste()], release].concat();
+            assert!(!paste_request(&mut keys, &ctx, 4.1, last));
+            assert!(keys.repeating_staged(), "its text stays out of the draft");
         }
+    }
+
+    /// A Ctrl shortcut just before does not hide a swallowed Shift+Insert
+    /// (#1615).
+    #[test]
+    fn a_swallowed_shift_insert_right_after_a_copy_still_asks() {
+        const NONE: egui::Modifiers = egui::Modifiers::NONE;
+        let ctx = egui::Context::default();
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        let mut keys = PasteKeys::default();
+        let copy = vec![
+            egui::Event::ModifiersChanged(ctrl),
+            egui::Event::Copy,
+            egui::Event::ModifiersChanged(NONE),
+        ];
+        assert!(!paste_request(&mut keys, &ctx, 1.0, copy));
+        let shift = egui::Event::ModifiersChanged(egui::Modifiers::SHIFT);
+        assert!(!paste_request(&mut keys, &ctx, 1.1, vec![shift]));
+        let release = vec![insert_key(false, egui::Modifiers::SHIFT)];
+        assert!(paste_request(&mut keys, &ctx, 1.2, release));
     }
 
     /// Insert alone, and the copy Windows makes of Ctrl+Insert, are no paste
