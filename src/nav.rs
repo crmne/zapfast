@@ -37,6 +37,14 @@ impl History {
             .is_some_and(|current| current.page == *page && current.chat.as_deref() == chat)
     }
 
+    /// The chats of the places the reader left, the newest first.
+    pub fn past_chats(&self) -> impl Iterator<Item = &ChatId> {
+        self.past
+            .iter()
+            .rev()
+            .filter_map(|location| location.chat.as_ref())
+    }
+
     /// Records `location` as the place now showing. Visiting a new place drops
     /// the forward history, as a browser does.
     pub fn visit(&mut self, location: Location) {

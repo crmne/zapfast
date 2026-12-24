@@ -46,8 +46,6 @@ pub struct Account {
     pub contacts: HashMap<String, Contact>,
     pub conversations: HashMap<ChatId, Conversation>,
     pub open_chat: Option<ChatId>,
-    /// Recently visited chat ids in this account, most recent first.
-    pub mru_chats: Vec<ChatId>,
     /// The background-history state last sent to this account's worker: the
     /// switch and the chat on screen.
     pub(crate) prefetch_sent: Option<(bool, Option<ChatId>)>,
@@ -275,7 +273,6 @@ impl Account {
             contacts: HashMap::new(),
             conversations: HashMap::new(),
             open_chat,
-            mru_chats: Vec::new(),
             prefetch_sent: None,
             scroll_chat_into_view: None,
             drafts: HashMap::new(),

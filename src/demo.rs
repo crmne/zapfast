@@ -3618,28 +3618,24 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     .push(crate::model::Action::PickContact(SAMPLES[2].id.to_owned()));
             }
             "shortcuts" => app.dialog = Some(Dialog::Shortcuts),
-            "quick-switcher" => {
-                // Seed realistic MRU history and a fuzzy query showing
-                // highlighted matches, unread/muted/pinned badges, and the
-                // archived pill (while keeping locked chats hidden).
-                app.account_mut().mru_chats = vec![
-                    SAMPLES[0].id.into(),
-                    SAMPLES[1].id.into(),
-                    SAMPLES[2].id.into(),
-                ];
+            "quick-switcher" | "quick-switcher-empty" => {
+                // Leave a few chats behind, so the list opens on the recent
+                // ones. Locked chats stay hidden.
+                for sample in [2, 1, 0] {
+                    app.nav_history.visit(crate::nav::Location {
+                        page: app.page.clone(),
+                        chat: Some(SAMPLES[sample].id.into()),
+                    });
+                }
+                app.nav_history.visit(crate::nav::Location {
+                    page: app.page.clone(),
+                    chat: app.open_chat.clone(),
+                });
                 app.quick_switcher.open();
                 app.refresh_quick_switcher();
-                app.quick_switcher.set_query("el".into());
-                app.quick_switcher.focus_input = false;
-            }
-            "quick-switcher-empty" => {
-                app.account_mut().mru_chats = vec![
-                    SAMPLES[0].id.into(),
-                    SAMPLES[1].id.into(),
-                    SAMPLES[2].id.into(),
-                ];
-                app.quick_switcher.open();
-                app.refresh_quick_switcher();
+                if part == "quick-switcher" {
+                    app.quick_switcher.set_query("el".into());
+                }
                 app.quick_switcher.focus_input = false;
             }
             "about" => app.dialog = Some(Dialog::About),

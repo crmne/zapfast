@@ -1,9 +1,7 @@
-//! Floating `<Cmd+P>` Fuzzy Quick-Switcher palette.
+//! The floating `Cmd/Ctrl+P` quick switcher.
 //!
 //! Draws over any view (including a hidden sidebar or open photo viewer) and
 //! pushes [`Action`]s without mutating application state directly.
-
-use std::ops::Range;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Order, Rect, Sense, Stroke,
@@ -13,7 +11,7 @@ use egui::{
 use crate::app::App;
 use crate::i18n::gettext;
 use crate::model::Action;
-use crate::quick_switcher::{Candidate, MatchItem};
+use crate::quick_switcher::Candidate;
 use crate::theme::{self, Icon, Palette};
 
 use super::widgets;
@@ -274,7 +272,7 @@ fn draw_results(
         ui.painter().text(
             pos2(rect.center().x, rect.top() + 100.0),
             Align2::CENTER_CENTER,
-            gettext(locale, "Try a name, initials, or phone number."),
+            gettext(locale, "Try a name or phone number."),
             theme::regular(12.5),
             palette.dim,
         );
@@ -324,29 +322,23 @@ fn draw_results(
     let mut hovered_row: Option<usize> = None;
 
     scroll.show_rows(ui, ROW_HEIGHT, count, |ui, range| {
-        let visible: Vec<(usize, MatchItem, Candidate)> = range
-            .clone()
+        let visible: Vec<(usize, Candidate)> = range
             .filter_map(|row_idx| {
-                let item = app.quick_switcher.results.get(row_idx)?.clone();
-                let cand = app
-                    .quick_switcher
-                    .candidates
-                    .get(item.candidate_index)?
-                    .clone();
-                Some((row_idx, item, cand))
+                let index = *app.quick_switcher.results.get(row_idx)?;
+                let cand = app.quick_switcher.candidates.get(index)?.clone();
+                Some((row_idx, cand))
             })
             .collect();
 
-        for (row_idx, item, cand) in visible {
+        for (row_idx, cand) in visible {
             let is_selected = row_idx == selected;
-            let picture = app.avatar_in(&cand.account, &cand.chat_id);
+            let picture = app.avatar(&cand.chat_id);
             let response = draw_row(
                 ui,
                 palette,
                 locale,
                 width,
                 &cand,
-                &item.title_highlights,
                 picture.as_deref(),
                 is_selected,
             );
@@ -375,7 +367,6 @@ fn draw_row(
     locale: crate::i18n::Locale,
     width: f32,
     cand: &Candidate,
-    highlights: &[Range<usize>],
     picture: Option<&std::path::Path>,
     selected: bool,
 ) -> egui::Response {
@@ -488,22 +479,12 @@ fn draw_row(
             badge_right -= 18.0;
         }
 
-        // Optional inline pills on the title line (Archived, Account tag, Lock).
+        // Optional inline pills on the title line (Archived, Lock).
         let mut title_right = if stamp_galley.is_empty() {
             right_edge
         } else {
             right_edge - stamp_galley.size().x - 8.0
         };
-        if let Some(account_label) = &cand.account_label {
-            let pill_w = paint_tag_pill(
-                ui,
-                palette,
-                pos2(title_right, title_y + 8.5),
-                account_label,
-                palette.secondary,
-            );
-            title_right -= pill_w + 6.0;
-        }
         if cand.archived {
             let label = gettext(locale, "Archived");
             let pill_w = paint_tag_pill(
@@ -522,28 +503,20 @@ fn draw_row(
             title_right -= 16.0;
         }
 
-        // Chat title with bold + accent-tinted matched characters.
-        let title_width = (title_right - text_left).max(24.0);
-        let highlight_color = if palette.dark {
-            palette.accent_hover
+        let title_font = if unread {
+            theme::semibold(14.0)
         } else {
-            palette.accent
+            theme::medium(14.0)
         };
-        paint_highlighted_title(
+        widgets::line(
             ui,
-            pos2(text_left, title_y),
-            title_width,
             &cand.title,
-            highlights,
-            if unread {
-                theme::semibold(14.0)
-            } else {
-                theme::medium(14.0)
-            },
-            theme::bold(14.0),
+            title_font,
             palette.text,
-            highlight_color,
-        );
+            (title_right - text_left).max(24.0),
+            1,
+        )
+        .paint(ui, pos2(text_left, title_y), palette.text);
 
         // Secondary snippet (draft, last message, phone number, or member count).
         let sub_width = (badge_right - text_left).max(24.0);
@@ -640,7 +613,7 @@ fn draw_footer(app: &App, ui: &mut egui::Ui, palette: &Palette, width: f32) {
         }
     }
 
-    // Right side: match count while searching, or Ctrl+Tab keycap hint when empty.
+    // Right side: match count while searching.
     if !app.quick_switcher.query.trim().is_empty() {
         let n = app.quick_switcher.results.len();
         let right_text = if n == 1 {
@@ -660,28 +633,6 @@ fn draw_footer(app: &App, ui: &mut egui::Ui, palette: &Palette, width: f32) {
                 right_galley,
                 palette.dim,
             );
-        }
-    } else {
-        let recent_label = gettext(locale, "Recent");
-        let recent_galley = ui.painter().layout_no_wrap(
-            recent_label.into_owned(),
-            theme::regular(11.5),
-            palette.dim,
-        );
-        let cap = if cfg!(target_os = "macos") {
-            "⌃Tab"
-        } else {
-            "Ctrl+Tab"
-        };
-        let label_left = rect.right() - 14.0 - recent_galley.size().x;
-        let cap_right = label_left - 5.0;
-        if cap_right - 46.0 > x {
-            ui.painter().galley(
-                pos2(label_left, cy - recent_galley.size().y / 2.0),
-                recent_galley,
-                palette.dim,
-            );
-            paint_keycap(ui, palette, pos2(cap_right, cy), cap, Align::Max);
         }
     }
 }
@@ -740,7 +691,7 @@ fn paint_return_hint(ui: &egui::Ui, palette: &Palette, right_center: egui::Pos2)
     paint_keycap(ui, palette, right_center, "↵", Align::Max)
 }
 
-/// Paints a compact inline tag pill (e.g. "Archived" or multi-account label),
+/// Paints a compact inline tag pill (e.g. "Archived"),
 /// right-aligned at `right_center`, returning its width.
 fn paint_tag_pill(
     ui: &egui::Ui,
@@ -773,132 +724,6 @@ fn paint_tag_pill(
         text_color,
     );
     w
-}
-
-/// Expands byte highlight ranges onto extended grapheme cluster boundaries of
-/// `text` and merges touching or overlapping ranges so emoji skin tones, ZWJ
-/// sequences, and combining marks are never split across `emoji::append` calls.
-fn align_highlights_to_graphemes(text: &str, highlights: &[Range<usize>]) -> Vec<Range<usize>> {
-    use unicode_segmentation::UnicodeSegmentation;
-
-    if text.is_empty() || highlights.is_empty() {
-        return Vec::new();
-    }
-    let graphemes: Vec<Range<usize>> = text
-        .grapheme_indices(true)
-        .map(|(start, grapheme)| start..(start + grapheme.len()))
-        .collect();
-    if graphemes.is_empty() {
-        return Vec::new();
-    }
-
-    let mut aligned: Vec<Range<usize>> = Vec::with_capacity(highlights.len());
-    for range in highlights {
-        if range.start >= range.end || range.end > text.len() {
-            continue;
-        }
-        let first_idx = graphemes.partition_point(|g| g.end <= range.start);
-        let end_idx = graphemes.partition_point(|g| g.start < range.end);
-        if first_idx < end_idx {
-            let start = graphemes[first_idx].start;
-            let end = graphemes[end_idx - 1].end;
-            aligned.push(start..end);
-        }
-    }
-    if aligned.len() <= 1 {
-        return aligned;
-    }
-    aligned.sort_unstable_by_key(|r| (r.start, r.end));
-    let mut write = 0usize;
-    for read in 1..aligned.len() {
-        if aligned[read].start <= aligned[write].end {
-            aligned[write].end = aligned[write].end.max(aligned[read].end);
-        } else {
-            write += 1;
-            aligned[write] = aligned[read].clone();
-        }
-    }
-    aligned.truncate(write + 1);
-    aligned
-}
-
-/// Paints a single-line chat title with bold + accent-tinted highlight spans.
-/// Safe on all UTF-8 inputs (multi-byte, emoji, combining marks, CJK, RTL).
-#[allow(clippy::too_many_arguments)]
-fn paint_highlighted_title(
-    ui: &egui::Ui,
-    pos: egui::Pos2,
-    max_width: f32,
-    title: &str,
-    highlights: &[Range<usize>],
-    normal_font: egui::FontId,
-    bold_font: egui::FontId,
-    normal_color: Color32,
-    highlight_color: Color32,
-) {
-    let single = title.lines().next().unwrap_or_default();
-    let aligned = align_highlights_to_graphemes(single, highlights);
-    if aligned.is_empty() {
-        let line = widgets::line(ui, single, normal_font, normal_color, max_width, 1);
-        line.paint(ui, pos, normal_color);
-        return;
-    }
-
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = max_width;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-
-    let normal_fmt = egui::TextFormat::simple(normal_font, normal_color);
-    let bold_fmt = egui::TextFormat::simple(bold_font, highlight_color);
-    let mut placements = Vec::new();
-    let mut cursor = 0usize;
-
-    for range in &aligned {
-        let start = range.start;
-        let end = range.end;
-        if start < cursor
-            || start >= end
-            || end > single.len()
-            || !single.is_char_boundary(start)
-            || !single.is_char_boundary(end)
-        {
-            continue;
-        }
-        if start > cursor {
-            crate::emoji::append(
-                ui,
-                &mut job,
-                &mut placements,
-                &single[cursor..start],
-                &normal_fmt,
-            );
-        }
-        crate::emoji::append(
-            ui,
-            &mut job,
-            &mut placements,
-            &single[start..end],
-            &bold_fmt,
-        );
-        cursor = end;
-    }
-    if cursor < single.len() {
-        crate::emoji::append(
-            ui,
-            &mut job,
-            &mut placements,
-            &single[cursor..],
-            &normal_fmt,
-        );
-    }
-
-    let galley = crate::bidi::layout_job(ui, job);
-    let clip = Rect::from_min_size(pos, vec2(max_width, galley.size().y.max(20.0)));
-    let painter = ui.painter().with_clip_rect(clip);
-    painter.galley(pos, galley.clone(), normal_color);
-    crate::emoji::paint(ui, &galley, pos, &placements);
 }
 
 /// Returns the smallest vertical scroll offset that keeps `row` fully visible.
@@ -982,31 +807,5 @@ mod tests {
             },
         );
         output.textures_delta.clear();
-    }
-
-    #[test]
-    fn highlight_ranges_preserve_skin_tone_and_zwj_emoji_clusters() {
-        let thumbs = "👍🏽 Team";
-        let thumbs_match = crate::quick_switcher::fuzzy_match(thumbs, "👍").unwrap();
-        let aligned = align_highlights_to_graphemes(thumbs, &thumbs_match.ranges);
-        assert_eq!(aligned, vec![0.."👍🏽".len()]);
-        assert_eq!(&thumbs[aligned[0].clone()], "👍🏽");
-
-        let thumbs_and_t = crate::quick_switcher::fuzzy_match(thumbs, "👍 t").unwrap();
-        let aligned_multi = align_highlights_to_graphemes(thumbs, &thumbs_and_t.ranges);
-        let slices: Vec<&str> = aligned_multi.iter().map(|r| &thumbs[r.clone()]).collect();
-        assert_eq!(slices, vec!["👍🏽", "T"]);
-
-        let family = "👨‍👩‍👧‍👦 Family";
-        let fam_first = crate::quick_switcher::fuzzy_match(family, "👨").unwrap();
-        let aligned_first = align_highlights_to_graphemes(family, &fam_first.ranges);
-        assert_eq!(aligned_first, vec![0.."👨‍👩‍👧‍👦".len()]);
-        assert_eq!(&family[aligned_first[0].clone()], "👨‍👩‍👧‍👦");
-
-        // Two code points matched inside the same ZWJ cluster merge into one span.
-        let fam_two = crate::quick_switcher::fuzzy_match(family, "👨👧").unwrap();
-        let aligned_two = align_highlights_to_graphemes(family, &fam_two.ranges);
-        assert_eq!(aligned_two, vec![0.."👨‍👩‍👧‍👦".len()]);
-        assert_eq!(&family[aligned_two[0].clone()], "👨‍👩‍👧‍👦");
     }
 }

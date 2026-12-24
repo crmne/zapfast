@@ -961,7 +961,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// Places visited in this window, for the mouse's back and forward
     /// buttons. Cleared when the account on screen changes.
-    nav_history: History,
+    pub(crate) nav_history: History,
     /// Chat filter in the forwarding destination dialog.
     pub forward_search: String,
     /// Recipients chosen in the forwarding dialog, all chats of the account
@@ -1230,7 +1230,7 @@ pub struct App {
     announced_offline: bool,
     /// "Connecting" is spoken once per offline episode, not on every retry.
     announced_connecting: bool,
-    /// Floating `<Cmd+P>` fuzzy Quick-Switcher palette and MRU cycle state.
+    /// The floating `Cmd/Ctrl+P` quick switcher.
     pub quick_switcher: crate::quick_switcher::QuickSwitcherState,
     /// Whether an IME composition preedit is active.
     pub ime_composing: bool,
@@ -2381,7 +2381,6 @@ impl App {
         self.park_composer();
         self.clear_account_ui();
         self.quick_switcher.close();
-        self.quick_switcher.mru_cycle = None;
         self.active = index;
         self.adding_account = false;
         if let Some(abandoned) = abandoned {
@@ -2603,7 +2602,6 @@ impl App {
             self.park_composer();
             self.clear_account_ui();
             self.quick_switcher.close();
-            self.quick_switcher.mru_cycle = None;
         }
         self.accounts[index].backend.shutdown();
         // The backend ends its call on the way out; the surface goes with it.
@@ -2657,7 +2655,6 @@ impl App {
         self.flush_open_draft();
         self.clear_chat_lock_entry();
         self.quick_switcher.close();
-        self.quick_switcher.mru_cycle = None;
         if self.dialog == Some(Dialog::UnlockLockedChats) {
             self.dialog = None;
         }
@@ -3524,11 +3521,6 @@ impl App {
         self.chats.iter_mut().find(|chat| chat.id == id)
     }
 
-    #[cfg(test)]
-    pub(crate) fn forget_chat_for_test(&mut self, id: &str) {
-        self.forget_chat(id);
-    }
-
     /// Drops every trace of a chat that no longer exists. Unlike hiding a
     /// locked chat this discards the draft, because there is nothing left to
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
@@ -3537,15 +3529,8 @@ impl App {
         self.forward_titles.borrow_mut().clear();
         self.clear_chat_notifications(id);
         self.chats.retain(|chat| chat.id != id);
-        crate::quick_switcher::forget_mru(&mut self.account_mut().mru_chats, id);
         if !self.events_hidden {
             self.quick_switcher.dirty = true;
-        }
-        let account_id = self.account().id.clone();
-        if self.quick_switcher.mru_cycle.as_ref().is_some_and(|cycle| {
-            cycle.account == account_id && cycle.order.iter().any(|chat| chat == id)
-        }) {
-            self.quick_switcher.mru_cycle = None;
         }
         self.conversations.remove(id);
         // The recorded places belong to the account on screen, and chat ids
@@ -3581,12 +3566,6 @@ impl App {
         self.clear_chat_notifications(id);
         if !self.events_hidden {
             self.quick_switcher.dirty = true;
-        }
-        let account_id = self.account().id.clone();
-        if self.quick_switcher.mru_cycle.as_ref().is_some_and(|cycle| {
-            cycle.account == account_id && cycle.order.iter().any(|chat| chat == id)
-        }) {
-            self.quick_switcher.mru_cycle = None;
         }
         self.search_hits.retain(|message| message.chat != id);
         // A locked or deleted chat keeps none of its pinned words on screen.
@@ -4618,16 +4597,7 @@ impl App {
         self.account_mut().avatar(id)
     }
 
-    /// Returns or requests a cached profile picture from a specific account.
-    pub fn avatar_in(&mut self, account: &AccountId, id: &str) -> Option<PathBuf> {
-        let index = self
-            .accounts
-            .iter()
-            .position(|candidate| &candidate.id == account)?;
-        self.accounts[index].avatar(id)
-    }
-
-    /// Rebuilds the `<Cmd+P>` Quick-Switcher candidate index for the active
+    /// Rebuilds the quick switcher's candidates for the active
     /// account, strictly respecting chat lock and community parent rules.
     pub fn refresh_quick_switcher(&mut self) {
         let locked_open = self.locked_folder_open();
@@ -4638,7 +4608,7 @@ impl App {
         let locale = self.locale;
         let now = crate::util::now();
         let account_id = self.account().id.clone();
-        let mru = self.account().mru_chats.clone();
+        let recent: Vec<ChatId> = self.nav_history.past_chats().cloned().collect();
         let open_here = self.open_chat.clone();
         let chats = self.chats.clone();
         let mut candidates = Vec::new();
@@ -4691,118 +4661,31 @@ impl App {
             } else {
                 subtitle.clone()
             };
-            let mru_rank = mru.iter().position(|id| id == &chat.id);
+            let mru_rank = recent.iter().position(|id| id == &chat.id);
             let is_current = open_here.as_deref() == Some(chat.id.as_str());
 
-            candidates.push(crate::quick_switcher::Candidate::new(
-                account_id.clone(),
-                None,
-                chat.id.clone(),
+            candidates.push(crate::quick_switcher::Candidate {
+                account: account_id.clone(),
+                title_key: crate::util::search_key(&title),
+                secondary_key: crate::util::search_key(&secondary_search),
                 title,
                 subtitle,
                 is_draft,
                 phone_digits,
-                &secondary_search,
-                chat.last_activity,
-                chat.unread,
-                chat.marked_unread,
-                chat.muted(now),
-                chat.pinned,
-                chat.archived,
-                chat.locked,
-                chat.is_group(),
+                last_activity: chat.last_activity,
+                unread: chat.unread,
+                marked_unread: chat.marked_unread,
+                muted: chat.muted(now),
+                pinned: chat.pinned,
+                archived: chat.archived,
+                locked: chat.locked,
                 is_current,
                 mru_rank,
-            ));
+                chat_id: chat.id,
+            });
         }
 
         self.quick_switcher.set_candidates(candidates, locked_open);
-    }
-
-    /// Commits the chat reached during a `Ctrl+Tab` MRU cycle to the front of
-    /// the active account's MRU list once `Ctrl` is released.
-    pub fn commit_mru_cycle(&mut self) {
-        let Some(cycle) = self.quick_switcher.mru_cycle.take() else {
-            return;
-        };
-        if cycle.account != self.account().id {
-            return;
-        }
-        if let Some(chat) = cycle.order.get(cycle.index) {
-            if let Some(prev) = cycle.started_from.as_deref()
-                && prev != chat.as_str()
-                && !self.account().mru_chats.iter().any(|entry| entry == prev)
-            {
-                crate::quick_switcher::record_mru(&mut self.account_mut().mru_chats, prev);
-            }
-            crate::quick_switcher::record_mru(&mut self.account_mut().mru_chats, chat);
-        }
-    }
-
-    /// Steps through MRU chats (`+1` forward, `-1` backward) for `Ctrl+Tab`.
-    fn step_mru_chat(&mut self, delta: i8) {
-        if !self.is_linked() || self.app_lock.is_locked() {
-            return;
-        }
-        let account_id = self.account().id.clone();
-        let locked_open = self.locked_folder_open();
-        let needs_init = self
-            .quick_switcher
-            .mru_cycle
-            .as_ref()
-            .is_none_or(|cycle| cycle.account != account_id || cycle.order.len() < 2);
-        if needs_init {
-            let mut order: Vec<ChatId> = Vec::new();
-            let eligible = |chat: &Chat| {
-                !self.is_community_parent(chat)
-                    && !self.communities.iter().any(|c| c.id == chat.id)
-                    && (!chat.locked || locked_open)
-            };
-            let mut started_from = None;
-            if let Some(open) = self.open_chat.clone()
-                && self.chat(&open).is_some_and(eligible)
-            {
-                started_from = Some(open.clone());
-                order.push(open);
-            }
-            for id in &self.account().mru_chats {
-                if !order.contains(id) && self.chat(id).is_some_and(eligible) {
-                    order.push(id.clone());
-                }
-            }
-            let mut rest: Vec<&Chat> = self
-                .chats
-                .iter()
-                .filter(|chat| !chat.archived && eligible(chat) && !order.contains(&chat.id))
-                .collect();
-            rest.sort_by(|a, b| {
-                b.pinned
-                    .cmp(&a.pinned)
-                    .then_with(|| b.last_activity.cmp(&a.last_activity))
-            });
-            for chat in rest {
-                order.push(chat.id.clone());
-            }
-            if order.len() < 2 {
-                return;
-            }
-            self.quick_switcher.mru_cycle = Some(crate::quick_switcher::MruCycle {
-                account: account_id,
-                started_from,
-                order,
-                index: 0,
-            });
-        }
-
-        let target = {
-            let Some(cycle) = &mut self.quick_switcher.mru_cycle else {
-                return;
-            };
-            let len = cycle.order.len() as isize;
-            cycle.index = (cycle.index as isize + delta as isize).rem_euclid(len) as usize;
-            cycle.order[cycle.index].clone()
-        };
-        self.open_chat_with_mru(target, false);
     }
 
     /// Returns or requests a full-size profile picture.
@@ -5390,19 +5273,6 @@ impl App {
                 self.forward_titles.borrow_mut().clear();
                 if !self.events_hidden {
                     self.quick_switcher.dirty = true;
-                }
-                let account_id = self.account().id.clone();
-                let locked_open = self.locked_folder_open();
-                if self.quick_switcher.mru_cycle.as_ref().is_some_and(|cycle| {
-                    cycle.account == account_id
-                        && cycle.order.iter().any(|id| {
-                            self.chats
-                                .iter()
-                                .find(|chat| &chat.id == id)
-                                .is_none_or(|chat| chat.locked && !locked_open)
-                        })
-                }) {
-                    self.quick_switcher.mru_cycle = None;
                 }
                 if live {
                     self.info_members = None;
@@ -6860,7 +6730,6 @@ impl App {
                 self.clear_account_notifications(&account);
                 self.chats.clear();
                 self.forward_titles.borrow_mut().clear();
-                self.mru_chats.clear();
                 self.conversations.clear();
                 self.contacts.clear();
                 self.avatars.clear();
@@ -6886,7 +6755,6 @@ impl App {
                 if !self.events_hidden {
                     self.nav_history.clear();
                     self.quick_switcher.close();
-                    self.quick_switcher.mru_cycle = None;
                     // So did the info panel's chat and its listing.
                     self.close_info();
                 }
@@ -7070,15 +6938,6 @@ impl App {
         self.hide_private_call();
         self.drop_locked_panel();
         self.quick_switcher.dirty = true;
-        let account_id = self.account().id.clone();
-        if self
-            .quick_switcher
-            .mru_cycle
-            .as_ref()
-            .is_some_and(|cycle| cycle.account == account_id)
-        {
-            self.quick_switcher.mru_cycle = None;
-        }
     }
 
     /// Takes a locked chat's info panel away once it may no longer be shown:
@@ -8205,14 +8064,6 @@ impl App {
 
     /// Opens an eligible chat, parking the previous draft and restoring this chat's composer.
     fn open_chat(&mut self, id: ChatId) {
-        self.open_chat_with_mru(id, true);
-    }
-
-    fn open_chat_with_mru(&mut self, id: ChatId, record_mru: bool) {
-        let previous_open = self.open_chat.clone();
-        if record_mru {
-            self.quick_switcher.mru_cycle = None;
-        }
         // Community parent containers are browsed in Communities, not opened as conversations.
         if self
             .chat(&id)
@@ -8367,15 +8218,6 @@ impl App {
         if self.account().settings.last_chat.as_deref() != Some(id.as_str()) {
             self.account_mut().settings.last_chat = Some(id.clone());
             self.account_mut().mark_settings_dirty();
-        }
-        if record_mru {
-            if let Some(prev) = previous_open.as_deref()
-                && prev != id
-                && !self.account().mru_chats.iter().any(|entry| entry == prev)
-            {
-                crate::quick_switcher::record_mru(&mut self.account_mut().mru_chats, prev);
-            }
-            crate::quick_switcher::record_mru(&mut self.account_mut().mru_chats, &id);
         }
     }
 
@@ -9408,12 +9250,14 @@ impl App {
         self.record_location();
     }
 
-    /// Applies one model action after drawing the views, respecting the app lock and account state.
+    /// Applies one action the way a frame does, for tests of other modules.
     #[cfg(test)]
     pub(crate) fn apply_for_test(&mut self, action: Action, ctx: &egui::Context) {
-        self.apply(action, ctx);
+        self.actions.push(action);
+        self.apply_actions(ctx);
     }
 
+    /// Applies one model action after drawing the views, respecting the app lock and account state.
     fn apply(&mut self, action: Action, ctx: &egui::Context) {
         self.all_unread_stale = true;
         if self.app_lock.is_locked() && !allowed_while_locked(&action) {
@@ -11021,14 +10865,6 @@ impl App {
                     known.locked = locked;
                 }
                 self.quick_switcher.dirty = true;
-                let account_id = self.account().id.clone();
-                if locked
-                    && self.quick_switcher.mru_cycle.as_ref().is_some_and(|cycle| {
-                        cycle.account == account_id && cycle.order.iter().any(|id| id == &chat)
-                    })
-                {
-                    self.quick_switcher.mru_cycle = None;
-                }
                 // Locking the open chat closes it, as the phone does.
                 if locked && self.open_chat.as_deref() == Some(chat.as_str()) {
                     self.hide_locked_chat(&chat);
@@ -11919,17 +11755,16 @@ impl App {
             }
             Action::QuickSwitch { account, chat } => {
                 self.quick_switcher.close();
+                // Switching account closes the palette, so a pick for another
+                // account is stale.
+                if self.account().id != account {
+                    return;
+                }
                 if self.image_preview.is_some() {
                     self.apply(Action::CloseImagePreview, ctx);
                 }
                 if self.sticker_view.is_some() {
                     self.apply(Action::CloseStickerPreview, ctx);
-                }
-                if self.account().id != account {
-                    self.switch_account(&account);
-                    if self.account().id != account {
-                        return;
-                    }
                 }
                 self.show_starred = false;
                 self.show_all_unread = false;
@@ -11937,9 +11772,6 @@ impl App {
                 self.apply(Action::OpenChat(chat), ctx);
                 self.focus_search = false;
                 self.focus_composer = true;
-            }
-            Action::StepMruChat(delta) => {
-                self.step_mru_chat(delta);
             }
             Action::FocusChatList => {
                 // The list search takes over Escape and Enter from the chat's.
@@ -13511,7 +13343,6 @@ impl App {
         self.notifications.clear_all();
         self.clear_chat_lock_entry();
         self.quick_switcher.close();
-        self.quick_switcher.mru_cycle = None;
         if self.dialog == Some(Dialog::UnlockLockedChats) {
             self.dialog = None;
         }
@@ -33774,119 +33605,6 @@ mod tests {
         app.handle_chat_updated(background_parent, false);
         assert_eq!(app.open_chat, None);
         assert_eq!(app.composer, "active account text");
-    }
-
-    #[test]
-    fn hidden_account_delete_and_lock_preserve_active_mru_cycle() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut app, _commands) = two_accounts(directory.path());
-        app.link = LinkStatus::Connected;
-        let shared = "15550001111@s.whatsapp.net";
-        let other = "15550002222@s.whatsapp.net";
-
-        let mut chat_a = Chat::new(shared.into(), "Shared".into());
-        chat_a.last_activity = 200;
-        let mut chat_b = Chat::new(other.into(), "Other".into());
-        chat_b.last_activity = 100;
-        app.chats = vec![chat_a.clone(), chat_b];
-        app.open_chat = Some(shared.into());
-
-        // Account 2 has a chat with the exact same chat ID.
-        app.accounts[1].chats = vec![chat_a.clone()];
-
-        app.step_mru_chat(1);
-        assert!(app.quick_switcher.mru_cycle.is_some());
-        assert_eq!(
-            app.quick_switcher
-                .mru_cycle
-                .as_ref()
-                .map(|cycle| cycle.account.clone()),
-            Some(AccountId::first())
-        );
-
-        // Locking the shared chat on the hidden account must NOT cancel account 1's cycle.
-        let mut hidden_locked = chat_a.clone();
-        hidden_locked.locked = true;
-        app.active = 1;
-        app.events_hidden = true;
-        app.apply_backend_event(Event::ChatUpdated(Box::new(hidden_locked)), false);
-        app.events_hidden = false;
-        app.active = 0;
-        assert!(app.quick_switcher.mru_cycle.is_some());
-
-        // Deleting the shared chat on the hidden account must NOT cancel account 1's cycle.
-        app.active = 1;
-        app.events_hidden = true;
-        app.forget_chat(shared);
-        app.events_hidden = false;
-        app.active = 0;
-        assert!(app.quick_switcher.mru_cycle.is_some());
-
-        // A chats snapshot on the hidden account missing the shared chat preserves the cycle.
-        app.active = 1;
-        app.events_hidden = true;
-        app.apply_backend_event(Event::Chats(Vec::new()), false);
-        app.events_hidden = false;
-        app.active = 0;
-        assert!(app.quick_switcher.mru_cycle.is_some());
-
-        // Deleting the shared chat on the ACTIVE account DOES cancel its cycle.
-        app.forget_chat(shared);
-        assert!(app.quick_switcher.mru_cycle.is_none());
-    }
-
-    #[test]
-    fn first_mru_cycle_retains_initial_restored_open_chat() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
-        app.link = LinkStatus::Connected;
-
-        let mut a = Chat::new("a@s.whatsapp.net".into(), "Ada".into());
-        a.last_activity = 100;
-        let mut b = Chat::new("b@s.whatsapp.net".into(), "Bob".into());
-        b.last_activity = 300;
-        let mut c = Chat::new("c@s.whatsapp.net".into(), "Cara".into());
-        c.last_activity = 200;
-        c.pinned = true;
-        app.chats = vec![a, b, c];
-
-        // Startup restores open_chat = A while mru_chats is empty.
-        app.open_chat = Some("a@s.whatsapp.net".into());
-        assert!(app.account().mru_chats.is_empty());
-
-        // First Ctrl+Tab steps from A to C (pinned ranks ahead of B).
-        app.step_mru_chat(1);
-        assert_eq!(app.open_chat.as_deref(), Some("c@s.whatsapp.net"));
-        // While Control is held, mru_chats stays untouched and snapshot order is stable.
-        assert!(app.account().mru_chats.is_empty());
-        assert_eq!(
-            app.quick_switcher
-                .mru_cycle
-                .as_ref()
-                .map(|cycle| cycle.order.clone()),
-            Some(vec![
-                "a@s.whatsapp.net".into(),
-                "c@s.whatsapp.net".into(),
-                "b@s.whatsapp.net".into(),
-            ])
-        );
-
-        // Step once more while Control is still held: C -> B.
-        app.step_mru_chat(1);
-        assert_eq!(app.open_chat.as_deref(), Some("b@s.whatsapp.net"));
-        assert!(app.account().mru_chats.is_empty());
-
-        // Releasing Control records both the initial restored chat A and destination B.
-        app.commit_mru_cycle();
-        assert!(app.quick_switcher.mru_cycle.is_none());
-        assert_eq!(
-            app.account().mru_chats,
-            vec!["b@s.whatsapp.net", "a@s.whatsapp.net"]
-        );
-
-        // Next Ctrl+Tab bounces straight back to A (not C).
-        app.step_mru_chat(1);
-        assert_eq!(app.open_chat.as_deref(), Some("a@s.whatsapp.net"));
     }
 
     #[test]
