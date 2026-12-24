@@ -35,6 +35,8 @@ and strikethrough mark each selected line. Formatting keeps the text selected
 and can be undone.
 A line beginning with `> ` (greater-than and a space) is a block quote.
 Without the space, text such as `>.<` stays literal.
+A line of three or more backticks opens a code block, which ends at a line of at
+least as many. To show ```` ``` ```` lines as code, use four backticks around them.
 Paste text with Ctrl+V (Command+V on macOS) or Shift+Insert, as in other
 Linux applications.
 Use Ctrl+Shift+V (Option+Shift+Command+V on macOS) to paste only text, even when
