@@ -12989,6 +12989,7 @@ impl App {
         if locked {
             // Files dropped or pasted on the lock screen go nowhere.
             self.dropping = false;
+            self.paste_keys = PasteKeys::default();
         } else {
             self.scrolling.apply(ctx);
             self.route_scroll(ctx);
@@ -13012,6 +13013,8 @@ impl App {
                 self.take_drops_and_pastes(ctx);
             } else {
                 self.dropping = false;
+                // Keys let go here are never read, so none may stay held.
+                self.paste_keys = PasteKeys::default();
             }
         }
         self.refresh_all_unread();
@@ -13663,8 +13666,9 @@ struct PasteKeys {
     /// When Shift was last seen down without Ctrl/Cmd, forgotten once
     /// Ctrl/Cmd goes down: Ctrl+Insert copies.
     shift_at: Option<f64>,
-    /// An Insert press reached us since its last release, so that release is
-    /// not Shift+Insert, whose press Windows' egui-winit swallows.
+    /// An Insert press reached us since its last release, or egui-winit made
+    /// it a copy, so that release is not Shift+Insert, whose press Windows'
+    /// egui-winit swallows.
     typed_insert: bool,
     /// Shift+Insert pasted and is still down: further `Paste` events are the
     /// keyboard repeating it.
@@ -13708,6 +13712,9 @@ impl PasteKeys {
             match event {
                 egui::Event::WindowFocused(_) => *self = Self::default(),
                 egui::Event::ModifiersChanged(modifiers) => self.set_modifiers(*modifiers, now),
+                // Ctrl+Shift+Insert copies on Windows, and Ctrl may go up
+                // before Insert does. Ctrl+Shift+C makes no `Copy`.
+                egui::Event::Copy if self.command && self.shift => self.typed_insert = true,
                 egui::Event::Paste(_) if !self.command && (shift_insert || self.shift) => {
                     self.shift = true;
                     self.shift_at = Some(now);
@@ -19676,6 +19683,74 @@ mod tests {
             2.1,
             vec![egui::Event::ModifiersChanged(NONE)]
         ));
+
+        // Ctrl+Shift+Insert copies too, and Ctrl may go up first.
+        let shift = egui::Modifiers::SHIFT;
+        let copy = vec![
+            egui::Event::ModifiersChanged(ctrl | shift),
+            egui::Event::Copy,
+        ];
+        assert!(!paste_request(&mut keys, &ctx, 3.0, copy));
+        let release = vec![
+            egui::Event::ModifiersChanged(shift),
+            insert_key(false, shift),
+        ];
+        assert!(!paste_request(&mut keys, &ctx, 3.1, release));
+        // Shift+Insert right after, with Shift still down, pastes.
+        let release = vec![insert_key(false, shift)];
+        assert!(paste_request(&mut keys, &ctx, 3.2, release));
+    }
+
+    /// A Shift+Insert let go behind the camera or the lock screen is not
+    /// still held afterwards: the next paste is a new one (#1615).
+    #[test]
+    fn keys_released_while_pastes_are_blocked_do_not_stay_held() {
+        for blocker in ["camera", "lock"] {
+            let (mut app, ctx) = clipboard_app();
+            let frame = |app: &mut App, events: Vec<egui::Event>| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+            };
+            // The fixture's own frame leaves Ctrl/Cmd down.
+            app.paste_keys = PasteKeys::default();
+            assert_eq!(shift_insert_frame(&mut app, &ctx, true), 1);
+            assert!(app.paste_keys.insert_staged, "{blocker}");
+
+            match blocker {
+                "camera" => {
+                    app.camera = Some(crate::camera::Viewfinder::showing(
+                        egui::ColorImage::filled([2, 2], egui::Color32::BLACK),
+                    ));
+                    app.camera_chat = app.camera_target();
+                }
+                _ => app.app_lock.lock(),
+            }
+            frame(
+                &mut app,
+                vec![
+                    insert_key(false, egui::Modifiers::SHIFT),
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                ],
+            );
+            app.camera = None;
+            app.app_lock.release();
+
+            // The Edit menu's paste brings no modifier of its own.
+            let request = paste_request(
+                &mut app.paste_keys,
+                &ctx,
+                9.0,
+                vec![egui::Event::Paste("text".to_owned())],
+            );
+            assert!(request, "{blocker}");
+            assert!(!app.paste_keys.repeating_staged(), "{blocker}");
+        }
     }
 
     /// Text alone still pastes on Shift+Insert, and nothing is attached
