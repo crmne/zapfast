@@ -794,6 +794,45 @@ fn overview(app: &mut App, ui: &mut egui::Ui) {
                         if refresh_btn.clicked() {
                             app.actions.push(Action::RefreshCommunities);
                         }
+                        if app.can_manage_community(&community.id) {
+                            let connected = app.is_connected();
+                            let more_btn = theme::icon_button(
+                                ui,
+                                Icon::Ellipsis,
+                                16.0,
+                                palette.secondary,
+                                palette.text,
+                                gettext(locale, "More options").as_ref(),
+                            )
+                            .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            let deactivate_label = gettext(locale, "Deactivate community");
+                            let menu_w =
+                                widgets::menu_width(ui, &[deactivate_label.as_ref()], true);
+                            egui::Popup::menu(&more_btn)
+                                .width(menu_w)
+                                .frame(widgets::menu_frame(&palette))
+                                .show(|ui| {
+                                    if ui
+                                        .add_enabled_ui(connected, |ui| {
+                                            widgets::menu_item(
+                                                ui,
+                                                &palette,
+                                                Some(Icon::Trash),
+                                                deactivate_label.as_ref(),
+                                            )
+                                        })
+                                        .inner
+                                        && connected
+                                    {
+                                        app.actions.push(Action::ShowDialog(
+                                            crate::model::Dialog::ConfirmDeactivateCommunity(
+                                                community.id.clone(),
+                                            ),
+                                        ));
+                                        ui.close();
+                                    }
+                                });
+                        }
                     });
 
                     if let Some(description) = community.description.as_deref() {
@@ -1301,6 +1340,77 @@ pub fn info_section(
         });
 }
 
+/// Confirmation dialog for permanently deactivating a WhatsApp Community.
+pub fn confirm_deactivate_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let name = app
+        .community(community_id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| community_id.to_owned());
+    ui.horizontal(|ui| {
+        theme::text(
+            ui,
+            gettext(locale, "Deactivate community?").as_ref(),
+            theme::bold(18.0),
+            palette.text,
+        );
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                16.0,
+                palette.secondary,
+                palette.text,
+                gettext(locale, "Close").as_ref(),
+            )
+            .clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+    ui.add_space(2.0);
+
+    theme::paragraph(
+        ui,
+        gettext(
+            locale,
+            "{name} will be permanently deactivated. Its subgroups will be unlinked and kept as standalone groups.",
+        )
+        .replace("{name}", &name),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    if let Some(message) = app.community_deactivate.error.as_deref() {
+        theme::paragraph(ui, message, theme::regular(12.5), palette.danger);
+    }
+
+    let busy = app.community_deactivate.busy;
+    ui.add_space(6.0);
+    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+        let label = if busy {
+            gettext(locale, "Deactivating…")
+        } else {
+            gettext(locale, "Deactivate")
+        };
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                super::dialogs::danger_button(ui, app, label.as_ref())
+            })
+            .inner
+            .clicked()
+            && !busy
+        {
+            app.actions
+                .push(Action::DeactivateCommunity(community_id.to_owned()));
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1594,5 +1704,49 @@ mod tests {
                 "unexpected hover registration for {name:?}"
             );
         }
+    }
+
+    #[test]
+    fn deactivate_community_clears_selection_and_surfaces_modal_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.link = crate::backend::LinkStatus::Connected;
+        app.selected_community = Some("comm@g.us".into());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let dialog = Some(crate::model::Dialog::ConfirmDeactivateCommunity(
+            "comm@g.us".into(),
+        ));
+        let req = app.community_deactivate.start_request(dialog.clone());
+        app.dialog = dialog.clone();
+        events
+            .send(crate::backend::Event::CommunityDeactivated {
+                request: req,
+                community: "comm@g.us".into(),
+                error: Some("forbidden".into()),
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(app.community_deactivate.error.as_deref(), Some("forbidden"));
+        assert_eq!(app.selected_community.as_deref(), Some("comm@g.us"));
+        assert!(app.toasts.is_empty());
+
+        let req2 = app.community_deactivate.start_request(dialog.clone());
+        app.dialog = dialog;
+        events
+            .send(crate::backend::Event::CommunityDeactivated {
+                request: req2,
+                community: "comm@g.us".into(),
+                error: None,
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert!(app.selected_community.is_none());
+        assert!(app.dialog.is_none());
+        assert!(!app.community_deactivate.busy);
     }
 }

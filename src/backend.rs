@@ -1394,6 +1394,18 @@ pub enum Command {
         subgroup: ChatId,
         result: Result<(), String>,
     },
+    /// Permanently deactivates a WhatsApp Community.
+    DeactivateCommunity {
+        request: u64,
+        community: ChatId,
+    },
+    /// Internal result of deactivating a community.
+    DeactivateCommunityResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        error: Option<String>,
+    },
     /// Internal pairing-code result.
     PairCode {
         result: Result<String, String>,
@@ -1520,6 +1532,12 @@ pub enum Event {
     SubgroupJoined {
         community: ChatId,
         subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Outcome of deactivating a community.
+    CommunityDeactivated {
+        request: u64,
+        community: ChatId,
         error: Option<String>,
     },
     /// Unsent text stored for each chat, sent once at startup.
