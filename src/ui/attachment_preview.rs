@@ -46,7 +46,8 @@ fn editable(item: &Pending) -> bool {
     }
 }
 
-/// Reuses one bounded preview texture for a pasted picture, in its tile and on the stage.
+/// Reuses one bounded preview texture for a pasted picture or a HEIC photo, in
+/// its tile and on the stage.
 fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
     match &mut staged.item {
         Pending::Picture {
@@ -79,6 +80,19 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
             }
             let handle = texture.as_ref().expect("prepared above");
             Some(egui::Image::from_texture(handle))
+        }
+        // Only the backend draws one, so it shows as a file until that is done.
+        Pending::File(path) if Pending::is_heic_file(path) => {
+            if staged.texture.is_none()
+                && let Some(image) = &staged.preview
+            {
+                staged.texture = Some(ui.ctx().load_texture(
+                    format!("pending-heic-{}", staged.id),
+                    std::sync::Arc::clone(image),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            staged.texture.as_ref().map(egui::Image::from_texture)
         }
         Pending::File(path) if Pending::is_picture_file(path) => {
             Some(widgets::file_image(ui, path))
