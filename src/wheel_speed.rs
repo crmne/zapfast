@@ -21,6 +21,8 @@ pub struct WheelSpeed {
     last: Option<(f64, bool)>,
     /// Quick notches in a row, the latest included.
     run: u32,
+    /// Whether the scrolling in progress comes from a fine wheel.
+    fine: bool,
 }
 
 impl WheelSpeed {
@@ -44,17 +46,23 @@ impl WheelSpeed {
             if delta.y == 0.0 || modifiers.ctrl || modifiers.command {
                 continue;
             }
-            // A fine wheel, however far it turned: it has no notches to count.
-            if delta.y.fract() != 0.0 {
-                *self = Self::default();
+            let up = delta.y > 0.0;
+            let (close, same_way) = self.last.map_or((false, false), |(at, was_up)| {
+                (now - at <= PAUSE, was_up == up)
+            });
+            self.last = Some((now, up));
+            // Parts of a line come from a fine wheel, which has no notches to
+            // count: until it pauses, its whole lines are not notches either.
+            self.fine = delta.y.fract() != 0.0 || (self.fine && close);
+            if self.fine {
+                self.run = 0;
                 continue;
             }
-            let up = delta.y > 0.0;
-            let quick = self
-                .last
-                .is_some_and(|(at, was_up)| was_up == up && now - at <= PAUSE);
-            self.run = if quick { self.run.saturating_add(1) } else { 1 };
-            self.last = Some((now, up));
+            self.run = if close && same_way {
+                self.run.saturating_add(1)
+            } else {
+                1
+            };
             let extra = self.run.saturating_sub(PLAIN) as f32;
             delta.y *= (1.0 + extra * GAIN).min(MOST);
         }
@@ -120,6 +128,26 @@ mod tests {
             let moved = [-1.2, -2.5, -1.0, -0.4][step % 4];
             let time = step as f64 * 0.02;
             assert_eq!(notch(&mut speed, time, moved, egui::Modifiers::NONE), moved);
+        }
+    }
+
+    #[test]
+    fn a_fine_wheel_stays_one_until_it_pauses() {
+        let mut speed = WheelSpeed::default();
+        let none = egui::Modifiers::NONE;
+        assert_eq!(notch(&mut speed, 0.0, -0.5, none), -0.5);
+        for step in 1..20 {
+            // Whole lines, also after a turn the other way.
+            let moved = if step < 10 { -1.0 } else { 1.0 };
+            assert_eq!(
+                notch(&mut speed, f64::from(step) * 0.03, moved, none),
+                moved
+            );
+        }
+        // After a pause, quick notches go further as ever.
+        for (step, moved) in [1.0, 1.0, 1.0, 1.25, 1.5].into_iter().enumerate() {
+            let time = 5.0 + step as f64 * 0.03;
+            assert_eq!(notch(&mut speed, time, 1.0, none), moved);
         }
     }
 
