@@ -26,13 +26,20 @@ pub struct AppDirs {
 // An alias of a default must participate in the same legacy migration.
 fn destination(path: &Path) -> PathBuf {
     for parent in path.ancestors() {
-        if let Ok(real) = parent.canonicalize() {
-            let rest = path.strip_prefix(parent).unwrap();
-            return if rest.as_os_str().is_empty() {
-                real
-            } else {
-                real.join(rest)
-            };
+        if let Ok(mut real) = parent.canonicalize() {
+            // A missing component can be cancelled by ".." before the
+            // directory exists. Resolve any links we reach again afterwards.
+            for part in path.strip_prefix(parent).unwrap().components() {
+                if part == std::path::Component::ParentDir {
+                    real.pop();
+                } else {
+                    real.push(part);
+                    if let Ok(resolved) = real.canonicalize() {
+                        real = resolved;
+                    }
+                }
+            }
+            return real;
         }
     }
     path.to_owned()
@@ -578,6 +585,26 @@ mod tests {
         one.ensure().unwrap();
         assert_eq!(one.accounts_file(), profile("one").accounts_file());
         assert_eq!(one.account(&id).cache, profile("one").account(&id).cache);
+    }
+
+    #[test]
+    fn state_identity_survives_creation_of_a_missing_parent_before_dot_dot() {
+        let root = tempfile::tempdir().unwrap();
+        let defaults = AppDirs::under(root.path());
+        let discover = |path: &str| {
+            defaults.clone().with_overrides(|key| {
+                (key == "ZAPFAST_STATE_DIR").then(|| root.path().join(path).into())
+            })
+        };
+        let before = discover("missing/../profile");
+        let direct = discover("profile");
+        let id = AccountId::first();
+        assert_eq!(before.accounts_file(), direct.accounts_file());
+        assert_eq!(before.account(&id).cache, direct.account(&id).cache);
+        before.ensure().unwrap();
+        let after = discover("missing/../profile");
+        assert_eq!(before.accounts_file(), after.accounts_file());
+        assert_eq!(before.account(&id).cache, after.account(&id).cache);
     }
 
     #[test]
