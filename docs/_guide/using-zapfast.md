@@ -1013,6 +1013,8 @@ minutes old, and the details panel does the same for the full-size picture the
 first time it opens for a chat. A changed picture replaces the old one in
 place, so the cached copy stays visible until the new one arrives. Each size is
 checked at most once every 15 minutes, so reopening chats does not keep asking.
+Pictures are asked for a few at a time, and all of them wait a while when
+WhatsApp asks to slow down.
 
 The contact or group details, opened from the chat header or by right-clicking
 a chat in the list, show a chat's disappearing-messages timer, or **Off** once

@@ -1216,21 +1216,27 @@ pub enum Command {
         hash: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal profile-picture result.
+    /// Internal profile-picture result: the picture's bytes, or none.
     AvatarFetched {
+        /// Which lookup answers, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
-        path: Option<PathBuf>,
-        /// Whether the file on disk changed.
-        changed: bool,
+        force: bool,
+        attempt: u32,
+        picture: Option<Vec<u8>>,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
+        /// Which lookup failed, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
         force: bool,
         /// The failed attempt's number, which the retry counts.
         attempt: u32,
+        /// WhatsApp refused it for asking too fast.
+        limited: bool,
     },
     /// Internal account about-text result, for the account session that asked.
     MeInfo {
