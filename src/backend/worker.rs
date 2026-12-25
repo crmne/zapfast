@@ -5150,7 +5150,7 @@ impl Worker {
                 // leaves nothing to show and no code to scan. A fresh client
                 // brings the QR screen back instead of an empty spinner.
                 if self.qr.is_none() {
-                    let _ = self.commands.send(Command::Relink);
+                    let _ = self.commands.send(Command::Relink(self.account_session));
                 }
             }
             E::PairingQrCodesExhausted(exhausted) => {
@@ -5164,7 +5164,7 @@ impl Worker {
                 // WhatsApp…" forever. Only a new client over the same device
                 // store asks for a fresh set of refs.
                 if exhausted.disconnected {
-                    let _ = self.commands.send(Command::Relink);
+                    let _ = self.commands.send(Command::Relink(self.account_session));
                 }
             }
             E::PairSuccess(pair) => {
@@ -10734,27 +10734,42 @@ impl Worker {
                 });
             }
             Command::SetLinkHistory(history) => {
-                // The code on screen was made for the old choice, and only a
-                // link still waiting to be made can take another. The client
-                // knows its number before `PairSuccess` reaches this worker.
-                let paired = self
-                    .client
-                    .as_ref()
-                    .is_some_and(|client| client.pn().is_some());
-                let waiting = !paired
-                    && matches!(
-                        self.status,
-                        LinkStatus::Unlinked {
-                            pairing_phone: None,
-                            ..
-                        }
-                    );
                 if self.link_history == history {
                     return;
                 }
-                if !waiting {
-                    // Most likely the phone took the code while the choice was
-                    // on its way; a restart may also have failed.
+                // The code on screen was made for the old choice, and only a
+                // link still waiting to be made can take another. The client
+                // knows its number before `PairSuccess` reaches this worker.
+                let paired = |client: &Option<Arc<Client>>| {
+                    client.as_ref().is_some_and(|client| client.pn().is_some())
+                };
+                let waiting = matches!(
+                    self.status,
+                    LinkStatus::Unlinked {
+                        pairing_phone: None,
+                        ..
+                    }
+                );
+                let mut refused = !waiting || paired(&self.client);
+                if !refused {
+                    let old_client = self.client.clone();
+                    let old_history = std::mem::replace(&mut self.link_history, history);
+                    self.qr = None;
+                    let status = self.unlinked();
+                    self.set_status(status);
+                    self.stop_bot().await;
+                    // A phone can still take the old code until the client stops.
+                    refused = paired(&old_client);
+                    drop(old_client);
+                    if refused {
+                        self.link_history = old_history;
+                    } else {
+                        // What the old client already queued must not count.
+                        self.account_session = self.account_session.wrapping_add(1);
+                    }
+                    self.start_bot().await;
+                }
+                if refused {
                     self.emit(Event::Error(
                         crate::i18n::gettext(
                             self.locale,
@@ -10762,16 +10777,7 @@ impl Worker {
                         )
                         .into_owned(),
                     ));
-                    return;
                 }
-                self.link_history = history;
-                // A code the old client already queued must not come back.
-                self.account_session = self.account_session.wrapping_add(1);
-                self.qr = None;
-                let status = self.unlinked();
-                self.set_status(status);
-                self.stop_bot().await;
-                self.start_bot().await;
             }
             Command::PairCode { result } => match result {
                 Ok(code) => {
@@ -10841,7 +10847,9 @@ impl Worker {
                     self.start_bot().await;
                 }
             }
-            Command::Relink => {
+            // Asked for by a client that has been replaced since.
+            Command::Relink(session) if session != self.account_session => {}
+            Command::Relink(_) => {
                 self.stop_bot().await;
                 self.start_bot().await;
             }
@@ -28894,7 +28902,7 @@ mod receipt_tests {
             .await;
         assert!(worker.qr.is_none(), "the spent code stops being shown");
         assert!(
-            matches!(commands.try_recv(), Ok(Command::Relink)),
+            matches!(commands.try_recv(), Ok(Command::Relink(_))),
             "a shut-down client needs a new one, not a reconnect"
         );
     }
@@ -28931,7 +28939,7 @@ mod receipt_tests {
             )))
             .await;
         assert_eq!(worker.pairing_phone.as_deref(), None);
-        assert!(matches!(commands.try_recv(), Ok(Command::Relink)));
+        assert!(matches!(commands.try_recv(), Ok(Command::Relink(_))));
     }
 
     /// Starting the bot for a fresh or freshly unlinked session must stay
@@ -29038,6 +29046,16 @@ mod receipt_tests {
 
         worker.whatsapp_event(worker.account_session, code).await;
         assert!(worker.qr.is_some(), "the new client's code is shown");
+        let client = worker.client.clone().expect("a client");
+        worker.handle_command(Command::Relink(old_session)).await;
+        assert!(
+            worker
+                .client
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, &client)),
+            "the old client's retry leaves the new one alone"
+        );
+        drop(client);
 
         worker.set_status(LinkStatus::Connecting);
         while events.try_recv().is_ok() {}
@@ -29087,7 +29105,10 @@ mod receipt_tests {
             .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
             .await;
         assert_eq!(worker.link_history, LinkHistory::ThreeYears);
-        assert_eq!(worker.account_session, session, "PairSuccess still counts");
+        assert_eq!(
+            worker.account_session, session,
+            "a refused choice keeps the session"
+        );
         assert!(
             events
                 .try_iter()

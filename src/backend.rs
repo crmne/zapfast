@@ -1187,8 +1187,8 @@ pub enum Command {
     Reconnect,
     /// Starts a fresh WhatsApp client over the same device store, for a link
     /// the library ended for good (a spent QR-only pairing) and that a
-    /// reconnect therefore cannot revive.
-    Relink,
+    /// reconnect therefore cannot revive. Carries the session that asked.
+    Relink(u64),
     /// Use this proxy setting and reconnect. Empty follows the environment.
     SetProxy(String),
     /// The language of the worker's own words to the person: file dialog
