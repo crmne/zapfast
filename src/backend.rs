@@ -413,13 +413,13 @@ pub enum Command {
     SearchMessages {
         query: String,
     },
-    /// Searches one chat, optionally inside a Unix-second day range.
+    /// Searches one chat, optionally inside a Unix-second day range, for at
+    /// most `limit` of its newest matches.
     SearchChatMessages {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
-        /// How many of the newest matches to answer with.
         limit: usize,
     },
     /// Stars or unstars one archived message.
@@ -1544,16 +1544,26 @@ pub enum Event {
     /// The starred messages, newest star first.
     StarredList(Vec<crate::archive::Starred>),
     /// Messages in one chat matching a search, newest first, echoing the
-    /// query and range asked for so a stale answer can be told apart.
+    /// query, range and limit asked for so a stale answer can be told apart.
     ChatHits {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        limit: usize,
         messages: Vec<Message>,
         /// Whether the archive held more matches than `messages` carries, so
-        /// the pane can offer the older ones.
+        /// the pane can say so instead of dropping them silently.
         truncated: bool,
+    },
+    /// The archive could not answer an in-chat search, echoed whole so the
+    /// pane can tell which one. The reason comes as an `Error`.
+    ChatSearchFailed {
+        chat: ChatId,
+        query: String,
+        from: Option<i64>,
+        until: Option<i64>,
+        limit: usize,
     },
     /// One chat's media, documents and links, newest first, for the info
     /// panel, or why they could not be listed.

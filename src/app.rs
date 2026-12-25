@@ -712,8 +712,8 @@ pub struct App {
     pub chat_search_hits: Vec<Message>,
     /// Whether the archive held more matches than the pane lists.
     pub chat_search_truncated: bool,
-    /// How many matches are asked for, more each time the reader wants older
-    /// ones.
+    /// How many matches the pane asks for: a page, and one more for each
+    /// **Show older matches**, until the query or day changes.
     chat_search_limit: usize,
     /// Whether an answer for the current query and day is still due.
     pub chat_search_pending: bool,
@@ -5469,28 +5469,52 @@ impl App {
                 query,
                 from,
                 until,
+                limit,
                 messages,
                 truncated,
             } => {
                 // Hits for another chat, for a query the user has already
-                // replaced, or for a day they have already moved off,
-                // arrive too late to matter.
+                // replaced, for a day they have already moved off, or for
+                // a list since started over, arrive too late to matter.
                 let (want_from, want_until) = self.chat_search_range();
                 if live
                     && self.open_chat.as_deref() == Some(chat.as_str())
                     && query == self.chat_search.trim()
                     && from == want_from
                     && until == want_until
+                    && limit == self.chat_search_limit
                 {
-                    // Older matches join the list below the row reached.
-                    let selected = self
+                    // The same search listing more keeps the row the arrows
+                    // reached; a new query or day dropped it when asking.
+                    let reached = self
                         .chat_search_selected
                         .and_then(|index| self.chat_search_hits.get(index))
-                        .and_then(|hit| messages.iter().position(|row| row.id == hit.id));
+                        .map(|hit| hit.id.clone());
+                    self.chat_search_selected =
+                        reached.and_then(|id| messages.iter().position(|hit| hit.id == id));
                     self.chat_search_hits = messages;
                     self.chat_search_truncated = truncated;
                     self.chat_search_pending = false;
-                    self.chat_search_selected = selected;
+                }
+            }
+            Event::ChatSearchFailed {
+                chat,
+                query,
+                from,
+                until,
+                limit,
+            } => {
+                // A page more that could not be read leaves the list as it
+                // was, so **Show older matches** can ask for it again.
+                if live
+                    && self.open_chat.as_deref() == Some(chat.as_str())
+                    && query == self.chat_search.trim()
+                    && (from, until) == self.chat_search_range()
+                    && limit == self.chat_search_limit
+                    && limit > crate::model::CHAT_SEARCH_PAGE
+                {
+                    self.chat_search_limit -= crate::model::CHAT_SEARCH_PAGE;
+                    self.chat_search_pending = false;
                 }
             }
             Event::SearchHits { query, messages } => {
@@ -7357,13 +7381,26 @@ impl App {
         self.backend.send(Command::SearchMessages { query });
     }
 
-    /// Asks for the open chat's newest matches, for the query and day in force.
+    /// Asks for the open chat's newest matches, for a query or day that has
+    /// just changed.
     fn request_chat_search(&mut self) {
         self.chat_search_selected = None;
         self.chat_search_limit = crate::model::CHAT_SEARCH_PAGE;
         self.send_chat_search();
     }
 
+    /// Asks for the open chat's matches again, a page more of them.
+    fn request_more_chat_hits(&mut self) {
+        // A second click before the answer would skip past a page the reader
+        // has not seen yet.
+        if self.chat_search_pending || !self.chat_search_truncated {
+            return;
+        }
+        self.chat_search_limit += crate::model::CHAT_SEARCH_PAGE;
+        self.send_chat_search();
+    }
+
+    /// Asks for the open chat's matches, for the query and day in force.
     fn send_chat_search(&mut self) {
         let query = self.chat_search.trim().to_owned();
         let (from, until) = self.chat_search_range();
@@ -11976,13 +12013,7 @@ impl App {
                 self.chat_search = query;
                 self.request_chat_search();
             }
-            Action::OlderChatMatches => {
-                if self.chat_search_truncated && !self.chat_search_pending {
-                    // Twice as many, so years of matches take few clicks.
-                    self.chat_search_limit *= 2;
-                    self.send_chat_search();
-                }
-            }
+            Action::MoreChatHits => self.request_more_chat_hits(),
             Action::SetChatSearchDay(day) => {
                 self.chat_search_day = day;
                 self.chat_search_calendar = false;
@@ -30574,6 +30605,7 @@ mod tests {
                 query: query.into(),
                 from,
                 until,
+                limit: crate::model::CHAT_SEARCH_PAGE,
                 messages: ids.iter().map(|id| message(chat, id, 1)).collect(),
                 truncated: false,
             };
@@ -30612,56 +30644,95 @@ mod tests {
         assert_eq!(app.chat_search_range(), (None, None));
     }
 
-    /// Older matches are asked for with the same query, join the list without
-    /// losing the row reached, and another query starts from the newest again.
+    /// **Show older matches** asks for one page more of the same search, once
+    /// per answer, and a new query starts from the first page again (#1665).
     #[test]
-    fn the_pane_lists_older_matches_when_asked() {
+    fn older_matches_are_listed_a_page_at_a_time() {
         use crate::model::CHAT_SEARCH_PAGE;
         let mut app = app();
-        let (backend, mut commands, _events) = Backend::recording_with_events();
+        let (backend, mut commands, events) = Backend::recording_with_events();
         app.backend = backend;
         let ctx = egui::Context::default();
         let chat = "1@s.whatsapp.net";
         app.open_chat = Some(chat.into());
         app.apply(Action::OpenChatSearch, &ctx);
-        let mut asked = || {
+        let mut limits = || {
             std::iter::from_fn(|| commands.try_recv().ok())
                 .filter_map(|command| match command {
-                    Command::SearchChatMessages { query, limit, .. } => Some((query, limit)),
+                    Command::SearchChatMessages { limit, .. } => Some(limit),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
         };
-        let answer = |app: &mut App, ids: &[&str], truncated| {
-            app.apply_backend_event(
-                Event::ChatHits {
-                    chat: chat.into(),
-                    query: "engine".into(),
-                    from: None,
-                    until: None,
-                    messages: ids.iter().map(|id| message(chat, id, 1)).collect(),
-                    truncated,
-                },
-                true,
-            );
+        let hits = |limit: usize, ids: &[&str], truncated: bool| Event::ChatHits {
+            chat: chat.into(),
+            query: "engine".into(),
+            from: None,
+            until: None,
+            limit,
+            messages: ids.iter().map(|id| message(chat, id, 1)).collect(),
+            truncated,
         };
         app.apply(Action::ChatSearch("engine".into()), &ctx);
-        assert_eq!(asked(), [("engine".to_owned(), CHAT_SEARCH_PAGE)]);
-        app.apply(Action::OlderChatMatches, &ctx);
-        assert!(asked().is_empty(), "the first answer is still on its way");
-        answer(&mut app, &["m3", "m2"], true);
+        assert_eq!(limits(), [CHAT_SEARCH_PAGE]);
+        events
+            .send(hits(CHAT_SEARCH_PAGE, &["m3", "m2"], true))
+            .unwrap();
+        app.handle_events();
         app.chat_search_selected = Some(1);
-        app.apply(Action::OlderChatMatches, &ctx);
-        assert_eq!(asked(), [("engine".to_owned(), 2 * CHAT_SEARCH_PAGE)]);
+
+        app.apply(Action::MoreChatHits, &ctx);
+        app.apply(Action::MoreChatHits, &ctx);
+        assert_eq!(limits(), [CHAT_SEARCH_PAGE * 2], "one page per answer");
         assert_eq!(app.chat_search_hits.len(), 2, "the list stays meanwhile");
+        // A page that could not be read can be asked for again.
+        let failed = Event::ChatSearchFailed {
+            chat: chat.into(),
+            query: "engine".into(),
+            from: None,
+            until: None,
+            limit: CHAT_SEARCH_PAGE * 2,
+        };
+        events.send(failed).unwrap();
+        app.handle_events();
+        assert_eq!(app.chat_search_hits.len(), 2, "the list outlives a failure");
+        app.apply(Action::MoreChatHits, &ctx);
+        assert_eq!(limits(), [CHAT_SEARCH_PAGE * 2], "the same page again");
         // A message that arrived meanwhile moves the rows down by one.
-        answer(&mut app, &["m4", "m3", "m2", "m1"], false);
+        events
+            .send(hits(CHAT_SEARCH_PAGE * 2, &["m4", "m3", "m2", "m1"], false))
+            .unwrap();
+        app.handle_events();
         assert_eq!(app.chat_search_hits.len(), 4);
-        assert_eq!(app.chat_search_selected, Some(2));
-        app.apply(Action::OlderChatMatches, &ctx);
-        assert!(asked().is_empty(), "nothing older is left");
+        assert_eq!(
+            app.chat_search_selected,
+            Some(2),
+            "the arrows stay on their match"
+        );
+        app.apply(Action::MoreChatHits, &ctx);
+        assert_eq!(limits(), [0; 0], "nothing older is left to list");
+
         app.apply(Action::ChatSearch("engines".into()), &ctx);
-        assert_eq!(asked(), [("engines".to_owned(), CHAT_SEARCH_PAGE)]);
+        assert_eq!(limits(), [CHAT_SEARCH_PAGE], "a new query starts over");
+        assert_eq!(app.chat_search_selected, None);
+
+        // Back on the first search, the answer to its older page is late: the
+        // list has started over, and only its own answer counts.
+        app.apply(Action::ChatSearch("engine".into()), &ctx);
+        assert_eq!(limits(), [CHAT_SEARCH_PAGE]);
+        events
+            .send(hits(CHAT_SEARCH_PAGE * 2, &["late"], true))
+            .unwrap();
+        app.handle_events();
+        assert!(app.chat_search_pending, "still waiting for its own answer");
+        app.apply(Action::MoreChatHits, &ctx);
+        assert_eq!(limits(), [0; 0], "no page is asked for early");
+        events
+            .send(hits(CHAT_SEARCH_PAGE, &["m4", "m3"], true))
+            .unwrap();
+        app.handle_events();
+        assert!(!app.chat_search_pending);
+        assert_eq!(app.chat_search_hits.len(), 2);
     }
 
     #[test]

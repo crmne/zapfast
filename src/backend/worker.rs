@@ -13275,7 +13275,8 @@ impl Worker {
         self.emit(Event::ChatShared { request, result });
     }
 
-    /// Answers the in-chat search with its newest `limit` matches.
+    /// Answers the in-chat search with its `limit` newest matches. One more is
+    /// asked for, so a full list can be told apart from a truncated one.
     fn search_chat_messages(
         &mut self,
         chat: ChatId,
@@ -13290,7 +13291,7 @@ impl Worker {
         {
             Ok(mut messages) => {
                 // The extra row is not shown: it is how the pane learns the
-                // archive holds more, so it can offer them.
+                // archive held more, so it can say the list was cut.
                 let truncated = messages.len() > limit;
                 messages.truncate(limit);
                 for message in &mut messages {
@@ -13301,14 +13302,24 @@ impl Worker {
                     query,
                     from,
                     until,
+                    limit,
                     messages,
                     truncated,
                 });
             }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
+            Err(error) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not search: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+                self.emit(Event::ChatSearchFailed {
+                    chat,
+                    query,
+                    from,
+                    until,
+                    limit,
+                });
+            }
         }
     }
 
@@ -22760,37 +22771,6 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(stored.mentions.is_empty());
-        }
-    }
-
-    /// The in-chat search answers with as many of the newest matches as asked
-    /// for, and says whether older ones are left.
-    #[test]
-    fn an_in_chat_search_says_whether_older_matches_are_left() {
-        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
-        let mut chat = String::new();
-        for at in 1..=5 {
-            let mut row = receipt_tests::own_message(&format!("m{at}"), at);
-            row.content = Content::text("engine");
-            chat = row.chat.clone();
-            worker.archive.insert_message(&row, None).unwrap();
-        }
-        for (limit, ids, older) in [
-            (2, vec!["m5", "m4"], true),
-            (4, vec!["m5", "m4", "m3", "m2"], true),
-            (5, vec!["m5", "m4", "m3", "m2", "m1"], false),
-        ] {
-            worker.search_chat_messages(chat.clone(), "engine".into(), None, None, limit);
-            let Ok(Event::ChatHits {
-                messages,
-                truncated,
-                ..
-            }) = events.try_recv()
-            else {
-                panic!("no answer");
-            };
-            let found: Vec<_> = messages.iter().map(|row| row.id.as_str()).collect();
-            assert_eq!((found, truncated), (ids, older));
         }
     }
 
@@ -33670,6 +33650,59 @@ mod older_history_tests {
         let events = drain(&events);
         assert_eq!(silences(&events), [false]);
         assert_eq!(pages(&events), 1, "the reader's page shows");
+    }
+
+    /// The in-chat search lists as many matches as the pane asked for, and says
+    /// whether the archive holds older ones, exactly at the limit too (#1665).
+    #[test]
+    fn a_chat_search_lists_up_to_the_limit_it_is_given() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(chat_removal_tests::history(CHAT, &[10, 20, 30]), false);
+        drain(&events);
+        let mut search = |limit| {
+            worker.search_chat_messages(CHAT.to_owned(), "sent".into(), None, None, limit);
+            drain(&events)
+                .into_iter()
+                .find_map(|event| match event {
+                    Event::ChatHits {
+                        messages,
+                        truncated,
+                        ..
+                    } => Some((
+                        messages.into_iter().map(|hit| hit.id).collect::<Vec<_>>(),
+                        truncated,
+                    )),
+                    _ => None,
+                })
+                .expect("an answer")
+        };
+        assert_eq!(search(2), (vec!["m30".into(), "m20".into()], true));
+        assert_eq!(
+            search(3),
+            (vec!["m30".into(), "m20".into(), "m10".into()], false)
+        );
+    }
+
+    /// A chat search the archive cannot answer names itself, so the pane can
+    /// offer the same page again (#1665).
+    #[test]
+    fn a_failed_chat_search_says_which_one_failed() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
+        drain(&events);
+        worker.search_chat_messages(CHAT.to_owned(), "sent".into(), None, None, 160);
+        let answers = drain(&events);
+        assert!(
+            answers.iter().any(|event| matches!(event, Event::Error(_))),
+            "the reader is told"
+        );
+        assert!(answers.iter().any(|event| matches!(
+            event,
+            Event::ChatSearchFailed { chat, query, from: None, until: None, limit: 160 }
+                if chat == CHAT && query == "sent"
+        )));
     }
 
     /// The bug the ids fix: a background request times out, the reader asks

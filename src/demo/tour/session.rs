@@ -224,9 +224,15 @@ pub fn respond(app: &mut App) {
                 {
                     app.chat_search_truncated = hits.len() > limit;
                     hits.truncate(limit);
+                    // Listing more keeps the row the arrows reached.
+                    let reached = app
+                        .chat_search_selected
+                        .and_then(|index| app.chat_search_hits.get(index))
+                        .map(|hit| hit.id.clone());
+                    app.chat_search_selected =
+                        reached.and_then(|id| hits.iter().position(|hit| hit.id == id));
                     app.chat_search_hits = hits;
                     app.chat_search_pending = false;
-                    app.chat_search_selected = None;
                 }
             }
             Command::WatchReceipts(Some((chat, message))) => {

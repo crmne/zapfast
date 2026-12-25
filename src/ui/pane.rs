@@ -360,18 +360,41 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                 }
             }
             if app.chat_search_truncated {
+                // The list is capped, so say so rather than dropping the rest
+                // without a word.
                 ui.add_space(10.0);
-                ui.vertical_centered(|ui| {
-                    let older = theme::link(
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    let notice = crate::i18n::gettext(
+                        app.locale,
+                        "Only the newest {} matches are listed. Narrow the search or pick a day.",
+                    )
+                    .replace("{}", &hits.len().to_string());
+                    let line = widgets::line(
                         ui,
-                        crate::i18n::gettext(app.locale, "Show older matches"),
-                        theme::regular(12.5),
-                        palette.accent,
+                        &notice,
+                        theme::regular(12.0),
+                        palette.dim,
+                        ui.available_width() - 14.0,
+                        3,
                     );
-                    theme::reveal_focus(&older);
-                    if older.clicked() {
-                        app.actions.push(Action::OlderChatMatches);
-                    }
+                    let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
+                    line.paint(ui, rect.min, palette.dim);
+                });
+                ui.add_space(8.0);
+                // An id of its own: one counted from the rows above would change
+                // as the list grows, and the keyboard would lose the button.
+                let fixed = egui::UiBuilder::new().scope_id(egui::Id::unique("chat-search-more"));
+                ui.scope_builder(fixed, |ui| {
+                    ui.vertical_centered(|ui| {
+                        let label = crate::i18n::gettext(app.locale, "Show older matches");
+                        if theme::soft_button(ui, &palette, None, &label, false)
+                            .tab_stop(Stop::ChatSearchMore)
+                            .clicked()
+                        {
+                            app.actions.push(Action::MoreChatHits);
+                        }
+                    });
                 });
             }
             ui.add_space(8.0);
@@ -665,7 +688,6 @@ fn hit_row(
     selected: bool,
     scroll_to: bool,
 ) -> bool {
-    let palette = app.palette;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     #[cfg(any(test, feature = "demo"))]
@@ -676,22 +698,43 @@ fn hit_row(
     }
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect.shrink(2.0), 6.0);
-    // Made only for a row on screen or read aloud: older matches can make the
-    // list thousands of rows long.
-    let stamp = || util::chat_stamp(app.locale, hit.timestamp);
+    response.widget_info(|| {
+        let stamp = util::chat_stamp(app.locale, hit.timestamp);
+        let (line, who) = hit_line(app, hit, query);
+        let text = match &who {
+            Some(who) => format!("{stamp}, {who}: {line}"),
+            None => format!("{stamp}, {line}"),
+        };
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
+    });
+    // The list can hold many pages, so a row out of sight is put into words
+    // only when a screen reader asks for them, above.
+    if ui.is_rect_visible(rect) {
+        paint_hit(app, ui, hit, query, selected, rect, &response);
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        app.actions.push(Action::OpenMessage {
+            chat: hit.chat.clone(),
+            message: hit.id.clone(),
+        });
+        return true;
+    }
+    false
+}
+
+/// The line of a result the query matched, and who said it in a group.
+fn hit_line(app: &App, hit: &Message, query: &str) -> (String, Option<String>) {
     // The preview comes from the line the query matched: the archive searches
     // the whole text, so a hit on a later line would otherwise preview a first
     // line the query is nowhere in.
-    let line = || {
-        let line = hit
-            .text_matching(query)
-            .unwrap_or_else(|| hit.summary_in(app.locale));
-        app.preview_line(&line, hit)
-    };
-    let who = || {
-        if hit.from_me || ChatKind::from_id(&hit.chat) != ChatKind::Group {
-            return None;
-        }
+    let line = hit
+        .text_matching(query)
+        .unwrap_or_else(|| hit.summary_in(app.locale));
+    let line = app.preview_line(&line, hit);
+    let who = if hit.from_me {
+        None
+    } else if ChatKind::from_id(&hit.chat) == ChatKind::Group {
         let sender = app.display_name_or(&hit.sender, hit.sender_name.as_deref());
         Some(
             sender
@@ -700,22 +743,28 @@ fn hit_row(
                 .unwrap_or(&sender)
                 .to_owned(),
         )
+    } else {
+        None
     };
-    response.widget_info(|| {
-        let (stamp, line) = (stamp(), line());
-        let text = match who() {
-            Some(who) => format!("{stamp}, {who}: {line}"),
-            None => format!("{stamp}, {line}"),
-        };
-        egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
-    });
+    (line, who)
+}
+
+/// Paints one result inside `rect`.
+fn paint_hit(
+    app: &App,
+    ui: &mut egui::Ui,
+    hit: &Message,
+    query: &str,
+    selected: bool,
+    rect: Rect,
+    response: &egui::Response,
+) {
+    let palette = app.palette;
+    let stamp = util::chat_stamp(app.locale, hit.timestamp);
+    let (line, who) = hit_line(app, hit, query);
+    let (snippet, found) = snippet(&line, query);
     let rtl = super::mirror::rtl(ui.ctx());
     super::mirror::mirrored(ui, rtl, |ui| {
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
-        let (stamp, line, who) = (stamp(), line(), who());
-        let (snippet, found) = snippet(&line, query);
         // Highlighted like a chat-list row; the cards keep hits apart, so
         // no rule runs between them.
         if selected {
@@ -762,15 +811,6 @@ fn hit_row(
             );
         });
     });
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        app.actions.push(Action::OpenMessage {
-            chat: hit.chat.clone(),
-            message: hit.id.clone(),
-        });
-        return true;
-    }
-    false
 }
 
 /// The part of `line` a one-line preview shows, and where the words of
@@ -982,5 +1022,108 @@ mod tests {
         assert_eq!(&shown[found[0].clone()], "party");
         let (shown, found) = snippet("שלום לכולם, היום נדבר הרבה מאוד על המנוע החדש", "המנוע");
         assert_eq!(&shown[found[0].clone()], "המנוע");
+    }
+
+    /// The search pane with `count` matches for "engine".
+    fn list_matches(app: &mut App, count: i64) {
+        app.chat_search = "engine".into();
+        app.chat_search_hits = (0..count)
+            .map(|index| Message {
+                id: format!("m{index:03}"),
+                chat: "1@s.whatsapp.net".into(),
+                sender: "1@s.whatsapp.net".into(),
+                sender_name: None,
+                from_me: false,
+                timestamp: 1_000 - index,
+                content: crate::model::Content::text(format!("the engine, note m{index:03}")),
+                status: crate::model::Delivery::None,
+                delivered_at: None,
+                read_at: None,
+                quoted: None,
+                reactions: Vec::new(),
+                history_order: None,
+                edited: false,
+                mentions: Vec::new(),
+                forwarded: false,
+                thumbnail: None,
+            })
+            .collect();
+    }
+
+    fn search_frame(app: &mut App, ctx: &egui::Context) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(380.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| search(app, ui, false));
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    /// A list of many pages paints only the rows in sight, and a screen
+    /// reader still hears the rest (#1665).
+    #[test]
+    fn results_out_of_sight_are_named_but_not_painted() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        list_matches(&mut app, 400);
+        ctx.enable_accesskit();
+        let output = search_frame(&mut app, &ctx);
+        let named = output
+            .platform_output
+            .accesskit_update
+            .expect("an accessibility tree")
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label().is_some_and(|label| label.contains("note m")))
+            .count();
+        assert_eq!(named, 400, "every result has a label");
+        let painted = output
+            .shapes
+            .iter()
+            .filter(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => text.galley.text().contains("engine"),
+                _ => false,
+            })
+            .count();
+        assert!((5..=30).contains(&painted), "{painted} rows were painted");
+    }
+
+    /// Listing another page leaves the keyboard on **Show older matches**, so
+    /// it can be pressed again (#1665).
+    #[test]
+    fn show_older_matches_keeps_the_keyboard_when_the_list_grows() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        list_matches(&mut app, 80);
+        app.chat_search_truncated = true;
+        search_frame(&mut app, &ctx);
+        let more = super::super::focus::stops(&ctx)
+            .into_iter()
+            .find_map(|(stop, id)| (stop == Stop::ChatSearchMore).then_some(id))
+            .expect("the button");
+        ctx.memory_mut(|memory| memory.request_focus(more));
+        search_frame(&mut app, &ctx);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(more));
+        list_matches(&mut app, 160);
+        for _ in 0..3 {
+            search_frame(&mut app, &ctx);
+        }
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(more));
+        assert!(super::super::focus::focused(&ctx, Stop::ChatSearchMore));
     }
 }
