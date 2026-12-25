@@ -1574,6 +1574,17 @@ pub fn create_subgroup_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &s
                 .clicked()
                 && can_submit
             {
+                // Revalidate against all eligible contacts regardless of the active
+                // search filter so contacts locked after selection are not submitted.
+                let ours = app.our_ids();
+                let eligible: std::collections::HashSet<String> =
+                    super::dialogs::contact_choices(app, "")
+                        .into_iter()
+                        .filter(|id| !ours.iter().any(|me| me == id))
+                        .collect();
+                app.subgroup_create
+                    .selected
+                    .retain(|id| eligible.contains(id));
                 let mut participants: Vec<String> =
                     app.subgroup_create.selected.iter().cloned().collect();
                 participants.sort();
@@ -2189,6 +2200,58 @@ mod tests {
             !app.subgroup_create.selected.contains("111@s.whatsapp.net"),
             "second Space must not select Alice"
         );
+
+        // Select Alice and Bob, lock Alice, filter search so Bob is hidden,
+        // and submit: Bob must remain while newly-locked Alice is dropped.
+        app.subgroup_create.name = "Team".into();
+        app.subgroup_create
+            .selected
+            .insert("111@s.whatsapp.net".into());
+        app.subgroup_create
+            .selected
+            .insert("222@s.whatsapp.net".into());
+        let mut locked_alice = Chat::new("111@s.whatsapp.net".into(), "Alice".into());
+        locked_alice.locked = true;
+        app.chats.push(locked_alice);
+        app.subgroup_create.search = "zzzz-no-match".into();
+
+        let nodes = run(&mut app, vec![]);
+        let submit_pos = nodes
+            .iter()
+            .find_map(|(_, n)| {
+                n.label()
+                    .filter(|l| *l == "Create group")
+                    .and_then(|_| n.bounds())
+                    .map(|b| pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32))
+            })
+            .expect("Create group button");
+        let _ = run(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(submit_pos),
+                egui::Event::PointerButton {
+                    pos: submit_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: submit_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(
+            app.actions,
+            vec![Action::CreateCommunitySubgroup {
+                community: "comm@g.us".into(),
+                name: "Team".into(),
+                participants: vec!["222@s.whatsapp.net".into()],
+            }],
+            "submit must drop newly-locked contacts while preserving eligible selections hidden by search"
+        );
     }
 
     #[test]
@@ -2260,5 +2323,19 @@ mod tests {
         app.unlock_for_test();
         step(&mut app);
         assert_eq!(app.open_chat.as_deref(), Some("locked-sub@g.us"));
+
+        // A deferred OpenChat for a removed account must be ignored on unlock.
+        app.open_chat = None;
+        app.lock_app();
+        app.app_lock.defer(crate::app_lock::Deferred::OpenChat {
+            account: crate::model::AccountId("removed-account".into()),
+            chat: "orphan@g.us".into(),
+        });
+        app.unlock_for_test();
+        step(&mut app);
+        assert!(
+            app.open_chat.is_none(),
+            "deferred OpenChat for a missing account must not open in the active account"
+        );
     }
 }

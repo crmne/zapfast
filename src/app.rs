@@ -2600,6 +2600,12 @@ impl App {
         let removed = self.accounts[index].id.clone();
         self.forget_call_of(&removed);
         self.clear_account_notifications(&removed);
+        self.app_lock.deferred.retain(|held| {
+            !matches!(
+                held,
+                crate::app_lock::Deferred::OpenChat { account, .. } if account == &removed
+            )
+        });
         let dirs = self.accounts[index].dirs.clone();
         // The key outlives the archive only by mistake: forget it once the
         // archive is gone, never before.
@@ -13278,6 +13284,11 @@ impl App {
     /// too, so each request lands in its account after the ones before it.
     fn replay_deferred(&mut self, request: crate::app_lock::Deferred, here: &AccountId) {
         use crate::app_lock::Deferred;
+        if let Deferred::OpenChat { account, .. } = &request
+            && !self.accounts.iter().any(|entry| &entry.id == account)
+        {
+            return;
+        }
         let account = match &request {
             Deferred::Message(target) => target.account.clone(),
             Deferred::OpenChat { account, .. } => account.clone(),
