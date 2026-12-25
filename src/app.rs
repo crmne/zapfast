@@ -683,6 +683,9 @@ pub struct App {
     pub reply_to: Option<crate::model::ReplyTarget>,
     /// Outgoing message being edited.
     pub editing: Option<String>,
+    /// The unsent text and its mentions, set aside while the composer holds
+    /// the message being edited.
+    edit_draft: Option<(String, Vec<ComposerMention>)>,
     composing: bool,
     last_keystroke: Option<Instant>,
     /// The search pane beside the open chat: its query, day filter and the
@@ -1959,6 +1962,7 @@ impl App {
             mention_selected: 0,
             reply_to: None,
             editing: None,
+            edit_draft: None,
             composing: false,
             last_keystroke: None,
             chat_search_open: false,
@@ -2282,6 +2286,18 @@ impl App {
             .is_some_and(|(prefilled_chat, prefilled)| prefilled_chat == chat && prefilled == text)
     }
 
+    /// Leaves an edit, handing the composer back to the unsent text it
+    /// replaced. Answers whether a message was being edited.
+    fn end_edit(&mut self) -> bool {
+        if self.editing.take().is_none() {
+            return false;
+        }
+        (self.composer, self.composer_mentions) = self.edit_draft.take().unwrap_or_default();
+        self.emoji_start = None;
+        self.mention_start = None;
+        true
+    }
+
     /// Parks the current account's text, mentions and attachments before switching accounts.
     /// Where a photo taken now would go: the open chat, in the account on
     /// screen.
@@ -2292,6 +2308,7 @@ impl App {
     }
 
     fn park_composer(&mut self) {
+        self.end_edit();
         if let Some(previous) = self.open_chat.clone() {
             self.save_attachment_draft(&previous);
             let draft = std::mem::take(&mut self.composer);
@@ -2299,7 +2316,7 @@ impl App {
                 // A link's text is not the reader's, so the draft they wrote
                 // stays exactly as it was.
                 self.composer_mentions.clear();
-            } else if self.editing.take().is_some() || draft.trim().is_empty() {
+            } else if draft.trim().is_empty() {
                 self.drafts.remove(&previous);
                 self.draft_mentions.remove(&previous);
                 self.composer_mentions.clear();
@@ -3595,6 +3612,7 @@ impl App {
             self.forget_unstaged_pictures();
             self.reply_to = None;
             self.editing = None;
+            self.edit_draft = None;
             self.picker = None;
             self.reaction_target = None;
             self.reaction_anchor = None;
@@ -4639,11 +4657,20 @@ impl App {
         }
     }
 
+    /// The open chat's unsent text, also while the composer holds a message
+    /// being edited.
+    fn unsent_text(&self) -> &str {
+        if self.editing.is_none() {
+            return &self.composer;
+        }
+        self.edit_draft.as_ref().map_or("", |(text, _)| text)
+    }
+
     /// Whether a chat holds unsent text or attachments. Editing a sent
     /// message is not a draft.
     fn has_draft(&self, chat: &str) -> bool {
         if self.open_chat.as_deref() == Some(chat) {
-            (self.editing.is_none() && !self.composer.trim().is_empty()) || !self.pending.is_empty()
+            !self.unsent_text().trim().is_empty() || !self.pending.is_empty()
         } else {
             self.parked_draft(chat)
         }
@@ -5768,8 +5795,7 @@ impl App {
                     conversation.messages.retain(|message| message.id != id);
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
-                    self.editing = None;
-                    self.composer.clear();
+                    self.end_edit();
                 }
                 self.forget_viewer_item(&chat, &id);
                 // A photo that left the chat leaves the album on screen.
@@ -6898,9 +6924,7 @@ impl App {
         };
         if open && live {
             if editing_gone {
-                self.editing = None;
-                self.composer.clear();
-                self.composer_mentions.clear();
+                self.end_edit();
             }
             if reply_gone {
                 self.reply_to = None;
@@ -7050,6 +7074,7 @@ impl App {
         self.close_info();
         self.open_message_menu = None;
         if let Some(chat) = self.open_chat.take() {
+            self.end_edit();
             self.invalidate_composer_undo();
             self.save_attachment_draft(&chat);
             self.stop_composing(&chat);
@@ -7057,7 +7082,7 @@ impl App {
             if self.is_untouched_prefill(&chat, &draft) {
                 // A link's text is not the reader's; theirs stays.
                 self.composer_mentions.clear();
-            } else if self.editing.take().is_none() && !draft.trim().is_empty() {
+            } else if !draft.trim().is_empty() {
                 self.drafts.insert(chat.clone(), draft);
                 let mentions = std::mem::take(&mut self.composer_mentions);
                 self.draft_mentions.insert(chat.clone(), mentions);
@@ -7252,16 +7277,13 @@ impl App {
             return;
         }
         if self.open_chat.as_deref() == Some(id) {
+            self.end_edit();
             self.save_attachment_draft(id);
         }
-        if self.open_chat.as_deref() == Some(id)
-            && self.editing.is_none()
-            && self.composer.is_empty()
-        {
+        if self.open_chat.as_deref() == Some(id) && self.composer.is_empty() {
             self.store_draft(id, "");
         }
         if self.open_chat.as_deref() == Some(id)
-            && self.editing.is_none()
             && !self.composer.is_empty()
             && !self.is_untouched_prefill(id, &self.composer)
         {
@@ -7984,6 +8006,8 @@ impl App {
             self.emoji_jump = None;
             self.jump_highlight = None;
             if let Some(previous) = self.open_chat.take() {
+                // An unfinished edit is discarded, never kept as a draft.
+                self.end_edit();
                 self.save_attachment_draft(&previous);
                 let draft = std::mem::take(&mut self.composer);
                 // Text a link brought, and the reader never changed, is not
@@ -7991,8 +8015,7 @@ impl App {
                 // is theirs, and is kept as any other text is.
                 let untouched_prefill = self.is_untouched_prefill(&previous, &draft);
                 self.prefilled = None;
-                // Discard an unfinished edit instead of keeping it as a draft.
-                if self.editing.take().is_some() || draft.trim().is_empty() {
+                if draft.trim().is_empty() {
                     self.drafts.remove(&previous);
                     self.draft_mentions.remove(&previous);
                     self.composer_mentions.clear();
@@ -8409,7 +8432,8 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         self.stop_composing(&chat);
-        if let Some(id) = self.editing.take() {
+        if let Some(id) = self.editing.clone() {
+            self.end_edit();
             if let Some(message) = self
                 .conversations
                 .get_mut(&chat)
@@ -9570,7 +9594,11 @@ impl App {
                 text,
                 quoting,
             } => {
+                let editing = self.editing.is_some();
                 self.send_text(chat, text, quoting);
+                if editing && self.editing.is_none() {
+                    self.set_composer_cursor(ctx, self.composer.chars().count());
+                }
                 self.reply_to = None;
             }
             Action::SendLocation {
@@ -10091,12 +10119,8 @@ impl App {
             Action::Reply(id) => {
                 // Replying while editing starts a new message: the edited
                 // text must not go out as the reply.
-                if self.editing.take().is_some() {
-                    self.composer.clear();
-                    self.composer_mentions.clear();
-                    self.emoji_start = None;
-                    self.mention_start = None;
-                    self.set_composer_cursor(ctx, 0);
+                if self.end_edit() {
+                    self.set_composer_cursor(ctx, self.composer.chars().count());
                 }
                 self.reply_to = Some(id.clone().into());
                 self.focus_composer = true;
@@ -10398,6 +10422,13 @@ impl App {
                             }
                         });
                 if let Some(text) = text {
+                    // From one edit to another, the unsent text stays aside.
+                    if self.editing.is_none() {
+                        self.edit_draft = Some((
+                            std::mem::take(&mut self.composer),
+                            std::mem::take(&mut self.composer_mentions),
+                        ));
+                    }
                     self.editing = Some(id);
                     self.composer_tools_open = false;
                     self.reply_to = None;
@@ -10411,12 +10442,8 @@ impl App {
                 }
             }
             Action::CancelEdit => {
-                if self.editing.take().is_some() {
-                    self.composer.clear();
-                    self.composer_mentions.clear();
-                    self.emoji_start = None;
-                    self.mention_start = None;
-                    self.set_composer_cursor(ctx, 0);
+                if self.end_edit() {
+                    self.set_composer_cursor(ctx, self.composer.chars().count());
                 }
             }
             Action::DeleteForEveryone { chat, id } => {
@@ -14711,10 +14738,9 @@ impl App {
     /// the archive when another chat opens.
     fn flush_open_draft(&self) {
         if let Some(chat) = self.open_chat.as_deref()
-            && self.editing.is_none()
-            && !self.is_untouched_prefill(chat, &self.composer)
+            && !self.is_untouched_prefill(chat, self.unsent_text())
         {
-            self.store_draft(chat, &self.composer);
+            self.store_draft(chat, self.unsent_text());
         }
     }
 
@@ -15667,6 +15693,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Text typed before an edit started is still there once the edit ends,
+    /// however it ends, and is what the chat keeps when it is left.
+    #[test]
+    fn an_edit_gives_the_unsent_text_back() {
+        let ctx = egui::Context::default();
+        let chat = "source@s.whatsapp.net";
+        let editing = || {
+            let mut app = app();
+            for id in [chat, "other@s.whatsapp.net"] {
+                app.chats.push(Chat::new(id.into(), "Source".into()));
+            }
+            let sent = ["first", "second"].map(|id| {
+                let mut sent = message(chat, id, crate::util::now());
+                sent.from_me = true;
+                sent.content = Content::text(format!("The {id} message"));
+                sent
+            });
+            app.conversations.insert(
+                chat.into(),
+                Conversation {
+                    messages: sent.into(),
+                    requested: true,
+                    ..Default::default()
+                },
+            );
+            app.open_chat(chat.into());
+            app.composer = "half-written @Ada".into();
+            app.composer_mentions = vec![ComposerMention {
+                name: "Ada".into(),
+                id: "ada@s.whatsapp.net".into(),
+            }];
+            app.apply(Action::Edit("first".into()), &ctx);
+            app.apply(Action::Edit("second".into()), &ctx);
+            assert_eq!(app.composer, "The second message");
+            assert!(app.composer_mentions.is_empty());
+            assert!(app.has_draft(chat), "the text aside is still a draft");
+            app
+        };
+        let back = |app: &App, how: &str| {
+            assert!(app.editing.is_none(), "{how} ends the edit");
+            assert_eq!(app.composer, "half-written @Ada", "{how}");
+            assert_eq!(app.composer_mentions.len(), 1, "{how} keeps the mention");
+        };
+
+        let mut app = editing();
+        app.apply(Action::CancelEdit, &ctx);
+        back(&app, "cancelling");
+
+        let mut app = editing();
+        app.composer.clear();
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "Corrected".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        back(&app, "saving");
+
+        let mut app = editing();
+        app.apply(Action::Reply("first".into()), &ctx);
+        back(&app, "replying");
+
+        let mut app = editing();
+        app.apply_backend_event(
+            Event::MessageDeleted {
+                chat: chat.into(),
+                id: "second".into(),
+            },
+            true,
+        );
+        back(&app, "deleting the message");
+
+        let mut app = editing();
+        app.open_chat("other@s.whatsapp.net".into());
+        assert!(app.composer.is_empty());
+        app.open_chat(chat.into());
+        back(&app, "leaving the chat");
+
+        let mut app = editing();
+        app.close_open_chat();
+        app.open_chat(chat.into());
+        back(&app, "closing the chat");
     }
 
     /// Editing owns a distinct history from another message and the draft.
