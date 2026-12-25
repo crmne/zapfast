@@ -2763,23 +2763,50 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
             }
             "media-album-before" => media_album_sample(app, false),
+            // One sent to us from someone not saved yet, and one we sent of a
+            // person with a chat and a picture.
             "shared-contact" => {
                 let chat = SAMPLES[0].id;
                 let now = crate::util::now();
+                let card = |name: &str, account: &str| Content::Contact {
+                    display_name: "Contact from sender".into(),
+                    vcard: format!(
+                        "BEGIN:VCARD\nVERSION:3.0\nFN:{name}\nTEL;TYPE=CELL;waid={account}:+{account}\nEND:VCARD"
+                    ),
+                };
+                let known = SAMPLES
+                    .iter()
+                    .skip(1)
+                    .find(|sample| sample.id.ends_with("@s.whatsapp.net"))
+                    .expect("a sample person");
+                let account = known.id.split('@').next().unwrap_or_default();
+                app.contacts
+                    .entry(known.id.to_owned())
+                    .or_insert_with(|| crate::model::Contact {
+                        id: known.id.to_owned(),
+                        full_name: Some(known.name.to_owned()),
+                        ..Default::default()
+                    });
                 app.conversations
                     .entry(chat.into())
                     .or_default()
                     .messages
-                    .push(message(
-                        chat,
-                        "shared-contact",
-                        false,
-                        now,
-                        Content::Contact {
-                            display_name: "Contact from sender".into(),
-                            vcard: "BEGIN:VCARD\nVERSION:3.0\nFN:Jordan Rivera\nTEL;TYPE=CELL;waid=15550002222:+1 555-000-2222\nEND:VCARD".into(),
-                        },
-                    ));
+                    .extend([
+                        message(
+                            chat,
+                            "shared-contact",
+                            false,
+                            now,
+                            card("Jordan Rivera", "15550002222"),
+                        ),
+                        message(
+                            chat,
+                            "shared-contact-sent",
+                            true,
+                            now,
+                            card(known.name, account),
+                        ),
+                    ]);
                 app.open_chat = Some(chat.into());
             }
             "note-playing" => video_sample(app, Some("demo-note")),
@@ -5612,6 +5639,30 @@ mod tests {
             // Headless tests must apply font-atlas updates themselves.
             output.textures_delta.clear();
         }
+    }
+
+    /// One frame of `render`'s window with these events, and what it asked of
+    /// the system.
+    pub(super) fn render_events(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1180.0, 780.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.background_frame(&ctx);
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+        output
     }
 
     /// One frame with a key press, then `render`'s frames to settle.
@@ -11112,6 +11163,65 @@ mod tests {
         assert!(
             matches!(&again.source, crate::model::PictureSource::File(source) if *source != path),
             "drawn from the original, not the written copy"
+        );
+    }
+
+    /// A shared contact's buttons run across the foot of its bubble: to write
+    /// to the person, and to save someone not known yet.
+    #[test]
+    fn a_shared_contacts_buttons_fill_the_foot_of_its_bubble() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("shared-contact"));
+        let chat = SAMPLES[0].id;
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        let rect = |part: egui::Id| ctx.data(|data| data.get_temp::<egui::Rect>(part));
+        let bubble = |message: &str| crate::ui::conversation::bubble_id(chat, message);
+        let button = |message: &str, index: usize| {
+            rect(bubble(message).with(("contact-button", index)).with("rect"))
+        };
+        let whole =
+            rect(bubble("shared-contact").with("rect")).expect("the received card is drawn");
+        let write = button("shared-contact", 0).expect("its Message button");
+        let add = button("shared-contact", 1).expect("its Add contact button");
+        assert!((write.left() - whole.left()).abs() < 1.0);
+        assert!((write.right() - add.left()).abs() < 1.0);
+        assert!((add.right() - whole.right()).abs() < 1.0);
+        for button in [write, add] {
+            assert!((button.bottom() - whole.bottom()).abs() < 1.0);
+        }
+
+        // The person on the card we sent is known, so there is one button.
+        let whole =
+            rect(bubble("shared-contact-sent").with("rect")).expect("the sent card is drawn");
+        let write = button("shared-contact-sent", 0).expect("its Message button");
+        assert!(button("shared-contact-sent", 1).is_none());
+        assert!((write.width() - whole.width()).abs() < 1.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: write.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(write.center())],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            render_events(&mut app, &ctx, events);
+        }
+        render(&mut app, &ctx);
+        let known = SAMPLES
+            .iter()
+            .skip(1)
+            .find(|sample| sample.id.ends_with("@s.whatsapp.net"))
+            .expect("a sample person");
+        assert_eq!(
+            app.open_chat.as_deref(),
+            Some(known.id),
+            "it opens the chat"
         );
     }
 
