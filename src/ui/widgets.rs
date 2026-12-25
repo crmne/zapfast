@@ -3352,9 +3352,10 @@ mod tests {
         for count in [3, 14, 150] {
             let ctx = egui::Context::default();
             let mut width = 0.0;
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 width = unread_indicator_right(ui, &palette, right, center_y, count, false, false);
             });
+            output.textures_delta.clear();
             let pill = output
                 .shapes
                 .iter()
@@ -3380,9 +3381,10 @@ mod tests {
         // Marked-unread dot also aligns its right edge flush with `right`.
         let ctx = egui::Context::default();
         let mut dot_width = 0.0;
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             dot_width = unread_indicator_right(ui, &palette, right, center_y, 0, true, false);
         });
+        output.textures_delta.clear();
         let dot = output
             .shapes
             .iter()
@@ -3401,9 +3403,10 @@ mod tests {
         // Mention "@" aligns its right edge flush with `right`.
         let ctx = egui::Context::default();
         let mut mention_width = 0.0;
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             mention_width = mention_badge(ui, &palette, right, center_y);
         });
+        output.textures_delta.clear();
         let text_right = output
             .shapes
             .iter()
