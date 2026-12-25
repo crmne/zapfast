@@ -1114,6 +1114,12 @@ impl Worker {
         // A group's call has left its caller's own chat by now all the same.
         if self.predates_removal(&entry.chat, entry.timestamp) {
             log::debug!("[CALL] not filing a call from before its chat was deleted");
+            // Its notice may still come, naming only who rang.
+            if entry.group
+                && let Err(error) = self.archive.remember_unfiled_group_call(&entry.chat, &id)
+            {
+                log::warn!("[CALL] a deleted group's call may be listed as its caller's: {error}");
+            }
             return;
         }
         match self.archive.call_entry_near(
@@ -1189,7 +1195,8 @@ impl Worker {
     /// notice names only who rang, so it is filed as that person's call; the
     /// phone's call log names the group for the same call id (#1471). The
     /// group's entry takes the notice back, whichever comes first. Whether
-    /// `entry` is such a notice for a call its group already has.
+    /// `entry` is such a notice for a call its group already has, or had
+    /// before the call or the group was deleted.
     fn settle_group_call_entry(&mut self, entry: &CallEntry, id: &str) -> bool {
         let elsewhere = match self.archive.call_entry_elsewhere(id, &entry.chat) {
             Ok(elsewhere) => elsewhere,
@@ -1199,8 +1206,13 @@ impl Worker {
             }
         };
         if !entry.group {
-            return elsewhere.iter().any(|(_, group)| *group);
+            return elsewhere.iter().any(|(_, group)| *group)
+                || self.archive.group_call_removed(id).unwrap_or_else(|error| {
+                    log::warn!("[CALL] the deleted group calls could not be read: {error}");
+                    false
+                });
         }
+        let mut moved = false;
         for (chat, _) in elsewhere.into_iter().filter(|(_, group)| !group) {
             if let Err(error) = self.archive.keep_call_cleared(id, &chat, &entry.chat) {
                 log::warn!("[CALL] a cleared call may be listed again: {error}");
@@ -1212,9 +1224,14 @@ impl Worker {
                         id: id.to_owned(),
                     });
                     self.emit_chat(&chat);
+                    moved = true;
                 }
                 Err(error) => log::warn!("[CALL] a group call's notice stays: {error}"),
             }
+        }
+        // The Calls page may be open, and a deleted group's entry is not filed.
+        if moved {
+            self.emit_call_log();
         }
         false
     }
@@ -2617,34 +2634,58 @@ mod tests {
         }
     }
 
-    /// The phone's record of a call in a group deleted since takes the notice
-    /// out of its caller's own chat, without bringing the group back (#896).
+    /// The phone's record of a call in a group deleted since keeps the call
+    /// out of its caller's own chat and off an open Calls page, in either
+    /// order, without bringing the group back (#896).
     #[tokio::test]
     async fn a_deleted_groups_call_still_leaves_its_callers_own_chat() {
         let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
         let group = "120363000000000001@g.us";
         let at = 1_700_000_000;
-        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
-        worker.missed_call_entry(&whatsapp_rust::types::call::MissedCall::new(
-            caller.clone(),
-            "CALLGROUP".to_owned(),
-            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
-            whatsapp_rust::types::call::MissedReason::Offline,
-        ));
-        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
-        worker.ensure_chat(group, None);
-        worker
-            .archive
-            .remove_chat_through(group, at + 10, true)
-            .unwrap();
-
+        let missed = |id: &str| {
+            whatsapp_rust::types::call::MissedCall::new(
+                caller.clone(),
+                id.to_owned(),
+                whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+                whatsapp_rust::types::call::MissedReason::Offline,
+            )
+        };
         let mut record = wa::CallLogRecord::default();
         record.call_result = Some(wa::call_log_record::CallResult::MISSED);
         record.start_time = Some(at);
         record.group_jid = Some(group.to_owned());
-        worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
-        assert!(worker.archive.call_log(10).unwrap().is_empty());
-        assert!(worker.archive.chat(group).unwrap().is_none());
+        for notice_first in [true, false] {
+            let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+            worker.ensure_chat(group, None);
+            worker
+                .archive
+                .remove_chat_through(group, at + 10, true)
+                .unwrap();
+            if notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+                assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+            }
+            let _ = events.try_iter().count();
+            worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+            let listed = events.try_iter().filter_map(|event| match event {
+                Event::CallLog { entries, .. } => Some(entries.len()),
+                _ => None,
+            });
+            // Only a call that was listed has to leave the page.
+            let expected: &[usize] = if notice_first { &[0] } else { &[] };
+            assert_eq!(listed.collect::<Vec<_>>(), expected);
+            if !notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+            }
+            assert!(
+                worker.archive.call_log(10).unwrap().is_empty(),
+                "notice first: {notice_first}"
+            );
+            assert!(worker.archive.chat(group).unwrap().is_none());
+            // A call from the same person alone is still theirs.
+            worker.missed_call_entry(&missed("CALLALONE"));
+            assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+        }
     }
 
     /// A missed group call cleared from the Calls page while it stood in its
