@@ -1,6 +1,7 @@
 //! Draws on, crops and turns a staged picture over the whole window, before
 //! it is sent.
 
+use egui::emath::GuiRounding as _;
 use egui::{Align, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::{mirror, widgets};
@@ -157,11 +158,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     ui.painter().image(id, rect, whole, Color32::WHITE);
                 }
             }
-            if brush.tool == PictureTool::Crop {
+            let pointer = if brush.tool == PictureTool::Crop {
                 crop_handles(ui, &mut edit, picture, scale);
+                None
             } else {
-                draw(ui, &mut edit, brush, place);
-            }
+                draw(ui, &mut edit, brush, place)
+            };
             shade_outside(
                 ui,
                 palette,
@@ -309,6 +311,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 },
             );
+            // Over everything else, as the system's own cursor is.
+            if let Some(at) = pointer {
+                paint_cursor(ui, brush, at);
+            }
         });
     match change {
         Some(Change::Reset) => edit = edit.reset(),
@@ -356,6 +362,13 @@ fn crop_handles(ui: &mut egui::Ui, edit: &mut PictureEdit, picture: Rect, scale:
         // and a focusable area is a nameless Tab stop.
         Sense::DRAG,
     );
+    // A crop of the whole picture has nowhere to go.
+    let whole = (edit.crop.width, edit.crop.height) == (wide, tall);
+    let moving = match (whole, moving.dragged()) {
+        (true, _) => moving,
+        (false, true) => moving.on_hover_cursor(egui::CursorIcon::Grabbing),
+        (false, false) => moving.on_hover_cursor(cursor(CropEdge::Inside)),
+    };
     if moving.dragged() {
         let delta = moving.drag_delta() / scale;
         edit.crop = edit.crop.drag(
@@ -388,13 +401,12 @@ fn crop_handles(ui: &mut egui::Ui, edit: &mut PictureEdit, picture: Rect, scale:
     }
 }
 
-/// A drag over the picture draws a mark with the brush.
-fn draw(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: Brush, place: Placement) {
+/// A drag over the picture draws a mark with the brush. Answers where the
+/// tool's cursor goes while a mouse is over the picture or still drawing.
+fn draw(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: Brush, place: Placement) -> Option<Pos2> {
     // `Sense::DRAG` alone starts the drag on the press, so a click with the
     // pen leaves a dot, and it is no Tab stop.
-    let response = ui
-        .interact(place.picture, ui.scope_id().with("draw"), Sense::DRAG)
-        .on_hover_cursor(egui::CursorIcon::Crosshair);
+    let response = ui.interact(place.picture, ui.scope_id().with("draw"), Sense::DRAG);
     if response.drag_started()
         && let Some(at) = ui.input(|input| input.pointer.press_origin())
     {
@@ -419,6 +431,71 @@ fn draw(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: Brush, place: Placemen
         edit.extend_mark(place.to_source(to), PEN_STEP / place.scale);
         edit.finish_mark();
     }
+    // A finger covers what it draws and has no cursor.
+    if !response.hovered() || ui.input(|input| input.any_touches()) {
+        return None;
+    }
+    // Drawn here instead of handed to the system, which shows a picture
+    // cursor at one pixel a point and so blurred on a dense screen. Drawn
+    // with the frame, it also never runs ahead of the line it draws.
+    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    ui.input(|input| input.pointer.latest_pos())
+}
+
+/// Side of a pointer picture, in points as in the files.
+const POINTER: f32 = 44.0;
+/// What the pointer pictures hold where the ink goes, and the edge around ink
+/// that stands alone.
+const POINTER_INK: &str = "#ff00ff";
+const POINTER_EDGE: &str = "#00ffff";
+
+/// A drawing tool's pointer, and the point in it that draws: the pen and the
+/// highlighter by their tip, and for the tools that drag out a shape a cross
+/// with the shape beside it.
+fn pointer_picture(tool: PictureTool) -> Option<(&'static str, &'static str, Vec2)> {
+    macro_rules! picture {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!("../../assets/pointers/", $name, ".svg")),
+            )
+        };
+    }
+    let (tip, cross) = (vec2(8.0, 36.0), vec2(14.0, 14.0));
+    let ((name, svg), at) = match tool {
+        PictureTool::Pen => (picture!("pen"), tip),
+        PictureTool::Highlighter => (picture!("highlighter"), tip),
+        PictureTool::Arrow => (picture!("arrow"), cross),
+        PictureTool::Rectangle => (picture!("rectangle"), cross),
+        PictureTool::Pixelate => (picture!("pixelate"), cross),
+        // Its edges and its middle have the system's own cursors.
+        PictureTool::Crop => return None,
+    };
+    Some((name, svg, at))
+}
+
+/// The cursor of a drawing tool, in the ink, with the point it draws at on
+/// `at`.
+fn paint_cursor(ui: &egui::Ui, brush: Brush, at: Pos2) {
+    let Some((name, svg, tip)) = pointer_picture(brush.tool) else {
+        return;
+    };
+    let [r, g, b] = brush.ink.rgb();
+    // White needs a dark edge to be told from its surroundings.
+    let edge = match brush.ink {
+        Ink::White => "#2b3238",
+        _ => "#ffffff",
+    };
+    let svg = svg
+        .replace(POINTER_INK, &format!("#{r:02x}{g:02x}{b:02x}"))
+        .replace(POINTER_EDGE, edge);
+    // On whole pixels, where the picture is as sharp as it was drawn.
+    let corner = (at - tip).round_to_pixels(ui.pixels_per_point());
+    egui::Image::from_bytes(
+        format!("bytes://zapfast-pointer-{name}-{:?}.svg", brush.ink),
+        svg.into_bytes(),
+    )
+    .paint_at(ui, Rect::from_min_size(corner, Vec2::splat(POINTER)));
 }
 
 /// Where the main button went down and up again within these events.

@@ -4838,6 +4838,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     thickness: crate::model::Thickness::Thick,
                 };
             }
+            // Beside a page that opens the editor, picks what it draws with.
+            "tool-pen" => app.picture_brush.tool = crate::model::PictureTool::Pen,
+            "tool-arrow" => app.picture_brush.tool = crate::model::PictureTool::Arrow,
+            "tool-rectangle" => app.picture_brush.tool = crate::model::PictureTool::Rectangle,
             "picture-pixelate" => {
                 let (width, height) = (720u32, 420u32);
                 let rgba = print_screenshot(width, height);
@@ -11164,6 +11168,80 @@ mod tests {
             matches!(&again.source, crate::model::PictureSource::File(source) if *source != path),
             "drawn from the original, not the written copy"
         );
+    }
+
+    /// Each drawing tool shows its own cursor over the picture instead of the
+    /// system's, and the crop can be seen to move where it can be moved.
+    #[test]
+    fn the_picture_editors_cursor_follows_the_tool() {
+        use crate::model::PictureTool;
+        use egui::CursorIcon;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("crop"));
+        let at = egui::pos2(590.0, 390.0);
+        let frame = |app: &mut App, pos: egui::Pos2| {
+            // Hovering follows the widgets of the frame before.
+            for _ in 0..2 {
+                render_events(app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            }
+            let output = render_events(app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+            // The pointer's picture, by the texture it is painted from.
+            let drawn: Vec<egui::TextureId> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape)
+                        if shape.rect.size() == egui::Vec2::splat(44.0)
+                            && shape.rect.contains(pos) =>
+                    {
+                        shape.brush.as_ref().map(|brush| brush.fill_texture_id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            (output.platform_output.cursor_icon, drawn)
+        };
+        let mut seen = Vec::new();
+        for tool in PictureTool::ALL {
+            if tool == PictureTool::Crop {
+                continue;
+            }
+            app.picture_brush.tool = tool;
+            let (icon, drawn) = frame(&mut app, at);
+            assert_eq!(icon, CursorIcon::None, "{tool:?} draws its own cursor");
+            assert_eq!(drawn.len(), 1, "{tool:?} shows one pointer");
+            assert!(!seen.contains(&drawn), "{tool:?} looks like another tool");
+            seen.push(drawn);
+        }
+        app.picture_brush.tool = PictureTool::Pen;
+        for ink in crate::model::Ink::ALL {
+            if ink == crate::model::Brush::default().ink {
+                continue;
+            }
+            app.picture_brush.ink = ink;
+            let (_, drawn) = frame(&mut app, at);
+            assert_eq!(drawn.len(), 1, "{ink:?} shows one pointer");
+            assert!(!seen.contains(&drawn), "{ink:?} looks like another ink");
+            seen.push(drawn);
+        }
+        let (icon, _) = frame(&mut app, egui::pos2(4.0, 390.0));
+        assert_eq!(icon, CursorIcon::Default, "beside the picture");
+
+        app.picture_brush.tool = PictureTool::Crop;
+        let (icon, _) = frame(&mut app, at);
+        assert_eq!(icon, CursorIcon::Default, "the whole picture cannot move");
+        let edit = app.picture_edit.as_mut().expect("the editor is open");
+        let (width, height) = (edit.width, edit.height);
+        edit.crop = crate::model::PictureCrop {
+            x: width / 4,
+            y: height / 4,
+            width: width / 2,
+            height: height / 2,
+        };
+        let (icon, _) = frame(&mut app, at);
+        assert_eq!(icon, CursorIcon::Grab, "a smaller crop can");
     }
 
     /// A shared contact's buttons run across the foot of its bubble: to write

@@ -386,7 +386,8 @@ tools along the top: **Crop**, **Pen**, **Highlighter**, **Arrow**,
 picked, so a drag across the picture draws a line. The pen, highlighter, arrow
 and rectangle draw in one of seven colours and three thicknesses, picked under
 the picture. Until ZapFast quits, the editor opens with the tool, colour and
-thickness you used last.
+thickness you used last. Over the picture, the mouse pointer takes the shape of
+the tool, in the colour it draws in.
 
 **Pixelate** turns the region you drag over into coarse blocks, to hide a name
 or a number. The blocks show in the colours the sent picture will have; a large
