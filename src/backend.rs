@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::model::{
-    Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, Message, PollDraft,
-    StatusUpdate, StickerPack, StorageStats,
+    Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, LinkHistory, Message,
+    PollDraft, StatusUpdate, StickerPack, StorageStats,
 };
 use crate::paths::AccountDirs;
 
@@ -42,6 +42,8 @@ pub enum LinkStatus {
         qr: Option<String>,
         pair_code: Option<String>,
         pairing_phone: Option<String>,
+        /// How much history the code shown asks the phone for.
+        history: LinkHistory,
     },
     Connecting,
     Connected,
@@ -128,6 +130,7 @@ mod tests {
             qr: Some(qr.into()),
             pair_code: Some(code.into()),
             pairing_phone: Some(phone.into()),
+            history: Default::default(),
         };
 
         // The previous Debug formatting leaked every field into zapfast.log.
@@ -1175,6 +1178,8 @@ pub enum Command {
         success: bool,
     },
     PairWithPhone(String),
+    /// Asks for a new code that carries this much history.
+    SetLinkHistory(LinkHistory),
     /// Unlinks the device remotely and locally.
     Unlink,
     /// Unlinks this account and deletes its local folders.
@@ -1182,8 +1187,8 @@ pub enum Command {
     Reconnect,
     /// Starts a fresh WhatsApp client over the same device store, for a link
     /// the library ended for good (a spent QR-only pairing) and that a
-    /// reconnect therefore cannot revive.
-    Relink,
+    /// reconnect therefore cannot revive. Carries the session that asked.
+    Relink(u64),
     /// Use this proxy setting and reconnect. Empty follows the environment.
     SetProxy(String),
     /// The language of the worker's own words to the person: file dialog

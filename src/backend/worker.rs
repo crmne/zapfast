@@ -83,7 +83,8 @@ use crate::archive::Archive;
 use crate::model::UploadGate;
 use crate::model::{
     ATTACHMENT_DOWNLOAD_LIMIT, Chat, ChatId, ChatKind, Contact, Content, Delivery, Gif, GifError,
-    GifPage, LIVE_LOCATION_LIMIT, LinkPreview, Media, MentionRef, Message, Quoted, Reaction,
+    GifPage, LIVE_LOCATION_LIMIT, LinkHistory, LinkPreview, Media, MentionRef, Message, Quoted,
+    Reaction,
 };
 use crate::paths::AccountDirs;
 use crate::privacy::{self, PrivacyChoice, PrivacyKind};
@@ -98,6 +99,31 @@ const PHONE_PATIENCE: Duration = Duration::from_secs(30);
 const PHONE_BATCH: i32 = 50;
 /// `HistorySync.sync_type` for on-demand history responses.
 const ON_DEMAND: i32 = 6;
+
+/// What the phone learns about this device when it is linked, and only then.
+fn device_props(history: LinkHistory) -> DevicePropsOverride {
+    let props = DevicePropsOverride::new()
+        .with_os(device_name())
+        .with_version(app_version())
+        .with_platform_type(wa::device_props::PlatformType::DESKTOP);
+    let days = match history {
+        // The library's own request, WhatsApp Web's. Without a day limit the
+        // phone never shares more than a year, counted from the linking day.
+        LinkHistory::Recent => return props,
+        LinkHistory::OneYear => 365,
+        // Phones stop at about three years, whatever is asked beyond that.
+        LinkHistory::ThreeYears => 3650,
+    };
+    let mut config = whatsapp_rust::wacore::store::device::default_history_sync_config();
+    config.full_sync_days_limit = Some(days);
+    // Left out, the phone can stop at a size long before the day limit.
+    config.full_sync_size_mb_limit = Some(10_240);
+    config.on_demand_ready = Some(true);
+    config.complete_on_demand_ready = Some(true);
+    props
+        .with_require_full_sync(true)
+        .with_history_sync_config(config)
+}
 
 /// Whether a history chunk of `sync_type` is the chat history a fresh link
 /// waits for, and so earns the "Loading chat history" banner.
@@ -1466,6 +1492,7 @@ pub async fn run(
         contacts: HashMap::new(),
         status: LinkStatus::Starting,
         pairing_phone: None,
+        link_history: LinkHistory::default(),
         pair_code: None,
         qr: None,
         syncing: false,
@@ -2130,6 +2157,8 @@ struct Worker {
     contacts: HashMap<String, Contact>,
     status: LinkStatus,
     pairing_phone: Option<String>,
+    /// How much history the next link asks for.
+    link_history: LinkHistory,
     pair_code: Option<String>,
     qr: Option<String>,
     syncing: bool,
@@ -2158,7 +2187,8 @@ struct Worker {
     /// Message acks seen before their `TimerSet`, by message id and bounded in
     /// time and count.
     early_acks: HashMap<String, disappearing::EarlyAck>,
-    /// Bumped when the account unlinks, so a late completion (a timer's or a
+    /// Bumped when the account unlinks, or its linking code is replaced for
+    /// another amount of history, so a late completion (a timer's or a
     /// group edit's) or ack from the old session is ignored rather than
     /// written to the next one.
     account_session: u64,
@@ -3378,6 +3408,7 @@ impl Worker {
             qr: self.qr.clone(),
             pair_code: self.pair_code.clone(),
             pairing_phone: self.pairing_phone.clone(),
+            history: self.link_history,
         }
     }
 
@@ -4087,13 +4118,9 @@ impl Worker {
             }
         };
         builder
-            // WhatsApp reads the linked-device name, version, and icon at pairing.
-            .with_device_props(
-                DevicePropsOverride::new()
-                    .with_os(device_name())
-                    .with_version(app_version())
-                    .with_platform_type(wa::device_props::PlatformType::DESKTOP),
-            )
+            // WhatsApp reads the linked-device name, version, icon, and wanted
+            // history at pairing.
+            .with_device_props(device_props(self.link_history))
             .with_event_handler(UiEvents {
                 sender,
                 generation: self.privacy_generation,
@@ -5123,7 +5150,7 @@ impl Worker {
                 // leaves nothing to show and no code to scan. A fresh client
                 // brings the QR screen back instead of an empty spinner.
                 if self.qr.is_none() {
-                    let _ = self.commands.send(Command::Relink);
+                    let _ = self.commands.send(Command::Relink(self.account_session));
                 }
             }
             E::PairingQrCodesExhausted(exhausted) => {
@@ -5137,7 +5164,7 @@ impl Worker {
                 // WhatsApp…" forever. Only a new client over the same device
                 // store asks for a fresh set of refs.
                 if exhausted.disconnected {
-                    let _ = self.commands.send(Command::Relink);
+                    let _ = self.commands.send(Command::Relink(self.account_session));
                 }
             }
             E::PairSuccess(pair) => {
@@ -10706,6 +10733,50 @@ impl Worker {
                     let _ = commands.send(Command::PairCode { result });
                 });
             }
+            Command::SetLinkHistory(history) => {
+                if self.link_history == history {
+                    return;
+                }
+                // The code on screen was made for the old choice, and only a
+                // link still waiting to be made can take another. The client
+                // knows its number before `PairSuccess` reaches this worker.
+                let paired = |client: &Option<Arc<Client>>| {
+                    client.as_ref().is_some_and(|client| client.pn().is_some())
+                };
+                let waiting = matches!(
+                    self.status,
+                    LinkStatus::Unlinked {
+                        pairing_phone: None,
+                        ..
+                    }
+                );
+                let mut refused = !waiting || paired(&self.client);
+                if !refused {
+                    let old_history = std::mem::replace(&mut self.link_history, history);
+                    // What the old client already queued must not count.
+                    self.account_session = self.account_session.wrapping_add(1);
+                    self.qr = None;
+                    let status = self.unlinked();
+                    self.set_status(status);
+                    self.stop_bot().await;
+                    self.start_bot().await;
+                    // A phone could still take the old code until the client
+                    // stopped; the saved device then holds its number.
+                    refused = paired(&self.client);
+                    if refused {
+                        self.link_history = old_history;
+                    }
+                }
+                if refused {
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "The amount of chat history did not change. To change it, link again.",
+                        )
+                        .into_owned(),
+                    ));
+                }
+            }
             Command::PairCode { result } => match result {
                 Ok(code) => {
                     self.pair_code = Some(code);
@@ -10774,7 +10845,9 @@ impl Worker {
                     self.start_bot().await;
                 }
             }
-            Command::Relink => {
+            // Asked for by a client that has been replaced since.
+            Command::Relink(session) if session != self.account_session => {}
+            Command::Relink(_) => {
                 self.stop_bot().await;
                 self.start_bot().await;
             }
@@ -24999,6 +25072,7 @@ mod receipt_tests {
             contacts: HashMap::new(),
             status: LinkStatus::Connected,
             pairing_phone: None,
+            link_history: LinkHistory::default(),
             pair_code: None,
             qr: None,
             syncing: false,
@@ -28826,7 +28900,7 @@ mod receipt_tests {
             .await;
         assert!(worker.qr.is_none(), "the spent code stops being shown");
         assert!(
-            matches!(commands.try_recv(), Ok(Command::Relink)),
+            matches!(commands.try_recv(), Ok(Command::Relink(_))),
             "a shut-down client needs a new one, not a reconnect"
         );
     }
@@ -28863,7 +28937,7 @@ mod receipt_tests {
             )))
             .await;
         assert_eq!(worker.pairing_phone.as_deref(), None);
-        assert!(matches!(commands.try_recv(), Ok(Command::Relink)));
+        assert!(matches!(commands.try_recv(), Ok(Command::Relink(_))));
     }
 
     /// Starting the bot for a fresh or freshly unlinked session must stay
@@ -28881,6 +28955,7 @@ mod receipt_tests {
                     qr: None,
                     pair_code: None,
                     pairing_phone: None,
+                    history: LinkHistory::ThreeYears,
                 }
             ),
             "fresh session must stay unlinked, got {:?}",
@@ -28915,6 +28990,87 @@ mod receipt_tests {
         worker.stop_bot().await;
     }
 
+    #[test]
+    fn linking_asks_for_the_chosen_history() {
+        let recent = device_props(LinkHistory::Recent);
+        assert_eq!(recent.require_full_sync, None);
+        assert!(recent.history_sync_config.is_none());
+        for (history, days) in [
+            (LinkHistory::OneYear, 365),
+            // Anything up to a year is what phones share by themselves.
+            (LinkHistory::ThreeYears, 3650),
+        ] {
+            let props = device_props(history);
+            assert_eq!(props.require_full_sync, Some(true));
+            let config = props.history_sync_config.expect("history limits");
+            assert_eq!(config.full_sync_days_limit, Some(days));
+            assert_eq!(config.on_demand_ready, Some(true));
+            assert_eq!(
+                config.support_call_log_history,
+                whatsapp_rust::wacore::store::device::default_history_sync_config()
+                    .support_call_log_history,
+                "the library's other answers stay"
+            );
+        }
+    }
+
+    /// The code on screen carries the old choice, so a new one replaces the
+    /// client; once a phone took a code the choice is made.
+    #[tokio::test]
+    async fn choosing_the_history_replaces_the_code_until_a_phone_links() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.start_bot().await;
+        let old_session = worker.account_session;
+        worker.qr = Some("https://wa.me/settings/linked_devices#ref".into());
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::OneYear))
+            .await;
+        let code = Arc::new(wa_events::Event::PairingQrCode(
+            wa_events::PairingQrCode::builder()
+                .code("ref,noise,identity,adv,0".into())
+                .timeout(std::time::Duration::from_secs(20))
+                .build(),
+        ));
+        worker.whatsapp_event(old_session, code.clone()).await;
+        assert!(worker.qr.is_none(), "the old choice's code is gone");
+        assert!(worker.client.is_some(), "a new client asks for a code");
+        assert!(matches!(
+            worker.status,
+            LinkStatus::Unlinked {
+                history: LinkHistory::OneYear,
+                ..
+            }
+        ));
+
+        worker.whatsapp_event(worker.account_session, code).await;
+        assert!(worker.qr.is_some(), "the new client's code is shown");
+        let client = worker.client.clone().expect("a client");
+        worker.handle_command(Command::Relink(old_session)).await;
+        assert!(
+            worker
+                .client
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, &client)),
+            "the old client's retry leaves the new one alone"
+        );
+        drop(client);
+
+        worker.set_status(LinkStatus::Connecting);
+        while events.try_recv().is_ok() {}
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
+            .await;
+        assert_eq!(worker.link_history, LinkHistory::OneYear);
+        assert_eq!(worker.status, LinkStatus::Connecting);
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_))),
+            "a choice that came too late is not dropped silently"
+        );
+        worker.stop_bot().await;
+    }
+
     /// A session store that already holds a registered device starts in
     /// `Connecting` so the user keeps access to their local archive while
     /// reconnecting.
@@ -28922,7 +29078,7 @@ mod receipt_tests {
     async fn registered_session_start_bot_enters_connecting() {
         use whatsapp_rust::wacore::store::traits::DeviceStore as _;
 
-        let (mut worker, _events, _commands, _wa) = worker();
+        let (mut worker, events, _commands, _wa) = worker();
         let path = worker.dirs.session_db();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let store = device_store::open(worker.locale, &path).await.unwrap();
@@ -28936,6 +29092,58 @@ mod receipt_tests {
             matches!(worker.status, LinkStatus::Connecting),
             "registered session must enter Connecting, got {:?}",
             worker.status
+        );
+
+        // The phone took the code, and `PairSuccess` is still on its way: a
+        // new amount of history cannot reach the phone any more.
+        let session = worker.account_session;
+        worker.status = worker.unlinked();
+        while events.try_recv().is_ok() {}
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
+            .await;
+        assert_eq!(worker.link_history, LinkHistory::ThreeYears);
+        assert_eq!(
+            worker.account_session, session,
+            "a refused choice keeps the session"
+        );
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_)))
+        );
+        worker.stop_bot().await;
+    }
+
+    /// A phone can take the old code while its client stops: the link stands
+    /// with the amount that code carried, and the reader hears so.
+    #[tokio::test]
+    async fn a_phone_linking_while_the_code_is_replaced_keeps_the_old_history() {
+        use whatsapp_rust::wacore::store::traits::DeviceStore as _;
+
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.start_bot().await;
+        // Its last save must come before the number is written below.
+        let _ = worker.handle.take().expect("a client").shutdown().await;
+        let store = device_store::open(worker.locale, &worker.dirs.session_db())
+            .await
+            .unwrap();
+        let mut device = store.load().await.unwrap().unwrap_or_default();
+        device.pn = Some("15550001111@s.whatsapp.net".parse().unwrap());
+        store.save(&device).await.unwrap();
+        drop(store);
+        assert!(worker.client.as_ref().unwrap().pn().is_none());
+        while events.try_recv().is_ok() {}
+
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
+            .await;
+        assert_eq!(worker.status, LinkStatus::Connecting);
+        assert_eq!(worker.link_history, LinkHistory::ThreeYears);
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_)))
         );
         worker.stop_bot().await;
     }
@@ -28973,6 +29181,7 @@ mod receipt_tests {
                     qr: None,
                     pair_code: None,
                     pairing_phone: None,
+                    history: LinkHistory::ThreeYears,
                 }
             ),
             "logout restart must end in Unlinked, got {:?}",

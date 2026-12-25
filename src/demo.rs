@@ -4141,6 +4141,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     qr: Some(sample_qr()),
                     pair_code: None,
                     pairing_phone: None,
+                    history: Default::default(),
                 };
             }
             "pair" => {
@@ -4149,6 +4150,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     qr: None,
                     pair_code: Some("FWAP1234".into()),
                     pairing_phone: Some("15550001111".into()),
+                    history: Default::default(),
                 };
             }
             "phone" => {
@@ -4157,6 +4159,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     qr: Some(sample_qr()),
                     pair_code: None,
                     pairing_phone: None,
+                    history: Default::default(),
                 };
                 app.dialog = Some(Dialog::PairWithPhone);
             }
@@ -12006,6 +12009,64 @@ mod tests {
         }
     }
 
+    /// The linking screen asks for the history before the code, and the card,
+    /// taller than the window, scrolls to its end.
+    #[test]
+    fn the_linking_screen_offers_the_history_and_scrolls_to_its_end() {
+        let mut app = app();
+        let (backend, mut commands, _) = crate::backend::Backend::recording_with_events();
+        app.account_mut().backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("login"));
+        render(&mut app, &ctx);
+        let drawn = drawn_texts(&render_events(&mut app, &ctx, Vec::new()));
+        let year = painted_rect(&drawn, "1 year");
+        assert!(year.bottom() < painted_rect(&drawn, "Link this computer").top());
+        let press = |pressed| egui::Event::PointerButton {
+            pos: year.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render_events(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(year.center()), press(true)],
+        );
+        render_events(&mut app, &ctx, vec![press(false)]);
+        render(&mut app, &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                crate::backend::Command::SetLinkHistory(crate::model::LinkHistory::OneYear)
+            )),
+            "the click asks for a year"
+        );
+
+        render_events(
+            &mut app,
+            &ctx,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            }],
+        );
+        for _ in 0..20 {
+            render(&mut app, &ctx);
+        }
+        let drawn = drawn_texts(&render_events(&mut app, &ctx, Vec::new()));
+        let notice = drawn
+            .iter()
+            .find(|(text, _)| text.starts_with("Unofficial client."))
+            .expect("the notice is drawn")
+            .1;
+        assert!(notice.bottom() < 780.0, "the end is in reach: {notice:?}");
+    }
+
     /// Where fastframe-titlebar draws the caption buttons for a footprint
     /// in a window `width` wide: GNOME's round ones from 14 to 42 points
     /// down, or Windows' square ones centred in the header's height.
@@ -14048,6 +14109,11 @@ mod tests {
         );
         // Headless tests apply font-atlas updates themselves.
         output.textures_delta.clear();
+        (ctx, drawn_texts(&output))
+    }
+
+    /// Every text of a drawn frame, and where it is.
+    fn drawn_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
         fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
                 egui::Shape::Text(text) => out.push((
@@ -14062,7 +14128,7 @@ mod tests {
         for clipped in &output.shapes {
             texts(&clipped.shape, &mut drawn);
         }
-        (ctx, drawn)
+        drawn
     }
 
     #[test]

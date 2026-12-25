@@ -3830,6 +3830,23 @@ impl PinDuration {
     }
 }
 
+/// How much chat history the phone is asked for when it links ZapFast.
+/// WhatsApp reads this at pairing only, so a linked device cannot change it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkHistory {
+    /// The last few months, the way WhatsApp Web links. Up to a year stays
+    /// available on request.
+    Recent,
+    OneYear,
+    /// As far back as WhatsApp lets a linked device go.
+    #[default]
+    ThreeYears,
+}
+
+impl LinkHistory {
+    pub const ALL: [Self; 3] = [Self::Recent, Self::OneYear, Self::ThreeYears];
+}
+
 /// Actions queued by views and applied after drawing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -4657,6 +4674,8 @@ pub enum Action {
     ResetZoom,
     /// Requests a pairing code for a phone number.
     PairWithPhone(String),
+    /// Picks how much history the phone is asked for once this link is made.
+    SetLinkHistory(LinkHistory),
     /// Unlinks the device remotely and locally.
     Unlink,
     /// Hides everything behind the app lock, when a password is set.

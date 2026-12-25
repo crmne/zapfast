@@ -93,13 +93,25 @@ any other rail button but Settings leaves the list.
 
 ## Message history
 
-After linking, the phone sends recent history. The chat list appears within
-seconds, and messages can take a few minutes to finish loading. ZapFast stores
+The linking screen asks how much chat history you want: **Recent** (the last
+few months), **1 year**, or **3 years**, which is chosen for you. Your phone
+decides what it sends. WhatsApp documents no limit, but phones have been seen
+to stop at about 3 years. Picking another amount shows a new code.
+
+After linking, the phone sends that history. The chat list appears within
+seconds. Messages can take a few minutes to finish loading, and longer the more
+history you chose. ZapFast stores
 new messages in its own archive. When you scroll past the stored history,
 ZapFast asks your phone for older messages. The phone must be online. If it
 does not answer, ZapFast says so, and takes the warning back once it does. When an
 older page arrives, the message you are reading stays where it is, so you can
 keep scrolling up from the same spot.
+
+WhatsApp takes the amount only while linking. To get more history for a number
+that is already linked, add it again with **Add account** and pick **3 years**.
+Once its chats have loaded, remove the old account. Removing an account deletes
+its messages from this computer, so check first that the new one has what you
+want to keep.
 
 ## Try it in your own chat
 

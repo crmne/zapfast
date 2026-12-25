@@ -120,7 +120,7 @@ protocol. These notes are for coding agents and new contributors.
   database. Removing an account deletes its folders after its backend has
   stopped, then its keyring entry.
 - `src/archive.rs` is the SQLite store of chats, messages, contacts, and
-  privacy-id mappings. The phone sends recent history at link time and can
+  privacy-id mappings. The phone sends history at link time and can
   supply older history on request, but recovery is not guaranteed. Preserve
   the local archive. It keeps each message's raw protobuf because
   the keys to fetch an attachment live in it. `src/archive/encryption.rs` opens
@@ -732,7 +732,12 @@ protocol. These notes are for coding agents and new contributors.
 - The name and icon under the phone's Linked devices come from
   `DevicePropsOverride` in `start_bot` (`os` is the name shown, the
   platform type picks the icon); WhatsApp reads them at pairing only, so a
-  change shows after unlinking and linking again.
+  change shows after unlinking and linking again. The same override
+  (`device_props`) carries the history chosen on the linking screen
+  (`model::LinkHistory`, never saved): without a day limit a phone shares one
+  year counted from the linking day and refuses anything older, also on
+  request. Asked for ten years, phones stop at about three. A code carries the
+  choice it was made with, so `Command::SetLinkHistory` starts a new client.
 - Older history comes from the phone on demand (`Command::FetchOlder` →
   `Client::fetch_message_history` → a `HistorySync` chunk with
   `sync_type == ON_DEMAND`); the archive is paged first, the phone only
