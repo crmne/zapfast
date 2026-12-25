@@ -41,7 +41,12 @@ impl WheelSpeed {
             else {
                 continue;
             };
-            if delta.y.abs() < 1.0 || modifiers.ctrl || modifiers.command {
+            if delta.y == 0.0 || modifiers.ctrl || modifiers.command {
+                continue;
+            }
+            // A fine wheel, however far it turned: it has no notches to count.
+            if delta.y.fract() != 0.0 {
+                *self = Self::default();
                 continue;
             }
             let up = delta.y > 0.0;
@@ -105,6 +110,17 @@ mod tests {
         assert_eq!(moved[39], -MOST);
         assert_eq!(notch(&mut speed, 1.2, 1.0, none), 1.0, "a turn starts over");
         assert_eq!(notch(&mut speed, 9.0, 1.0, none), 1.0, "so does a pause");
+    }
+
+    #[test]
+    fn fine_wheels_keep_their_speed() {
+        let mut speed = WheelSpeed::default();
+        for step in 0..40 {
+            // Now and then the parts of a line add up to a whole one.
+            let moved = [-1.2, -2.5, -1.0, -0.4][step % 4];
+            let time = step as f64 * 0.02;
+            assert_eq!(notch(&mut speed, time, moved, egui::Modifiers::NONE), moved);
+        }
     }
 
     #[test]
