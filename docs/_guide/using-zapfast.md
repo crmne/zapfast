@@ -353,17 +353,17 @@ press Escape to remove all staged files. If emoji or mention suggestions are
 open, Escape closes those first. Press Escape again to remove the files. Any
 text, mentions and reply quote stay in the composer.
 
-With exactly one supported photo (JPEG, PNG, WebP or HEIC) or one MP4 video staged,
-select the **View once** icon (a 1 inside a dashed circle) beside the caption.
-It lights up when enabled, and sends the photo or video as a WhatsApp view-once
-message. You can still add a caption. The sent message appears as a view-once
-placeholder in ZapFast; the recipient opens it on their phone. You can reply to
-a view-once message like any other. This option is not available for GIFs,
-documents, videos in other formats (which go as documents), or batches of
-attachments. If you add more attachments, or a refused send returns to a draft
-with other attachments, remove the extras or turn off **View once** before
-sending. ZapFast keeps this choice until you switch it off, send, or clear the
-draft.
+With exactly one supported photo (JPEG, PNG, WebP, HEIC or HEIF) or one MP4
+video staged, select the **View once** icon (a 1 inside a dashed circle) beside
+the caption. It lights up when enabled, and sends the photo or video as a
+WhatsApp view-once message. You can still add a caption. The sent message
+appears as a view-once placeholder in ZapFast; the recipient opens it on their
+phone. You can reply to a view-once message like any other. This option is not
+available for GIFs, documents, videos in other formats (which go as documents),
+or batches of attachments. If you add more attachments, or a refused send
+returns to a draft with other attachments, remove the extras or turn off **View
+once** before sending. ZapFast keeps this choice until you switch it off, send,
+or clear the draft.
 
 Pictures sent this way become photos, which WhatsApp shows inline. ZapFast
 sends a JPEG file as it is, including any metadata in it, such as the place
@@ -380,8 +380,9 @@ sent as a photo like any other. It shows as a file for a moment, until its
 preview is ready, and is converted on this computer when you send it: to a
 JPEG, or a PNG when any part is see-through, turned upright, in sRGB colours
 and without the photo's metadata. A photo that is damaged, whose colours cannot
-be converted, or that is larger than 64 MB or about 134 megapixels goes as a
-document instead. **Send as document** always sends the original file.
+be converted, or that is larger than 64 MiB, about 134 megapixels or 30,000
+pixels on a side goes as a document instead, or is not sent at all if **View
+once** is on. **Send as document** always sends the original file.
 
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
