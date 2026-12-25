@@ -1544,16 +1544,26 @@ pub enum Event {
     /// The starred messages, newest star first.
     StarredList(Vec<crate::archive::Starred>),
     /// Messages in one chat matching a search, newest first, echoing the
-    /// query and range asked for so a stale answer can be told apart.
+    /// query, range and limit asked for so a stale answer can be told apart.
     ChatHits {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        limit: usize,
         messages: Vec<Message>,
         /// Whether the archive held more matches than `messages` carries, so
         /// the pane can offer the older ones.
         truncated: bool,
+    },
+    /// The archive could not answer an in-chat search, echoed whole so the
+    /// pane can tell which one. The reason comes as an `Error`.
+    ChatSearchFailed {
+        chat: ChatId,
+        query: String,
+        from: Option<i64>,
+        until: Option<i64>,
+        limit: usize,
     },
     /// One chat's media, documents and links, newest first, for the info
     /// panel, or why they could not be listed.

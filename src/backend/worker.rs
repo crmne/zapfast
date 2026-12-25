@@ -13301,14 +13301,24 @@ impl Worker {
                     query,
                     from,
                     until,
+                    limit,
                     messages,
                     truncated,
                 });
             }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
+            Err(error) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not search: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+                self.emit(Event::ChatSearchFailed {
+                    chat,
+                    query,
+                    from,
+                    until,
+                    limit,
+                });
+            }
         }
     }
 
@@ -22792,6 +22802,26 @@ mod tests {
             let found: Vec<_> = messages.iter().map(|row| row.id.as_str()).collect();
             assert_eq!((found, truncated), (ids, older));
         }
+    }
+
+    /// An in-chat search the archive cannot answer names itself, so the pane
+    /// can offer the same matches again (#1665).
+    #[test]
+    fn a_failed_in_chat_search_says_which_one_failed() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
+        worker.search_chat_messages("1@s.whatsapp.net".into(), "engine".into(), None, None, 160);
+        assert!(
+            matches!(events.try_recv(), Ok(Event::Error(_))),
+            "the reader is told"
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::ChatSearchFailed { chat, query, from: None, until: None, limit: 160 })
+                if chat == "1@s.whatsapp.net" && query == "engine"
+        ));
     }
 
     /// The text of an edit that was not sent comes back, after the bubble got

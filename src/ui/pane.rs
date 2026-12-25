@@ -361,17 +361,25 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
             }
             if app.chat_search_truncated {
                 ui.add_space(10.0);
-                ui.vertical_centered(|ui| {
-                    let older = theme::link(
-                        ui,
-                        crate::i18n::gettext(app.locale, "Show older matches"),
-                        theme::regular(12.5),
-                        palette.accent,
-                    );
-                    theme::reveal_focus(&older);
-                    if older.clicked() {
-                        app.actions.push(Action::OlderChatMatches);
-                    }
+                // An id of its own: one counted from the rows above would change
+                // as the list grows, and the keyboard would lose the link.
+                let fixed = egui::UiBuilder::new().scope_id(egui::Id::unique("chat-search-older"));
+                ui.scope_builder(fixed, |ui| {
+                    ui.vertical_centered(|ui| {
+                        let older = theme::link(
+                            ui,
+                            crate::i18n::gettext(app.locale, "Show older matches"),
+                            theme::regular(12.5),
+                            palette.accent,
+                        );
+                        #[cfg(test)]
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(older_link_id(), older.id));
+                        theme::reveal_focus(&older);
+                        if older.clicked() {
+                            app.actions.push(Action::OlderChatMatches);
+                        }
+                    });
                 });
             }
             ui.add_space(8.0);
@@ -653,6 +661,12 @@ fn month_step(month: Date, direction: i32) -> Date {
 #[cfg(any(test, feature = "demo"))]
 pub(crate) fn hit_row_id(message: &str) -> egui::Id {
     egui::Id::unique(("chat-search-hit", message))
+}
+
+/// Where **Show older matches** leaves its id for the tests.
+#[cfg(test)]
+fn older_link_id() -> egui::Id {
+    egui::Id::unique("chat-search-older-link")
 }
 
 /// One result: when it was said, and the line that matched, with who said
@@ -982,5 +996,70 @@ mod tests {
         assert_eq!(&shown[found[0].clone()], "party");
         let (shown, found) = snippet("שלום לכולם, היום נדבר הרבה מאוד על המנוע החדש", "המנוע");
         assert_eq!(&shown[found[0].clone()], "המנוע");
+    }
+
+    /// The search pane with `count` matches for "engine".
+    fn list_matches(app: &mut App, count: i64) {
+        app.chat_search = "engine".into();
+        app.chat_search_hits = (0..count)
+            .map(|index| Message {
+                id: format!("m{index:03}"),
+                chat: "1@s.whatsapp.net".into(),
+                sender: "1@s.whatsapp.net".into(),
+                sender_name: None,
+                from_me: false,
+                timestamp: 1_000 - index,
+                content: crate::model::Content::text(format!("the engine, note m{index:03}")),
+                status: crate::model::Delivery::None,
+                delivered_at: None,
+                read_at: None,
+                quoted: None,
+                reactions: Vec::new(),
+                history_order: None,
+                edited: false,
+                mentions: Vec::new(),
+                forwarded: false,
+                thumbnail: None,
+            })
+            .collect();
+    }
+
+    fn search_frame(app: &mut App, ctx: &egui::Context) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(380.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| search(app, ui, false));
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Listing older matches leaves the keyboard on **Show older matches**, so
+    /// it can be pressed again (#1665).
+    #[test]
+    fn show_older_matches_keeps_the_keyboard_when_the_list_grows() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.chat_search_truncated = true;
+        list_matches(&mut app, 80);
+        search_frame(&mut app, &ctx);
+        let link = || ctx.data(|data| data.get_temp::<egui::Id>(older_link_id()));
+        let older = link().expect("the link");
+        ctx.memory_mut(|memory| memory.request_focus(older));
+        list_matches(&mut app, 160);
+        for _ in 0..3 {
+            search_frame(&mut app, &ctx);
+        }
+        assert_eq!(link(), Some(older));
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(older));
     }
 }
