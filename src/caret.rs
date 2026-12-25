@@ -41,10 +41,12 @@ pub enum Blink {
 }
 
 /// A phase this long (in milliseconds) no longer reads as blinking.
+#[cfg_attr(target_os = "android", expect(dead_code))]
 const STEADY_PHASE_MS: f64 = 60_000.0;
 
 impl Blink {
     /// From each phase's length in milliseconds; `None` for nonsense.
+    #[cfg_attr(target_os = "android", expect(dead_code))]
     fn phases(on_ms: f64, off_ms: f64) -> Option<Self> {
         if !(on_ms.is_finite() && off_ms.is_finite()) || on_ms <= 0.0 || off_ms < 0.0 {
             return None;
@@ -201,6 +203,12 @@ fn macos_insertion_point(on: Option<f64>, off: Option<f64>, cycle: Option<f64>) 
 #[cfg(target_os = "linux")]
 fn read() -> Option<Blink> {
     portal::read()
+}
+
+/// Android has no blink setting.
+#[cfg(target_os = "android")]
+fn read() -> Option<Blink> {
+    None
 }
 
 /// GNOME's `cursor-blink` and `cursor-blink-time` (a whole cycle in ms).

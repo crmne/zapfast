@@ -721,7 +721,8 @@ impl Default for Settings {
             sidebar_width: 300.0,
             search_pane_width: 380.0,
             info_pane_width: 380.0,
-            enter_sends: true,
+            // A phone's keyboard has no Shift+Enter to start a line with.
+            enter_sends: !cfg!(target_os = "android"),
             picker_tab: crate::model::PickerTab::Emoji,
             send_read_receipts: true,
             send_typing: true,

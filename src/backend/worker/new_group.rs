@@ -24,7 +24,7 @@ impl Worker {
         let locale = self.locale;
 
         tokio::task::spawn_blocking(move || {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = crate::file_dialog::FileDialog::new()
                 .set_title(crate::i18n::gettext(locale, "Choose a group photo"))
                 .add_filter(
                     crate::i18n::gettext(locale, "Images"),

@@ -786,6 +786,15 @@ fn sections(app: &App) -> Vec<Section> {
             )),
             |settings| &mut settings.keep_running_in_background,
         );
+    } else if cfg!(target_os = "android") {
+        system.toggle(
+            translated(locale, "Keep running in the background"),
+            translated(
+                locale,
+                "Receives messages while another app is open. Android shows a notification for as long as it does.",
+            ),
+            |settings| &mut settings.keep_running_in_background,
+        );
     } else {
         system.toggle(
             translated(locale, "Keep running when the window closes"),
@@ -824,22 +833,24 @@ fn sections(app: &App) -> Vec<Section> {
             },
         );
     }
-    system.toggle(
-        translated(locale, "Check for updates"),
-        translated(
-            locale,
-            "Asks GitHub once a day, sending only the ZapFast version.",
-        ),
-        |settings| &mut settings.check_for_updates,
-    );
-    system.toggle(
-        translated(locale, "Download updates automatically"),
-        translated(
-            locale,
-            "You still choose when to restart. Package managers and Flatpak update ZapFast themselves.",
-        ),
-        |settings| &mut settings.download_updates_automatically,
-    );
+    if crate::updates::SUPPORTED {
+        system.toggle(
+            translated(locale, "Check for updates"),
+            translated(
+                locale,
+                "Asks GitHub once a day, sending only the ZapFast version.",
+            ),
+            |settings| &mut settings.check_for_updates,
+        );
+        system.toggle(
+            translated(locale, "Download updates automatically"),
+            translated(
+                locale,
+                "You still choose when to restart. Package managers and Flatpak update ZapFast themselves.",
+            ),
+            |settings| &mut settings.download_updates_automatically,
+        );
+    }
     let environment = app
         .settings
         .proxy

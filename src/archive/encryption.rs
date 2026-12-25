@@ -145,6 +145,8 @@ fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
     let store = apple_native_keyring_store::keychain::Store::new();
     #[cfg(windows)]
     let store = windows_native_keyring_store::Store::new();
+    #[cfg(target_os = "android")]
+    let store = android_native_keyring_store::Store::new();
     Ok(store
         .map_err(keyring_error)
         .context("Unlock your OS keyring and restart ZapFast")?

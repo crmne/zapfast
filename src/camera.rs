@@ -849,8 +849,40 @@ mod backend {
     }
 }
 
+/// Android's camera is not read yet: a call receives video without sending
+/// any, as it does on a computer without a camera.
+#[cfg(target_os = "android")]
+mod backend {
+    use super::{Mode, Pixel};
+
+    pub fn list() -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    pub enum Camera {}
+
+    impl Camera {
+        pub fn open(_id: &str, _budget: (usize, usize), _fps: u32) -> Result<Self, String> {
+            Err("ZapFast does not use this phone's camera yet".to_owned())
+        }
+
+        pub fn mode(&self) -> Mode {
+            match *self {}
+        }
+
+        pub fn read<R>(
+            &mut self,
+            _convert: impl FnOnce(Pixel, &[u8], usize, usize, usize) -> R,
+        ) -> Result<R, String> {
+            match *self {}
+        }
+
+        pub fn stop(&mut self) {}
+    }
+}
+
 /// AVFoundation on macOS and Media Foundation on Windows, through nokhwa.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod backend {
     use super::{Mode, Pixel};
     use nokhwa::utils::{

@@ -425,6 +425,10 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             // As the locked folder above and WhatsApp Web: with no chat open,
             // Escape goes back from the archive to the chats.
             actions.push(Action::ShowArchived(false));
+        } else {
+            // Back, with nothing left to go back from.
+            #[cfg(target_os = "android")]
+            crate::android::leave();
         }
     }
     if escape {

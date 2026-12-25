@@ -2672,6 +2672,25 @@ impl App {
         }
     }
 
+    /// The window that was away has come back, with its egui context: undoes
+    /// [`Self::window_gone`]. Desktops make a new window and [`Self::attach`]
+    /// it instead.
+    #[cfg(target_os = "android")]
+    pub fn window_back(&mut self) {
+        self.window_hidden = false;
+        self.hide_intent = false;
+        self.wants_show = false;
+    }
+
+    /// Opens what tapped notifications announced, on the next pass.
+    #[cfg(target_os = "android")]
+    pub fn open_notifications(&self, targets: Vec<crate::notify::NotificationTarget>) {
+        self.notification_opens
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(targets.into_iter().map(crate::notify::Click::from));
+    }
+
     /// What the conversation shows behind its bubbles, for the chat and the
     /// wallpaper preview alike.
     pub fn wallpaper(&self) -> crate::wallpaper::Look {
@@ -9971,6 +9990,11 @@ impl App {
                     preview.show_album_item(path, item.id.clone(), item.card);
                 }
             }
+            #[cfg(target_os = "android")]
+            Action::OpenFile(path) => {
+                self.open_in_another_app(path, |path| crate::android::open_file(path));
+            }
+            #[cfg(not(target_os = "android"))]
             Action::OpenFile(path) => self.open_in_another_app(path, |path| {
                 open::that_detached(path).map_err(|error| error.to_string())
             }),
@@ -10012,7 +10036,11 @@ impl App {
             }
             Action::OpenFolder(path) => {
                 if path.is_dir() {
-                    if let Err(error) = open::that_detached(&path) {
+                    #[cfg(target_os = "android")]
+                    let opened = crate::android::show_downloads();
+                    #[cfg(not(target_os = "android"))]
+                    let opened = open::that_detached(&path);
+                    if let Err(error) = opened {
                         self.toast_error(format!("Could not open the folder: {error}"));
                     }
                 } else {
@@ -15220,11 +15248,13 @@ fn clipboard_contents(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 /// The clipboard's text, if it holds any.
 fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
+#[cfg(not(target_os = "android"))]
 /// Files copied to the clipboard by a file manager.
 fn clipboard_files() -> Result<Vec<PathBuf>, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
@@ -15234,6 +15264,7 @@ fn clipboard_files() -> Result<Vec<PathBuf>, String> {
         .map_err(|error| error.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 /// Clipboard image as width, height, and straight-alpha RGBA.
 fn clipboard_image() -> Result<(usize, usize, Vec<u8>), String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
@@ -15244,6 +15275,7 @@ fn clipboard_image() -> Result<(usize, usize, Vec<u8>), String> {
     Ok((image.width, image.height, image.bytes.into_owned()))
 }
 
+#[cfg(not(target_os = "android"))]
 /// Runs `f` with a thread-local arboard clipboard handle.
 ///
 /// The handle stays open: on X11 the copying process serves the data, and
@@ -15265,6 +15297,7 @@ fn with_clipboard<T>(
     })
 }
 
+#[cfg(not(target_os = "android"))]
 /// Writes decoded straight-alpha RGBA image bytes to the system clipboard.
 fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), String> {
     with_clipboard(|clipboard| {
@@ -15278,6 +15311,7 @@ fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), Strin
     })
 }
 
+#[cfg(not(target_os = "android"))]
 /// Writes a file path to the system clipboard's file list.
 fn write_clipboard_file(path: &std::path::Path) -> Result<(), String> {
     let resolved = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
@@ -15292,6 +15326,52 @@ fn write_clipboard_file(path: &std::path::Path) -> Result<(), String> {
             .map_err(|error| error.to_string())
     })
 }
+
+/// The clipboard through Android's own service: a picture there is a file.
+#[cfg(target_os = "android")]
+mod system_clipboard {
+    use std::path::{Path, PathBuf};
+
+    pub(super) use crate::android::clipboard_text;
+
+    pub(super) fn clipboard_files() -> Result<Vec<PathBuf>, String> {
+        crate::android::clipboard_file()
+            .map(|path| vec![path])
+            .ok_or_else(|| "the clipboard holds no file".to_owned())
+    }
+
+    /// [`clipboard_files`] has already answered for pictures.
+    pub(super) fn clipboard_image() -> Result<(usize, usize, Vec<u8>), String> {
+        Err("the clipboard holds no picture".to_owned())
+    }
+
+    pub(super) fn write_clipboard_image(image: &crate::model::DecodedImage) -> Result<(), String> {
+        let folder = std::env::temp_dir().join("clipboard");
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        // A name of its own each time: the app that pastes may read it late.
+        let path = folder.join(format!(
+            "picture-{}.png",
+            jiff::Timestamp::now().as_millisecond()
+        ));
+        image::save_buffer(
+            &path,
+            &image.bytes,
+            image.width as u32,
+            image.height as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|error| error.to_string())?;
+        crate::android::set_clipboard_file(&path)
+    }
+
+    pub(super) fn write_clipboard_file(path: &Path) -> Result<(), String> {
+        crate::android::set_clipboard_file(path)
+    }
+}
+#[cfg(target_os = "android")]
+use system_clipboard::{
+    clipboard_files, clipboard_image, clipboard_text, write_clipboard_file, write_clipboard_image,
+};
 
 impl Delivery {
     /// Whether an outgoing message is still pending.

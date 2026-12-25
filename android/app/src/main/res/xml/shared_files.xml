@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What another app may be handed, one file at a time and only when the
+     person opens or copies it. The archive and the session live under files/,
+     which has no entry: a file from there is copied into the cache first. -->
+<paths>
+    <cache-path name="cache" path="." />
+    <external-path name="download" path="Download/ZapFast/" />
+</paths>

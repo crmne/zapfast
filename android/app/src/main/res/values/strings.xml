@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ZapFast</string>
+    <string name="channel_messages">Messages</string>
+    <string name="channel_quiet">Messages without sound</string>
+    <string name="channel_calls">Calls</string>
+    <string name="channel_service">Running in the background</string>
+    <string name="service_text">Waiting for messages</string>
+    <string name="service_call">Call in progress</string>
+</resources>

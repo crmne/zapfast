@@ -13,6 +13,8 @@ categories = ["gui"]
 [lib]
 name = "zapfast"
 path = "src/lib.rs"
+# `cdylib` is what the Android activity loads.
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "zapfast"
@@ -45,7 +47,7 @@ directories = "6"
 # feature of its own since 0.37. `persistence` stays off: eframe loads the
 # window it saved at every start even with `persist_window` off, and that file
 # opened the window where a release before 0.20 left it (#874).
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "glow", "default_fonts", "links", "wayland", "x11"] }
+eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "glow", "default_fonts", "links"] }
 # egui 0.37 and later bundle their monochrome emoji faces only behind
 # `monochrome_emoji_fonts`. fastframe-emoji paints the colour picture over
 # their glyphs, which give each emoji its width and stand in while a picture
@@ -141,11 +143,7 @@ unicode-bidi = "0.3.18"
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 # Opens downloaded attachments in their default desktop apps.
 open = "5"
-# File picker, clipboard images, and MIME detection for attachments. Clipboard
-# text support is already included through egui-winit, and MIME detection
-# through egui_extras.
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
-arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+# MIME detection for attachments. Already included through egui_extras.
 mime_guess2 = "2"
 # Emoji names, groups, and shortcodes for picker search.
 emojis = "0.9"
@@ -315,6 +313,27 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "2df0f7e8e
 # On macOS a quit Apple Event's sender waits for the answer, and the held
 # letter stays out of the accent picker's choice.
 winit = { git = "https://github.com/crmne/winit", rev = "87de1de06e4561e7a77a1f05ab337fbaac4adbb9" }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# AccessKit has no adapter for Android's NativeActivity, so it is on for the
+# desktops only.
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "wayland", "x11"] }
+# File picker and clipboard images. Clipboard text support is already included
+# through egui-winit. Android has its own of both (see src/android.rs).
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal", "wayland"] }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The activity the window lives in. The Java half is in android/.
+eframe = { version = "0.38.0", default-features = false, features = ["android-native-activity"] }
+# Calls between the two halves.
+jni = "0.21"
+ndk-context = "0.1"
+# Keeps the archive's key in the phone's hardware-backed key store.
+android-native-keyring-store = "1.0"
+# The event loop, run directly because the app has to keep working while the
+# activity has no window. The same fork as every other target.
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }

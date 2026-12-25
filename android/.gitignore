@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+# Built from ../src by `cargo ndk`.
+app/src/main/jniLibs/
+*.keystore
+*.jks

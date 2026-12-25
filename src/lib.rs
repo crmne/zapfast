@@ -2,6 +2,8 @@
 
 pub mod a11y;
 pub mod account;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod animation;
 pub mod announcer;
 pub mod app;
@@ -29,6 +31,7 @@ pub mod demo;
 pub mod diagnostics;
 pub mod downloaded;
 pub mod emoji;
+pub mod file_dialog;
 pub mod geo;
 pub mod group_admin;
 pub mod i18n;

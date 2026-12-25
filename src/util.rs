@@ -161,6 +161,7 @@ pub fn twelve_hour_clock() -> bool {
 
 /// Whether a time pattern uses a 12-hour hour field. Windows patterns spell
 /// it `h`, ICU patterns `h` or `K`, and C formats `%I`, `%l`, or `%r`.
+#[cfg_attr(target_os = "android", expect(dead_code))]
 fn pattern_is_twelve_hour(pattern: &str) -> bool {
     if pattern.contains('%') {
         return ["%I", "%l", "%r", "%p"]
@@ -267,7 +268,21 @@ mod clock_preference {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
+mod clock_preference {
+    /// The 24-hour switch in the phone's settings, which the activity reads
+    /// before it starts this process's native half.
+    pub fn twelve_hour() -> bool {
+        std::env::var_os("ZAPFAST_TWELVE_HOUR").is_some()
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
 mod clock_preference {
     pub fn twelve_hour() -> bool {
         false

@@ -2202,6 +2202,15 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 }
                                 // The composer waits for the image preview to
                                 // close before taking focus back.
+                                // On a phone focus covers half the chat with
+                                // the keyboard: only a reply or an edit, which
+                                // is written next, takes it unasked.
+                                if cfg!(target_os = "android")
+                                    && app.reply_to.is_none()
+                                    && app.editing.is_none()
+                                {
+                                    app.focus_composer = false;
+                                }
                                 if app.focus_composer
                                     && app.image_preview.is_none()
                                     && app.sticker_view.is_none()

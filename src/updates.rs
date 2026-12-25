@@ -34,8 +34,17 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     )
 };
 
+/// Whether ZapFast can look for its own updates on this system.
+pub const SUPPORTED: bool = !cfg!(target_os = "android");
+
 /// An updater on the proxy-aware reqwest client.
 pub fn updater() -> anyhow::Result<Updater> {
+    // Android installs an APK itself, and upstream's releases have none. This
+    // also keeps reqwest from building a client here: it asks Android's own
+    // certificate verifier, which needs Java support code of its own.
+    if !SUPPORTED {
+        anyhow::bail!("ZapFast does not update itself on this system");
+    }
     crate::proxy::https_ready();
     let mut builder = reqwest::blocking::Client::builder();
     if let Some(proxy) = crate::proxy::reqwest_proxy().map_err(anyhow::Error::msg)? {

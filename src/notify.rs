@@ -439,9 +439,15 @@ fn sound_file(sound: &NotificationSound) -> Option<&'static str> {
 }
 
 fn played_by_notification(sound: &NotificationSound) -> bool {
+    // On a phone the notification's own sound follows its silent mode, Do Not
+    // Disturb and the sound chosen in its settings. Pidgin's would not.
+    if cfg!(target_os = "android") {
+        return !matches!(sound, NotificationSound::Custom(_));
+    }
     sound_file(sound).is_some_and(fastframe_notifications::bundled_sound_exists)
 }
 
+#[cfg(not(target_os = "android"))]
 fn native_sound(sound: &NotificationSound) -> fastframe_notifications::Sound {
     use fastframe_notifications::Sound;
     if *sound == NotificationSound::System {
@@ -543,6 +549,7 @@ pub fn lines(
 }
 
 /// The bundle identifier packaging/macos gives the app.
+#[cfg(not(target_os = "android"))]
 const MACOS_BUNDLE_ID: &str = "me.paolino.fastsapp";
 
 /// The identity notifications are sent under. macOS refuses a client whose
@@ -550,6 +557,7 @@ const MACOS_BUNDLE_ID: &str = "me.paolino.fastsapp";
 /// mismatch leaves the app out of Notification Center: no banners, no sound,
 /// and no Dock badge. Elsewhere it is the app id the desktop entry and the
 /// Windows shortcuts use.
+#[cfg(not(target_os = "android"))]
 fn notification_app_id() -> &'static str {
     if cfg!(target_os = "macos") {
         MACOS_BUNDLE_ID
@@ -558,8 +566,43 @@ fn notification_app_id() -> &'static str {
     }
 }
 
+/// Android keeps the notification and starts the activity when it is tapped,
+/// which reports the chat (`crate::android`). This thread only waits to take
+/// it back once the chat was read.
+#[cfg(target_os = "android")]
+#[expect(clippy::too_many_arguments)]
+fn deliver(
+    _locale: crate::i18n::Locale,
+    title: &str,
+    body: &str,
+    picture: Option<&std::path::Path>,
+    sound: &NotificationSound,
+    target: NotificationTarget,
+    _opened: Arc<Mutex<Vec<Click>>>,
+    _wake: impl Fn() + Send + 'static,
+    mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
+    failed: impl FnOnce(),
+) {
+    let Some(may_wait) = before_showing(&mut cancelled) else {
+        return;
+    };
+    // The phone's own sound, unless ZapFast plays one or none is wanted.
+    let silent = matches!(
+        sound,
+        NotificationSound::None | NotificationSound::Custom(_)
+    );
+    if !crate::android::notify(title, body, picture, silent, &target) {
+        failed();
+        return;
+    }
+    if may_wait && cancelled.blocking_recv() != Ok(Stop::Release) {
+        crate::android::withdraw(&target);
+    }
+}
+
 /// Fastframe owns the platform adapters and one bounded native worker. This
 /// thread only keeps ZapFast's account-scoped cancellation and click routing.
+#[cfg(not(target_os = "android"))]
 #[expect(clippy::too_many_arguments)]
 fn deliver(
     locale: crate::i18n::Locale,

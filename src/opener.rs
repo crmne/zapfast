@@ -46,16 +46,18 @@ pub fn show_in_folder(path: &Path) -> Result<(), RevealError> {
                 Err(format!("open failed ({status})"))
             }
         });
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let result = linux::show_items(path);
+    #[cfg(target_os = "android")]
+    let result = crate::android::show_downloads();
     #[cfg(not(any(unix, target_os = "windows")))]
     let result: Result<(), String> = Err("Unsupported platform".into());
     result
         .or_else(|error| {
             let folder = path.parent().ok_or(error)?;
-            #[cfg(all(unix, not(target_os = "macos")))]
+            #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
             let result = open::that_detached_with_timeout(folder, linux::LAUNCH_GRACE);
-            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
             let result = open::that_detached(folder);
             result.map_err(|error| error.to_string())
         })
@@ -108,7 +110,7 @@ fn first_success(attempts: &[Attempt<'_>]) -> Result<(), String> {
     Err(last)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn attempts(path: &Path) -> Vec<Attempt<'_>> {
     use std::process::Command;
     let mut attempts: Vec<Attempt<'_>> = vec![
@@ -126,8 +128,14 @@ fn attempts(path: &Path) -> Vec<Attempt<'_>> {
     attempts
 }
 
+/// Another app opens the file. Android has no folders to fall back to.
+#[cfg(target_os = "android")]
+fn attempts(path: &Path) -> Vec<Attempt<'_>> {
+    vec![Box::new(move || crate::android::open_file(path))]
+}
+
 /// macOS's `open` and Windows' `start` report a file nothing can open.
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[cfg(any(target_os = "macos", windows))]
 fn attempts(path: &Path) -> Vec<Attempt<'_>> {
     let mut attempts: Vec<Attempt<'_>> = vec![Box::new(move || {
         open::that(path).map_err(|error| error.to_string())
@@ -150,12 +158,12 @@ fn attempts(path: &Path) -> Vec<Attempt<'_>> {
 /// reaped. Every link, from message bodies to egui's own `Hyperlink`, goes
 /// through it. Windows has `SystemLinks` instead; macOS opens links through
 /// the system, so it keeps eframe's own handling.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 pub struct DetachedLinks {
     waiting: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 impl egui::plugin::Plugin for DetachedLinks {
     fn debug_name(&self) -> &'static str {
         "zapfast-links"
@@ -193,14 +201,14 @@ impl egui::plugin::Plugin for DetachedLinks {
 /// link whose token does not come within [`Links::TOKEN_WAIT`] opens without.
 /// The variables ZapFast itself was started with are never passed on: that
 /// token was used up by its own window.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 pub struct Links {
     waiting: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     asked: Option<std::time::Instant>,
     open: fn(Vec<String>, Option<String>),
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 impl Default for Links {
     fn default() -> Self {
         Self {
@@ -219,7 +227,7 @@ impl Default for Links {
 }
 
 /// What [`Links::step`] wants done this pass.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 #[derive(Debug, PartialEq)]
 enum LinkStep {
     Idle,
@@ -231,7 +239,7 @@ enum LinkStep {
     Open(Vec<String>, Option<String>),
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 impl Links {
     /// How long a link waits for its activation token. Compositors answer
     /// within a frame; one without the protocol never does.
@@ -287,7 +295,7 @@ impl Links {
 
 /// Opens a web link with the first launcher that works, handing it the
 /// activation token, or none at all.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn open_link(link: &str, token: Option<&str>) {
     let attempts: Vec<Attempt<'_>> = open::commands(link)
         .into_iter()
@@ -405,7 +413,7 @@ mod windows_links {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 mod linux {
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -537,7 +545,7 @@ mod tests {
         assert!(first_success(&[]).is_err());
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     #[test]
     fn file_uris_escape_what_a_path_segment_cannot_carry() {
         use linux::file_uri;
@@ -587,7 +595,7 @@ mod tests {
         ));
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     #[test]
     fn links_are_queued_for_a_token_instead_of_opened_by_eframe() {
         let links = Links::default();
@@ -619,7 +627,7 @@ mod tests {
 
     /// #1205: a link waits for a fresh activation token, and opens without
     /// one if none comes in time.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     #[test]
     fn links_open_with_their_token_or_after_the_wait() {
         use std::time::{Duration, Instant};
@@ -664,7 +672,7 @@ mod tests {
 
     /// A launcher's exit status decides: a failure is reported, a success
     /// or one still running after the grace period counts as opened.
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     #[test]
     fn a_launcher_is_judged_by_its_exit() {
         use linux::{LAUNCH_GRACE, launch};

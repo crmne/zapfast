@@ -60,6 +60,10 @@ impl Microphone {
     /// the system's volume mixer. Blocks while the device opens, and may make the system ask the
     /// person for the microphone.
     pub fn open(device: Device, label: &'static str, call: bool) -> Result<Self, String> {
+        #[cfg(target_os = "android")]
+        if !crate::android::may_record() {
+            return Err("Allow ZapFast to use the microphone, then try again".to_owned());
+        }
         let follow_default = matches!(device, Device::Default);
         let (producer, ring) = rtrb::RingBuffer::new(RING_SAMPLES);
         let rate = Arc::new(AtomicU32::new(0));

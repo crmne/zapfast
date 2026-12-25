@@ -147,7 +147,7 @@ impl Worker {
 
         tokio::task::spawn_blocking(move || {
             let extension = if include_media { "zip" } else { "txt" };
-            let target = rfd::FileDialog::new()
+            let target = crate::file_dialog::FileDialog::new()
                 .set_title(crate::i18n::gettext(locale, "Export chat"))
                 .set_file_name(format!("Chat export.{extension}"))
                 .add_filter(

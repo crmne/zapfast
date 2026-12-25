@@ -9050,7 +9050,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let paths = rfd::FileDialog::new()
+                    let paths = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Send to WhatsApp"))
                         .pick_files()
                         .unwrap_or_default();
@@ -9210,7 +9210,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    if let Some(path) = rfd::FileDialog::new()
+                    if let Some(path) = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Choose a notification sound"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Audio"),
@@ -9230,7 +9230,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    if let Some(path) = rfd::FileDialog::new()
+                    if let Some(path) = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(
                             locale,
                             "Choose a folder for downloads",
@@ -9249,7 +9249,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let Some(path) = rfd::FileDialog::new()
+                    let Some(path) = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Choose a wallpaper image"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Images"),
@@ -9273,7 +9273,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let Some(path) = rfd::FileDialog::new()
+                    let Some(path) = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Choose a profile picture"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Images"),
@@ -9363,7 +9363,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let Some(path) = rfd::FileDialog::new()
+                    let Some(path) = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Choose a group photo"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Images"),
@@ -9456,7 +9456,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    if let Some(path) = rfd::FileDialog::new()
+                    if let Some(path) = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Choose a notification sound"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Audio"),
@@ -9525,7 +9525,7 @@ impl Worker {
                 let save_dir = shared_save_dir();
 
                 tokio::task::spawn_blocking(move || {
-                    let mut dialog = rfd::FileDialog::new()
+                    let mut dialog = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Save attachment"))
                         .set_file_name(&name);
                     if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
@@ -9618,7 +9618,7 @@ impl Worker {
                 let save_dir = shared_save_dir();
 
                 tokio::task::spawn_blocking(move || {
-                    let mut dialog = rfd::FileDialog::new()
+                    let mut dialog = crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Save album"));
                     if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
                         dialog = dialog.set_directory(start);
@@ -9681,7 +9681,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let result = match rfd::FileDialog::new()
+                    let result = match crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Make a sticker"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Pictures"),
@@ -9812,7 +9812,7 @@ impl Worker {
                 let locale = self.locale;
 
                 tokio::task::spawn_blocking(move || {
-                    let result = match rfd::FileDialog::new()
+                    let result = match crate::file_dialog::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Add a sticker pack"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Sticker packs"),

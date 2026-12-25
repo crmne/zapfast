@@ -1,0 +1,120 @@
+name: Android
+
+on:
+  push:
+    branches: [android]
+    paths-ignore:
+      - docs/**
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK: 28.2.13676358
+
+jobs:
+  apk:
+    name: APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK" > /dev/null
+          for name in ANDROID_NDK_HOME ANDROID_NDK_ROOT NDK_HOME; do
+            echo "$name=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+          done
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      # The Java first: it takes a minute, the native half most of an hour.
+      - name: Compile the Java
+        run: gradle -p android :app:compileReleaseJavaWithJavac --no-daemon --stacktrace
+
+      - name: Rust
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+          cache-on-failure: true
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build the native library
+        run: |
+          cargo ndk --target arm64-v8a --platform 30 \
+            --output-dir android/app/src/main/jniLibs \
+            build --release --lib --locked
+          lib=android/app/src/main/jniLibs/arm64-v8a
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib/"
+          ls -l "$lib"
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$readelf" --dynamic "$lib/libzapfast.so" | grep NEEDED
+          "$readelf" --dyn-syms "$lib/libzapfast.so" | grep -E 'ANativeActivity_onCreate|MainActivity_native'
+
+      # An update installs over the app only when both were signed with one
+      # key. The repository's secrets hold it, or else a cache does, which
+      # GitHub empties after a week without a build.
+      - name: Signing key kept in a cache
+        if: ${{ !vars.ANDROID_KEY_IN_SECRETS }}
+        uses: actions/cache@v4
+        with:
+          path: ~/zapfast-signing
+          key: android-signing-key
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p ~/zapfast-signing
+          store=~/zapfast-signing/zapfast.jks
+          password="${KEYSTORE_PASSWORD:-zapfast}"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            base64 -d <<< "$KEYSTORE_BASE64" > "$store"
+          elif [ ! -f "$store" ]; then
+            keytool -genkeypair -keystore "$store" -storepass "$password" \
+              -alias zapfast -keyalg RSA -keysize 3072 -validity 10000 \
+              -dname "CN=ZapFast for Android"
+          fi
+          {
+            echo "ZAPFAST_KEYSTORE=$store"
+            echo "ZAPFAST_KEYSTORE_PASSWORD=$password"
+            echo "ZAPFAST_KEY_ALIAS=zapfast"
+          } >> "$GITHUB_ENV"
+
+      - name: Package
+        run: |
+          gradle -p android :app:assembleRelease --no-daemon --stacktrace
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/zapfast-android.apk
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zapfast-android
+          path: dist/zapfast-android.apk
