@@ -800,7 +800,8 @@ pub fn inter_chosen() -> bool {
 /// The typeface the interface is asked to draw with: the setting's, and
 /// always Inter in tests, so layouts do not depend on the machine.
 fn primary_font() -> fastframe_fonts::Primary {
-    if cfg!(test) || INTER.load(std::sync::atomic::Ordering::Acquire) {
+    // Android keeps no interface font where a desktop is asked for one.
+    if cfg!(any(test, target_os = "android")) || INTER.load(std::sync::atomic::Ordering::Acquire) {
         fastframe_fonts::Primary::Inter
     } else {
         fastframe_fonts::Primary::System

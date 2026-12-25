@@ -47,6 +47,10 @@ fn setup() {
     ONCE.call_once(|| {
         fastframe_emoji::EmojiSetup::default()
             .bundled(BUNDLED)
+            // Android's own emoji are the bundled ones, often older. Looking
+            // for them asks a desktop program that no phone has, and starting
+            // one from an app can hang.
+            .system(!cfg!(target_os = "android"))
             .synchronous(cfg!(any(test, feature = "demo")))
             .install();
     });

@@ -425,14 +425,17 @@ fn sections(app: &App) -> Vec<Section> {
         app.accounts.len(),
     );
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
-    appearance.row(
-        translated(locale, "Font"),
-        translated(
-            locale,
-            "System is your desktop's interface font. Inter looks the same on every computer.",
-        ),
-        font_picker,
-    );
+    // On a phone the interface is always drawn in Inter.
+    if !cfg!(target_os = "android") {
+        appearance.row(
+            translated(locale, "Font"),
+            translated(
+                locale,
+                "System is your desktop's interface font. Inter looks the same on every computer.",
+            ),
+            font_picker,
+        );
+    }
     appearance.row(
         translated(locale, "Wallpaper"),
         Text::default(),
