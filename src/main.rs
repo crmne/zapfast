@@ -6,6 +6,7 @@ use zapfast::{app, backend, paths, settings, single_instance};
 
 use clap::Parser;
 
+mod wheel_speed;
 // Its Windows-only part needs Win32; the event rewrite is tested everywhere.
 #[cfg(any(windows, test))]
 mod windows_input;
@@ -534,6 +535,7 @@ fn run() -> eframe::Result<()> {
                         update_receipt: receipt,
                         #[cfg(target_os = "windows")]
                         taskbar: Default::default(),
+                        wheel_speed: Default::default(),
                         #[cfg(feature = "demo")]
                         shot,
                         #[cfg(feature = "demo")]
@@ -757,6 +759,8 @@ struct Shell {
     /// This window's unread overlay on its taskbar button.
     #[cfg(target_os = "windows")]
     taskbar: zapfast::notify::Taskbar,
+    /// Lengthens the notches of a wheel turned quickly.
+    wheel_speed: wheel_speed::WheelSpeed,
     #[cfg(feature = "demo")]
     shot: Option<Shot>,
     #[cfg(feature = "demo")]
@@ -842,6 +846,11 @@ impl eframe::App for Shell {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _input: &mut egui::RawInput) {
         #[cfg(windows)]
         windows_input::restore_at(_input);
+
+        // The wheel zooms in the media viewer; macOS speeds it up itself.
+        if !cfg!(target_os = "macos") && self.app.image_preview.is_none() {
+            self.wheel_speed.apply(_input);
+        }
 
         #[cfg(feature = "demo")]
         self.demo_input(_ctx, _input);

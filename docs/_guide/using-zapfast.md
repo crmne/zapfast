@@ -1002,6 +1002,11 @@ Under the **Favorites** chip, the list keeps the phone's order and stays in plac
 While you scroll through a conversation, the day of the first message on screen
 stays at the top of the transcript, and fades away a moment after you stop.
 
+Turning a mouse wheel slowly moves the view the same distance with every notch.
+Turning it quickly moves each notch further, up to four times as far, so a long
+chat passes sooner. Touchpads scroll as before, and macOS keeps its own wheel
+acceleration.
+
 A shared contact message shows the name from its vCard. When the card names a
 WhatsApp account, **Chat** opens a private conversation with it and, if the
 person is not already in ZapFast's contacts, **Add** saves them, adding them to
