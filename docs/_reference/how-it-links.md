@@ -28,7 +28,10 @@ changes take precedence, including removing a star or pin.
 
 ## What the phone is for
 
-- **History.** WhatsApp replays only recent history to a fresh device.
+- **History.** The phone sends a fresh device the history chosen on the
+  linking screen, about 3 years at most. That choice travels with the code and
+  cannot change later. A device linked for recent history can ask for up to a
+  year, counted from the day it was linked.
   ZapFast archives new messages and asks the phone for older messages when
   you scroll past the archive, or in the background when **Fetch older
   history** is on in Settings > Chats. The phone must be online for these

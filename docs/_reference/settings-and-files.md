@@ -113,9 +113,9 @@ credential store or profile location if you can. Deleting the archive or
 creating new credentials will not help: neither can decrypt the existing
 archive. If the key cannot come back, **Start over…** renames the unreadable
 archive to `archive-unreadable-<date>.db`, forgets the linked session, and
-shows the linking screen; linking again brings recent history back from your
-phone. Remove the old ZapFast entry under **Linked devices** on the phone
-afterwards.
+shows the linking screen; linking again brings back the history you choose
+there, about 3 years at most, from your phone. Remove the old ZapFast entry
+under **Linked devices** on the phone afterwards.
 
 Only the archive and its SQLite journal are encrypted. Session keys,
 downloaded media, profile pictures, stickers, and settings are ordinary files;

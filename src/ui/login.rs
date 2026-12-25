@@ -5,7 +5,7 @@ use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2};
 use crate::app::App;
 use crate::backend::LinkStatus;
 use crate::bidi::PainterExt as _;
-use crate::model::{Action, Dialog};
+use crate::model::{Action, Dialog, LinkHistory};
 use crate::qr::Qr;
 use crate::theme::{self, Icon};
 
@@ -46,34 +46,56 @@ pub(super) fn card(
             let card_height = (known_height.min(rect.height() - 24.0)).max(0.0);
             let card =
                 egui::Rect::from_center_size(rect.center(), Vec2::new(card_width, card_height));
-            let mut card_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(card)
-                    .layout(Layout::top_down(Align::Center)),
-            );
-            let shown = Frame::new()
-                .fill(palette.panel)
-                .stroke(Stroke::new(1.0, palette.outline))
-                .corner_radius(CornerRadius::same(theme::RADIUS + 8))
-                .inner_margin(Margin::same(32))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 16],
-                    blur: 48,
-                    spread: 0,
-                    color: palette.shadow,
-                })
-                .show(&mut card_ui, |ui| {
-                    ui.set_width((card_width - 64.0).max(0.0));
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    let (logo, _) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::hover());
-                    theme::mark(ui, logo.center(), 64.0);
-                    ui.add_space(4.0);
-                    theme::text(ui, "ZapFast", theme::bold(28.0), palette.text);
-                    theme::text(ui, tagline, theme::regular(14.5), palette.secondary);
-                    ui.add_space(16.0);
-                    body(app, ui);
-                });
-            let height = shown.response.rect.height();
+            let frame = |ui: &mut egui::Ui| {
+                Frame::new()
+                    .fill(palette.panel)
+                    .stroke(Stroke::new(1.0, palette.outline))
+                    .corner_radius(CornerRadius::same(theme::RADIUS + 8))
+                    .inner_margin(Margin::same(32))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 16],
+                        blur: 48,
+                        spread: 0,
+                        color: palette.shadow,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width((card_width - 64.0).max(0.0));
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        let (logo, _) =
+                            ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::hover());
+                        theme::mark(ui, logo.center(), 64.0);
+                        ui.add_space(4.0);
+                        theme::text(ui, "ZapFast", theme::bold(28.0), palette.text);
+                        theme::text(ui, tagline, theme::regular(14.5), palette.secondary);
+                        ui.add_space(16.0);
+                        body(app, ui);
+                    })
+                    .response
+                    .rect
+                    .height()
+            };
+            let layout = Layout::top_down(Align::Center);
+            let height = if known_height <= card.height() {
+                frame(&mut ui.new_child(egui::UiBuilder::new().max_rect(card).layout(layout)))
+            } else {
+                // Taller than the window: its end is reached by scrolling.
+                egui::ScrollArea::vertical()
+                    .id_salt(salt)
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        let place =
+                            card.translate(Vec2::new(0.0, ui.min_rect().top() - rect.top()));
+                        let height = ui
+                            .scope_builder(
+                                egui::UiBuilder::new().max_rect(place).layout(layout),
+                                frame,
+                            )
+                            .inner;
+                        ui.add_space(12.0);
+                        height
+                    })
+                    .inner
+            };
             if (height - known_height).abs() > 2.0 {
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(height_id, height.round()));
@@ -158,6 +180,7 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
             qr,
             pair_code,
             pairing_phone,
+            history,
         } => {
             if let Some(code) = pair_code {
                 pair_code_view(app, ui, &code, pairing_phone.as_deref());
@@ -165,14 +188,17 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
                 let requesting = crate::i18n::gettext(locale, "Requesting a code for +{phone}…")
                     .replace("{phone}", &phone);
                 busy(ui, palette.accent, &requesting);
-            } else if let Some(qr) = qr {
-                qr_view(app, ui, &qr);
             } else {
-                busy(
-                    ui,
-                    palette.accent,
-                    &crate::i18n::gettext(locale, "Waiting for a code from WhatsApp…"),
-                );
+                history_choice(app, ui, history);
+                if let Some(qr) = qr {
+                    qr_view(app, ui, &qr);
+                } else {
+                    busy(
+                        ui,
+                        palette.accent,
+                        &crate::i18n::gettext(locale, "Waiting for a code from WhatsApp…"),
+                    );
+                }
             }
         }
     }
@@ -201,6 +227,62 @@ pub(super) fn busy(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
         theme::spinner(ui, 18.0, color);
         theme::text(ui, label, theme::medium(14.0), ui.visuals().text_color());
     });
+}
+
+/// How much history to bring over, asked before the code because the phone
+/// reads the answer with it and never again.
+fn history_choice(app: &mut App, ui: &mut egui::Ui, chosen: LinkHistory) {
+    let palette = app.palette;
+    let locale = app.locale;
+    theme::text(
+        ui,
+        crate::i18n::gettext(locale, "How much chat history do you want?"),
+        theme::semibold(14.0),
+        palette.text,
+    );
+    let mut options = LinkHistory::ALL.map(|history| {
+        let label = match history {
+            LinkHistory::Recent => crate::i18n::gettext(locale, "Recent"),
+            LinkHistory::OneYear => crate::i18n::gettext(locale, "1 year"),
+            LinkHistory::ThreeYears => crate::i18n::gettext(locale, "3 years"),
+        };
+        (history, label)
+    });
+    if locale.rtl() {
+        options.reverse();
+    }
+    // The row is centred by the width it had last frame.
+    let width_id = ui.scope_id().with("history-choice-width");
+    let known = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(width_id))
+        .unwrap_or(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space((ui.available_width() - known).max(0.0) / 2.0);
+        let row = ui.horizontal(|ui| {
+            for (history, label) in &options {
+                let chip = super::widgets::filter_chip(ui, &palette, label, 0, *history == chosen);
+                if chip.clicked() && *history != chosen {
+                    app.actions.push(Action::SetLinkHistory(*history));
+                }
+            }
+        });
+        let width = row.response.rect.width();
+        if (width - known).abs() > 0.5 {
+            ui.ctx().data_mut(|data| data.insert_temp(width_id, width));
+            ui.ctx().request_repaint();
+        }
+    });
+    theme::paragraph(
+        ui,
+        crate::i18n::gettext(
+            locale,
+            "About 3 years is WhatsApp's limit. To change this, link again.",
+        ),
+        theme::regular(12.0),
+        palette.secondary,
+    );
+    ui.add_space(8.0);
 }
 
 fn qr_view(app: &mut App, ui: &mut egui::Ui, code: &str) {

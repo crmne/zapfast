@@ -12437,6 +12437,9 @@ impl App {
                     self.backend.send(Command::PairWithPhone(digits));
                 }
             }
+            Action::SetLinkHistory(history) => {
+                self.backend.send(Command::SetLinkHistory(history));
+            }
             Action::Unlink => {
                 self.dialog = None;
                 self.backend.send(Command::Unlink);
@@ -19502,6 +19505,7 @@ mod tests {
             qr: None,
             pair_code: None,
             pairing_phone: None,
+            history: Default::default(),
         };
         app.apply(Action::CancelAddAccount, &ctx);
         assert_eq!(app.account().id, AccountId::first());

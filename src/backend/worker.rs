@@ -83,7 +83,8 @@ use crate::archive::Archive;
 use crate::model::UploadGate;
 use crate::model::{
     ATTACHMENT_DOWNLOAD_LIMIT, Chat, ChatId, ChatKind, Contact, Content, Delivery, Gif, GifError,
-    GifPage, LIVE_LOCATION_LIMIT, LinkPreview, Media, MentionRef, Message, Quoted, Reaction,
+    GifPage, LIVE_LOCATION_LIMIT, LinkHistory, LinkPreview, Media, MentionRef, Message, Quoted,
+    Reaction,
 };
 use crate::paths::AccountDirs;
 use crate::privacy::{self, PrivacyChoice, PrivacyKind};
@@ -98,6 +99,31 @@ const PHONE_PATIENCE: Duration = Duration::from_secs(30);
 const PHONE_BATCH: i32 = 50;
 /// `HistorySync.sync_type` for on-demand history responses.
 const ON_DEMAND: i32 = 6;
+
+/// What the phone learns about this device when it is linked, and only then.
+fn device_props(history: LinkHistory) -> DevicePropsOverride {
+    let props = DevicePropsOverride::new()
+        .with_os(device_name())
+        .with_version(app_version())
+        .with_platform_type(wa::device_props::PlatformType::DESKTOP);
+    let days = match history {
+        // The library's own request, WhatsApp Web's. Without a day limit the
+        // phone never shares more than a year, counted from the linking day.
+        LinkHistory::Recent => return props,
+        LinkHistory::OneYear => 365,
+        // Phones stop at about three years, whatever is asked beyond that.
+        LinkHistory::ThreeYears => 3650,
+    };
+    let mut config = whatsapp_rust::wacore::store::device::default_history_sync_config();
+    config.full_sync_days_limit = Some(days);
+    // Left out, the phone can stop at a size long before the day limit.
+    config.full_sync_size_mb_limit = Some(10_240);
+    config.on_demand_ready = Some(true);
+    config.complete_on_demand_ready = Some(true);
+    props
+        .with_require_full_sync(true)
+        .with_history_sync_config(config)
+}
 
 /// Whether a history chunk of `sync_type` is the chat history a fresh link
 /// waits for, and so earns the "Loading chat history" banner.
@@ -1466,6 +1492,7 @@ pub async fn run(
         contacts: HashMap::new(),
         status: LinkStatus::Starting,
         pairing_phone: None,
+        link_history: LinkHistory::default(),
         pair_code: None,
         qr: None,
         syncing: false,
@@ -2130,6 +2157,8 @@ struct Worker {
     contacts: HashMap<String, Contact>,
     status: LinkStatus,
     pairing_phone: Option<String>,
+    /// How much history the next link asks for.
+    link_history: LinkHistory,
     pair_code: Option<String>,
     qr: Option<String>,
     syncing: bool,
@@ -3378,6 +3407,7 @@ impl Worker {
             qr: self.qr.clone(),
             pair_code: self.pair_code.clone(),
             pairing_phone: self.pairing_phone.clone(),
+            history: self.link_history,
         }
     }
 
@@ -4087,13 +4117,9 @@ impl Worker {
             }
         };
         builder
-            // WhatsApp reads the linked-device name, version, and icon at pairing.
-            .with_device_props(
-                DevicePropsOverride::new()
-                    .with_os(device_name())
-                    .with_version(app_version())
-                    .with_platform_type(wa::device_props::PlatformType::DESKTOP),
-            )
+            // WhatsApp reads the linked-device name, version, icon, and wanted
+            // history at pairing.
+            .with_device_props(device_props(self.link_history))
             .with_event_handler(UiEvents {
                 sender,
                 generation: self.privacy_generation,
@@ -10705,6 +10731,26 @@ impl Worker {
                         .map_err(|error| error.to_string());
                     let _ = commands.send(Command::PairCode { result });
                 });
+            }
+            Command::SetLinkHistory(history) => {
+                // The code on screen was made for the old choice, and only a
+                // link still waiting to be made can take another.
+                let waiting = matches!(
+                    self.status,
+                    LinkStatus::Unlinked {
+                        pairing_phone: None,
+                        ..
+                    }
+                );
+                if !waiting || self.link_history == history {
+                    return;
+                }
+                self.link_history = history;
+                self.qr = None;
+                let status = self.unlinked();
+                self.set_status(status);
+                self.stop_bot().await;
+                self.start_bot().await;
             }
             Command::PairCode { result } => match result {
                 Ok(code) => {
@@ -24999,6 +25045,7 @@ mod receipt_tests {
             contacts: HashMap::new(),
             status: LinkStatus::Connected,
             pairing_phone: None,
+            link_history: LinkHistory::default(),
             pair_code: None,
             qr: None,
             syncing: false,
@@ -28881,6 +28928,7 @@ mod receipt_tests {
                     qr: None,
                     pair_code: None,
                     pairing_phone: None,
+                    history: LinkHistory::ThreeYears,
                 }
             ),
             "fresh session must stay unlinked, got {:?}",
@@ -28912,6 +28960,59 @@ mod receipt_tests {
             "a disconnect before pairing must keep the login screen, got {:?}",
             worker.status
         );
+        worker.stop_bot().await;
+    }
+
+    #[test]
+    fn linking_asks_for_the_chosen_history() {
+        let recent = device_props(LinkHistory::Recent);
+        assert_eq!(recent.require_full_sync, None);
+        assert!(recent.history_sync_config.is_none());
+        for (history, days) in [
+            (LinkHistory::OneYear, 365),
+            // Anything up to a year is what phones share by themselves.
+            (LinkHistory::ThreeYears, 3650),
+        ] {
+            let props = device_props(history);
+            assert_eq!(props.require_full_sync, Some(true));
+            let config = props.history_sync_config.expect("history limits");
+            assert_eq!(config.full_sync_days_limit, Some(days));
+            assert_eq!(config.on_demand_ready, Some(true));
+            assert_eq!(
+                config.support_call_log_history,
+                whatsapp_rust::wacore::store::device::default_history_sync_config()
+                    .support_call_log_history,
+                "the library's other answers stay"
+            );
+        }
+    }
+
+    /// The code on screen carries the old choice, so a new one replaces the
+    /// client; once a phone took a code the choice is made.
+    #[tokio::test]
+    async fn choosing_the_history_replaces_the_code_until_a_phone_links() {
+        let (mut worker, _events, _commands, _wa) = worker();
+        worker.start_bot().await;
+        worker.qr = Some("https://wa.me/settings/linked_devices#ref".into());
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::OneYear))
+            .await;
+        assert!(worker.qr.is_none(), "the old choice's code is gone");
+        assert!(worker.client.is_some(), "a new client asks for a code");
+        assert!(matches!(
+            worker.status,
+            LinkStatus::Unlinked {
+                history: LinkHistory::OneYear,
+                ..
+            }
+        ));
+
+        worker.set_status(LinkStatus::Connecting);
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
+            .await;
+        assert_eq!(worker.link_history, LinkHistory::OneYear);
+        assert_eq!(worker.status, LinkStatus::Connecting);
         worker.stop_bot().await;
     }
 
@@ -28973,6 +29074,7 @@ mod receipt_tests {
                     qr: None,
                     pair_code: None,
                     pairing_phone: None,
+                    history: LinkHistory::ThreeYears,
                 }
             ),
             "logout restart must end in Unlinked, got {:?}",
