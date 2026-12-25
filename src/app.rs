@@ -35047,6 +35047,69 @@ mod app_lock_tests {
         assert!(app.notifications.shown.is_empty());
     }
 
+    /// A mention of us and a reply to us get all the way to a notification
+    /// from a muted or archived group; other messages there, and anything in
+    /// a locked one, stay quiet (#1564).
+    #[test]
+    fn a_muted_or_archived_group_notifies_only_of_messages_for_us() {
+        const GROUP: &str = "2@g.us";
+        const ME: &str = "15550009999@s.whatsapp.net";
+        let shown = |change: fn(&mut Chat), message: fn(&mut Message)| {
+            let mut app = unlocked_app();
+            app.me = Some(ME.into());
+            let mut incoming = Message {
+                chat: GROUP.into(),
+                ..incoming(&mut app)
+            };
+            message(&mut incoming);
+            let mut group = Chat::new(GROUP.into(), "Engineers".into());
+            group.unread = 1;
+            change(&mut group);
+            app.chats.push(group);
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: GROUP.into(),
+                    message: Box::new(incoming),
+                    notify: true,
+                },
+                true,
+            );
+            app.flush_pending_notifications(
+                Instant::now() + READ_SYNC_GRACE + Duration::from_secs(1),
+            );
+            app.notifications.shown.len()
+        };
+        let plain: fn(&mut Message) = |_| {};
+        let mention: fn(&mut Message) = |message| {
+            message.mentions = vec![crate::model::MentionRef {
+                user: "15550009999".into(),
+                id: ME.into(),
+            }];
+        };
+        let reply: fn(&mut Message) = |message| {
+            message.quoted = Some(crate::model::Quoted {
+                chat: None,
+                id: "ours".into(),
+                sender: ME.into(),
+                sender_name: None,
+                summary: "Is it ready?".into(),
+                labelled: Some(false),
+                mentions: Vec::new(),
+            });
+        };
+        let muted: fn(&mut Chat) = |chat| chat.muted_until = Some(i64::MAX);
+        let archived: fn(&mut Chat) = |chat| chat.archived = true;
+        let locked: fn(&mut Chat) = |chat| chat.locked = true;
+        for quiet in [muted, archived] {
+            assert_eq!(shown(quiet, plain), 0);
+            assert_eq!(shown(quiet, mention), 1);
+            assert_eq!(shown(quiet, reply), 1);
+        }
+        for message in [plain, mention, reply] {
+            assert_eq!(shown(locked, message), 0);
+        }
+    }
+
     #[test]
     fn pending_notification_fires_once_grace_period_elapses() {
         let mut app = unlocked_app();
