@@ -1,0 +1,111 @@
+//! HEIC and HEIF photos, the format iPhones shoot in. WhatsApp shows them only
+//! as documents, so one that is attached becomes a picture it does show,
+//! before it is reviewed and sent.
+
+use std::path::{Path, PathBuf};
+
+use super::picture_edit::{self, Edited};
+
+/// How many photos convert at once. Each is held in memory at full size, so
+/// a large batch waits its turn.
+const AT_ONCE: usize = 2;
+
+/// The photo at `path` as the picture it goes out as, or `None` when it
+/// cannot be converted.
+pub async fn convert(path: PathBuf) -> Option<Edited> {
+    in_turn(move || converted(&path)).await
+}
+
+/// Converts a staged photo and writes the result in `dir`, answering with the
+/// file to stage in its place, or `None` when it cannot be converted.
+pub async fn convert_into(path: PathBuf, dir: PathBuf) -> Option<PathBuf> {
+    in_turn(move || write(&path, &dir)).await
+}
+
+/// Runs `work` on a blocking thread once it is its turn. Only the reason of a
+/// failure is logged, which names no file.
+async fn in_turn<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Option<T> {
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+    let _turn = TURNS.acquire().await.ok()?;
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+        .inspect_err(|error| log::warn!("could not convert a HEIC photo: {error}"))
+        .ok()
+}
+
+fn converted(path: &Path) -> Result<Edited, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    picture_edit::encode(&crate::bounded_image::decode_heic(&bytes)?)
+}
+
+/// The name comes from the picture's own bytes, so a file already there is
+/// this one, whole, and may be in use by another attachment.
+fn write(path: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let picture = converted(path)?;
+    let name = super::sticker_store::content_hash(&picture.bytes);
+    let target = dir.join(format!("{name}.{}", picture.extension));
+    if !target.is_file() {
+        fastframe_file::write(&target, picture.bytes).map_err(|error| error.to_string())?;
+    }
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageDecoder;
+
+    const ROTATED: &[u8] = include_bytes!("../../tests/fixtures/heic/rotated.heic");
+    const CLEAR: &[u8] = include_bytes!("../../tests/fixtures/heic/clear.heic");
+
+    /// Writes `bytes` as a photo, answering with its path and a folder for
+    /// what comes out of it.
+    fn photo(root: &Path, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let path = root.join("IMG_0001.HEIC");
+        std::fs::write(&path, bytes).unwrap();
+        (path, root.join("edited"))
+    }
+
+    #[test]
+    fn a_photo_becomes_a_plain_upright_jpeg_named_by_its_content() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, dir) = photo(root.path(), ROTATED);
+        let written = write(&path, &dir).unwrap();
+        let bytes = std::fs::read(&written).unwrap();
+        let name = crate::backend::sticker_store::content_hash(&bytes);
+        assert_eq!(written, dir.join(format!("{name}.jpg")));
+        let mut decoder =
+            image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(decoder.dimensions(), (64, 96), "turned upright");
+        // No tag is left for a viewer to turn it again, or to say where it
+        // was taken, and its colours need no profile.
+        assert_eq!(decoder.exif_metadata().unwrap(), None);
+        assert_eq!(decoder.icc_profile().unwrap(), None);
+        // Attached again, it is the same file, and nothing else is left.
+        assert_eq!(write(&path, &dir).unwrap(), written);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_photo_with_a_see_through_part_becomes_a_png() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, dir) = photo(root.path(), CLEAR);
+        let written = write(&path, &dir).unwrap();
+        assert_eq!(written.extension().unwrap(), "png");
+        let picture = image::open(written).unwrap().into_rgba8();
+        assert_eq!(picture.get_pixel(16, 16)[3], 0);
+    }
+
+    #[test]
+    fn a_photo_that_cannot_be_read_leaves_nothing_behind() {
+        let root = tempfile::tempdir().unwrap();
+        for bytes in [&ROTATED[..ROTATED.len() / 2], b"not a photo", b""] {
+            let (path, dir) = photo(root.path(), bytes);
+            assert!(write(&path, &dir).is_err());
+            assert!(!dir.exists());
+        }
+    }
+}
