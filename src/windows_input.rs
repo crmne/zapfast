@@ -83,16 +83,16 @@ mod tests {
     use super::*;
     use egui::Modifiers;
 
-    /// A window hidden and shown again before its first frame is active with no
-    /// keyboard focus, and gets it back.
+    /// An active window with no keyboard focus, as opening hidden and maximized
+    /// leaves it, gets the focus back.
     #[cfg(windows)]
     #[test]
-    fn a_window_hidden_while_opening_gets_the_keyboard_focus_back() {
+    fn an_active_window_without_the_keyboard_focus_gets_it_back() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOW, ShowWindow, WS_EX_LAYERED,
-            WS_OVERLAPPEDWINDOW,
+            CreateWindowExW, DestroyWindow, SW_SHOW, ShowWindow, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
         };
         use windows::core::w;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 
         // SAFETY: the window is created, used and destroyed on this thread. A
         // layered window without attributes is never drawn.
@@ -112,11 +112,13 @@ mod tests {
                 None,
             )
             .unwrap();
-            for command in [SW_SHOW, SW_HIDE, SW_SHOW] {
-                let _ = ShowWindow(window, command);
-            }
-            assert_eq!(GetActiveWindow(), window.0, "the window stays active");
-            assert!(GetFocus().is_null(), "and lost the focus");
+            let _ = ShowWindow(window, SW_SHOW);
+            SetActiveWindow(window.0);
+            // Whether hiding a window takes its focus depends on the desktop:
+            // CI's keeps it. Dropping it here gives the same state everywhere.
+            SetFocus(std::ptr::null_mut());
+            assert_eq!(GetActiveWindow(), window.0, "the window is active");
+            assert!(GetFocus().is_null(), "and nothing has the focus");
 
             restore_focus(window.0 as isize);
             assert_eq!(GetFocus(), window.0);
