@@ -1343,7 +1343,8 @@ impl App {
         id
     }
 
-    /// Give a new attachment its identity and queue any expensive preview work.
+    /// Give a new attachment its identity and queue any expensive preview work
+    /// or conversion.
     fn prepare_staged(&mut self, item: Pending) -> Staged {
         let id = self.next_attachment_id();
         if let Pending::Picture {
@@ -1360,6 +1361,14 @@ impl App {
                 width: *width,
                 height: *height,
                 rgba: std::sync::Arc::clone(rgba),
+            });
+        }
+        if let Pending::File(path) = &item
+            && Pending::is_heic_file(path)
+        {
+            self.backend.send(Command::ConvertPicture {
+                target: id,
+                path: path.clone(),
             });
         }
         Staged {
@@ -1448,11 +1457,21 @@ pub struct ComposerMention {
 }
 
 impl Pending {
-    /// Whether the composer can preview the file as an image.
-    pub fn is_picture_file(path: &std::path::Path) -> bool {
+    /// Whether the file's name says it is a HEIC photo, which WhatsApp shows
+    /// only once it is converted.
+    pub fn is_heic_file(path: &std::path::Path) -> bool {
         mime_guess2::from_path(path)
-            .first()
-            .is_some_and(|mime| mime.type_() == "image")
+            .first_raw()
+            .is_some_and(|mime| matches!(mime, "image/heic" | "image/heif"))
+    }
+
+    /// Whether the composer can preview the file as an image. Nothing draws a
+    /// HEIC photo, so it shows as a file until the picture made from it lands.
+    pub fn is_picture_file(path: &std::path::Path) -> bool {
+        !Self::is_heic_file(path)
+            && mime_guess2::from_path(path)
+                .first()
+                .is_some_and(|mime| mime.type_() == "image")
     }
 
     /// Whether this file can be decoded and sent as a WhatsApp view-once photo.
@@ -21073,6 +21092,70 @@ mod tests {
         assert_eq!(app.composer, "caption", "the file name is not pasted");
     }
 
+    /// A HEIC photo copied in a file manager and pasted is converted by the
+    /// backend, and the JPEG takes its place, also in a chat left meanwhile.
+    #[tokio::test]
+    async fn a_pasted_heic_photo_is_replaced_by_its_jpeg() {
+        let directory = tempfile::tempdir().unwrap();
+        let photo = directory.path().join("IMG_0001.HEIC");
+        std::fs::write(
+            &photo,
+            include_bytes!("../tests/fixtures/heic/rotated.heic"),
+        )
+        .unwrap();
+        let (mut app, ctx) = clipboard_app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.stage(Pending::File("/fixture/one.png".into()));
+        app.stage(Pending::Document(photo.clone()));
+        for _ in 0..2 {
+            clipboard_frame_with_files(
+                &mut app,
+                &ctx,
+                vec![egui::Event::Paste("IMG_0001.HEIC".into()), paste_release()],
+                Some(vec![photo.clone()]),
+                true,
+            );
+        }
+        assert_eq!(app.pending.len(), 4);
+        assert!(!Pending::is_picture_file(&photo), "nothing here draws it");
+        let asked: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::ConvertPicture { target, path } => Some((target, path)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                (app.pending[2].id, photo.clone()),
+                (app.pending[3].id, photo.clone())
+            ],
+            "neither the PNG nor the photo picked to go as a document"
+        );
+
+        let dir = directory.path().join("edited");
+        let jpeg = crate::backend::heic::convert_into(photo.clone(), dir)
+            .await
+            .expect("converted");
+        let landed = |app: &mut App, target| {
+            app.apply_backend_event(
+                Event::PictureEdited {
+                    target,
+                    result: Ok(jpeg.clone()),
+                },
+                true,
+            );
+        };
+        let shows = |staged: &Staged, expected: &std::path::Path| matches!(&staged.item, Pending::File(path) if path == expected);
+        landed(&mut app, asked[0].0);
+        assert!(shows(&app.pending[2], &jpeg) && shows(&app.pending[3], &photo));
+        assert!(Pending::is_view_once_photo_file(&jpeg));
+        app.save_attachment_draft("fixture");
+        landed(&mut app, asked[1].0);
+        assert!(shows(&app.attachment_drafts["fixture"].pending[3], &jpeg));
+    }
+
     #[test]
     fn a_uri_list_line_ending_does_not_hide_the_file() {
         let directory = tempfile::tempdir().unwrap();
@@ -27780,6 +27863,16 @@ mod tests {
                 !Pending::is_view_once_photo_file(&path),
                 "{extension} should not be eligible"
             );
+        }
+    }
+
+    #[test]
+    fn heic_photos_are_known_by_their_extension_in_any_case() {
+        for name in ["photo.heic", "IMG_0001.HEIC", "photo.HeIf"] {
+            assert!(Pending::is_heic_file(std::path::Path::new(name)), "{name}");
+        }
+        for name in ["photo.jpg", "photo.heic.png", "heic", "photo.avif"] {
+            assert!(!Pending::is_heic_file(std::path::Path::new(name)), "{name}");
         }
     }
 
