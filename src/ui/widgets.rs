@@ -518,13 +518,21 @@ fn badge_label(count: u32) -> String {
     }
 }
 
-/// Chat-row unread badge.
-pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool) -> f32 {
+fn paint_badge(
+    ui: &Ui,
+    palette: &Palette,
+    x: f32,
+    right_aligned: bool,
+    center_y: f32,
+    count: u32,
+    muted: bool,
+) -> f32 {
     let galley =
         ui.painter()
             .layout_no_wrap(badge_label(count), theme::semibold(11.0), palette.on_accent);
     let width = (galley.size().x + 12.0).max(20.0);
-    let rect = Rect::from_center_size(at, vec2(width, 20.0));
+    let center_x = if right_aligned { x - width / 2.0 } else { x };
+    let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(width, 20.0));
     let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().rect_filled(rect, 10.0, fill);
     ui.painter().galley(
@@ -533,6 +541,11 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
         palette.on_accent,
     );
     width
+}
+
+/// Chat-row unread badge.
+pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool) -> f32 {
+    paint_badge(ui, palette, at.x, false, at.y, count, muted)
 }
 
 /// Height of [`icon_badge`], without its ring.
@@ -627,24 +640,7 @@ pub fn unread_indicator_right(
     muted: bool,
 ) -> f32 {
     if count > 0 {
-        let label = if count > 99 {
-            "99+".to_owned()
-        } else {
-            count.to_string()
-        };
-        let galley = ui
-            .painter()
-            .layout_no_wrap(label, theme::semibold(11.0), palette.on_accent);
-        let width = (galley.size().x + 12.0).max(20.0);
-        let rect = Rect::from_center_size(pos2(right - width / 2.0, center_y), vec2(width, 20.0));
-        let fill = if muted { palette.dim } else { palette.accent };
-        ui.painter().rect_filled(rect, 10.0, fill);
-        ui.painter().galley(
-            rect.center() - galley.size() / 2.0,
-            galley,
-            palette.on_accent,
-        );
-        width
+        paint_badge(ui, palette, right, true, center_y, count, muted)
     } else if marked {
         unread_dot(ui, palette, pos2(right - 5.0, center_y), muted)
     } else {
@@ -2967,5 +2963,83 @@ mod tests {
             unread,
             ("Unread, 3 unread chats".to_owned(), Some(Toggled::False))
         );
+    }
+
+    #[test]
+    fn unread_and_mention_badges_align_flush_with_the_right_edge() {
+        let palette = crate::theme::Palette::dark();
+        let right = 240.0;
+        let center_y = 40.0;
+
+        for count in [3, 14, 150] {
+            let ctx = egui::Context::default();
+            let mut width = 0.0;
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                width = unread_indicator_right(ui, &palette, right, center_y, count, false, false);
+            });
+            let pill = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect_shape) if rect_shape.fill == palette.accent => {
+                        Some(rect_shape.rect)
+                    }
+                    _ => None,
+                })
+                .expect("painted unread badge pill");
+            assert!(
+                (pill.right() - right).abs() < 0.5,
+                "count {count} pill right edge {} should match {right}",
+                pill.right()
+            );
+            assert!(
+                (pill.width() - width).abs() < 0.5,
+                "count {count} returned width {width} should match pill width {}",
+                pill.width()
+            );
+        }
+
+        // Marked-unread dot also aligns its right edge flush with `right`.
+        let ctx = egui::Context::default();
+        let mut dot_width = 0.0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            dot_width = unread_indicator_right(ui, &palette, right, center_y, 0, true, false);
+        });
+        let dot = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Circle(circle) if circle.fill == palette.accent => Some(circle),
+                _ => None,
+            })
+            .expect("painted unread dot");
+        assert!(
+            ((dot.center.x + dot.radius) - right).abs() < 0.5,
+            "unread dot right edge {} should match {right}",
+            dot.center.x + dot.radius
+        );
+        assert!((dot_width - 10.0).abs() < 0.5);
+
+        // Mention "@" aligns its right edge flush with `right`.
+        let ctx = egui::Context::default();
+        let mut mention_width = 0.0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            mention_width = mention_badge(ui, &palette, right, center_y);
+        });
+        let text_right = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "@" => {
+                    Some(text.pos.x + text.galley.size().x)
+                }
+                _ => None,
+            })
+            .expect("painted mention @ glyph");
+        assert!(
+            (text_right - right).abs() < 0.5,
+            "mention @ right edge {text_right} should match {right}"
+        );
+        assert!(mention_width > 0.0);
     }
 }
