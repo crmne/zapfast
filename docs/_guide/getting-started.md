@@ -94,9 +94,9 @@ any other rail button but Settings leaves the list.
 ## Message history
 
 The linking screen asks how much chat history you want: **Recent** (the last
-few months), **1 year**, or **3 years**, which is chosen for you. WhatsApp
-shares about 3 years at most with a linked device, and your phone decides what
-it sends. Picking another amount shows a new code.
+few months), **1 year**, or **3 years**, which is chosen for you. Your phone
+decides what it sends. WhatsApp documents no limit, but phones have been seen
+to stop at about 3 years. Picking another amount shows a new code.
 
 After linking, the phone sends that history. The chat list appears within
 seconds. Messages can take a few minutes to finish loading, and longer the more

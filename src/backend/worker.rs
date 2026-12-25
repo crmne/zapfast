@@ -2187,7 +2187,8 @@ struct Worker {
     /// Message acks seen before their `TimerSet`, by message id and bounded in
     /// time and count.
     early_acks: HashMap<String, disappearing::EarlyAck>,
-    /// Bumped when the account unlinks, so a late completion (a timer's or a
+    /// Bumped when the account unlinks, or its linking code is replaced for
+    /// another amount of history, so a late completion (a timer's or a
     /// group edit's) or ack from the old session is ignored rather than
     /// written to the next one.
     account_session: u64,
@@ -10742,10 +10743,23 @@ impl Worker {
                         ..
                     }
                 );
-                if !waiting || self.link_history == history {
+                if self.link_history == history {
+                    return;
+                }
+                if !waiting {
+                    // The phone took the code while the choice was on its way.
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Linking had already started, so the amount of chat history did not change. To change it, link again.",
+                        )
+                        .into_owned(),
+                    ));
                     return;
                 }
                 self.link_history = history;
+                // A code the old client already queued must not come back.
+                self.account_session = self.account_session.wrapping_add(1);
                 self.qr = None;
                 let status = self.unlinked();
                 self.set_status(status);
@@ -28991,11 +29005,19 @@ mod receipt_tests {
     /// client; once a phone took a code the choice is made.
     #[tokio::test]
     async fn choosing_the_history_replaces_the_code_until_a_phone_links() {
-        let (mut worker, _events, _commands, _wa) = worker();
+        let (mut worker, events, _commands, _wa) = worker();
         worker.start_bot().await;
+        let old_session = worker.account_session;
         worker.qr = Some("https://wa.me/settings/linked_devices#ref".into());
         worker
             .handle_command(Command::SetLinkHistory(LinkHistory::OneYear))
+            .await;
+        let late = wa_events::PairingQrCode::builder()
+            .code("old,noise,identity,adv,0".into())
+            .timeout(std::time::Duration::from_secs(20))
+            .build();
+        worker
+            .whatsapp_event(old_session, Arc::new(wa_events::Event::PairingQrCode(late)))
             .await;
         assert!(worker.qr.is_none(), "the old choice's code is gone");
         assert!(worker.client.is_some(), "a new client asks for a code");
@@ -29008,11 +29030,18 @@ mod receipt_tests {
         ));
 
         worker.set_status(LinkStatus::Connecting);
+        while events.try_recv().is_ok() {}
         worker
             .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
             .await;
         assert_eq!(worker.link_history, LinkHistory::OneYear);
         assert_eq!(worker.status, LinkStatus::Connecting);
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_))),
+            "a choice that came too late is not dropped silently"
+        );
         worker.stop_bot().await;
     }
 
