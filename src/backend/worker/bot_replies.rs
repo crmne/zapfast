@@ -406,10 +406,7 @@ fn part(part: &AIRichResponseSubMessage) -> Option<String> {
             .iter()
             .filter_map(|block| block.code_content.as_deref())
             .collect();
-        let body = body.trim_matches('\n');
-        if !body.trim().is_empty() {
-            pieces.push(format!("```\n{body}\n```"));
-        }
+        pieces.extend(format_code_block(&body));
     }
     if let Some(table) = part.table_metadata.as_option() {
         let rows = table
@@ -735,6 +732,23 @@ mod tests {
             Some(Content::text(
                 "Resumo:\n\n```\nprintln!(\"hi\");\n```\n\nPrevisão\nDia | Clima\nHoje | Sol"
             ))
+        );
+    }
+
+    /// A block holding backtick fences of its own stays one block.
+    #[test]
+    fn a_code_part_is_fenced_longer_than_the_backticks_in_it() {
+        let mut code = AIRichResponseSubMessage::default();
+        code.code_metadata = MessageField::some({
+            let mut proto = AIRichResponseCodeMetadata::default();
+            let mut block = AIRichResponseCodeBlock::default();
+            block.code_content = Some("before\n````\nafter\n".into());
+            proto.code_blocks = vec![block];
+            proto
+        });
+        assert_eq!(
+            classify(&reply(vec![code])),
+            Some(Content::text("`````\nbefore\n````\nafter\n`````"))
         );
     }
 
