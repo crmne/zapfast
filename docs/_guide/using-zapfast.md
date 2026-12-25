@@ -1183,6 +1183,18 @@ else that hands a link to the desktop. On Windows the `.msi` installer
 registers `whatsapp:` links, unless another program already opens them; a
 copy run from the `.zip` registers nothing.
 
+If another program opens these links, you can hand them to ZapFast. On Linux,
+run:
+
+```sh
+xdg-mime default zapfast.desktop x-scheme-handler/whatsapp x-scheme-handler/wa
+```
+
+For the Flatpak, write `rocks.zapfast.ZapFast.desktop` instead of
+`zapfast.desktop`. On Windows, ZapFast's installer never takes the links from
+another program: remove that program first, then run the installer again. On
+macOS, ZapFast does not open these links yet.
+
 ```sh
 xdg-open 'whatsapp://send?phone=20123456789'
 zapfast 'https://wa.me/20123456789?text=Invoice%20%23123%20is%20attached'
