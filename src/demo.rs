@@ -7764,7 +7764,8 @@ mod tests {
             accessible_nodes(app, &ctx, Vec::new())
                 .into_iter()
                 .map(|(text, _, _)| text)
-                .find(|text| text.starts_with("You, Receipts fixture"))
+                // Just after midnight the day it starts is read first.
+                .find(|text| text.contains("You, Receipts fixture"))
                 .expect("the message's label")
         };
         let read = label(&mut app);
@@ -7821,7 +7822,8 @@ mod tests {
             .unwrap_or_else(|| {
                 panic!("no row label with the last message's time and text: {labels:?}")
             });
-        assert!(!last.from_me || row.starts_with("You, "), "{row}");
+        // Just after midnight the day it starts is read first.
+        assert!(!last.from_me || row.contains("You, "), "{row}");
     }
 
     /// An album is one row (#286), and so one item: its label counts the
@@ -7913,7 +7915,8 @@ mod tests {
             accessible_nodes(app, &ctx, Vec::new())
                 .into_iter()
                 .map(|(text, _, _)| text)
-                .find(|text| text.starts_with("You, Listened, agreed on all three points., "))
+                // Just after midnight the day it starts is read first.
+                .find(|text| text.contains("You, Listened, agreed on all three points., "))
                 .expect("the reply's label")
         };
         fn quoted<'a>(app: &'a mut App, chat: &str) -> &'a mut crate::model::Quoted {
@@ -8152,8 +8155,9 @@ mod tests {
             nodes
                 .into_iter()
                 .map(|(text, _, _)| text)
-                .find(|text| text.starts_with(start))
-                .unwrap_or_else(|| panic!("no message label starting {start}"))
+                // Just after midnight the day it starts is read first.
+                .find(|text| text.contains(start))
+                .unwrap_or_else(|| panic!("no message label with {start}"))
         };
         let document = "You, Document, Notes on the Engine.pdf, ";
         assert!(
@@ -24559,6 +24563,12 @@ mod tests {
                 Content::text(format!("Line {n}")),
             ));
         }
+        // In time order, as the app keeps them: the sample's newest message
+        // is younger than the first lines, and around midnight one out of
+        // place draws date lines that go once a message arrives.
+        conversation
+            .messages
+            .sort_by_key(|message| message.timestamp);
     }
 
     /// Goes to the top and back to the end, so every row has been measured.
@@ -25400,6 +25410,10 @@ mod tests {
             "the view followed ({before} -> {after})"
         );
         assert!(app.at_bottom);
+        assert!(
+            !return_to_bottom_shown(&mut app, &ctx),
+            "the new message is in view, with nothing below it"
+        );
     }
 
     /// G18: the wheel still scrolls away from the end after End; the keys'
