@@ -4384,11 +4384,15 @@ impl App {
             && !self.settings.chat_lock_hint_dismissed
     }
 
-    /// A person never written to, left out of the list as on the phone. One
-    /// the reader kept (pinned, a favorite, labeled, unread, locked, or with
-    /// an unsent draft) stays listed.
+    /// A person never written to, left out of the list as on the phone, or a
+    /// group with neither a message nor a name: one deleted on the phone that
+    /// earlier versions filed again (#896). One the reader kept (pinned, a
+    /// favorite, labeled, unread, locked, or with an unsent draft) stays
+    /// listed.
     fn unlisted_stranger(&self, chat: &Chat) -> bool {
-        chat.kind == crate::model::ChatKind::Direct
+        let nobody = chat.kind == crate::model::ChatKind::Direct
+            || (chat.is_group() && chat.name.trim().is_empty());
+        nobody
             && chat.never_messaged()
             && !chat.pinned
             && !chat.favorite
@@ -32544,6 +32548,20 @@ mod tests {
         app.open_chat = None;
         app.drafts.insert("2@s.whatsapp.net".into(), "hello".into());
         assert_eq!(names(&app), ["Stranger", "Ada", "Group"]);
+    }
+
+    /// Earlier versions filed a group deleted on the phone again, empty and
+    /// without a name (#896). It shows once it has either.
+    #[test]
+    fn a_group_with_neither_name_nor_message_stays_out_of_the_list() {
+        let mut app = app();
+        app.chats = vec![Chat::new("3@g.us".into(), String::new())];
+        assert!(app.visible_chats().is_empty());
+        app.chats[0].last_activity = 10;
+        assert_eq!(app.visible_chats().len(), 1, "a message brings it back");
+        app.chats[0].last_activity = 0;
+        app.chats[0].name = "Group".into();
+        assert_eq!(app.visible_chats().len(), 1, "so does its name");
     }
 
     #[test]

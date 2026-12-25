@@ -31861,6 +31861,106 @@ mod chat_removal_tests {
 
     const CHAT: &str = "4915700000001@s.whatsapp.net";
 
+    /// The phone sends a chat's settings after its deletion. None of them
+    /// files the chat again, except a lock, which must hold if it returns
+    /// (#896).
+    #[tokio::test]
+    async fn a_deleted_group_is_not_brought_back_by_its_old_settings() {
+        const GROUP: &str = "120363000000000001@g.us";
+        let at = |seconds| whatsapp_rust::wacore::time::from_secs(seconds).unwrap();
+        let jid = || GROUP.parse::<Jid>().unwrap();
+        let mute = |muted: bool, when: i64| {
+            let mut action = wa::sync_action_value::MuteAction::default();
+            action.muted = Some(muted);
+            action.mute_end_timestamp = Some(-1);
+            wa_events::Event::MuteUpdate(
+                wa_events::MuteUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(when))
+                    .from_full_sync(true)
+                    .action(Box::new(action))
+                    .build(),
+            )
+        };
+        let lock = |locked: bool| {
+            let mut action = wa::sync_action_value::LockChatAction::default();
+            action.locked = Some(locked);
+            wa_events::Event::LockChatUpdate(
+                wa_events::LockChatUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(action))
+                    .build(),
+            )
+        };
+        let mut archived = wa::sync_action_value::ArchiveChatAction::default();
+        archived.archived = Some(false);
+        let mut pinned = wa::sync_action_value::PinAction::default();
+        pinned.pinned = Some(false);
+        let mut read = wa::sync_action_value::MarkChatAsReadAction::default();
+        read.read = Some(true);
+        let settings = [
+            mute(false, 140),
+            mute(true, 150),
+            wa_events::Event::ArchiveUpdate(
+                wa_events::ArchiveUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(archived))
+                    .build(),
+            ),
+            wa_events::Event::PinUpdate(
+                wa_events::PinUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(pinned))
+                    .build(),
+            ),
+            wa_events::Event::MarkChatAsReadUpdate(
+                wa_events::MarkChatAsReadUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(read))
+                    .build(),
+            ),
+            lock(false),
+        ];
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(GROUP, &[100, 200]), true);
+        worker
+            .handle_wa_event(Arc::new(wa_events::Event::DeleteChatUpdate(
+                wa_events::DeleteChatUpdate::builder()
+                    .jid(jid())
+                    .delete_media(false)
+                    .timestamp(at(300))
+                    .action(Box::default())
+                    .from_full_sync(true)
+                    .build(),
+            )))
+            .await;
+        assert!(worker.archive.chat(GROUP).unwrap().is_none(), "deleted");
+        for (step, setting) in settings.into_iter().enumerate() {
+            worker.handle_wa_event(Arc::new(setting)).await;
+            assert!(worker.archive.chat(GROUP).unwrap().is_none(), "{step}");
+        }
+        // A newer message brings the group back, muted as the phone has it.
+        worker.apply_history(history(GROUP, &[400]), false);
+        let chat = worker.archive.chat(GROUP).unwrap().expect("it returned");
+        assert_eq!(chat.muted_until, Some(0));
+
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker
+            .archive
+            .remove_chat_through(GROUP, 300, true)
+            .unwrap();
+        worker.handle_wa_event(Arc::new(lock(true))).await;
+        assert!(worker.archive.chat(GROUP).unwrap().unwrap().locked);
+    }
+
     /// An incoming confirmation survives failed cleanup and recovers offline.
     #[tokio::test]
     async fn incoming_confirmation_is_recoverable_after_storage_failure() {
