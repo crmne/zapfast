@@ -336,7 +336,7 @@ press Escape to remove all staged files. If emoji or mention suggestions are
 open, Escape closes those first. Press Escape again to remove the files. Any
 text, mentions and reply quote stay in the composer.
 
-With exactly one supported photo (JPEG, PNG, WebP, or converted HEIC) staged, select
+With exactly one supported photo (JPEG, PNG, WebP or HEIC) staged, select
 the **View once** icon (a 1 inside a dashed circle) beside the caption. It lights
 up when enabled, and sends the photo as a WhatsApp view-once message. You can still
 add a caption. The sent message appears as a view-once placeholder in ZapFast;
@@ -357,13 +357,13 @@ instead. The files you select there go as documents with their own name and
 bytes, pictures included, and show as files in the review area until you send
 them.
 
-A HEIC or HEIF photo, the format iPhones shoot in, is converted on this
-computer when you attach it, so it is reviewed, edited and sent as a photo like
-any other. It shows as a file until that is done. The converted picture is a
+A HEIC or HEIF photo, the format iPhones shoot in, can be reviewed, edited and
+sent as a photo like any other. It shows as a file for a moment, until its
+preview is ready, and is converted on this computer when you send it: to a
 JPEG, or a PNG when any part is see-through, turned upright, in sRGB colours
-and without the photo's metadata. A photo that is damaged, or larger than about
-134 megapixels, goes as a document instead. **Send as document** always sends
-the original file.
+and without the photo's metadata. A photo that is damaged, whose colours cannot
+be converted, or that is larger than 64 MB or about 134 megapixels goes as a
+document instead. **Send as document** always sends the original file.
 
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
