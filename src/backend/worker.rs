@@ -28174,6 +28174,15 @@ mod receipt_tests {
         let (photo, clip) = (cache.join("photo.jpg"), cache.join("clip.mp4"));
         std::fs::write(&photo, b"photo").unwrap();
         std::fs::write(&clip, b"clip").unwrap();
+        // The clip's download started while the chat was still its privacy id.
+        worker.motion_downloads.insert(
+            (PEER_LID.to_owned(), "photo".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: None,
+            },
+        );
         worker.learn_lid("167650256810092", "4917663430455");
         events.try_iter().for_each(drop);
 
