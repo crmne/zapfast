@@ -5744,6 +5744,8 @@ mod tests {
                     )),
                     ..Default::default()
                 };
+                // The message box's cursor asks for frames of its own as it blinks.
+                ctx.global_style_mut(|style| style.visuals.text_cursor.blink = false);
                 let mut output = ctx.run_ui(input, |ui| {
                     let ctx = ui.ctx().clone();
                     app.background_frame(&ctx);
