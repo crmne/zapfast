@@ -23355,12 +23355,11 @@ mod tests {
         assert_eq!((sent.bytes, sent.width, sent.height), (bytes, 64, 96));
         let original = |bytes: &[u8]| Ok((bytes.to_vec(), "image/heic".to_owned()));
         assert_eq!(file_to_send(&photo, true, false).await, original(heic));
-        std::fs::write(&photo, &heic[..500]).unwrap();
-        assert_eq!(
-            file_to_send(&photo, false, false).await,
-            original(&heic[..500])
-        );
-        assert!(file_to_send(&photo, false, true).await.is_err());
+        for broken in [&heic[..500], b"\x89PNG\r\n\x1a\n"] {
+            std::fs::write(&photo, broken).unwrap();
+            assert_eq!(file_to_send(&photo, false, false).await, original(broken));
+            assert!(file_to_send(&photo, false, true).await.is_err());
+        }
     }
 
     /// Pasted, PNG and WebP pictures alike (#792, #1510).
