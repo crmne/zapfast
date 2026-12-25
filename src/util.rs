@@ -437,12 +437,16 @@ pub fn disappearing_change(locale: Locale, name: &str, seconds: u32) -> String {
     if seconds == 0 {
         gettext(locale, "{name} turned off disappearing messages").replace("{name}", name)
     } else {
-        gettext(
-            locale,
-            "{name} changed the disappearing messages setting to {duration}",
+        crate::i18n::fill(
+            &gettext(
+                locale,
+                "{name} changed the disappearing messages setting to {duration}",
+            ),
+            &[
+                ("name", name),
+                ("duration", &disappearing_value(locale, seconds)),
+            ],
         )
-        .replace("{name}", name)
-        .replace("{duration}", &disappearing_value(locale, seconds))
     }
 }
 
@@ -1228,6 +1232,18 @@ fn badged(mut rgba: Vec<u8>, size: usize, level: u32, template: bool) -> Vec<u8>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_in_the_disappearing_messages_notice_stays_as_written() {
+        let line = disappearing_change(Locale::English, "{duration}", 604_800);
+        assert_eq!(
+            line,
+            format!(
+                "{{duration}} changed the disappearing messages setting to {}",
+                disappearing_value(Locale::English, 604_800)
+            )
+        );
+    }
+
     /// A title ending in Σ and a query typed with Σ compare as the same letter.
     #[test]
     fn one_sigma_matches_the_other() {

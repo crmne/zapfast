@@ -1833,7 +1833,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/crmne/winit?rev=8e0cf0bfefd96b1a11c1c0ec401f1e97f6e2c90c#8e0cf0bfefd96b1a11c1c0ec401f1e97f6e2c90c"
+source = "git+https://github.com/crmne/winit?rev=eb11835f9bf38450dcca24b8f9ca8db6db448d9d#eb11835f9bf38450dcca24b8f9ca8db6db448d9d"
 
 [[package]]
 name = "dpi"
@@ -1858,7 +1858,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1868,7 +1868,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1903,7 +1903,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1923,7 +1923,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1942,7 +1942,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1966,7 +1966,7 @@ dependencies = [
 [[package]]
 name = "egui_extras"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "ahash",
  "egui",
@@ -1982,7 +1982,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2012,7 +2012,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 [[package]]
 name = "emath"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "bytemuck",
  "serde",
@@ -2143,7 +2143,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2170,7 +2170,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.38.0"
-source = "git+https://github.com/crmne/egui?rev=6b95bad36cd9a0885321a7becae70250ea23b56b#6b95bad36cd9a0885321a7becae70250ea23b56b"
+source = "git+https://github.com/crmne/egui?rev=80d00887e6442b3452d7041f10c9b5421a02874a#80d00887e6442b3452d7041f10c9b5421a02874a"
 
 [[package]]
 name = "equivalent"
@@ -8834,7 +8834,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/crmne/winit?rev=8e0cf0bfefd96b1a11c1c0ec401f1e97f6e2c90c#8e0cf0bfefd96b1a11c1c0ec401f1e97f6e2c90c"
+source = "git+https://github.com/crmne/winit?rev=eb11835f9bf38450dcca24b8f9ca8db6db448d9d#eb11835f9bf38450dcca24b8f9ca8db6db448d9d"
 dependencies = [
  "ahash",
  "android-activity",
@@ -9076,7 +9076,7 @@ dependencies = [
 
 [[package]]
 name = "zapfast"
-version = "0.22.2"
+version = "0.23.0-beta.1"
 dependencies = [
  "aes 0.9.4",
  "anyhow",

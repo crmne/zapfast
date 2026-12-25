@@ -52,6 +52,9 @@ pub enum LinkStatus {
     /// Device unlinked by the phone.
     LoggedOut,
     Failed(String),
+    /// The archive's key is gone for good, rather than the keyring being
+    /// locked or unavailable, which trying again can fix.
+    KeyLost(String),
 }
 
 impl LinkStatus {
@@ -69,6 +72,7 @@ impl LinkStatus {
             Self::Disconnected { .. } => "disconnected",
             Self::LoggedOut => "logged out",
             Self::Failed(_) => "failed",
+            Self::KeyLost(_) => "archive key lost",
         }
     }
 }
@@ -409,12 +413,14 @@ pub enum Command {
     SearchMessages {
         query: String,
     },
-    /// Searches one chat, optionally inside a Unix-second day range.
+    /// Searches one chat, optionally inside a Unix-second day range, for at
+    /// most `limit` of its newest matches.
     SearchChatMessages {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        limit: usize,
     },
     /// Stars or unstars one archived message.
     SetStar {
@@ -490,6 +496,8 @@ pub enum Command {
         /// Orders edits sent from here, so a late answer to an older one
         /// cannot replace a newer one.
         generation: u64,
+        /// The new text as it was typed, to hand back if it is refused.
+        text: String,
         accepted: Result<(crate::model::Content, Vec<crate::model::MentionRef>), String>,
     },
     Revoke {
@@ -889,8 +897,10 @@ pub enum Command {
         session: u64,
         result: Result<(), String>,
     },
-    /// Internal: the server accepted a profile change.
+    /// Internal: the server accepted a profile change. `session` is the
+    /// account session it was sent under; a departed session's is discarded.
     ProfileSaved {
+        session: u64,
         name: Option<String>,
         about: Option<String>,
         picture: bool,
@@ -1210,24 +1220,31 @@ pub enum Command {
         hash: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal profile-picture result.
+    /// Internal profile-picture result: the picture's bytes, or none.
     AvatarFetched {
+        /// Which lookup answers, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
-        path: Option<PathBuf>,
-        /// Whether the file on disk changed.
-        changed: bool,
+        force: bool,
+        attempt: u32,
+        picture: Option<Vec<u8>>,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
+        /// Which lookup failed, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
         force: bool,
         /// The failed attempt's number, which the retry counts.
         attempt: u32,
+        /// WhatsApp refused it for asking too fast.
+        limited: bool,
     },
-    /// Internal account about-text result.
+    /// Internal account about-text result, for the account session that asked.
     MeInfo {
+        session: u64,
         about: Option<String>,
     },
     /// Internal GIPHY result.
@@ -1527,16 +1544,26 @@ pub enum Event {
     /// The starred messages, newest star first.
     StarredList(Vec<crate::archive::Starred>),
     /// Messages in one chat matching a search, newest first, echoing the
-    /// query and range asked for so a stale answer can be told apart.
+    /// query, range and limit asked for so a stale answer can be told apart.
     ChatHits {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        limit: usize,
         messages: Vec<Message>,
         /// Whether the archive held more matches than `messages` carries, so
         /// the pane can say so instead of dropping them silently.
         truncated: bool,
+    },
+    /// The archive could not answer an in-chat search, echoed whole so the
+    /// pane can tell which one. The reason comes as an `Error`.
+    ChatSearchFailed {
+        chat: ChatId,
+        query: String,
+        from: Option<i64>,
+        until: Option<i64>,
+        limit: usize,
     },
     /// One chat's media, documents and links, newest first, for the info
     /// panel, or why they could not be listed.
@@ -1921,6 +1948,13 @@ pub enum Event {
         quoting: Option<crate::model::ReplyTarget>,
         unsent: Unsent,
         reason: Refusal,
+    },
+    /// An edit was not sent. It returns the new text in wire form, so the
+    /// reader does not type it again; [`Event::Error`] says why.
+    EditRefused {
+        chat: ChatId,
+        id: String,
+        text: String,
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,

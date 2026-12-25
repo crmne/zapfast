@@ -1,6 +1,6 @@
 [package]
 name = "zapfast"
-version = "0.22.2"
+version = "0.23.0-beta.1"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
@@ -283,16 +283,16 @@ fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 # share one emath and epaint. This revision preserves Winit's wheel, finger
 # and momentum source (crmne/egui#12); switch pin the upstream PR head until it
 # is merged. Drop this once egui releases them all.
-ecolor = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-eframe = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-egui = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-egui-wgpu = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-egui-winit = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-egui_extras = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-egui_glow = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-emath = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-epaint = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
-epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "6b95bad36cd9a0885321a7becae70250ea23b56b" }
+ecolor = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+eframe = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+egui = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+egui-wgpu = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+egui-winit = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+egui_extras = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+egui_glow = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+emath = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+epaint = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
+epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "80d00887e6442b3452d7041f10c9b5421a02874a" }
 # crmne/winit apps-0.30, shared with the same apps: winit 0.30.13 plus Wayland
 # `Occluded` for the xdg-shell suspended state with commits on the app's behalf
 # while it isn't presenting (rust-windowing/winit#4709, #4710), macOS Quit
@@ -315,10 +315,10 @@ epaint_default_fonts = { git = "https://github.com/crmne/egui", rev = "6b95bad36
 # path reports a Wayland connection the compositor closed instead of
 # panicking (crmne/spotifast#1067).
 # On macOS a quit Apple Event's sender waits for the answer, and the held
-# letter stays out of the accent picker's choice. This revision provides native
-# Windows Precision Touchpad scrolling (crmne/winit#15); switch pin the upstream
-# PR head until it is merged.
-winit = { git = "https://github.com/crmne/winit", rev = "8e0cf0bfefd96b1a11c1c0ec401f1e97f6e2c90c" }
+# The apps-0.30 base carries the Wayland/X11 file-drag cursor and Windows fullscreen DWM fixes.
+# This combined PR head adds native Windows Precision Touchpad scrolling (crmne/winit#15).
+# Pin it until the upstream PR merges.
+winit = { git = "https://github.com/crmne/winit", rev = "eb11835f9bf38450dcca24b8f9ca8db6db448d9d" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }
@@ -352,7 +352,7 @@ apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 tray-icon = { version = "0.27", default-features = false }
 # AppKit calls for the application menus and editing commands on the main thread.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSGraphics", "NSResponder", "NSText", "NSView", "NSVisualEffectView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSGraphics", "NSResponder", "NSText", "NSEvent", "NSView", "NSVisualEffectView", "NSWindow"] }
 # Reaches the window behind eframe's view, for the Messages theme's vibrancy.
 raw-window-handle = "0.6"
 # Reads the locale's clock format and the text cursor's blink rate.

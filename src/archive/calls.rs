@@ -106,6 +106,31 @@ impl Archive {
         chats.collect()
     }
 
+    /// Remembers that the call entry `id` belongs to `group`, a deleted group
+    /// it is not filed in, as if it had been deleted there. An entry the
+    /// group does have stays.
+    pub fn remember_unfiled_group_call(&self, group: &str, id: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO message_removals (account, chat, id)
+             SELECT COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''), ?1, ?2
+             WHERE NOT EXISTS (SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2)
+             ON CONFLICT(chat, id) DO UPDATE SET account = excluded.account",
+            params![group, id],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the call entry `id` was deleted from a group, or never filed
+    /// there because the group was deleted.
+    pub fn group_call_removed(&self, id: &str) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_removals WHERE id = ?1 AND chat LIKE '%@g.us'
+                AND account = COALESCE((SELECT value FROM meta WHERE key = 'me_pn'), ''))",
+            params![id],
+            |row| row.get(0),
+        )
+    }
+
     /// A call entry moves from chat `from` to chat `to`: cleared from the
     /// Calls page there, it stays cleared here.
     pub fn keep_call_cleared(&self, id: &str, from: &str, to: &str) -> Result<()> {

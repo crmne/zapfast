@@ -335,19 +335,39 @@ pub fn paint_unselectable(
 }
 
 /// The web addresses in `text`, each once, in reading order, found the way
-/// a bubble underlines them. Mail addresses are left out: they do not open
-/// in a browser.
+/// a bubble underlines them. Mail addresses and phone numbers are left out:
+/// they do not open in a browser.
 pub fn links(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for span in parse(text, &[]) {
         if let Some(link) = span.link
             && !link.starts_with("mailto:")
+            && !link.starts_with("tel:")
             && !found.contains(&link)
         {
             found.push(link);
         }
     }
     found
+}
+
+/// Where the web and mail addresses in `text` stand, in order, found the way
+/// a bubble underlines them.
+pub fn link_ranges(text: &str) -> Vec<Range<usize>> {
+    let whole = Span {
+        text: text.to_owned(),
+        ..Default::default()
+    };
+    // Without mentions to name, the spans hold every character of the text.
+    let mut end = 0;
+    link_and_mention(whole, &[])
+        .into_iter()
+        .filter_map(|span| {
+            let start = end;
+            end += span.text.len();
+            span.link.map(|_| start..end)
+        })
+        .collect()
 }
 
 /// Plain text with resolved mentions, used in previews.
@@ -2408,13 +2428,17 @@ mod monospace_tests {
     }
 
     #[test]
-    fn web_links_are_listed_once_without_mail_addresses() {
+    fn web_links_are_listed_once_without_mail_addresses_or_numbers() {
         assert_eq!(
             links("see https://a.b/c, then spotifast.rocks and https://a.b/c again"),
             vec!["https://a.b/c", "https://spotifast.rocks"]
         );
         assert!(links("mail hello@section8berlin.com or nothing").is_empty());
         assert!(links("version 0.3.0 of main.rs").is_empty());
+        assert_eq!(
+            links("call +1 555 123 4567 or see https://example.com"),
+            vec!["https://example.com"]
+        );
     }
 
     fn style() -> Style {

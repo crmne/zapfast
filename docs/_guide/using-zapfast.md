@@ -16,6 +16,12 @@ ZapFast reconnects by itself after a lost connection, within about five
 seconds once it notices. Text refused while offline goes back to its chat's
 composer, unless that chat already has other text there.
 
+A new connection error replaces the previous warning for that account.
+When the account reconnects, ZapFast clears the warning unless another
+account still has the same error. ZapFast shows at most three error
+notifications at a time, so other errors can push an older warning off
+the screen before the account reconnects.
+
 Enter sends and Shift+Enter adds a line. Turn off **Enter sends** in Settings
 to make Enter add a line and send with Ctrl+Enter (Command+Enter on macOS).
 The text cursor blinks at the rate your system sets (Keyboard settings on
@@ -37,14 +43,18 @@ composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
 **Select all** and **Paste**. Cut and Copy need a selection; Select all and
 Paste are always available, and Paste here stages copied files and pictures the
 same way Ctrl+V (Command+V on macOS) does. Below them are the formatting items:
-select text for **Bold**, **Italic**, **Strikethrough**, or **Monospace**.
+select text for **Bold** (`Ctrl+B`, Command+B on macOS), **Italic** (`Ctrl+I`,
+Command+I on macOS), **Strikethrough**, or **Monospace**. Choose one again to
+take it off. Without a selection `Ctrl+B` hides the chat list.
 Spaces at the edges of the selection stay outside the markers, and bold, italic
 and strikethrough mark each selected line. Formatting keeps the text selected
 and can be undone.
 A line beginning with `> ` (greater-than and a space) is a block quote.
 Without the space, text such as `>.<` stays literal.
-Paste text with Ctrl+V (Command+V on macOS) or Shift+Insert, as in other
-Linux applications.
+Paste with Ctrl+V (Command+V on macOS) or Shift+Insert, as in other Linux
+applications. Both paste the clipboard's text; a picture or copied files on the
+clipboard are staged instead, and the text that came with them stays out of the
+draft.
 Use Ctrl+Shift+V (Option+Shift+Command+V on macOS) to paste only text, even when
 the clipboard also offers a picture or copied files. If there is no text,
 this shortcut inserts nothing.
@@ -112,8 +122,11 @@ ringed, and clicking it takes your reaction back), or click **You** in the
 list to remove your reaction. Members can react in groups where only
 admins can post, too. A reaction shows at once; if WhatsApp does not get it,
 the one you had before comes back and ZapFast says so.
-Editing uses the composer. Press Escape to cancel. If WhatsApp refuses an
-edit, the message keeps its earlier text.
+Editing uses the composer. Press Escape to cancel. What you were writing
+before, and the message it replies to, come back when the edit ends. If an edit
+can't be sent, the message keeps its earlier text and the edit opens again with
+your new one. If you are in another chat or have started writing something else
+by then, choose **Edit** on that message again to find it.
 
 **Development builds** also show when your message was delivered and read when
 you click its time or ticks, as on WhatsApp.
@@ -313,6 +326,12 @@ when pressed straight after pasting, and a quick Ctrl+V tap pastes a picture
 just as a held one does. Other text fields, such as search, paste only text,
 and nothing is staged while a menu, the picker, a recording, or a full-size
 video is open.
+
+**Development builds** can take files you are dragging to another chat, on
+Linux, macOS and Windows: hold them over that chat in the list, and it opens
+after a moment, ready for the drop. It is marked as read, as when you click it.
+While you edit a message, record, or select messages, the open chat stays.
+
 Staged files open a review area below the chat header. The selected photo
 is shown large and fitted whole; other files show their name and size. A
 picture with a side past the largest texture the graphics card takes (4096
@@ -352,8 +371,11 @@ them.
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
 videos, so a QuickTime `.mov`, WebM, MKV, or AVI file goes as a document
-instead and arrives as the original file. Audio works the same way: MP3, M4A,
-AAC, AMR, and OGG go as audio messages, other formats as documents.
+instead and arrives as the original file. Many recorders write an MP4's index
+at its end, which phones refuse to play, so ZapFast moves the index to the
+front as it sends the video, without changing its picture or sound.
+Audio works the same way as video: MP3, M4A, AAC, AMR, and OGG go as audio
+messages, other formats as documents.
 
 Staged attachments stay with their chat, along with their caption and reply,
 when you switch chats or accounts, and come back when you return. Unlike text
@@ -378,7 +400,8 @@ tools along the top: **Crop**, **Pen**, **Highlighter**, **Arrow**,
 picked, so a drag across the picture draws a line. The pen, highlighter, arrow
 and rectangle draw in one of seven colours and three thicknesses, picked under
 the picture. Until ZapFast quits, the editor opens with the tool, colour and
-thickness you used last.
+thickness you used last. Over the picture, the mouse pointer takes the shape of
+the tool, in the colour it draws in.
 
 **Pixelate** turns the region you drag over into coarse blocks, to hide a name
 or a number. The blocks show in the colours the sent picture will have; a large
@@ -848,7 +871,8 @@ list and the viewer use the name saved in your contacts, if there is one.
 Click a row to open their posts and step through them with the arrows on the
 post or the left and right arrow keys. A post you see on screen is marked seen
 here, and the read receipt goes to the poster when read receipts are on for the
-number and its privacy setting allows them, as for chat messages. A status you
+number and its privacy setting allows them, as for chat messages. One you watch
+on your phone is marked seen here too. A status you
 posted from any of your devices appears under **My status**. A post's picture
 downloads in the background. A video downloads once you open its post and
 then plays there, with the controls a video in a chat has (pause, seek, sound
@@ -995,9 +1019,10 @@ stays at the top of the transcript, and fades away a moment after you stop.
 On Windows, two-finger touchpad scrolling follows the Windows scroll-direction
 setting and responds without mouse-wheel easing.
 
-A shared contact message shows the name from its vCard. When the card names a
-WhatsApp account, **Chat** opens a private conversation with it and, if the
-person is not already in ZapFast's contacts, **Add** saves them, adding them to
+A shared contact message shows the name from its vCard and, when the card names
+a WhatsApp account, the person's profile picture. **Message** then opens a
+private conversation with them and, if they are not already in ZapFast's
+contacts, **Add contact** saves them, adding them to
 your phone's contacts if you chose that for the last contact you added. Under the
 name the card shows the WhatsApp number those buttons use, which is the one
 WhatsApp attached to the card even where the card writes another; a card with
@@ -1009,6 +1034,8 @@ minutes old, and the details panel does the same for the full-size picture the
 first time it opens for a chat. A changed picture replaces the old one in
 place, so the cached copy stays visible until the new one arrives. Each size is
 checked at most once every 15 minutes, so reopening chats does not keep asking.
+Pictures are asked for a few at a time, and all of them wait a while when
+WhatsApp asks to slow down.
 
 The contact or group details, opened from the chat header or by right-clicking
 a chat in the list, show a chat's disappearing-messages timer, or **Off** once
@@ -1086,7 +1113,8 @@ leave archived chats in place.
 
 The search icon in a chat's header (`Ctrl+F`) opens a pane listing that
 chat's matches, newest first, by the same rules as the search bar. Its
-calendar narrows them to one day.
+calendar narrows them to one day. The pane lists 80 matches at first; **Show
+older matches** below them adds the next 80.
 
 Click the chat header, or choose **Info** in its menu, to open the info panel
 beside the chat. It shows the picture, the number or the members, and the
@@ -1162,6 +1190,18 @@ chat opens that chat here. This works from a terminal, a script, or anything
 else that hands a link to the desktop. On Windows the `.msi` installer
 registers `whatsapp:` links, unless another program already opens them; a
 copy run from the `.zip` registers nothing.
+
+If another program opens these links, you can hand them to ZapFast. On Linux,
+run:
+
+```sh
+xdg-mime default zapfast.desktop x-scheme-handler/whatsapp x-scheme-handler/wa
+```
+
+For the Flatpak, write `rocks.zapfast.ZapFast.desktop` instead of
+`zapfast.desktop`. On Windows, ZapFast's installer never takes the links from
+another program: remove that program first, then run the installer again. On
+macOS, ZapFast does not open these links yet.
 
 ```sh
 xdg-open 'whatsapp://send?phone=20123456789'

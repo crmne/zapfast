@@ -85,6 +85,7 @@ pub(super) fn card(
 fn body(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
+    let key_lost = matches!(app.link, LinkStatus::KeyLost(_));
     match app.link.clone() {
         LinkStatus::Starting | LinkStatus::Connecting => {
             busy(
@@ -118,8 +119,7 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
                 &crate::i18n::gettext(locale, "Requesting a new code…"),
             );
         }
-        LinkStatus::Failed(message) => {
-            let key_lost = archive_key_lost(&message);
+        LinkStatus::Failed(message) | LinkStatus::KeyLost(message) => {
             theme::icon(ui, Icon::CircleAlert, 28.0, palette.danger);
             ui.add(crate::bidi::label_widget(
                 ui,
@@ -312,32 +312,4 @@ fn pair_code_view(app: &mut App, ui: &mut egui::Ui, code: &str, phone: Option<&s
             app.actions.push(Action::CopyText(code.to_owned()));
         }
     });
-}
-
-/// Whether the archive's key is gone for good, rather than the keyring being
-/// locked or unavailable, which "Try again" can fix.
-fn archive_key_lost(message: &str) -> bool {
-    message.contains("OS keyring key is missing")
-        || message.contains("archive key in the OS keyring is invalid")
-        || message.contains("could not be unlocked with its OS keyring key")
-}
-
-#[cfg(test)]
-mod start_over_tests {
-    #[test]
-    fn only_a_lost_key_offers_to_start_over() {
-        for lost in [
-            "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed",
-            "The archive key in the OS keyring is invalid",
-            "The archive could not be unlocked with its OS keyring key: file is not a database",
-        ] {
-            assert!(super::archive_key_lost(lost), "{lost}");
-        }
-        for recoverable in [
-            "Unlock your OS keyring and restart ZapFast",
-            "The OS keyring could not open ZapFast's archive key",
-        ] {
-            assert!(!super::archive_key_lost(recoverable), "{recoverable}");
-        }
-    }
 }

@@ -201,9 +201,10 @@ pub fn respond(app: &mut App) {
                 query,
                 from,
                 until,
+                limit,
             } => {
                 // Newest first, as the archive answers.
-                let hits: Vec<_> = app
+                let mut hits: Vec<_> = app
                     .conversations
                     .get(&chat)
                     .map(|conversation| {
@@ -221,10 +222,17 @@ pub fn respond(app: &mut App) {
                 if app.open_chat.as_deref() == Some(chat.as_str())
                     && query == app.chat_search.trim()
                 {
+                    app.chat_search_truncated = hits.len() > limit;
+                    hits.truncate(limit);
+                    // Listing more keeps the row the arrows reached.
+                    let reached = app
+                        .chat_search_selected
+                        .and_then(|index| app.chat_search_hits.get(index))
+                        .map(|hit| hit.id.clone());
+                    app.chat_search_selected =
+                        reached.and_then(|id| hits.iter().position(|hit| hit.id == id));
                     app.chat_search_hits = hits;
-                    app.chat_search_truncated = false;
                     app.chat_search_pending = false;
-                    app.chat_search_selected = None;
                 }
             }
             Command::WatchReceipts(Some((chat, message))) => {
