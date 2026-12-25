@@ -9,6 +9,7 @@ use egui::{
 };
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, TextEditExt as _};
 use crate::i18n::gettext;
 use crate::model::Action;
 use crate::quick_switcher::Candidate;
@@ -214,10 +215,10 @@ fn draw_search_bar(app: &mut App, ui: &mut egui::Ui, palette: &Palette, width: f
     );
     let output = egui::TextEdit::singleline(&mut query)
         .id(search_id())
-        .hint_text(
-            egui::RichText::new(placeholder.as_ref())
-                .color(palette.dim)
-                .font(theme::regular(15.5)),
+        .bidi_hint_text(
+            ui,
+            egui::RichText::new(placeholder.as_ref()).color(palette.dim),
+            theme::regular(15.5),
         )
         .font(theme::regular(15.5))
         .text_color(palette.text)
@@ -262,14 +263,14 @@ fn draw_results(
         Icon::Search
             .image(palette.dim.gamma_multiply(0.75), 24.0)
             .paint_at(ui, icon_rect);
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(rect.center().x, rect.top() + 78.0),
             Align2::CENTER_CENTER,
             gettext(locale, "No matching chats"),
             theme::medium(14.0),
             palette.secondary,
         );
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(rect.center().x, rect.top() + 100.0),
             Align2::CENTER_CENTER,
             gettext(locale, "Try a name or phone number."),
@@ -283,7 +284,7 @@ fn draw_results(
     let header_height = if empty_query { 26.0 } else { 6.0 };
     if empty_query {
         let (rect, _) = ui.allocate_exact_size(vec2(width, header_height), Sense::hover());
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(rect.left() + 16.0, rect.top() + 14.0),
             Align2::LEFT_CENTER,
             gettext(locale, "Recent & unread"),
@@ -421,9 +422,9 @@ fn draw_row(
         } else {
             String::new()
         };
-        let stamp_galley = ui
-            .painter()
-            .layout_no_wrap(stamp, theme::regular(11.5), stamp_color);
+        let stamp_galley =
+            ui.painter()
+                .bidi_layout_no_wrap(stamp, theme::regular(11.5), stamp_color);
         let title_y = card.top() + 8.0;
         if !stamp_galley.is_empty() {
             ui.painter().galley(
@@ -602,7 +603,7 @@ fn draw_footer(app: &App, ui: &mut egui::Ui, palette: &Palette, width: f32) {
         x += cw + 5.0;
         let galley =
             ui.painter()
-                .layout_no_wrap(desc.to_owned(), theme::regular(11.5), palette.dim);
+                .bidi_layout_no_wrap(desc.to_owned(), theme::regular(11.5), palette.dim);
         let gw = galley.size().x;
         let gh = galley.size().y;
         ui.painter()
@@ -623,7 +624,7 @@ fn draw_footer(app: &App, ui: &mut egui::Ui, palette: &Palette, width: f32) {
         };
         let right_galley =
             ui.painter()
-                .layout_no_wrap(right_text, theme::regular(11.5), palette.dim);
+                .bidi_layout_no_wrap(right_text, theme::regular(11.5), palette.dim);
         if rect.right() - 14.0 - right_galley.size().x > x {
             ui.painter().galley(
                 pos2(
@@ -646,9 +647,9 @@ fn paint_keycap(
     text: &str,
     align: Align,
 ) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), theme::medium(10.5), palette.dim);
+    let galley =
+        ui.painter()
+            .bidi_layout_no_wrap(text.to_owned(), theme::medium(10.5), palette.dim);
     let pad_x = 5.5;
     let w = (galley.size().x + pad_x * 2.0).max(18.0);
     let h = 18.0;
@@ -700,9 +701,9 @@ fn paint_tag_pill(
     label: &str,
     text_color: Color32,
 ) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), theme::medium(10.5), text_color);
+    let galley =
+        ui.painter()
+            .bidi_layout_no_wrap(label.to_owned(), theme::medium(10.5), text_color);
     let max_text_w = 92.0_f32;
     let text_w = galley.size().x.min(max_text_w);
     let w = text_w + 10.0;
