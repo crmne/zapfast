@@ -278,6 +278,11 @@ pub fn community_collapse_toggle_id(id: &str) -> egui::Id {
     egui::Id::unique(("community-collapse-toggle", id))
 }
 
+/// Stable id of a community row's context menu.
+pub fn community_menu_id(id: &str) -> egui::Id {
+    egui::Id::unique(("community-menu", id))
+}
+
 /// What a list row leads with: a picture, or the Announcements bell.
 enum Lead<'a> {
     Avatar { name: &'a str, id: &'a str },
@@ -294,7 +299,7 @@ struct Entry<'a> {
     line: &'a str,
     stamp: String,
     unread: Option<(u32, bool, bool)>,
-    collapse_toggle: Option<(egui::Id, bool)>,
+    collapse_toggle: Option<(egui::Id, bool, Stop)>,
     selected: bool,
     stop: Stop,
 }
@@ -386,7 +391,7 @@ fn entry_row_ltr(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> (egui::R
     let line_y = rect.top() + row_layout::LINE_TOP;
     let mut line_right = right;
     let mut toggle_clicked = false;
-    if let Some((toggle_id, collapsed)) = entry.collapse_toggle {
+    if let Some((toggle_id, collapsed, toggle_stop)) = entry.collapse_toggle {
         let toggle_rect_ltr =
             Rect::from_center_size(pos2(line_right - 11.0, line_y + 8.0), Vec2::splat(22.0));
         // Mirrored, the toggle sits and answers at the row's left.
@@ -396,7 +401,9 @@ fn entry_row_ltr(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> (egui::R
         let toggle_response = super::mirror::kept(ui, || {
             let toggle_response = ui
                 .interact(toggle_rect, toggle_id, Sense::click())
+                .tab_stop(toggle_stop)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            theme::reveal_focus(&toggle_response);
             let toggle_label = if collapsed {
                 gettext(app.locale, "Expand")
             } else {
@@ -523,6 +530,8 @@ fn community_rows_ltr(
     } else {
         String::new()
     };
+    let row_stop = next_stop(stop_index, Stop::CommunityList);
+    let toggle_stop = (!searching).then(|| next_stop(stop_index, Stop::CommunityList));
     let (response, toggle_clicked) = entry_row(
         app,
         ui,
@@ -536,31 +545,29 @@ fn community_rows_ltr(
             line: &meta,
             stamp,
             unread: (unread > 0).then(|| (u32::try_from(unread).unwrap_or(u32::MAX), false, false)),
-            collapse_toggle: (!searching)
-                .then_some((community_collapse_toggle_id(&community.id), collapsed)),
+            collapse_toggle: toggle_stop
+                .map(|stop| (community_collapse_toggle_id(&community.id), collapsed, stop)),
             selected: app.selected_community.as_deref() == Some(community.id.as_str())
                 && app.open_chat.is_none(),
-            stop: next_stop(stop_index, Stop::CommunityList),
+            stop: row_stop,
         },
     );
-    egui::Popup::context_menu(&response)
-        .width(196.0)
-        .frame(widgets::menu_frame(&palette))
-        .show(|ui| {
+    fastframe_ui::Menu::new()
+        .id(community_menu_id(&community.id))
+        .min_width(196.0)
+        .show_context(&response, |menu| {
             let (pin_icon, pin_label) = if pinned {
                 (Icon::PinOff, gettext(locale, "Unpin community"))
             } else {
                 (Icon::Pin, gettext(locale, "Pin community"))
             };
-            if widgets::menu_item(ui, &palette, Some(pin_icon), pin_label.as_ref()) {
+            if super::menu::item(menu, Some(pin_icon), pin_label.as_ref()) {
                 app.actions
                     .push(Action::TogglePinCommunity(community.id.clone()));
-                ui.close();
             }
             if can_move_up
-                && widgets::menu_item(
-                    ui,
-                    &palette,
+                && super::menu::item(
+                    menu,
                     Some(Icon::ChevronUp),
                     gettext(locale, "Move up").as_ref(),
                 )
@@ -569,12 +576,10 @@ fn community_rows_ltr(
                     community: community.id.clone(),
                     up: true,
                 });
-                ui.close();
             }
             if can_move_down
-                && widgets::menu_item(
-                    ui,
-                    &palette,
+                && super::menu::item(
+                    menu,
                     Some(Icon::ChevronDown),
                     gettext(locale, "Move down").as_ref(),
                 )
@@ -583,7 +588,6 @@ fn community_rows_ltr(
                     community: community.id.clone(),
                     up: false,
                 });
-                ui.close();
             }
             if !searching {
                 let (fold_icon, fold_label) = if collapsed {
@@ -591,22 +595,19 @@ fn community_rows_ltr(
                 } else {
                     (Icon::ChevronUp, gettext(locale, "Collapse"))
                 };
-                if widgets::menu_item(ui, &palette, Some(fold_icon), fold_label.as_ref()) {
+                if super::menu::item(menu, Some(fold_icon), fold_label.as_ref()) {
                     app.actions
                         .push(Action::ToggleCollapseCommunity(community.id.clone()));
-                    ui.close();
                 }
             }
-            widgets::menu_separator(ui, &palette);
-            if widgets::menu_item(
-                ui,
-                &palette,
+            menu.separator();
+            if super::menu::item(
+                menu,
                 Some(Icon::ChevronRight),
                 gettext(locale, "Open overview").as_ref(),
             ) {
                 app.actions
                     .push(Action::OpenCommunity(community.id.clone()));
-                ui.close();
             }
         });
     if toggle_clicked {
@@ -2002,5 +2003,95 @@ mod tests {
             assert!(app.is_community_collapsed("comm@g.us"));
             assert!(app.selected_community.is_none());
         }
+    }
+
+    #[test]
+    fn community_chevron_and_context_menu_are_keyboard_accessible() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Communities;
+        let mut general = Chat::new("gen@g.us".into(), "General".into());
+        general.parent_group_jid = Some("comm@g.us".into());
+        app.chats.push(general);
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(12),
+            subgroups: vec![CommunitySubgroup {
+                id: "gen@g.us".into(),
+                name: "General".into(),
+                participant_count: Some(12),
+                is_default_sub_group: false,
+                is_general_chat: true,
+                is_hidden_group: false,
+            }],
+        }];
+        // Subgroup open beside the Communities list exercises the custom focus engine.
+        app.open_chat = Some("gen@g.us".into());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let key_press = |key: egui::Key, modifiers: egui::Modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        let frame = |app: &mut App, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+
+        // Prime layout and focus the community row.
+        frame(&mut app, vec![]);
+        let row_id = community_row_id("comm@g.us");
+        let toggle_id = community_collapse_toggle_id("comm@g.us");
+        ctx.memory_mut(|m| m.request_focus(row_id));
+        frame(&mut app, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(row_id));
+
+        // Tab from the community row must land on the collapse chevron toggle.
+        frame(&mut app, key_press(egui::Key::Tab, egui::Modifiers::NONE));
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(toggle_id),
+            "Tab from community row must reach the collapse chevron"
+        );
+
+        // Space on the focused chevron toggles collapse.
+        frame(&mut app, key_press(egui::Key::Space, egui::Modifiers::NONE));
+        frame(&mut app, vec![]);
+        assert!(app.is_community_collapsed("comm@g.us"));
+
+        // Shift+F10 on the focused community row opens the context menu and
+        // lets keyboard users pin the community.
+        ctx.memory_mut(|m| m.request_focus(row_id));
+        frame(&mut app, vec![]);
+        frame(&mut app, key_press(egui::Key::F10, egui::Modifiers::SHIFT));
+        frame(&mut app, vec![]);
+        assert!(
+            egui::Popup::is_id_open(&ctx, community_menu_id("comm@g.us")),
+            "Shift+F10 on a focused community row must open its context menu"
+        );
+        frame(&mut app, key_press(egui::Key::Enter, egui::Modifiers::NONE));
+        frame(&mut app, vec![]);
+        assert!(
+            app.is_community_pinned("comm@g.us"),
+            "activating the first menu item via keyboard must pin the community"
+        );
     }
 }
