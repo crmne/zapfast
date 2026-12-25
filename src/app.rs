@@ -3711,6 +3711,20 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether the active account has admin rights to manage `community_id`.
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chat(community_id)
+            .is_some_and(crate::model::Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.community(community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chat(&announce.id))
+            .is_some_and(crate::model::Chat::can_manage_group)
+    }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -5034,6 +5048,40 @@ impl App {
                             crate::i18n::gettext(self.locale, "Joined community group.").as_ref(),
                         );
                         self.actions.push(Action::OpenChat(subgroup));
+                    }
+                }
+            }
+            Event::CommunitySubgroupCreated {
+                request,
+                community: _,
+                subgroup,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .subgroup_create
+                    .finish_request(request, current_dialog.as_ref());
+                if let Some(subgroup_id) = subgroup {
+                    // A brand-new group has no older phone history to fetch.
+                    self.conversations
+                        .entry(subgroup_id.clone())
+                        .or_default()
+                        .phone_exhausted = true;
+                    if live {
+                        if owns_dialog {
+                            self.dialog = None;
+                            self.subgroup_create.reset_form();
+                            self.actions.push(Action::OpenChat(subgroup_id));
+                        }
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Created community group.").as_ref(),
+                        );
+                    }
+                } else if let Some(error) = error {
+                    if owns_dialog {
+                        self.subgroup_create.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
                     }
                 }
             }
@@ -6629,6 +6677,7 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.subgroup_create.clear_all();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -11239,6 +11288,9 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(self.dialog, Some(Dialog::CreateCommunitySubgroup(_))) {
+                    self.subgroup_create.reset_form();
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -11260,6 +11312,9 @@ impl App {
                     };
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
+                }
+                if matches!(dialog, Dialog::CreateCommunitySubgroup(_)) {
+                    self.subgroup_create.reset_form();
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11305,6 +11360,9 @@ impl App {
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(self.dialog, Some(Dialog::CreateCommunitySubgroup(_))) {
+                    self.subgroup_create.reset_form();
+                }
                 self.dialog = if matches!(
                     self.dialog,
                     Some(Dialog::ConfirmBlock {
@@ -11539,6 +11597,30 @@ impl App {
                     self.backend.send(Command::JoinCommunitySubgroup {
                         community,
                         subgroup,
+                    });
+                }
+            }
+            Action::CreateCommunitySubgroup {
+                community,
+                name,
+                participants,
+            } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    self.subgroup_create.error =
+                        Some(crate::i18n::gettext(self.locale, "Enter a group name.").into_owned());
+                } else if !self.is_connected() {
+                    self.subgroup_create.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if !self.subgroup_create.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.subgroup_create.start_request(dialog);
+                    self.backend.send(Command::CreateCommunitySubgroup {
+                        request,
+                        community,
+                        name,
+                        participants,
                     });
                 }
             }

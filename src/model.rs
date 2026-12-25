@@ -3656,6 +3656,8 @@ pub enum Dialog {
         video: bool,
         proxy: Option<crate::proxy::CallProxyKey>,
     },
+    /// Creates a new subgroup inside a community.
+    CreateCommunitySubgroup(ChatId),
 }
 
 /// One recipient's receipts for one of our group messages.
@@ -4433,6 +4435,12 @@ pub enum Action {
     JoinCommunitySubgroup {
         community: ChatId,
         subgroup: ChatId,
+    },
+    /// Creates a new subgroup inside a community.
+    CreateCommunitySubgroup {
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
     },
     /// Replaces the labels worn by one chat.
     SetChatLabels {

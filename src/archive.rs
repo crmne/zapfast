@@ -871,6 +871,46 @@ impl Archive {
         Ok(())
     }
 
+    /// Inserts or updates a single subgroup row for a community and links its
+    /// chat row immediately so newly created subgroups appear before the next
+    /// full community refresh settles.
+    pub fn upsert_community_subgroup(
+        &self,
+        community_id: &str,
+        subgroup: &crate::model::CommunitySubgroup,
+    ) -> Result<()> {
+        let batch = Batch::begin(&self.connection)?;
+        self.connection.execute(
+            "INSERT INTO community_subgroups (
+                community_id, subgroup_id, name, participant_count,
+                is_default_sub_group, is_general_chat, is_hidden_group
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(community_id, subgroup_id) DO UPDATE SET
+                name = excluded.name,
+                participant_count = COALESCE(excluded.participant_count, community_subgroups.participant_count),
+                is_default_sub_group = excluded.is_default_sub_group,
+                is_general_chat = excluded.is_general_chat,
+                is_hidden_group = excluded.is_hidden_group",
+            params![
+                community_id,
+                subgroup.id,
+                subgroup.name,
+                subgroup.participant_count,
+                subgroup.is_default_sub_group,
+                subgroup.is_general_chat,
+                subgroup.is_hidden_group,
+            ],
+        )?;
+        self.connection.execute(
+            "UPDATE chats
+             SET parent_group_jid = ?2, is_default_sub_group = ?3
+             WHERE id = ?1",
+            params![subgroup.id, community_id, subgroup.is_default_sub_group],
+        )?;
+        batch.commit()?;
+        Ok(())
+    }
+
     /// Replaces cached communities and subgroups inside a nestable savepoint,
     /// propagating links onto existing chat rows.
     ///

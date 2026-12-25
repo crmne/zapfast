@@ -1441,6 +1441,7 @@ pub async fn run(
         archive_sequence: 0,
         account_session: 0,
         communities_refresh_generation: 0,
+        recently_added_subgroups: HashMap::new(),
         early_acks: HashMap::new(),
         pin_generation: HashMap::new(),
         reactions_sending: HashMap::new(),
@@ -2164,6 +2165,9 @@ struct Worker {
     /// Bumped on every `refresh_communities` call so older snapshots cannot
     /// overwrite a newer refresh within the same account session.
     communities_refresh_generation: u64,
+    /// Subgroups created in this session that may lag behind WhatsApp's
+    /// `get_subgroups` index during an immediate refresh.
+    recently_added_subgroups: HashMap<(ChatId, ChatId), (crate::model::CommunitySubgroup, Instant)>,
     /// Description notices must outlive metadata requested before they arrived.
     description_generation: HashMap<String, u64>,
     /// Superseded metadata operations cannot update the archive or retry queue.
@@ -3132,6 +3136,73 @@ impl Worker {
                 community,
                 subgroup,
                 result,
+            });
+        });
+    }
+
+    /// Creates a new subgroup inside a WhatsApp Community.
+    fn create_community_subgroup(
+        &mut self,
+        request: u64,
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
+    ) {
+        let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
+        else {
+            self.emit(Event::CommunitySubgroupCreated {
+                request,
+                community,
+                subgroup: None,
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
+            });
+            return;
+        };
+        let mut jids: Vec<Jid> = Vec::new();
+        for member in participants {
+            let canonical = self.canonical_id(&member);
+            if !self.is_me(&canonical)
+                && let Some(jid) = Self::jid_of(&canonical)
+                && !jids.contains(&jid)
+            {
+                jids.push(jid);
+            }
+        }
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let fallback_name = name.clone();
+            let (subgroup, subgroup_name, participant_count, error) = match client
+                .community()
+                .create_subgroup(name, &jids, &community_jid)
+                .await
+            {
+                Ok(created) => {
+                    let subject = created
+                        .metadata
+                        .subject
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(fallback_name);
+                    let count = u32::try_from(created.metadata.participants.len()).ok();
+                    (
+                        Some(created.metadata.id.to_string()),
+                        Some(subject),
+                        count,
+                        None,
+                    )
+                }
+                Err(error) => (None, None, None, Some(error.to_string())),
+            };
+            let _ = commands.send(Command::CreateCommunitySubgroupResult {
+                session,
+                request,
+                community,
+                subgroup,
+                name: subgroup_name,
+                participant_count,
+                error,
             });
         });
     }
@@ -5780,6 +5851,7 @@ impl Worker {
             .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
         self.lid_to_pn.clear();
         self.contacts.clear();
+        self.recently_added_subgroups.clear();
         self.group_info_requested.clear();
         self.group_info_queue.clear();
         self.group_info_tries.clear();
@@ -10901,12 +10973,41 @@ impl Worker {
             Command::CommunitiesLoaded {
                 session,
                 generation,
-                communities,
+                mut communities,
             } => {
                 if session != self.account_session
                     || generation != self.communities_refresh_generation
                 {
                     return;
+                }
+                let now = Instant::now();
+                const PENDING_SUBGROUP_TTL: Duration = Duration::from_secs(30);
+                self.recently_added_subgroups.retain(|_, (_, added_at)| {
+                    now.duration_since(*added_at) < PENDING_SUBGROUP_TTL
+                });
+                for (community, subgroups_loaded) in &mut communities {
+                    if !*subgroups_loaded {
+                        continue;
+                    }
+                    let present: HashSet<String> =
+                        community.subgroups.iter().map(|sg| sg.id.clone()).collect();
+                    self.recently_added_subgroups
+                        .retain(|(cid, sg_id), _| cid != &community.id || !present.contains(sg_id));
+                    let mut merged = false;
+                    for ((cid, _), (subgroup, _)) in &self.recently_added_subgroups {
+                        if cid == &community.id {
+                            community.subgroups.push(subgroup.clone());
+                            merged = true;
+                        }
+                    }
+                    if merged {
+                        community.subgroups.sort_by(|a, b| {
+                            b.is_default_sub_group
+                                .cmp(&a.is_default_sub_group)
+                                .then_with(|| b.is_general_chat.cmp(&a.is_general_chat))
+                                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                        });
+                    }
                 }
                 if let Err(error) = self.archive.save_communities(&communities) {
                     log::warn!("could not save communities: {error}");
@@ -10929,6 +11030,53 @@ impl Worker {
                 community,
                 subgroup,
             } => self.join_community_subgroup(community, subgroup),
+            Command::CreateCommunitySubgroup {
+                request,
+                community,
+                name,
+                participants,
+            } => self.create_community_subgroup(request, community, name, participants),
+            Command::CreateCommunitySubgroupResult {
+                session,
+                request,
+                community,
+                subgroup,
+                name,
+                participant_count,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if let Some(id) = &subgroup {
+                    let display_name = name
+                        .as_deref()
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or(id);
+                    let _ = self.archive.ensure_chat(id, display_name);
+                    let row = crate::model::CommunitySubgroup {
+                        id: id.clone(),
+                        name: display_name.to_owned(),
+                        participant_count,
+                        is_default_sub_group: false,
+                        is_general_chat: false,
+                        is_hidden_group: false,
+                    };
+                    let _ = self.archive.upsert_community_subgroup(&community, &row);
+                    self.recently_added_subgroups
+                        .insert((community.clone(), id.clone()), (row, Instant::now()));
+                    self.group_info_requested.remove(id);
+                    self.query_group_info(id);
+                    self.emit_chats();
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunitySubgroupCreated {
+                    request,
+                    community,
+                    subgroup,
+                    error,
+                });
+            }
             Command::JoinSubgroupResult {
                 session,
                 community,
@@ -24817,6 +24965,7 @@ mod receipt_tests {
             archive_sequence: 0,
             account_session: 0,
             communities_refresh_generation: 0,
+            recently_added_subgroups: HashMap::new(),
             early_acks: HashMap::new(),
             pin_generation: HashMap::new(),
             reactions_sending: HashMap::new(),

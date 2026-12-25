@@ -1394,6 +1394,23 @@ pub enum Command {
         subgroup: ChatId,
         result: Result<(), String>,
     },
+    /// Creates a new subgroup inside a community.
+    CreateCommunitySubgroup {
+        request: u64,
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
+    },
+    /// Internal result of creating a community subgroup.
+    CreateCommunitySubgroupResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        subgroup: Option<ChatId>,
+        name: Option<String>,
+        participant_count: Option<u32>,
+        error: Option<String>,
+    },
     /// Internal pairing-code result.
     PairCode {
         result: Result<String, String>,
@@ -1520,6 +1537,13 @@ pub enum Event {
     SubgroupJoined {
         community: ChatId,
         subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Outcome of creating a subgroup inside a community.
+    CommunitySubgroupCreated {
+        request: u64,
+        community: ChatId,
+        subgroup: Option<ChatId>,
         error: Option<String>,
     },
     /// Unsent text stored for each chat, sent once at startup.
