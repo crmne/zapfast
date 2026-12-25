@@ -15,7 +15,17 @@ impl egui::plugin::Plugin for CopyAnnotator {
         "zapfast-transcript"
     }
 
-    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        // A right-click also ends egui's selection, but its menu copies what
+        // was selected until then. Any other press, or Escape, forgets it.
+        let ended = ctx.input(|input| {
+            let pointer = &input.pointer;
+            pointer.any_pressed() && !pointer.button_pressed(egui::PointerButton::Secondary)
+                || input.key_pressed(egui::Key::Escape)
+        });
+        if ended {
+            ctx.data_mut(|data| data.remove::<String>(selected_text_id()));
+        }
         let rows = self.rows.lock().unwrap_or_else(|p| p.into_inner());
         if rows.is_empty() {
             return;
@@ -26,8 +36,17 @@ impl egui::plugin::Plugin for CopyAnnotator {
             {
                 *text = refined;
             }
+            if let egui::OutputCommand::TextSelectionSettled(text) = command {
+                let text = refine(text, &rows).unwrap_or_else(|| text.clone());
+                ctx.data_mut(|data| data.insert_temp(selected_text_id(), text));
+            }
         }
     }
+}
+
+/// Where the text selected with the pointer waits for a right-click's menu.
+pub(crate) fn selected_text_id() -> egui::Id {
+    egui::Id::unique("zapfast-selected-text")
 }
 
 /// One drawn message body with its copy header and emoji placeholders.
