@@ -78,8 +78,8 @@ impl SystemAppearance {
     }
 
     #[cfg(test)]
-    pub fn with_accent(self) -> Self {
-        self.update(ACCENT, &Value::from((1.0_f64, 0.0_f64, 0.0_f64)), &|| {});
+    pub fn with_accent(self, rgb: (f64, f64, f64)) -> Self {
+        self.update(ACCENT, &Value::from(rgb), &|| {});
         self
     }
 

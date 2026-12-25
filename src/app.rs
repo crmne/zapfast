@@ -8436,6 +8436,9 @@ impl App {
                     && let Some(accent) = self.system_appearance.as_ref().and_then(|a| a.accent())
                 {
                     use egui::Color32;
+                    // The same colour also draws section headings on the panel.
+                    let accent =
+                        crate::theme::readable_on(palette.panel, accent, palette.text, 4.5);
                     let on_accent = if crate::theme::contrast(accent, Color32::WHITE)
                         > crate::theme::contrast(accent, Color32::BLACK)
                     {
@@ -22378,9 +22381,9 @@ mod tests {
         assert_eq!(app.palette, Palette::dark());
 
         app.system_appearance =
-            Some(crate::appearance::SystemAppearance::fixed(true).with_accent());
+            Some(crate::appearance::SystemAppearance::fixed(true).with_accent((0., 1., 0.)));
         app.apply_theme(&ctx);
-        assert_eq!(app.palette.accent, egui::Color32::RED);
+        assert_eq!(app.palette.accent, egui::Color32::GREEN);
         assert_eq!(app.palette.on_accent, egui::Color32::BLACK);
 
         app.settings.theme = ThemeChoice::Messages;
@@ -22400,12 +22403,30 @@ mod tests {
 
         app.settings.theme = ThemeChoice::System;
         app.system_appearance =
-            Some(crate::appearance::SystemAppearance::fixed(false).with_accent());
+            Some(crate::appearance::SystemAppearance::fixed(false).with_accent((0., 0., 1.)));
         app.apply_theme(&ctx);
-        assert_eq!(app.palette.accent, egui::Color32::RED);
+        assert_eq!(app.palette.accent, egui::Color32::BLUE);
         app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(false));
         app.apply_theme(&ctx);
         assert_eq!(app.palette, Palette::light());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_accent_keeps_labels_and_buttons_readable() {
+        for dark in [false, true] {
+            for rgb in [(1., 1., 1.), (0., 0., 0.), (1., 0.95, 0.8)] {
+                let mut app = app();
+                app.settings.theme = ThemeChoice::System;
+                app.system_appearance =
+                    Some(crate::appearance::SystemAppearance::fixed(dark).with_accent(rgb));
+                app.apply_theme(&egui::Context::default());
+                let p = app.palette;
+                assert!(crate::theme::contrast(p.accent, p.panel) >= 4.5);
+                assert!(crate::theme::contrast(p.on_accent, p.accent) >= 4.5);
+                assert!(crate::theme::contrast(p.on_accent, p.accent_hover) >= 4.5);
+            }
+        }
     }
 
     /// A change of colours keeps the old palette while the window's picture
