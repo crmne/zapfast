@@ -88,8 +88,9 @@ pub fn everyone_alias(locale: Locale) -> String {
 
 /// Whether `text` contains the wire token `@all` on its own.
 pub fn has_everyone_token(text: &str) -> bool {
-    text.char_indices()
-        .any(|(at, character)| character == '@' && everyone_token_end(text, at).is_some())
+    mention_starts(text)
+        .into_iter()
+        .any(|at| everyone_token_end(text, at).is_some())
 }
 
 /// End byte of an `@all` token whose `@` is at `at`.
@@ -109,20 +110,15 @@ pub fn rewrite_alias(text: &mut String, alias: &str) -> bool {
         && !alias.chars().any(char::is_whitespace)
     {
         let mut out = String::with_capacity(text.len());
-        let mut skip_until = 0;
-        for (at, character) in text.char_indices() {
-            if at < skip_until {
-                continue;
-            }
-            if character == '@'
-                && let Some(end) = token_end(text, at, alias, true)
-            {
+        let mut copied = 0;
+        for at in mention_starts(text) {
+            if let Some(end) = token_end(text, at, alias, true) {
+                out.push_str(&text[copied..at]);
                 out.push_str("@all");
-                skip_until = end;
-                continue;
+                copied = end;
             }
-            out.push(character);
         }
+        out.push_str(&text[copied..]);
         *text = out;
     }
     has_everyone_token(text)
@@ -154,8 +150,8 @@ pub fn spell_out(text: &str, names: &[(String, String)]) -> String {
     }
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
-    for (at, _) in text.match_indices('@') {
-        if at < copied || !boundary_before(text, at) {
+    for at in mention_starts(text) {
+        if at < copied {
             continue;
         }
         let digits = text[at + 1..]
@@ -175,6 +171,41 @@ pub fn spell_out(text: &str, names: &[(String, String)]) -> String {
     }
     out.push_str(&text[copied..]);
     out
+}
+
+/// Each `@` of `text` that may start a mention: one with a boundary before
+/// it and outside every address.
+fn mention_starts(text: &str) -> Vec<usize> {
+    outside_links(text, |at| boundary_before(text, at))
+}
+
+/// Each `@` of `text` that may name a member: one the composer offers names
+/// after and the message view highlights, so not inside a word or an address.
+pub fn member_starts(text: &str) -> Vec<usize> {
+    outside_links(text, |at| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|prev| !prev.is_alphanumeric())
+    })
+}
+
+/// Each `@` of `text` that `may_start` accepts and that is no part of a web
+/// or mail address: `https://mastodon.social/@all` names a page, not people.
+fn outside_links(text: &str, may_start: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut starts: Vec<usize> = text
+        .match_indices('@')
+        .map(|(at, _)| at)
+        .filter(|&at| may_start(at))
+        .collect();
+    if !starts.is_empty() {
+        let links = crate::markup::link_ranges(text);
+        starts.retain(|&at| {
+            let next = links.partition_point(|link| link.end <= at);
+            links.get(next).is_none_or(|link| at < link.start)
+        });
+    }
+    starts
 }
 
 fn token_end(text: &str, at: usize, token: &str, ignore_case: bool) -> Option<usize> {
@@ -268,6 +299,42 @@ mod tests {
         assert!(!has_everyone_token(".@all"));
         assert!(!has_everyone_token("@ALL"));
         assert!(!has_everyone_token("@All"));
+    }
+
+    #[test]
+    fn an_address_mentions_nobody() {
+        for address in [
+            "https://mastodon.social/@all",
+            "see mastodon.social/@all.",
+            "(https://example.com/?to=@all)",
+            "https://example.com/#@all",
+            "www.example.com/a,@all",
+        ] {
+            assert!(!has_everyone_token(address), "{address}");
+            let mut text = address.replace("@all", "@todos");
+            let typed = text.clone();
+            assert!(!rewrite_alias(&mut text, "todos"), "{address}");
+            assert_eq!(text, typed);
+        }
+        // An address beside the mention does not take it away.
+        for text in [
+            "https://mastodon.social/@all @all",
+            "@all https://mastodon.social/@all",
+            "(@all) example.com",
+            "either/@all",
+            "*@all*",
+            "olá,@all!",
+        ] {
+            assert!(has_everyone_token(text), "{text}");
+        }
+        let mut text = "@todos https://example.com/@todos (@todos)".to_owned();
+        assert!(rewrite_alias(&mut text, "todos"));
+        assert_eq!(text, "@all https://example.com/@todos (@all)");
+        let names = [("100000000001".to_owned(), "Ada".to_owned())];
+        assert_eq!(
+            spell_out("@100000000001 https://example.com/@100000000001", &names),
+            "@Ada https://example.com/@100000000001"
+        );
     }
 
     #[test]

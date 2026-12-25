@@ -51,6 +51,10 @@ pub struct Account {
     pub(crate) prefetch_sent: Option<(bool, Option<ChatId>)>,
     pub scroll_chat_into_view: Option<ChatId>,
     pub drafts: HashMap<ChatId, String>,
+    /// Chats whose stored draft this session has taken over or replaced. The
+    /// worker sends the stored drafts with every chat list, and from then on
+    /// they only repeat what the reader may have changed since.
+    pub(crate) settled_drafts: RefCell<HashSet<ChatId>>,
     /// Whether the open chat had a draft when opened. Keep its list priority
     /// stable while the reader types, clears, or sends that draft.
     pub(crate) open_draft_priority: bool,
@@ -67,6 +71,9 @@ pub struct Account {
     pub(crate) chat_export_allowed_sent: Option<bool>,
     pub(crate) attachment_drafts: HashMap<ChatId, AttachmentDraft>,
     pub(crate) draft_mentions: HashMap<ChatId, Vec<ComposerMention>>,
+    /// A voice message the worker refused, kept with its chat so it can be
+    /// sent again from that chat or discarded.
+    pub(crate) unsent_voice: Option<(ChatId, Vec<f32>)>,
     pub search: String,
     pub search_selected: Option<ChatId>,
     pub search_hits: Vec<Message>,
@@ -156,6 +163,7 @@ pub struct Account {
     /// The call entries the Calls page lists, newest first, once read.
     pub call_log: Vec<Message>,
     pub call_log_loaded: bool,
+    pub call_log_session: Option<u64>,
     /// The call history row last picked on the Calls page, whose chat shows
     /// beside the list: its chat and its first call.
     pub picked_call: Option<(ChatId, String)>,
@@ -236,6 +244,7 @@ impl Account {
         backend: Backend,
     ) -> Self {
         let open_chat = settings.last_chat.clone();
+        let call_log_session = backend.is_offline().then_some(0);
         let chat_filter = match settings
             .list_filter
             .as_deref()
@@ -267,6 +276,7 @@ impl Account {
             prefetch_sent: None,
             scroll_chat_into_view: None,
             drafts: HashMap::new(),
+            settled_drafts: RefCell::default(),
             open_draft_priority: false,
             storage_stats: None,
             storage_token: 0,
@@ -276,6 +286,7 @@ impl Account {
             chat_export_allowed_sent: None,
             draft_mentions: HashMap::new(),
             attachment_drafts: HashMap::new(),
+            unsent_voice: None,
             search: String::new(),
             search_selected: None,
             search_hits: Vec::new(),
@@ -335,6 +346,7 @@ impl Account {
             pin_limit: crate::backend::PINNED_CHATS,
             call_log: Vec::new(),
             call_log_loaded: false,
+            call_log_session,
             picked_call: None,
             new_call: false,
             calls_search: String::new(),
