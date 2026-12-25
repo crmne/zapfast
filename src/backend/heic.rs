@@ -2,6 +2,7 @@
 //! as documents, so one that is attached becomes a picture it does show,
 //! before it is reviewed and sent.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use tokio::sync::Semaphore;
@@ -12,6 +13,9 @@ use super::picture_edit::{self, Edited};
 /// at full size, so a large batch waits its turn.
 static TURNS: Semaphore = Semaphore::const_new(2);
 
+/// The largest file read. A phone's photo takes a fraction of it.
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The photo at `path` as the picture it goes out as, or `None` when it
 /// cannot be converted.
 pub async fn convert(path: PathBuf) -> Option<Edited> {
@@ -19,7 +23,8 @@ pub async fn convert(path: PathBuf) -> Option<Edited> {
 }
 
 /// Converts a staged photo and writes the result in `dir`, answering with the
-/// file to stage in its place, or `None` when it cannot be converted.
+/// file to stage in its place, or `None` when it cannot be converted. `dir`
+/// must exist: unlinking the account removes it, and nothing is written then.
 pub async fn convert_into(path: PathBuf, dir: PathBuf) -> Option<PathBuf> {
     in_turn(&TURNS, move || write(&path, &dir)).await
 }
@@ -43,7 +48,13 @@ async fn in_turn<T: Send + 'static>(
 }
 
 fn converted(path: &Path) -> Result<Edited, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(format!("larger than {} MB", MAX_BYTES / (1024 * 1024)));
+    }
     picture_edit::encode(&crate::bounded_image::decode_heic(&bytes)?)
 }
 
@@ -51,6 +62,9 @@ fn converted(path: &Path) -> Result<Edited, String> {
 /// this one, whole, and may be in use by another attachment.
 fn write(path: &Path, dir: &Path) -> Result<PathBuf, String> {
     let picture = converted(path)?;
+    if !dir.is_dir() {
+        return Err("the account's media cache is gone".to_owned());
+    }
     let name = super::sticker_store::content_hash(&picture.bytes);
     let target = dir.join(format!("{name}.{}", picture.extension));
     if !target.is_file() {
@@ -72,7 +86,9 @@ mod tests {
     fn photo(root: &Path, bytes: &[u8]) -> (PathBuf, PathBuf) {
         let path = root.join("IMG_0001.HEIC");
         std::fs::write(&path, bytes).unwrap();
-        (path, root.join("edited"))
+        let dir = root.join("edited");
+        std::fs::create_dir_all(&dir).unwrap();
+        (path, dir)
     }
 
     #[test]
@@ -111,8 +127,26 @@ mod tests {
         for bytes in [&ROTATED[..ROTATED.len() / 2], b"not a photo", b""] {
             let (path, dir) = photo(root.path(), bytes);
             assert!(write(&path, &dir).is_err());
-            assert!(!dir.exists());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn a_file_too_large_for_a_photo_is_not_read_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, _) = photo(root.path(), b"");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_BYTES + 1).unwrap();
+        assert_eq!(converted(&path).unwrap_err(), "larger than 64 MB");
+    }
+
+    #[test]
+    fn a_photo_of_an_account_unlinked_meanwhile_is_not_written() {
+        let root = tempfile::tempdir().unwrap();
+        let (path, dir) = photo(root.path(), ROTATED);
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(write(&path, &dir).is_err());
+        assert!(!dir.exists());
     }
 
     #[tokio::test]
