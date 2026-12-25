@@ -26,7 +26,11 @@ pub async fn convert(path: PathBuf) -> Option<Edited> {
 /// `None` when it cannot be read.
 pub async fn preview(path: PathBuf) -> Option<egui::ColorImage> {
     in_turn(&TURNS, move || {
-        let photo = decoded(&path)?;
+        let bytes = read(&path)?;
+        let photo = match misnamed(&bytes) {
+            Some(_) => crate::bounded_image::decode_photo(&bytes)?.into_rgba8(),
+            None => crate::bounded_image::decode_heic(&bytes)?,
+        };
         picture_edit::preview(photo.width() as usize, photo.height() as usize, &photo)
             .ok_or_else(|| "empty".to_owned())
     })
@@ -62,10 +66,25 @@ async fn in_turn<T: Send + 'static>(
 
 /// The photo at `path` as the picture it goes out as.
 fn converted(path: &Path) -> Result<Edited, String> {
-    picture_edit::encode(&decoded(path)?)
+    let bytes = read(path)?;
+    if let Some(extension) = misnamed(&bytes) {
+        return Ok(Edited { bytes, extension });
+    }
+    picture_edit::encode(&crate::bounded_image::decode_heic(&bytes)?)
 }
 
-fn decoded(path: &Path) -> Result<image::RgbaImage, String> {
+/// The extension a picture should have had, when it is one WhatsApp shows
+/// already and only its name says HEIC. Some apps export a JPEG like that.
+fn misnamed(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Jpeg => Some("jpg"),
+        image::ImageFormat::Png => Some("png"),
+        image::ImageFormat::WebP => Some("webp"),
+        _ => None,
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
     // Reading a pipe could wait forever, and hold a turn meanwhile.
     if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err("not a file".to_owned());
@@ -77,7 +96,7 @@ fn decoded(path: &Path) -> Result<image::RgbaImage, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("larger than {} MiB", MAX_BYTES / (1024 * 1024)));
     }
-    crate::bounded_image::decode_heic(&bytes)
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -117,6 +136,22 @@ mod tests {
             .unwrap()
             .into_rgba8();
         assert_eq!(picture.get_pixel(16, 16)[3], 0);
+    }
+
+    /// It was shown and could be edited before HEIC photos were.
+    #[tokio::test]
+    async fn a_jpeg_named_heic_is_shown_edited_and_sent_as_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(8, 4)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = jpeg.into_inner();
+        let path = photo(root.path(), &jpeg);
+        assert_eq!(preview(path.clone()).await.unwrap().resolution(), [8, 4]);
+        assert_eq!(*inspect(path.clone()).await.unwrap().file.bytes, *jpeg);
+        let sent = convert(path).await.unwrap();
+        assert_eq!((sent.bytes, sent.extension), (jpeg, "jpg"));
     }
 
     #[test]
