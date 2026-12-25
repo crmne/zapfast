@@ -32,6 +32,8 @@ save_logs() {
 }
 trap save_logs EXIT
 
+# The emulator is still busy starting when it says it has booted.
+sleep 45
 adb install -r "$apk"
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
 # Granted here, as its question would cover the screen.
@@ -40,7 +42,9 @@ adb shell dumpsys deviceidle whitelist "+$app" > /dev/null || true
 adb shell settings put global hide_error_dialogs 1
 adb logcat -c
 adb shell am start -W -n "$app/.MainActivity"
-sleep 25
+sleep 20
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null || true
+sleep 5
 shot 1-start
 first=$(running)
 [ -n "$first" ] || { echo "ZapFast is not running after its start"; exit 1; }
@@ -68,7 +72,7 @@ back() {
 }
 
 if [ "${3:-}" = android-demo ]; then
-    tap 600 180
+    # The last chat is already open.
     shot 2-chat
     swipe 400 700
     shot 3-scrolled

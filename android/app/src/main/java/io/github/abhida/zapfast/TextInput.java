@@ -31,6 +31,9 @@ final class TextInput extends View {
     private int sentTo;
     private long sequence;
     private boolean secret;
+    private boolean digits;
+    /** Whether a text field has the focus: without one, nothing is typed. */
+    private boolean editing;
     private int batches;
 
     TextInput(MainActivity activity) {
@@ -48,6 +51,8 @@ final class TextInput extends View {
     }
 
     void hide() {
+        editing = false;
+        keyboard.restartInput(this);
         keyboard.hideSoftInputFromWindow(getWindowToken(), 0);
     }
 
@@ -56,7 +61,8 @@ final class TextInput extends View {
      * it includes; when the keyboard has typed since, the next call has more.
      * {@code from} and {@code to} count characters, not UTF-16 units.
      */
-    void sync(long applied, String value, int from, int to, boolean secret, boolean moved) {
+    void sync(long applied, String value, int from, int to, boolean secret, boolean digits,
+            boolean moved) {
         if (applied < sequence && !moved) {
             return;
         }
@@ -67,8 +73,11 @@ final class TextInput extends View {
         int start = value.offsetByCodePoints(0, Math.min(from, value.codePointCount(0, value.length())));
         int end = value.offsetByCodePoints(0, Math.min(to, value.codePointCount(0, value.length())));
         boolean replaced = !value.contentEquals(text);
-        boolean restart = replaced || moved || secret != this.secret;
+        boolean restart = replaced || moved || !editing || secret != this.secret
+                || digits != this.digits;
         this.secret = secret;
+        this.digits = digits;
+        editing = true;
         if (replaced) {
             BaseInputConnection.removeComposingSpans(text);
             text.replace(0, text.length(), value);
@@ -179,12 +188,17 @@ final class TextInput extends View {
 
     @Override
     public boolean onCheckIsTextEditor() {
-        return true;
+        return editing;
     }
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo info) {
-        info.inputType = secret
+        if (!editing) {
+            return null;
+        }
+        info.inputType = digits
+                ? InputType.TYPE_CLASS_PHONE
+                : secret
                 ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
                 : InputType.TYPE_CLASS_TEXT
                         | InputType.TYPE_TEXT_FLAG_MULTI_LINE

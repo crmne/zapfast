@@ -239,8 +239,9 @@ public final class MainActivity extends NativeActivity {
         runOnUiThread(() -> input.hide());
     }
 
-    public void syncText(long applied, String text, int from, int to, boolean secret, boolean moved) {
-        runOnUiThread(() -> input.sync(applied, text, from, to, secret, moved));
+    public void syncText(long applied, String text, int from, int to, boolean secret,
+            boolean digits, boolean moved) {
+        runOnUiThread(() -> input.sync(applied, text, from, to, secret, digits, moved));
     }
 
     /** Draws the system bars' icons to be seen on a dark or a light window. */

@@ -451,6 +451,7 @@ impl eframe::App for Window {
         }
         #[cfg(feature = "demo")]
         crate::demo::tour::respond(&mut app);
-        self.keyboard.follow(ui.ctx(), &app.composer);
+        let digits = app.dialog == Some(crate::model::Dialog::PairWithPhone);
+        self.keyboard.follow(ui.ctx(), &app.composer, digits);
     }
 }

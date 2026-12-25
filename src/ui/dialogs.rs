@@ -31,7 +31,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .frame(frame)
         .backdrop_color(palette.shadow)
         .show(ctx, |ui| {
-            ui.set_width(match dialog {
+            let width = match dialog {
                 Dialog::Shortcuts => shortcuts_width(ui.ctx().content_rect().width()),
                 Dialog::About => 380.0,
                 Dialog::ConfirmUnlink => 380.0,
@@ -84,7 +84,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 | Dialog::ConfirmRemoveMember { .. }
                 | Dialog::ConfirmCallWithoutProxy { .. }
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
-            });
+            };
+            // A desktop window is at least 400 points wide, many phones less.
+            let width = if cfg!(target_os = "android") {
+                width.min((ui.ctx().content_rect().width() - 64.0).max(180.0))
+            } else {
+                width
+            };
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 8.0;
             // Mirrored, the dialog's rows start at its right: egui lays a
             // horizontal row out from the side its parent aligns to.

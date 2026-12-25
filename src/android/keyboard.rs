@@ -151,8 +151,9 @@ impl Keyboard {
     /// copy of the text current. Call it at the end of a frame.
     ///
     /// `composer` is the message field's text, which also changes with no
-    /// word from egui: sending a message empties it.
-    pub fn follow(&mut self, ctx: &egui::Context, composer: &str) {
+    /// word from egui: sending a message empties it. `digits` says that the
+    /// field takes a phone number, which has a keyboard of its own.
+    pub fn follow(&mut self, ctx: &egui::Context, composer: &str, digits: bool) {
         let ime = ctx.output(|output| output.ime.clone());
         let Some(ime) = ime else {
             self.rect = None;
@@ -205,13 +206,14 @@ impl Keyboard {
             env.call_method(
                 activity,
                 "syncText",
-                "(JLjava/lang/String;IIZZ)V",
+                "(JLjava/lang/String;IIZZZ)V",
                 &[
                     JValue::Long(now.0),
                     JValue::Object(&text),
                     JValue::Int(from as i32),
                     JValue::Int(to as i32),
                     JValue::Bool(secret.into()),
+                    JValue::Bool(digits.into()),
                     JValue::Bool(moved.into()),
                 ],
             )
