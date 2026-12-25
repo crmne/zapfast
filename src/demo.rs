@@ -11510,6 +11510,63 @@ mod tests {
         );
     }
 
+    /// Answering a photo, a GIF or a sticker shows it beside the text, on one
+    /// centre line with the bar and the X, and so does the quote once sent.
+    #[test]
+    fn replies_show_the_picture_they_answer() {
+        use crate::i18n::Locale;
+        use crate::ui::conversation::{bubble_id, reply_strip_id};
+        for page in ["reply-photo", "reply-gif", "reply-sticker"] {
+            for locale in [Locale::English, Locale::Arabic] {
+                let mut app = app();
+                let ctx = egui::Context::default();
+                app.attach(&ctx);
+                apply_flags(&mut app, Some(page));
+                app.locale = locale;
+                render(&mut app, &ctx);
+                let rect = |part: egui::Id| ctx.data(|data| data.get_temp::<egui::Rect>(part));
+                let strip = rect(reply_strip_id()).expect("the reply bar is drawn");
+                let text = rect(reply_strip_id().with("text")).expect("its text");
+                let picture = rect(reply_strip_id().with("picture")).expect("its picture");
+                assert!(strip.contains_rect(text) && strip.contains_rect(picture));
+                assert!(!text.intersects(picture), "{page}: {text:?} {picture:?}");
+                assert!((text.center().y - strip.center().y).abs() < 1.0);
+                assert!((picture.center().y - strip.center().y).abs() < 1.0);
+                let start = from_reading_start(locale, text);
+                assert!(
+                    start < from_reading_start(locale, picture),
+                    "{page} {locale:?}"
+                );
+                assert!(
+                    start - from_reading_start(locale, strip) < 30.0,
+                    "beside the bar"
+                );
+
+                let answer = page.replace("reply-", "answer-");
+                let quote = bubble_id(SAMPLES[0].id, &answer);
+                if let Some(block) = rect(quote.with("quote")) {
+                    let picture = rect(quote.with("quote-picture")).expect("the quote's picture");
+                    assert!(block.contains_rect(picture), "{block:?} {picture:?}");
+                }
+            }
+        }
+        // Words have no picture.
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("reply-text"));
+        render(&mut app, &ctx);
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rect>(reply_strip_id()))
+                .is_some()
+        );
+        let picture = reply_strip_id().with("picture");
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rect>(picture))
+                .is_none()
+        );
+    }
+
     /// The editor's controls stay inside the window and clear of each other,
     /// from the smallest window ZapFast allows to a wide one, with the inks
     /// shown and without them.

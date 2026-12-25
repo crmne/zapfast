@@ -2743,6 +2743,58 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
     strip_gap(ui);
 }
 
+/// Side of the picture beside a quoted photo, video, GIF or sticker: as tall
+/// as the two lines it stands next to.
+const REPLY_PICTURE: f32 = 34.0;
+
+/// Whether a quote of `message` has a picture to show: a photo, a video, a
+/// GIF or a sticker that arrived with one or was downloaded.
+fn has_reply_picture(message: &Message) -> bool {
+    match &message.content {
+        Content::Image { media, .. }
+        | Content::Video { media, .. }
+        | Content::Sticker { media, .. } => message.thumbnail.is_some() || media.path.is_some(),
+        _ => false,
+    }
+}
+
+/// Paints what a quote of `message` shows in `rect`: a sticker whole, anything
+/// else cropped to fill it. Always still, as a quote is not the message.
+fn paint_reply_picture(ui: &egui::Ui, palette: &Palette, message: &Message, rect: Rect) {
+    let radius = 5.0;
+    let (media, sticker, icon) = match &message.content {
+        Content::Sticker { media, .. } => (media, true, Icon::Sticker),
+        Content::Video { media, .. } => (media, false, Icon::Video),
+        Content::Image { media, .. } => (media, false, Icon::Image),
+        _ => return,
+    };
+    if !sticker {
+        ui.painter().rect_filled(rect, radius, palette.surface);
+        if let Some(bytes) = &message.thumbnail {
+            let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
+            paint_cover(ui, uri, rect, radius);
+            return;
+        }
+    }
+    let Some(path) = &media.path else { return };
+    match animation::frame(ui, path, rect, false) {
+        animation::Frame::Ready(texture) => {
+            let size = texture.resolution_vec2();
+            let (rect, uv, radius) = if sticker {
+                let whole = Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0));
+                (fit_within(size, rect), whole, 0.0)
+            } else {
+                (rect, wallpaper::cover_uv(size, rect.size()), radius)
+            };
+            paint_texture(ui, rect, texture.id(), uv, radius);
+        }
+        animation::Frame::Unavailable => {
+            theme::paint_icon(ui, icon, rect, 18.0, palette.secondary);
+        }
+        _ => {}
+    }
+}
+
 fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     let palette = app.palette;
     let who = if quoted.from_me {
@@ -2750,26 +2802,63 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     } else {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
+    let heading = crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who);
     let summary = markup::plain(&quoted.summary_in(app.locale), &app.mention_list(quoted));
     let rtl = app.locale.rtl();
     let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
-        ui.set_width(ui.available_width().max(0.0));
-        super::mirror::horizontal(ui, rtl, |ui| {
-            let (bar, _) = ui.allocate_exact_size(vec2(3.0, 34.0), Sense::hover());
-            ui.painter().rect_filled(bar, 2.0, palette.accent);
-            let width = (ui.available_width() - 40.0).max(0.0);
-            let align = if rtl { Align::Max } else { Align::Min };
-            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(align), |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                widgets::rich_text(
-                    ui,
-                    &crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who),
-                    theme::semibold(12.5),
-                    palette.accent,
-                );
-                widgets::rich_text(ui, &summary, theme::regular(12.5), palette.secondary);
-            });
-            ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
+        let (row, _) = ui.allocate_exact_size(
+            vec2(ui.available_width().max(0.0), REPLY_PICTURE),
+            Sense::hover(),
+        );
+        // Placed from the reading start, so every part shares one centre line.
+        let place = |from: f32, width: f32, height: f32| {
+            let x = if rtl {
+                row.right() - from - width
+            } else {
+                row.left() + from
+            };
+            Rect::from_center_size(pos2(x + width / 2.0, row.center().y), vec2(width, height))
+        };
+        ui.painter()
+            .rect_filled(place(0.0, 3.0, row.height()), 2.0, palette.accent);
+        let button = place(row.width() - row.height(), row.height(), row.height());
+        let mut end = row.width() - row.height() - 6.0;
+        if has_reply_picture(quoted) {
+            end -= REPLY_PICTURE;
+            let picture = place(end, REPLY_PICTURE, REPLY_PICTURE);
+            paint_reply_picture(ui, &palette, quoted, picture);
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(reply_strip_id().with("picture"), picture));
+            end -= 8.0;
+        }
+        let start = 3.0 + ui.spacing().item_spacing.x;
+        let width = (end - start).max(1.0);
+        let lines = [
+            (heading, theme::semibold(12.5), palette.accent),
+            (summary, theme::regular(12.5), palette.secondary),
+        ]
+        .map(|(text, font, colour)| (widgets::line(ui, &text, font, colour, width, 1), colour));
+        let height: f32 = lines.iter().map(|(line, _)| line.size().y).sum::<f32>() + 1.0;
+        let text = place(start, width, height);
+        let mut y = text.top();
+        for (line, colour) in &lines {
+            let x = if rtl {
+                text.right() - line.size().x
+            } else {
+                text.left()
+            };
+            line.paint(ui, pos2(x, y), *colour);
+            y += line.size().y + 1.0;
+        }
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(reply_strip_id().with("text"), text));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(button)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            |ui| {
                 if theme::icon_button(
                     ui,
                     Icon::X,
@@ -2782,8 +2871,8 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                 {
                     app.actions.push(Action::CancelReply);
                 }
-            });
-        });
+            },
+        );
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
@@ -2929,6 +3018,9 @@ struct View<'a> {
     names_or: &'a dyn Fn(&str, Option<&str>) -> String,
     /// Resolves mention names without replacing our name with "You".
     mention_names: &'a dyn Fn(&str) -> String,
+    /// The message a quote names, while this chat has it loaded: its picture
+    /// goes on the quote. A quote from another chat shows none.
+    quoted: &'a dyn Fn(&crate::model::Quoted) -> Option<&'a Message>,
     avatars: &'a HashMap<String, Option<PathBuf>>,
     contacts: &'a HashMap<String, crate::model::Contact>,
     now: i64,
@@ -3379,6 +3471,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     }
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
     let mention_names = |id: &str| app.mention_name(id);
+    let loaded = &conversation.messages;
+    let quoted = |quoted: &crate::model::Quoted| {
+        loaded
+            .iter()
+            .find(|message| quoted.chat.is_none() && message.id == quoted.id)
+    };
     let keyboard_navigation = std::cell::Cell::new(false);
     // The list's name says whose messages it holds. Built only while a screen
     // reader is attached, like the rows' labels, once the list's node exists.
@@ -3425,6 +3523,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
+        quoted: &quoted,
         avatars: &avatars,
         contacts: &app.contacts,
         now: crate::util::now(),
@@ -7069,7 +7168,8 @@ fn reply_card_width(
             .x
     };
     let text = line(&who, theme::semibold(12.5)).max(line(&summary, theme::regular(12.5)));
-    let natural = text + QUOTE_BAR + 17.0 + 2.0 * REPLY_CARD_PAD;
+    let picture = quoted_picture(view, quoted).map_or(0.0, |_| QUOTE_PICTURE_ROOM);
+    let natural = text + picture + QUOTE_BAR + 17.0 + 2.0 * REPLY_CARD_PAD;
     natural
         .max(media.min(cap))
         .min(CARD_WIDTH.min(cap))
@@ -7182,6 +7282,17 @@ fn quoted_sender_name(view: &View<'_>, quoted: &crate::model::Quoted, you: &str)
     }
 }
 
+/// The space around the picture at the end of a quote.
+const QUOTE_PICTURE_PAD: f32 = 4.0;
+/// What the picture takes from the quote's text, which already keeps 10 points
+/// from the end.
+const QUOTE_PICTURE_ROOM: f32 = REPLY_PICTURE + QUOTE_PICTURE_PAD + 8.0 - 10.0;
+
+/// The quoted message, when it has a picture for its quote.
+fn quoted_picture<'a>(view: &View<'a>, quoted: &crate::model::Quoted) -> Option<&'a Message> {
+    (view.quoted)(quoted).filter(|message| has_reply_picture(message))
+}
+
 fn quote_block(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -7216,6 +7327,7 @@ fn quote_block(
             3.0,
         )
     });
+    let picture = quoted_picture(view, quoted);
     let response = Frame::new()
         .fill(colours.fill)
         .corner_radius(CornerRadius::same(QUOTE_RADIUS))
@@ -7235,8 +7347,13 @@ fn quote_block(
                 |ui| {
                     ui.set_width(inner_width);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
-                    widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
+                    ui.scope(|ui| {
+                        if picture.is_some() {
+                            ui.set_max_width((inner_width - QUOTE_PICTURE_ROOM).max(0.0));
+                        }
+                        widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
+                        widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
+                    });
                 },
             );
         })
@@ -7253,6 +7370,25 @@ fn quote_block(
         },
         colours.bar,
     );
+    if let Some(quoted) = picture {
+        let rect = Rect::from_center_size(
+            pos2(
+                response.rect.right() - QUOTE_PICTURE_PAD - REPLY_PICTURE / 2.0,
+                response.rect.center().y,
+            ),
+            Vec2::splat(REPLY_PICTURE),
+        );
+        if ui.is_rect_visible(rect) {
+            paint_reply_picture(ui, &palette, quoted, rect);
+        }
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                bubble_id(&view.chat.id, &message.id).with("quote-picture"),
+                rect,
+            );
+        });
+    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             bubble_id(&view.chat.id, &message.id).with("quote"),
@@ -8352,6 +8488,7 @@ pub(crate) fn list_menu(
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
         mention_names: &mention_names,
+        quoted: &|_| None,
         avatars: &avatars,
         contacts: &app.contacts,
         now: crate::util::now(),
@@ -16211,6 +16348,7 @@ END:VCARD"
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
             mention_names: &mention_names,
+            quoted: &|_| None,
             avatars: &avatars,
             contacts: &app.contacts,
             now: 0,
@@ -17226,6 +17364,7 @@ mod reaction_tests {
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
             mention_names: &mention_names,
+            quoted: &|_| None,
             avatars: &avatars,
             contacts: &app.contacts,
             now: 0,
