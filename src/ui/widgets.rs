@@ -561,15 +561,27 @@ fn badge_label(count: u32) -> String {
     }
 }
 
-/// Chat-row unread badge.
+/// Chat-row unread badge, centred at `at`.
 pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool) -> f32 {
+    paint_badge(ui, palette, at, egui::Align::Center, count, muted)
+}
+
+/// Paints an unread badge with its middle or its right end at `at`.
+fn paint_badge(
+    ui: &Ui,
+    palette: &Palette,
+    at: egui::Pos2,
+    align: egui::Align,
+    count: u32,
+    muted: bool,
+) -> f32 {
     let galley = ui.painter().bidi_layout_no_wrap(
         badge_label(count),
         theme::semibold(11.0),
         palette.on_accent,
     );
     let width = (galley.size().x + 12.0).max(20.0);
-    let rect = Rect::from_center_size(at, vec2(width, 20.0));
+    let rect = egui::Align2([align, egui::Align::Center]).anchor_size(at, vec2(width, 20.0));
     let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().rect_filled(rect, 10.0, fill);
     let top = optical_top(&galley, rect.center().y, 11.0);
@@ -663,6 +675,24 @@ pub fn unread_indicator(
         badge(ui, palette, at, count, muted)
     } else if marked {
         unread_dot(ui, palette, at, muted)
+    } else {
+        0.0
+    }
+}
+
+/// [`unread_indicator`] with its right end at `at`, however wide the count is.
+pub fn unread_indicator_right(
+    ui: &Ui,
+    palette: &Palette,
+    at: egui::Pos2,
+    count: u32,
+    marked: bool,
+    muted: bool,
+) -> f32 {
+    if count > 0 {
+        paint_badge(ui, palette, at, egui::Align::Max, count, muted)
+    } else if marked {
+        unread_dot(ui, palette, at - vec2(5.0, 0.0), muted)
     } else {
         0.0
     }
@@ -3312,5 +3342,38 @@ mod tests {
             unread,
             ("Unread, 3 unread chats".to_owned(), Some(Toggled::False))
         );
+    }
+
+    /// The unread count, however many digits it has, and the dot of a chat
+    /// marked unread end where they are told to.
+    #[test]
+    fn unread_badges_end_flush_with_the_right_edge() {
+        let palette = crate::theme::Palette::dark();
+        let right = 240.0;
+        let paint = |count: u32| {
+            let ctx = egui::Context::default();
+            let mut width = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let at = pos2(right, 40.0);
+                width = unread_indicator_right(ui, &palette, at, count, true, false);
+            });
+            output.textures_delta.clear();
+            let badge = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(pill) if pill.fill == palette.accent => Some(pill.rect),
+                    egui::Shape::Circle(dot) if dot.fill == palette.accent => Some(
+                        Rect::from_center_size(dot.center, Vec2::splat(dot.radius * 2.0)),
+                    ),
+                    _ => None,
+                })
+                .expect("a badge");
+            assert!((badge.right() - right).abs() < 0.01, "{count}: {badge:?}");
+            assert!((badge.width() - width).abs() < 0.01, "{count}: {badge:?}");
+            width
+        };
+        let widths = [0, 3, 14, 150].map(paint);
+        assert!(widths.is_sorted() && widths[3] > widths[1], "{widths:?}");
     }
 }
