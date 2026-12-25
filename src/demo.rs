@@ -29811,6 +29811,61 @@ mod tests {
         );
     }
 
+    /// Send saves an edit; files staged before it wait for the next message.
+    #[test]
+    fn an_edit_with_staged_files_submits_the_edit_and_keeps_the_files() {
+        let mut app = app();
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let chat = sample_ids()[0].to_owned();
+        let own = app.conversations[&chat]
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.from_me && matches!(message.content, Content::Text { .. }))
+            .map(|message| message.id.clone())
+            .expect("an own editable message");
+        app.actions.push(crate::model::Action::SendFiles(vec![
+            std::path::PathBuf::from("/synthetic/staged.png"),
+        ]));
+        render(&mut app, &ctx);
+        assert_eq!(app.pending.len(), 1, "the file is staged before editing");
+        app.actions.push(crate::model::Action::Edit(own.clone()));
+        render(&mut app, &ctx);
+        assert_eq!(app.editing.as_deref(), Some(own.as_str()));
+        app.composer = "Updated text".into();
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+        assert!(app.editing.is_none());
+        assert_eq!(
+            app.pending.len(),
+            1,
+            "the staged attachment stays queued after submitting the edit"
+        );
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(
+            sent.iter().any(|cmd| matches!(
+                cmd,
+                crate::backend::Command::EditText { id, text, .. }
+                    if id == &own && text == "Updated text"
+            )),
+            "expected EditText command, got {sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|cmd| matches!(cmd, crate::backend::Command::SendFiles { .. })),
+            "staged files must not be sent instead of the edit: {sent:?}"
+        );
+    }
+
     fn focused_stop(ctx: &egui::Context) -> Option<crate::ui::focus::Stop> {
         let focused = ctx.memory(|memory| memory.focused());
         crate::ui::focus::stops(ctx)
