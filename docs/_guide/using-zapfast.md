@@ -942,7 +942,8 @@ the clipboard is only available while the window is open.
 
 To delete a contact, open their **Contact info** and choose **Delete contact**.
 They leave your phone's contacts too, and the chat stays. A contact deleted on
-the phone loses its name in ZapFast as well.
+the phone loses its saved name in ZapFast as well, and keeps the name they gave
+themselves.
 
 Someone without a saved contact or profile name shows as their phone number. In
 a group that hides numbers, WhatsApp sends only a masked one such as

@@ -400,6 +400,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("contacts", "first_name", "TEXT"),
     // Whether the phone's address book saved the contact, for status audiences.
     ("contacts", "saved", "INTEGER NOT NULL DEFAULT 0"),
+    // Set while a contact is deleted: history from before still names them.
+    ("contacts", "removed", "INTEGER NOT NULL DEFAULT 0"),
     // A status's own protobuf, so its picture can be downloaded again, and
     // whether the last download failed.
     ("statuses", "raw", "BLOB"),
@@ -3635,7 +3637,8 @@ impl Archive {
                     ELSE excluded.first_name END,
                 full_name = COALESCE(excluded.full_name, full_name),
                 push_name = COALESCE(excluded.push_name, push_name),
-                saved = MAX(contacts.saved, excluded.saved)",
+                saved = MAX(contacts.saved, excluded.saved),
+                removed = CASE WHEN excluded.saved THEN 0 ELSE removed END",
             params![
                 contact.id,
                 contact.full_name,
@@ -3683,12 +3686,23 @@ impl Archive {
     }
 
     /// Drops a contact's saved name, keeping the name they gave themselves.
+    /// They count as deleted until the address book saves them again.
     pub fn forget_contact(&self, id: &str) -> Result<()> {
         self.connection.execute(
-            "UPDATE contacts SET saved = 0, full_name = NULL, first_name = NULL WHERE id = ?1",
+            "UPDATE contacts SET saved = 0, removed = 1, full_name = NULL, first_name = NULL
+             WHERE id = ?1",
             params![id],
         )?;
         Ok(())
+    }
+
+    /// Whether the contact was deleted and not saved again since.
+    pub fn contact_removed(&self, id: &str) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM contacts WHERE id = ?1 AND removed)",
+            params![id],
+            |row| row.get(0),
+        )
     }
 
     /// Whether any status update is filed under `sender`.
@@ -4083,6 +4097,15 @@ pub(crate) mod tests {
         assert!(!archive.in_batch_for_test());
         archive.ensure_chat("2@s.whatsapp.net", "Two").unwrap();
         assert!(archive.chat("2@s.whatsapp.net").unwrap().is_some());
+    }
+
+    /// Makes dropping a contact's saved name fail, as a full disk would.
+    pub(crate) fn set_contact_removal_failure(archive: &super::Archive, fail: bool) {
+        archive.connection.execute_batch(if fail {
+            "CREATE TRIGGER reject_contact_removal BEFORE UPDATE OF removed ON contacts WHEN NEW.removed BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"
+        } else {
+            "DROP TRIGGER reject_contact_removal"
+        }).unwrap();
     }
 
     pub(crate) fn reject_archive_updates(archive: &super::Archive) {
