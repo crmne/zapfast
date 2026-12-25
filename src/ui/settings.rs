@@ -1288,6 +1288,10 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             info.current_text_value = Some(selected.to_owned());
             info
         });
+        // Android shows no app's own folders, so nothing can be put there.
+        if cfg!(target_os = "android") {
+            return;
+        }
         if theme::soft_button(
             ui,
             &palette,

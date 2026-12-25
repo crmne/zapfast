@@ -732,7 +732,8 @@ impl Default for Settings {
             dark_wallpaper_color: WallpaperColor::Theme,
             wallpaper_image: None,
             last_chat: None,
-            show_shortcut_hints: true,
+            // Keys, which a phone does not have.
+            show_shortcut_hints: !cfg!(target_os = "android"),
             recent_emoji: Vec::new(),
             reaction_emoji: Vec::new(),
             giphy_key: String::new(),

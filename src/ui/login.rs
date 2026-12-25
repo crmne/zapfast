@@ -206,12 +206,12 @@ pub(super) fn busy(ui: &mut egui::Ui, color: egui::Color32, label: &str) {
 fn qr_view(app: &mut App, ui: &mut egui::Ui, code: &str) {
     let palette = app.palette;
     let locale = app.locale;
-    theme::text(
-        ui,
-        crate::i18n::gettext(locale, "Link this computer"),
-        theme::semibold(16.0),
-        palette.text,
-    );
+    let title = if cfg!(target_os = "android") {
+        crate::i18n::gettext(locale, "Link this phone")
+    } else {
+        crate::i18n::gettext(locale, "Link this computer")
+    };
+    theme::text(ui, title, theme::semibold(16.0), palette.text);
     // A phone cannot scan its own screen, so here the code to type comes
     // first; the picture is for WhatsApp on another phone.
     if cfg!(target_os = "android") {
@@ -249,7 +249,11 @@ fn qr_view(app: &mut App, ui: &mut egui::Ui, code: &str) {
     ui.add_space(4.0);
     let step1 = crate::i18n::gettext(locale, "Open WhatsApp on your phone");
     let step2 = crate::i18n::gettext(locale, "Tap Menu or Settings, then Linked devices");
-    let step3 = crate::i18n::gettext(locale, "Tap Link a device and point the phone at this code");
+    let step3 = if cfg!(target_os = "android") {
+        crate::i18n::gettext(locale, "Link a device, and point it here")
+    } else {
+        crate::i18n::gettext(locale, "Tap Link a device and point the phone at this code")
+    };
     let steps = [&step1, &step2, &step3];
     for (index, step) in steps.iter().enumerate() {
         super::mirror::horizontal(ui, locale.rtl(), |ui| {
@@ -308,10 +312,15 @@ fn pair_code_view(app: &mut App, ui: &mut egui::Ui, code: &str, phone: Option<&s
     ui.add_space(8.0);
     let step1 = crate::i18n::gettext(locale, "Open WhatsApp on your phone");
     let step2 = crate::i18n::gettext(locale, "Tap Menu or Settings, then Linked devices");
-    let step3 = crate::i18n::gettext(
-        locale,
-        "Tap Link a device, then Link with phone number instead",
-    );
+    // The desktop's words do not fit a phone's width.
+    let step3 = if cfg!(target_os = "android") {
+        crate::i18n::gettext(locale, "Link a device, with a phone number")
+    } else {
+        crate::i18n::gettext(
+            locale,
+            "Tap Link a device, then Link with phone number instead",
+        )
+    };
     let steps = [&step1, &step2, &step3];
     for (index, step) in steps.iter().enumerate() {
         super::mirror::horizontal(ui, locale.rtl(), |ui| {
