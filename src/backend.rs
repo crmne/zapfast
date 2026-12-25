@@ -494,6 +494,8 @@ pub enum Command {
         /// Orders edits sent from here, so a late answer to an older one
         /// cannot replace a newer one.
         generation: u64,
+        /// The typed edit text, returned on failure.
+        text: String,
         accepted: Result<(crate::model::Content, Vec<crate::model::MentionRef>), String>,
     },
     Revoke {
@@ -1934,6 +1936,14 @@ pub enum Event {
         quoting: Option<crate::model::ReplyTarget>,
         unsent: Unsent,
         reason: Refusal,
+    },
+    /// An edit could not be sent or was refused by WhatsApp. It returns the
+    /// typed edit text so the user does not lose their correction.
+    EditFailed {
+        chat: ChatId,
+        id: String,
+        text: String,
+        error: String,
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,

@@ -6368,6 +6368,12 @@ impl App {
                 unsent,
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
+            Event::EditFailed {
+                chat,
+                id,
+                text,
+                error,
+            } => self.edit_failed(chat, id, text, error),
             Event::GroupSaving { chat, saving } => {
                 if saving {
                     self.group_saving.insert(chat);
@@ -7449,6 +7455,39 @@ impl App {
                 draft.quoting = quoting;
             }
         }
+    }
+
+    /// Takes back an edit the worker could not send or WhatsApp refused.
+    /// Reopens the edit when the chat is still open and nothing else is in
+    /// the composer; otherwise hands the text to `restore_text` so it is
+    /// neither lost nor overwrites anything typed since.
+    fn edit_failed(&mut self, chat: ChatId, id: String, text: String, error: String) {
+        if !text.trim().is_empty() {
+            let open = !self.events_hidden && self.open_chat.as_deref() == Some(chat.as_str());
+            let editable = open
+                && self
+                    .conversations
+                    .get(&chat)
+                    .and_then(|conversation| conversation.message(&id))
+                    .is_some_and(|message| matches!(message.content, Content::Text { .. }));
+            if editable
+                && self.composer.trim().is_empty()
+                && self.editing.is_none()
+                && self.reply_to.is_none()
+            {
+                self.edit_draft = Some((String::new(), Vec::new()));
+                self.editing = Some(id);
+                self.composer_tools_open = false;
+                self.composer = text;
+                self.composer_mentions.clear();
+                self.emoji_start = None;
+                self.mention_start = None;
+                self.focus_composer = true;
+            } else {
+                self.restore_text(&chat, text);
+            }
+        }
+        self.toast_error(error);
     }
 
     /// Returns refused text to its chat's composer, or to its stored draft
@@ -15779,6 +15818,98 @@ mod tests {
         app.close_open_chat();
         app.open_chat(chat.into());
         back(&app, "closing the chat");
+    }
+
+    /// A failed edit reopens in the composer when nothing else is there, and
+    /// never overwrites text typed since or a draft restored by the edit.
+    #[test]
+    fn failed_edit_returns_the_corrected_text_without_overwriting_newer_text() {
+        let ctx = egui::Context::default();
+        let chat = "source@s.whatsapp.net";
+        let other = "other@s.whatsapp.net";
+        let setup = || {
+            let mut app = app();
+            for id in [chat, other] {
+                app.chats.push(Chat::new(id.into(), "Source".into()));
+            }
+            let mut sent = message(chat, "sent", crate::util::now());
+            sent.from_me = true;
+            sent.content = Content::text("Old message");
+            app.conversations.insert(
+                chat.into(),
+                Conversation {
+                    messages: vec![sent],
+                    requested: true,
+                    ..Default::default()
+                },
+            );
+            app.open_chat(chat.into());
+            app
+        };
+        let fail = |text: &str| Event::EditFailed {
+            chat: chat.into(),
+            id: "sent".into(),
+            text: text.into(),
+            error: "Not connected to WhatsApp".into(),
+        };
+
+        // Empty composer: reopens the edit with the corrected text.
+        let mut app = setup();
+        app.apply_backend_event(fail("carefully corrected wording"), true);
+        assert_eq!(app.editing.as_deref(), Some("sent"));
+        assert_eq!(app.composer, "carefully corrected wording");
+        assert!(app.focus_composer);
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message == "Not connected to WhatsApp")
+        );
+        app.apply(Action::CancelEdit, &ctx);
+        assert!(app.editing.is_none());
+        assert!(app.composer.is_empty());
+
+        // Text typed since (or a pre-edit draft restored by saving) stays untouched.
+        let mut app = setup();
+        app.composer = "half-written reply".into();
+        app.apply_backend_event(fail("carefully corrected wording"), true);
+        assert!(app.editing.is_none());
+        assert_eq!(app.composer, "half-written reply");
+
+        // Another edit started since stays untouched.
+        let mut app = setup();
+        app.apply(Action::Edit("sent".into()), &ctx);
+        app.composer = "newer edit".into();
+        app.apply_backend_event(fail("older edit"), true);
+        assert_eq!(app.editing.as_deref(), Some("sent"));
+        assert_eq!(app.composer, "newer edit");
+
+        // Another chat is open: saved as the source chat's draft if empty, never overwriting one.
+        let mut app = setup();
+        app.open_chat(other.into());
+        app.apply_backend_event(fail("carefully corrected wording"), true);
+        assert!(app.editing.is_none());
+        assert!(app.composer.is_empty());
+        assert_eq!(
+            app.drafts.get(chat).map(String::as_str),
+            Some("carefully corrected wording")
+        );
+        app.apply_backend_event(fail("second failure"), true);
+        assert_eq!(
+            app.drafts.get(chat).map(String::as_str),
+            Some("carefully corrected wording")
+        );
+
+        // Target message revoked meanwhile: falls back to composer text without reopening edit.
+        let mut app = setup();
+        app.conversations
+            .get_mut(chat)
+            .unwrap()
+            .message_mut("sent")
+            .unwrap()
+            .content = Content::Revoked;
+        app.apply_backend_event(fail("carefully corrected wording"), true);
+        assert!(app.editing.is_none());
+        assert_eq!(app.composer, "carefully corrected wording");
     }
 
     /// Editing owns a distinct history from another message and the draft.

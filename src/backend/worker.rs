@@ -9005,8 +9005,9 @@ impl Worker {
                 chat,
                 id,
                 generation,
+                text,
                 accepted,
-            } => self.edit_settled(chat, id, generation, accepted),
+            } => self.edit_settled(chat, id, generation, text, accepted),
             Command::Revoke { chat, id } => self.revoke(chat, id),
             // The answers name the chat as it was filed when the deletion was
             // sent; it may have moved to its phone number meanwhile.
@@ -13428,21 +13429,30 @@ impl Worker {
     /// once WhatsApp accepts the edit, and a refusal puts the original back.
     fn edit_text(&mut self, chat: ChatId, id: String, text: String, mentions: Vec<String>) {
         let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
-            self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
-            ));
             self.emit_message(&chat, &id);
+            self.emit(Event::EditFailed {
+                chat,
+                id,
+                text,
+                error: crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            });
             return;
         };
         let (message, content, mention_rows) =
-            match self.prepare_text_edit(&chat, &id, text, mentions) {
+            match self.prepare_text_edit(&chat, &id, text.clone(), mentions) {
                 Ok(prepared) => prepared,
                 Err(_) => {
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(self.locale, "Could not prepare the message edit")
-                            .into_owned(),
-                    ));
                     self.emit_message(&chat, &id);
+                    self.emit(Event::EditFailed {
+                        chat,
+                        id,
+                        text,
+                        error: crate::i18n::gettext(
+                            self.locale,
+                            "Could not prepare the message edit",
+                        )
+                        .into_owned(),
+                    });
                     return;
                 }
             };
@@ -13477,6 +13487,7 @@ impl Worker {
                 chat,
                 id,
                 generation,
+                text,
                 accepted,
             });
         });
@@ -13527,6 +13538,7 @@ impl Worker {
         chat: ChatId,
         id: String,
         generation: u64,
+        text: String,
         accepted: Result<(Content, Vec<MentionRef>), String>,
     ) {
         let key = (chat, id.clone());
@@ -13551,9 +13563,16 @@ impl Worker {
             (Err(error), edits) => {
                 // A newer edit still on its way settles the bubble itself.
                 let newest = edits.is_some_and(|edits| edits.sent == generation);
-                self.emit(Event::Error(error));
                 if newest {
                     self.emit_message(&chat, &id);
+                    self.emit(Event::EditFailed {
+                        chat,
+                        id,
+                        text,
+                        error,
+                    });
+                } else {
+                    self.emit(Event::Error(error));
                 }
             }
         }
@@ -22722,6 +22741,7 @@ mod tests {
                 chat.clone(),
                 original.id.clone(),
                 generation,
+                "Edited @all @12025550123".into(),
                 Ok((content, mentions)),
             );
             let stored = worker
@@ -22745,6 +22765,7 @@ mod tests {
                 chat.clone(),
                 original.id.clone(),
                 generation,
+                "No mentions".into(),
                 Ok((content, mentions)),
             );
             let stored = worker
@@ -22778,37 +22799,124 @@ mod tests {
         };
 
         let refused = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), refused, Err("refused".into()));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            refused,
+            "Corrected".into(),
+            Err("refused".into()),
+        );
         assert_eq!(stored(&worker).content, original.content);
         assert!(!stored(&worker).edited);
-        assert_eq!(
-            updates(&events),
-            vec![original.content.clone()],
-            "the bubble gets the original back"
+        let batch: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                batch.as_slice(),
+                [
+                    Event::MessageUpdated(message),
+                    Event::EditFailed {
+                        chat: failed_chat,
+                        id: failed_id,
+                        text,
+                        error,
+                    }
+                ] if message.content == original.content
+                    && failed_chat == &chat
+                    && failed_id == &id
+                    && text == "Corrected"
+                    && error == "refused"
+            ),
+            "a refused edit puts the original back and returns the typed text: {batch:?}"
         );
 
         let older = worker.begin_edit(&chat, &id);
         let newer = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), older, Err("refused".into()));
-        assert!(
-            updates(&events).is_empty(),
-            "a newer edit is still on its way"
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            older,
+            "Superseded".into(),
+            Err("refused".into()),
         );
-        worker.edit_settled(chat.clone(), id.clone(), newer, Ok(text("Newer")));
+        let batch: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            matches!(batch.as_slice(), [Event::Error(error)] if error == "refused"),
+            "a superseded edit neither rewinds the bubble nor returns stale text: {batch:?}"
+        );
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            newer,
+            "Newer".into(),
+            Ok(text("Newer")),
+        );
         let older = worker.begin_edit(&chat, &id);
         let newest = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), newest, Ok(text("Newest")));
-        worker.edit_settled(chat.clone(), id.clone(), older, Ok(text("Late")));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            newest,
+            "Newest".into(),
+            Ok(text("Newest")),
+        );
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            older,
+            "Late".into(),
+            Ok(text("Late")),
+        );
         assert_eq!(stored(&worker).content, Content::text("Newest"));
         assert!(stored(&worker).edited);
 
         let pending = worker.begin_edit(&chat, &id);
         worker.edits.remove(&(chat.clone(), id.clone()));
-        worker.edit_settled(chat.clone(), id.clone(), pending, Ok(text("Stale")));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            pending,
+            "Stale".into(),
+            Ok(text("Stale")),
+        );
         assert_eq!(
             stored(&worker).content,
             Content::text("Newest"),
             "the phone's edit since stays"
+        );
+        let _ = updates(&events);
+    }
+
+    /// An offline edit hands the typed text back alongside the original bubble,
+    /// like a refused new message.
+    #[test]
+    fn offline_edit_returns_the_typed_text() {
+        const TYPED: &str = "carefully corrected wording";
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let original = receipt_tests::own_message("edit-target", 1);
+        let chat = original.chat.clone();
+        worker.archive.insert_message(&original, None).unwrap();
+        assert!(worker.client.is_none(), "offline");
+
+        worker.edit_text(chat.clone(), original.id.clone(), TYPED.into(), Vec::new());
+        let batch: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                batch.as_slice(),
+                [
+                    Event::MessageUpdated(message),
+                    Event::EditFailed {
+                        chat: failed_chat,
+                        id: failed_id,
+                        text,
+                        error,
+                    }
+                ] if message.content == original.content
+                    && failed_chat == &chat
+                    && failed_id == &original.id
+                    && text == TYPED
+                    && error == "Not connected to WhatsApp"
+            ),
+            "offline edit should restore the bubble and return the typed text: {batch:?}"
         );
     }
 
@@ -28056,6 +28164,7 @@ mod receipt_tests {
                 chat: PEER_LID.into(),
                 id: "edited".into(),
                 generation,
+                text: "changed".into(),
                 accepted: Ok((Content::text("changed"), Vec::new())),
             },
             Command::Starred {
