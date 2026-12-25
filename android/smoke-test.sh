@@ -20,9 +20,15 @@ running() {
 
 save_logs() {
     adb logcat -d > "$out/logcat.txt" || true
+    adb logcat -d -b crash > "$out/crash.txt" || true
+    adb shell dumpsys activity exit-info "$app" > "$out/exits.txt" || true
     adb shell dumpsys activity services "$app" > "$out/services.txt" || true
-    # Only a debuggable build lets the shell read its files.
-    adb shell run-as "$app" cat files/state/zapfast/zapfast.log > "$out/zapfast.log" 2>&1 || true
+    # Google's emulator images let the shell become root, phones do not.
+    adb root > /dev/null || true
+    sleep 2
+    for log in zapfast panic; do
+        adb shell cat "/data/data/$app/files/state/zapfast/$log.log" > "$out/$log.log" 2>&1 || true
+    done
 }
 trap save_logs EXIT
 

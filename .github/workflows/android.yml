@@ -170,7 +170,13 @@ jobs:
               picture.save(small, "JPEG", quality=70)
               print("PICTURE", path, base64.b64encode(small.getvalue()).decode())
           PY
-          grep -aE "I RustStdoutStderr|ZapFast *:|AndroidRuntime|DEBUG  *:|F libc|ANR in|died" smoke/logcat.txt | tail -150 || true
+          set +e
+          for file in exits.txt services.txt panic.log zapfast.log; do
+            echo "== $file"; grep -v "fallback:" "smoke/$file" | head -60
+          done
+          echo "== crash"; grep -A40 -B3 "abhida.zapfast" smoke/crash.txt | head -120
+          pid=$(grep -a -m1 "Start proc .*abhida.zapfast" smoke/logcat.txt | grep -oE "proc [0-9]+" | grep -oE "[0-9]+")
+          echo "== process $pid"; grep -aE " $pid +[0-9]+ [WEF] |RustStdoutStderr: [^[]" smoke/logcat.txt | tail -60
 
       - uses: actions/upload-artifact@v4
         if: always()

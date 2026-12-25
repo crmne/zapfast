@@ -41,6 +41,7 @@ pub(super) fn wait_until_saved() {
 /// Where android-activity starts ZapFast, on a thread of its own.
 #[unsafe(no_mangle)]
 fn android_main(android: AndroidApp) {
+    let _ = super::ACTIVITY.set(super::Activity(android.activity_as_ptr()));
     if let Err(error) = run(android) {
         log::error!("ZapFast could not start: {error:#}");
         eprintln!("ZapFast could not start: {error:#}");

@@ -44,6 +44,18 @@ static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
 /// Wakes the interface thread. Set once [`run`] has a loop to wake.
 static WAKER: OnceLock<crate::backend::Waker> = OnceLock::new();
 
+/// A global reference to the activity. `ndk_context` has only the application
+/// it belongs to, which has none of `MainActivity`'s methods.
+struct Activity(*mut std::ffi::c_void);
+
+// SAFETY: a JNI global reference may be used from any thread.
+unsafe impl Send for Activity {}
+// SAFETY: as above.
+unsafe impl Sync for Activity {}
+
+/// Set as [`run`] starts, before anything here can be called.
+static ACTIVITY: OnceLock<Activity> = OnceLock::new();
+
 fn inbox<T>(read: impl FnOnce(&mut Inbox) -> T) -> T {
     read(&mut INBOX.lock().unwrap_or_else(PoisonError::into_inner))
 }
@@ -63,13 +75,14 @@ fn with_activity<T>(
     what: &str,
     call: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> jni::errors::Result<T>,
 ) -> Option<T> {
-    let context = ndk_context::android_context();
-    // SAFETY: android-activity sets both before `android_main` and keeps the
-    // global reference to the activity for as long as the process runs.
-    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
+    let activity = ACTIVITY.get()?;
+    // SAFETY: android-activity sets it before `android_main` and it stays
+    // valid for as long as the process runs.
+    let vm = unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) }.ok()?;
     let mut env = vm.attach_current_thread().ok()?;
-    // SAFETY: as above. `JObject` does not free the reference it wraps.
-    let activity = unsafe { JObject::from_raw(context.context().cast()) };
+    // SAFETY: android-activity keeps the global reference, and one activity
+    // lasts as long as the process. `JObject` does not free what it wraps.
+    let activity = unsafe { JObject::from_raw(activity.0.cast()) };
     // The interface thread never returns to Java, so nothing else would free
     // the references a call makes.
     let result = env.with_local_frame(16, |env| call(env, &activity));
