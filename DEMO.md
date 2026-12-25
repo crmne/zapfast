@@ -66,10 +66,13 @@ Use `--demo-page rtl-self` for a self-chat of mixed Hebrew, Arabic, and
 English lines.
 Use `--demo-page composer-tools` to preview the WhatsApp-style composer pill
 and its attachment and poll menu, or `--demo-page location` for the location
-dialog with a spot pasted in. `camera` opens the camera to take a photo,
+dialog with a spot pasted in, and `send-contact` for the contact picker
+(`send-contact-confirm` with a contact picked, `send-contact-group` for a group).
+`camera` opens the camera to take a photo,
 with a stock picture in place of a real one, and `camera-failed` shows it
 without a camera. `typing`, `mention`, and
-`emoji-complete` preview the multiline field and inline suggestions.
+`emoji-complete` preview the multiline field and inline suggestions;
+`composer-markup` a draft whose WhatsApp markup is styled as it is typed.
 `mention-everyone` shows the group's synthetic `@all` message with the
 everyone suggestion at the top of the composer list.
 Use `--demo-page blocked` to preview a blocked conversation, `blocked-contacts`
@@ -83,6 +86,8 @@ keeping the chat open and showing the retry error,
 the bubble, `motion-preview` opens the photo in the full-window viewer, and
 `motion-viewer` plays its clip there over the photo. `carousel-viewer` opens a
 carousel card's picture in the viewer, among the card's other pictures.
+`--demo-page group-admin-message-menu` shows a member's recent message in a
+group we run with its menu open, where **Delete for everyone** is offered.
 `--demo-page private-reply-menu` shows a group message's menu with **Reply
 privately**, `private-reply` the sender's chat with the group quote in the
 composer, and `private-reply-locked-source` the same quote while its group is
@@ -121,6 +126,7 @@ include the arrows in a screenshot.
 Use `--demo-page shared-contact` for an offline shared-contact card with synthetic
 vCard data, or `--demo-page interactive` for text and button messages, or
 `--demo-page interactive-media` for messages with an image, and
+`--demo-page interactive-document` for PDF and ZIP attachments,
 `--demo-page interactive-list` for a list message,
 `--demo-page interactive-list-dialog` for its grouped choice dialog, `--demo-page carousel`
 for a scrolling strip or `--demo-page carousel-pair` for two cards, and `--demo-page poll-empty`, `poll-voted`, or `poll-results`

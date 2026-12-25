@@ -3,6 +3,7 @@
 use egui::{Align, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, vec2};
 
 use crate::app::{App, Pending, Staged};
+use crate::bidi::ResponseExt as _;
 use crate::model::Action;
 use crate::theme::{self, Icon};
 
@@ -152,7 +153,7 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                                         )
                                     });
                                     add = button
-                                        .on_hover_text(crate::i18n::gettext(
+                                        .bidi_hover_text(crate::i18n::gettext(
                                             locale,
                                             "Add attachments",
                                         ))
@@ -284,7 +285,7 @@ fn tile(
     }
     let clicked = response.clicked();
     response
-        .on_hover_text(label)
+        .bidi_hover_text(label)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     (clicked, removed)
 }
@@ -304,8 +305,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.painter()
         .rect_filled(ui.available_rect_before_wrap(), 0.0, palette.surface);
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    super::mirror::horizontal(ui, super::mirror::rtl(ui.ctx()), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             ui.add_space(8.0);
             close = theme::icon_button(
                 ui,
@@ -356,13 +357,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             body.add_space((rect.height() / 2.0 - 65.0).max(0.0));
             let (icon, _) = body.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
             theme::paint_icon(&body, Icon::FileText, icon, 54.0, palette.secondary);
-            body.add(egui::Label::new(egui::RichText::new(name).color(palette.text)).wrap());
+            body.add(crate::bidi::label_widget(
+                &body,
+                egui::RichText::new(name).color(palette.text),
+                egui::TextWrapMode::Wrap,
+            ));
             let size = match &item.item {
                 Pending::Picture { .. } => None,
                 Pending::File(path) | Pending::Document(path) => file_size(ui.ctx(), path),
             };
             if let Some(size) = size {
-                body.label(egui::RichText::new(crate::util::bytes(size)).color(palette.secondary));
+                crate::bidi::label(
+                    &mut body,
+                    egui::RichText::new(crate::util::bytes(size)).color(palette.secondary),
+                );
             }
         }
     }

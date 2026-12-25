@@ -7,6 +7,7 @@
 
 pub use fastframe_i18n::{gettext, ngettext, pgettext};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
@@ -30,6 +31,8 @@ pub enum Locale {
     French,
     #[serde(rename = "ru")]
     Russian,
+    #[serde(rename = "uk")]
+    Ukrainian,
     #[serde(rename = "zh-Hans")]
     ChineseSimplified,
     #[serde(rename = "zh-Hant")]
@@ -46,11 +49,17 @@ pub enum Locale {
     Dutch,
     #[serde(rename = "pl")]
     Polish,
+    #[serde(rename = "cs")]
+    Czech,
+    #[serde(rename = "ar")]
+    Arabic,
+    #[serde(rename = "he")]
+    Hebrew,
 }
 
 impl Locale {
     /// Every locale shown in the language picker, in a stable order.
-    pub const ALL: [Locale; 16] = [
+    pub const ALL: [Locale; 20] = [
         Self::English,
         Self::PortugueseBrazil,
         Self::PortuguesePortugal,
@@ -59,6 +68,7 @@ impl Locale {
         Self::Italian,
         Self::French,
         Self::Russian,
+        Self::Ukrainian,
         Self::ChineseSimplified,
         Self::ChineseTraditional,
         Self::Turkish,
@@ -67,7 +77,16 @@ impl Locale {
         Self::Sundanese,
         Self::Dutch,
         Self::Polish,
+        Self::Czech,
+        Self::Arabic,
+        Self::Hebrew,
     ];
+
+    /// Whether the language reads right to left, so the interface is laid
+    /// out mirrored: what sits on the left for English sits on the right.
+    pub fn rtl(self) -> bool {
+        matches!(self, Self::Arabic | Self::Hebrew)
+    }
 
     /// The language's own name, for the picker.
     pub fn label(self) -> &'static str {
@@ -80,6 +99,7 @@ impl Locale {
             Self::Italian => "Italiano",
             Self::French => "Français",
             Self::Russian => "Русский",
+            Self::Ukrainian => "Українська",
             Self::ChineseSimplified => "简体中文",
             Self::ChineseTraditional => "繁體中文",
             Self::Turkish => "Türkçe",
@@ -88,6 +108,9 @@ impl Locale {
             Self::Sundanese => "Basa Sunda",
             Self::Dutch => "Nederlands",
             Self::Polish => "Polski",
+            Self::Czech => "Čeština",
+            Self::Arabic => "العربية",
+            Self::Hebrew => "עברית",
         }
     }
 
@@ -117,12 +140,16 @@ impl Locale {
             "it" => Self::Italian,
             "fr" => Self::French,
             "ru" => Self::Russian,
+            "uk" => Self::Ukrainian,
             "tr" => Self::Turkish,
             "id" => Self::Indonesian,
             "jv" => Self::Javanese,
             "su" => Self::Sundanese,
             "nl" => Self::Dutch,
             "pl" => Self::Polish,
+            "cs" => Self::Czech,
+            "ar" => Self::Arabic,
+            "he" | "iw" => Self::Hebrew,
             "zh" => match (tag.script.as_deref(), tag.region.as_deref()) {
                 // An explicit script decides on its own: a tag that asks for
                 // Simplified and names a region where Traditional is the
@@ -152,6 +179,7 @@ impl fastframe_i18n::Locale for Locale {
             Self::French => Some(&fr::Translator),
             Self::Italian => Some(&it::Translator),
             Self::Russian => Some(&ru::Translator),
+            Self::Ukrainian => Some(&uk::Translator),
             Self::ChineseSimplified => Some(&zh_hans::Translator),
             Self::ChineseTraditional => Some(&zh_hant::Translator),
             Self::Turkish => Some(&tr::Translator),
@@ -160,9 +188,56 @@ impl fastframe_i18n::Locale for Locale {
             Self::Sundanese => Some(&su::Translator),
             Self::Dutch => Some(&nl::Translator),
             Self::Polish => Some(&pl::Translator),
+            Self::Czech => Some(&cs::Translator),
+            Self::Arabic => Some(&ar::Translator),
+            Self::Hebrew => Some(&he::Translator),
             Self::English => None,
         }
     }
+}
+
+/// Uses the general translation until a locale has translated the new context.
+pub(crate) fn pgettext_with_fallback(
+    locale: Locale,
+    context: &'static str,
+    source: &'static str,
+) -> Cow<'static, str> {
+    let Some(catalog) = fastframe_i18n::Locale::catalog(locale) else {
+        return Cow::Borrowed(source);
+    };
+    let translated = catalog.translate(source, Some(context));
+    if translated == source {
+        catalog.translate(source, None)
+    } else {
+        translated
+    }
+}
+
+/// Puts the values in place of the `{key}`s of a translated text, all at
+/// once: a name that itself holds `{group}` is not filled in again.
+pub(crate) fn fill(text: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let known = values.iter().find_map(|(key, value)| {
+            let after = rest[1..].strip_prefix(*key)?.strip_prefix('}')?;
+            Some((*value, after))
+        });
+        match known {
+            Some((value, after)) => {
+                out.push_str(value);
+                rest = after;
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The first supported language the operating system prefers, falling back
@@ -187,6 +262,94 @@ pub fn resolve(interface_language: Option<Locale>) -> Locale {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filled_in_value_is_not_filled_in_again() {
+        assert_eq!(
+            fill(
+                "{name} left {group}, {other} {",
+                &[("name", "{group}"), ("group", "{name}")]
+            ),
+            "{group} left {name}, {other} {"
+        );
+    }
+
+    /// A translation into a right-to-left language that opens with a Latin
+    /// word, such as a key's name, needs a right-to-left mark before it, or
+    /// the whole line is laid out left to right.
+    #[test]
+    fn right_to_left_translations_read_right_to_left() {
+        for (name, catalog) in [
+            ("ar", include_str!("../assets/i18n/ar.po")),
+            ("he", include_str!("../assets/i18n/he.po")),
+        ] {
+            for entry in catalog.split("\n\n").skip(1) {
+                if entry
+                    .lines()
+                    .any(|line| line.starts_with("#,") && line.contains("fuzzy"))
+                {
+                    continue;
+                }
+                let Some(at) = entry.find("msgstr") else {
+                    continue;
+                };
+                for text in entry[at..].split("msgstr").skip(1) {
+                    let text = text
+                        .lines()
+                        .filter_map(|line| Some(line.split_once('"')?.1.rsplit_once('"')?.0))
+                        .collect::<String>()
+                        .replace("\\n", "\n");
+                    if text.contains(crate::bidi::is_rtl) {
+                        // What fills a placeholder brings its own direction.
+                        let words: String = text
+                            .split('{')
+                            .map(|part| part.split_once('}').map_or(part, |(_, after)| after))
+                            .collect();
+                        assert!(!crate::bidi::starts_left_to_right(&words), "{name}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hebrew_is_detected_and_preserved_as_a_language_choice() {
+        for identifier in ["he", "he-IL", "he_IL.UTF-8", "iw", "iw-IL"] {
+            assert_eq!(Locale::from_system(identifier), Some(Locale::Hebrew));
+        }
+        assert!(Locale::ALL.contains(&Locale::Hebrew));
+        assert_eq!(Locale::Hebrew.label(), "עברית");
+        assert_eq!(serde_json::to_string(&Locale::Hebrew).unwrap(), "\"he\"");
+        assert_eq!(
+            serde_json::from_str::<Locale>("\"he\"").unwrap(),
+            Locale::Hebrew
+        );
+        assert_eq!(resolve(Some(Locale::Hebrew)), Locale::Hebrew);
+    }
+
+    #[test]
+    fn hebrew_distinguishes_message_fields_actions_and_statuses() {
+        let he = Locale::Hebrew;
+        assert_eq!(gettext(he, "Message"), "שליחת הודעה");
+        assert_eq!(
+            pgettext_with_fallback(he, "composer field", "Message"),
+            "הודעה"
+        );
+        assert_eq!(gettext(he, "Unread"), "לא נקראו");
+        assert_eq!(
+            pgettext_with_fallback(he, "message status", "Unread"),
+            "לא נקראה"
+        );
+        assert_eq!(gettext(he, "Starred"), "מסומנות בכוכב");
+        assert_eq!(
+            pgettext_with_fallback(he, "message status", "Starred"),
+            "ההודעה סומנה בכוכב"
+        );
+        assert_eq!(
+            pgettext_with_fallback(Locale::German, "message status", "Unread"),
+            "Ungelesen"
+        );
+    }
 
     #[test]
     fn dutch_is_detected_and_preserved_as_a_language_choice() {
@@ -283,6 +446,53 @@ mod tests {
     }
 
     #[test]
+    fn arabic_is_detected_and_preserved_as_a_language_choice() {
+        for identifier in ["ar", "ar-SA", "ar-EG", "ar_SA.UTF-8", "ar_AE.UTF-8"] {
+            assert_eq!(Locale::from_system(identifier), Some(Locale::Arabic));
+        }
+        assert!(Locale::ALL.contains(&Locale::Arabic));
+        assert_eq!(Locale::Arabic.label(), "العربية");
+        assert_eq!(serde_json::to_string(&Locale::Arabic).unwrap(), "\"ar\"");
+        assert_eq!(
+            serde_json::from_str::<Locale>("\"ar\"").unwrap(),
+            Locale::Arabic
+        );
+        assert_eq!(resolve(Some(Locale::Arabic)), Locale::Arabic);
+    }
+
+    /// Arabic has six plural forms: zero, one, two, a few (3 to 10 in the
+    /// last two digits), many (11 to 99 in the last two digits), and the
+    /// rest, such as 100 to 102.
+    #[test]
+    fn arabic_catalog_translates_plain_contextual_and_plural_messages() {
+        assert_eq!(gettext(Locale::Arabic, "Search"), "بحث");
+        assert_eq!(gettext(Locale::Arabic, "Settings"), "الإعدادات");
+        assert_eq!(gettext(Locale::Arabic, "About"), "حول");
+        assert_eq!(pgettext(Locale::Arabic, "profile", "About"), "النبذة");
+        assert_eq!(pgettext(Locale::Arabic, "mention", "all"), "الجميع");
+        let missing = "A string nobody has translated";
+        assert_eq!(gettext(Locale::Arabic, missing), missing);
+        for (count, expected) in [
+            (0, "لا أعضاء"),
+            (1, "عضو واحد"),
+            (2, "عضوان"),
+            (3, "{} أعضاء"),
+            (10, "{} أعضاء"),
+            (11, "{} عضوًا"),
+            (99, "{} عضوًا"),
+            (100, "{} عضو"),
+            (102, "{} عضو"),
+            (103, "{} أعضاء"),
+            (111, "{} عضوًا"),
+        ] {
+            assert_eq!(
+                ngettext(Locale::Arabic, "{} member", "{} members", count),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn system_locales_map_to_the_right_catalog() {
         assert_eq!(Locale::from_system("pt-BR"), Some(Locale::PortugueseBrazil));
         assert_eq!(
@@ -313,6 +523,7 @@ mod tests {
         assert_eq!(Locale::from_system("it-IT"), Some(Locale::Italian));
         assert_eq!(Locale::from_system("fr-FR"), Some(Locale::French));
         assert_eq!(Locale::from_system("ru-RU"), Some(Locale::Russian));
+        assert_eq!(Locale::from_system("uk-UA"), Some(Locale::Ukrainian));
         assert_eq!(
             Locale::from_system("zh-Hans"),
             Some(Locale::ChineseSimplified)
@@ -373,6 +584,9 @@ mod tests {
         assert_eq!(Locale::from_system("jv"), Some(Locale::Javanese));
         assert_eq!(Locale::from_system("su-ID"), Some(Locale::Sundanese));
         assert_eq!(Locale::from_system("su"), Some(Locale::Sundanese));
+        assert_eq!(Locale::from_system("cs-CZ"), Some(Locale::Czech));
+        assert_eq!(Locale::from_system("cs_CZ.UTF-8"), Some(Locale::Czech));
+        assert_eq!(Locale::from_system("cs"), Some(Locale::Czech));
         assert_eq!(Locale::from_system("en-US"), Some(Locale::English));
         assert_eq!(Locale::from_system("ja-JP"), None);
         assert_eq!(Locale::default(), Locale::English);
@@ -413,6 +627,47 @@ mod tests {
         let missing = "A string nobody has translated";
         assert_eq!(gettext(Locale::PortugueseBrazil, missing), missing);
         assert_eq!(gettext(Locale::German, missing), missing);
+    }
+
+    #[test]
+    fn theme_choices_use_the_ukrainian_catalog() {
+        assert_eq!(gettext(Locale::Ukrainian, "Follow system"), "Як у системі");
+        assert_eq!(gettext(Locale::Ukrainian, "Light"), "Світла");
+        assert_eq!(gettext(Locale::Ukrainian, "Dark"), "Темна");
+        assert_eq!(
+            crate::settings::ThemeChoice::Messages.said(Locale::Ukrainian),
+            "Messages"
+        );
+        assert_eq!(gettext(Locale::Ukrainian, "Messages"), "Повідомлення");
+    }
+
+    #[test]
+    fn typing_activity_uses_the_ukrainian_catalog() {
+        assert_eq!(gettext(Locale::Ukrainian, "typing…"), "друкує…");
+        assert_eq!(
+            gettext(Locale::Ukrainian, "{name} is typing…"),
+            "{name} друкує…"
+        );
+        assert_eq!(
+            gettext(Locale::Ukrainian, "{names} and {last} are typing…"),
+            "{names} і {last} друкують…"
+        );
+    }
+
+    #[test]
+    fn presence_and_group_statuses_use_the_ukrainian_catalog() {
+        assert_eq!(gettext(Locale::Ukrainian, "online"), "у мережі");
+        assert_eq!(gettext(Locale::Ukrainian, "Group"), "Група");
+        assert_eq!(gettext(Locale::Ukrainian, "Muted"), "Без звуку");
+        assert_eq!(
+            gettext(Locale::Ukrainian, "Muted until {}"),
+            "Без звуку до {}"
+        );
+        assert_eq!(gettext(Locale::Ukrainian, "admins"), "адміни");
+        assert_eq!(
+            gettext(Locale::Ukrainian, "Only {admins} can send messages"),
+            "Лише {admins} можуть писати"
+        );
     }
 
     /// Checks that private reply controls use dedicated translated catalog entries.
@@ -469,6 +724,11 @@ mod tests {
                 Locale::Sundanese,
                 "Waler sacara pribadi",
                 "Pesen grup asli teu sadia",
+            ),
+            (
+                Locale::Czech,
+                "Odpovědět soukromě",
+                "Původní zpráva ze skupiny není k dispozici",
             ),
             (
                 Locale::Turkish,
@@ -558,6 +818,27 @@ mod tests {
     }
 
     #[test]
+    fn czech_catalog_translates_common_interface_text_and_plural_forms() {
+        assert_eq!(gettext(Locale::Czech, "Chats"), "Chaty");
+        assert_eq!(gettext(Locale::Czech, "Search"), "Hledat");
+        assert_eq!(gettext(Locale::Czech, "Settings"), "Nastavení");
+        assert_eq!(gettext(Locale::Czech, "Type a message"), "Napište zprávu");
+        assert_eq!(gettext(Locale::Czech, "Today"), "Dnes");
+        assert_eq!(
+            ngettext(Locale::Czech, "{} member", "{} members", 1),
+            "{} člen"
+        );
+        assert_eq!(
+            ngettext(Locale::Czech, "{} member", "{} members", 3),
+            "{} členové"
+        );
+        assert_eq!(
+            ngettext(Locale::Czech, "{} member", "{} members", 5),
+            "{} členů"
+        );
+    }
+
+    #[test]
     fn german_catalog_translates_the_pilot() {
         assert_eq!(gettext(Locale::German, "Chats"), "Chats");
         assert_eq!(gettext(Locale::German, "Search"), "Suchen");
@@ -598,6 +879,11 @@ mod tests {
         assert_eq!(
             gettext(Locale::Italian, "Type a message"),
             "Scrivi un messaggio"
+        );
+        // The empty-chat prompt was English in Italian until #1432.
+        assert_eq!(
+            gettext(Locale::Italian, "Select a chat on the left."),
+            "Seleziona una delle chat a sinistra."
         );
         assert_eq!(gettext(Locale::Russian, "Today"), "Сегодня");
     }

@@ -8,6 +8,7 @@
 use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext};
 use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
 use crate::theme::{self, Icon, Palette};
@@ -130,6 +131,24 @@ pub fn grouped(statuses: &[StatusUpdate]) -> Vec<Group> {
     groups
 }
 
+/// Names are resolved when drawn, so contact changes also reach posts that
+/// were filed earlier. Keep the archived label when there is no saved name.
+fn groups_for_app(app: &App) -> Vec<Group> {
+    let mut groups = grouped(&app.statuses);
+    for group in &mut groups {
+        if !group.ours()
+            && let Some(name) = app
+                .contacts
+                .get(&group.sender)
+                .and_then(|contact| contact.full_name.as_ref())
+                .filter(|name| !name.trim().is_empty())
+        {
+            group.name.clone_from(name);
+        }
+    }
+    groups
+}
+
 /// Stable id of a poster's row, for tests.
 pub fn row_id(sender: &str) -> egui::Id {
     egui::Id::unique(("status-row", sender))
@@ -139,7 +158,7 @@ pub fn row_id(sender: &str) -> egui::Id {
 pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     schedule_expiry(ui.ctx(), &app.statuses);
-    let groups = grouped(&app.statuses);
+    let groups = groups_for_app(app);
     let mut actions = Vec::new();
     // The rows start right under the header, as the chat header's line.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -205,6 +224,10 @@ fn row_summary(locale: Locale, group: &Group) -> String {
 /// (the accent's while something is unseen), their name, what they posted,
 /// and when.
 fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>) {
+    super::mirror::row(ui, |ui| row_ltr(app, ui, group, actions))
+}
+
+fn row_ltr(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>) {
     use super::chats::row_layout as layout;
     let palette = app.palette;
     let locale = app.locale;
@@ -273,9 +296,9 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
     } else {
         (palette.dim, palette.dim)
     };
-    let stamp = ui
-        .painter()
-        .layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), stamp_color);
+    let stamp =
+        ui.painter()
+            .bidi_layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), stamp_color);
     let name_top = rect.top() + layout::NAME_TOP;
     ui.painter().galley(
         pos2(right - stamp.size().x, name_top + 1.0),
@@ -355,11 +378,19 @@ fn header(
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             let room = super::pane::caption_header(ui, vec2(14.0, 8.0));
-            ui.horizontal(|ui| {
+            // The window's caption buttons keep their corners, so the room
+            // for them stays on its side when the row is mirrored.
+            let rtl = super::mirror::rtl(ui.ctx());
+            super::mirror::horizontal(ui, rtl, |ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(room.right);
+                let (start, end) = if rtl {
+                    (room.right, room.left)
+                } else {
+                    (room.left, room.right)
+                };
+                ui.add_space(start);
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+                    ui.add_space(end);
                     close = theme::icon_button(
                         ui,
                         Icon::X,
@@ -369,20 +400,21 @@ fn header(
                         gettext(app.locale, "Close").as_ref(),
                     )
                     .clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
                         if let Some((name, id)) = person {
                             let picture = app.avatar(id);
                             widgets::avatar(ui, &palette, name, id, 40.0, picture.as_deref());
                             ui.add_space(4.0);
                         }
                         let width = ui.available_width().max(1.0);
+                        let start = if rtl { Align::Max } else { Align::Min };
                         ui.allocate_ui_with_layout(
                             vec2(width, 40.0),
                             match subtitle {
                                 // The name and the line under it align with
                                 // the picture's edges, as the chat header's.
-                                Some(_) => Layout::top_down(Align::Min),
-                                None => Layout::left_to_right(Align::Center),
+                                Some(_) => super::mirror::down(ui),
+                                None => super::mirror::from_start(ui, Align::Center),
                             },
                             |ui| match subtitle {
                                 Some(subtitle) => {
@@ -392,7 +424,7 @@ fn header(
                                         theme::semibold(15.0),
                                         palette.text,
                                     );
-                                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                                    ui.with_layout(Layout::bottom_up(start), |ui| {
                                         widgets::rich_text(
                                             ui,
                                             subtitle,
@@ -454,7 +486,7 @@ pub(crate) fn card_rect_id() -> egui::Id {
 fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     let palette = app.palette;
     let locale = app.locale;
-    let groups = grouped(&app.statuses);
+    let groups = groups_for_app(app);
     let Some(group) = groups
         .into_iter()
         .find(|group| group.sender == sender && !group.statuses.is_empty())
@@ -968,7 +1000,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
             ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), CONTROLS),
-                Layout::left_to_right(Align::Center),
+                super::mirror::from_start(ui, Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     if theme::icon_button(
@@ -983,7 +1015,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                     {
                         app.status_image = None;
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
                         let post = ui.add_enabled_ui(!posting, |ui| {
                             theme::icon_button(
@@ -1003,11 +1035,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                                 caption,
                             });
                         }
+                        let hint = gettext(locale, "Caption");
                         ui.add(
                             egui::TextEdit::singleline(&mut app.status_caption)
-                                .hint_text(gettext(locale, "Caption").as_ref())
+                                .bidi_hint_text(ui, &*hint, egui::FontSelection::Default)
                                 .desired_width(ui.available_width()),
-                        );
+                        )
+                        .bidi_hint(&hint);
                     });
                 },
             );
@@ -1016,28 +1050,32 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
         ui.painter()
             .rect_filled(card, radius, background_color(app.status_background));
         let mut field = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(PAD)));
-        field.add(
-            egui::TextEdit::multiline(&mut app.status_text)
-                .hint_text(
-                    RichText::new(gettext(locale, "Type a status").as_ref())
-                        .color(Color32::from_white_alpha(160)),
-                )
-                .text_color(Color32::WHITE)
-                .font(theme::semibold(18.0))
-                .align(egui::Align2::CENTER_TOP)
-                .min_size(card.shrink(PAD).size())
-                .desired_width(f32::INFINITY)
-                .frame(egui::Frame::NONE),
-        );
+        let hint = gettext(locale, "Type a status");
+        field
+            .add(
+                egui::TextEdit::multiline(&mut app.status_text)
+                    .bidi_hint_text(
+                        ui,
+                        RichText::new(&*hint).color(Color32::from_white_alpha(160)),
+                        theme::semibold(18.0),
+                    )
+                    .text_color(Color32::WHITE)
+                    .font(theme::semibold(18.0))
+                    .align(egui::Align2::CENTER_TOP)
+                    .min_size(card.shrink(PAD).size())
+                    .desired_width(f32::INFINITY)
+                    .frame(egui::Frame::NONE),
+            )
+            .bidi_hint(&hint);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), CONTROLS),
-            Layout::left_to_right(Align::Center),
+            super::mirror::from_start(ui, Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for background in BACKGROUNDS {
                     swatch(app, ui, background);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     let ready = !posting && !app.status_text.trim().is_empty();
                     let post = ui.add_enabled_ui(ready, |ui| {
@@ -1090,7 +1128,7 @@ fn swatch(app: &mut App, ui: &mut egui::Ui, background: u32) {
     });
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(name.as_ref());
+        .bidi_hover_text(name.as_ref());
     ui.painter()
         .circle_filled(rect.center(), 11.0, background_color(background));
     if selected {
@@ -1174,6 +1212,65 @@ mod tests {
         );
         assert_eq!(ada.unseen(), 1);
         assert_eq!(ada.latest(), now - 100);
+    }
+
+    #[test]
+    fn updates_prefer_current_saved_names_without_changing_the_posts() {
+        use crate::model::Contact;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let now = crate::util::now();
+        let saved = "12025550101@s.whatsapp.net";
+        let unsaved = "12025550102@s.whatsapp.net";
+        let unnamed = "12025550103@s.whatsapp.net";
+        let own = "me@s.whatsapp.net";
+        let post = |sender, name: Option<&str>| {
+            let mut post = status(sender, sender, now, false);
+            post.sender_name = name.map(str::to_owned);
+            post
+        };
+        app.statuses = vec![
+            post(saved, Some("Profile name")),
+            post(unsaved, Some("Visitor")),
+            post(unnamed, None),
+            post(own, Some("My profile")),
+        ];
+        let contact = |id: &str, name: Option<&str>| Contact {
+            id: id.into(),
+            full_name: name.map(str::to_owned),
+            push_name: Some("Profile name".into()),
+            saved: name.is_some(),
+            ..Contact::default()
+        };
+        for entry in [
+            contact(saved, Some("Saved name")),
+            contact(unsaved, None),
+            contact(unnamed, Some("   ")),
+            contact(own, Some("Own address-book name")),
+        ] {
+            app.contacts.insert(entry.id.clone(), entry);
+        }
+
+        let title = |app: &App, sender| {
+            groups_for_app(app)
+                .into_iter()
+                .find(|group| group.sender == sender)
+                .unwrap()
+                .title(Locale::English)
+        };
+        assert_eq!(title(&app, saved), "Saved name");
+        assert_eq!(title(&app, unsaved), "Visitor");
+        assert_eq!(title(&app, unnamed), "12025550103");
+        assert_eq!(title(&app, own), "My status");
+
+        app.contacts
+            .insert(saved.into(), contact(saved, Some("New name")));
+        assert_eq!(title(&app, saved), "New name");
+        assert_eq!(app.statuses[0].sender_name.as_deref(), Some("Profile name"));
     }
 
     #[test]

@@ -39,6 +39,9 @@ pub struct Account {
     pub me_about: Option<String>,
     /// The phone's "Disable link previews", for this account.
     pub link_previews_disabled: bool,
+    /// The warning on screen that this account's phone does not answer. Every
+    /// account shares one toast, taken back once none has it up.
+    pub phone_silent: Option<String>,
     pub chats: Vec<Chat>,
     pub contacts: HashMap<String, Contact>,
     pub conversations: HashMap<ChatId, Conversation>,
@@ -48,6 +51,10 @@ pub struct Account {
     pub(crate) prefetch_sent: Option<(bool, Option<ChatId>)>,
     pub scroll_chat_into_view: Option<ChatId>,
     pub drafts: HashMap<ChatId, String>,
+    /// Chats whose stored draft this session has taken over or replaced. The
+    /// worker sends the stored drafts with every chat list, and from then on
+    /// they only repeat what the reader may have changed since.
+    pub(crate) settled_drafts: RefCell<HashSet<ChatId>>,
     /// Whether the open chat had a draft when opened. Keep its list priority
     /// stable while the reader types, clears, or sends that draft.
     pub(crate) open_draft_priority: bool,
@@ -64,6 +71,9 @@ pub struct Account {
     pub(crate) chat_export_allowed_sent: Option<bool>,
     pub(crate) attachment_drafts: HashMap<ChatId, AttachmentDraft>,
     pub(crate) draft_mentions: HashMap<ChatId, Vec<ComposerMention>>,
+    /// A voice message the worker refused, kept with its chat so it can be
+    /// sent again from that chat or discarded.
+    pub(crate) unsent_voice: Option<(ChatId, Vec<f32>)>,
     pub search: String,
     pub search_selected: Option<ChatId>,
     pub search_hits: Vec<Message>,
@@ -75,6 +85,8 @@ pub struct Account {
     /// microseconds, and repeating it for every chat on every frame made the
     /// whole window slow for as long as the search was open.
     pub search_keys: RefCell<HashMap<String, String>>,
+    /// The open forwarding picker can outgrow the shared phone formatting cache.
+    pub forward_titles: RefCell<HashMap<ChatId, String>>,
     pub typing: HashMap<ChatId, Vec<(String, ChatActivity, Instant)>>,
     pub presence: HashMap<String, crate::app::Presence>,
     pub account_receipts_off: bool,
@@ -256,6 +268,7 @@ impl Account {
             me_name: None,
             me_about: None,
             link_previews_disabled: false,
+            phone_silent: None,
             chats: Vec::new(),
             contacts: HashMap::new(),
             conversations: HashMap::new(),
@@ -263,6 +276,7 @@ impl Account {
             prefetch_sent: None,
             scroll_chat_into_view: None,
             drafts: HashMap::new(),
+            settled_drafts: RefCell::default(),
             open_draft_priority: false,
             storage_stats: None,
             storage_token: 0,
@@ -272,11 +286,13 @@ impl Account {
             chat_export_allowed_sent: None,
             draft_mentions: HashMap::new(),
             attachment_drafts: HashMap::new(),
+            unsent_voice: None,
             search: String::new(),
             search_selected: None,
             search_hits: Vec::new(),
             search_due: None,
             search_keys: RefCell::new(HashMap::new()),
+            forward_titles: RefCell::default(),
             typing: HashMap::new(),
             presence: HashMap::new(),
             account_receipts_off: false,
