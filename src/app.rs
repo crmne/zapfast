@@ -5071,7 +5071,14 @@ impl App {
                         if owns_dialog {
                             self.dialog = None;
                             self.subgroup_create.reset_form();
-                            self.actions.push(Action::OpenChat(subgroup_id));
+                            if self.app_lock.is_locked() {
+                                self.app_lock.defer(crate::app_lock::Deferred::OpenChat {
+                                    account: self.account().id.clone(),
+                                    chat: subgroup_id,
+                                });
+                            } else {
+                                self.actions.push(Action::OpenChat(subgroup_id));
+                            }
                         }
                         self.toast(
                             crate::i18n::gettext(self.locale, "Created community group.").as_ref(),
@@ -13273,6 +13280,7 @@ impl App {
         use crate::app_lock::Deferred;
         let account = match &request {
             Deferred::Message(target) => target.account.clone(),
+            Deferred::OpenChat { account, .. } => account.clone(),
             Deferred::Chat(_) | Deferred::Invite(_) => here.clone(),
         };
         self.actions.push(Action::SwitchAccount(account));
@@ -13286,6 +13294,9 @@ impl App {
                         message,
                     });
                 }
+            }
+            Deferred::OpenChat { chat, .. } => {
+                self.actions.push(Action::OpenChat(chat));
             }
             Deferred::Chat(request) => {
                 self.actions.push(Action::ShowWindow);
@@ -13310,6 +13321,11 @@ impl App {
                     .push(Action::OpenUrl(format!("https://chat.whatsapp.com/{code}")));
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unlock_for_test(&mut self) {
+        self.app_lock_outcome(crate::app_lock::Outcome::Unlock(true));
     }
 
     /// Applies what the password thread worked out.
