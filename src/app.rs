@@ -3711,6 +3711,29 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Position of `community_id` in the manual pinned list for the active account, if pinned.
+    pub fn pinned_community_index(&self, community_id: &str) -> Option<usize> {
+        self.account()
+            .settings
+            .pinned_communities
+            .iter()
+            .position(|id| id == community_id)
+    }
+
+    /// Whether `community_id` is pinned in the Communities tab for the active account.
+    pub fn is_community_pinned(&self, community_id: &str) -> bool {
+        self.pinned_community_index(community_id).is_some()
+    }
+
+    /// Whether `community_id` is collapsed in the Communities tab for the active account.
+    pub fn is_community_collapsed(&self, community_id: &str) -> bool {
+        self.account()
+            .settings
+            .collapsed_communities
+            .iter()
+            .any(|id| id == community_id)
+    }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -6629,6 +6652,9 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.account_mut().settings.pinned_communities.clear();
+                self.account_mut().settings.collapsed_communities.clear();
+                self.account_mut().mark_settings_dirty();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -11529,6 +11555,40 @@ impl App {
                 self.show_starred = false;
                 if self.page != Page::Communities {
                     self.apply(Action::Open(Page::Communities), ctx);
+                }
+            }
+            Action::TogglePinCommunity(community) => {
+                let pinned = &mut self.account_mut().settings.pinned_communities;
+                if let Some(pos) = pinned.iter().position(|id| id == &community) {
+                    pinned.remove(pos);
+                } else {
+                    pinned.push(community);
+                }
+                self.account_mut().mark_settings_dirty();
+            }
+            Action::ToggleCollapseCommunity(community) => {
+                let collapsed = &mut self.account_mut().settings.collapsed_communities;
+                if let Some(pos) = collapsed.iter().position(|id| id == &community) {
+                    collapsed.remove(pos);
+                } else {
+                    collapsed.push(community);
+                }
+                self.account_mut().mark_settings_dirty();
+            }
+            Action::MovePinnedCommunity { community, up } => {
+                let known: HashSet<ChatId> =
+                    self.communities.iter().map(|c| c.id.clone()).collect();
+                let pinned = &mut self.account_mut().settings.pinned_communities;
+                if let Some(pos) = pinned.iter().position(|id| id == &community) {
+                    let target = if up {
+                        (0..pos).rev().find(|&i| known.contains(&pinned[i]))
+                    } else {
+                        ((pos + 1)..pinned.len()).find(|&i| known.contains(&pinned[i]))
+                    };
+                    if let Some(next) = target {
+                        pinned.swap(pos, next);
+                        self.account_mut().mark_settings_dirty();
+                    }
                 }
             }
             Action::JoinCommunitySubgroup {

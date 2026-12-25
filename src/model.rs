@@ -4429,6 +4429,15 @@ pub enum Action {
     SelectCommunity(Option<ChatId>),
     /// Opens the Communities tab focused on a specific community.
     OpenCommunity(ChatId),
+    /// Pins or unpins a community at the top of the Communities tab (stored locally per account).
+    TogglePinCommunity(ChatId),
+    /// Moves a pinned community up or down within the pinned order.
+    MovePinnedCommunity {
+        community: ChatId,
+        up: bool,
+    },
+    /// Collapses or expands a community's subgroup list in the Communities tab.
+    ToggleCollapseCommunity(ChatId),
     /// Joins a subgroup inside a community.
     JoinCommunitySubgroup {
         community: ChatId,
