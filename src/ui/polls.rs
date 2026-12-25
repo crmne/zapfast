@@ -3,7 +3,7 @@
 use super::widgets;
 use crate::app::App;
 use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
-use crate::model::{Action, Content, Dialog, Message, PollState};
+use crate::model::{Action, Content, Message, PollState};
 use crate::theme::{self, Icon, Palette};
 use egui::{Align, Layout, Sense, Stroke, pos2, vec2};
 
@@ -204,7 +204,7 @@ pub fn ballot(
             let question = widgets::line(
                 ui,
                 question,
-                theme::semibold(14.0),
+                theme::semibold(15.0),
                 palette.text,
                 width,
                 usize::MAX,
@@ -220,7 +220,7 @@ pub fn ballot(
                 } else {
                     crate::i18n::gettext(locale, "Select answers")
                 },
-                theme::regular(11.5),
+                theme::regular(13.0),
                 palette.secondary,
             );
             ui.add_space(4.0);
@@ -247,7 +247,9 @@ pub fn ballot(
                     if active && response.hovered() {
                         ui.painter().rect_filled(rect, 5.0, palette.surface_hover);
                     }
-                    let center = pos2(rect.left() + 10.0, rect.top() + 16.0);
+                    // The choice's mark and count sit on its first line.
+                    let line = label.size().y / label.galley.rows.len().max(1) as f32;
+                    let center = pos2(rect.left() + 10.0, rect.top() + 6.0 + line / 2.0);
                     if selected {
                         ui.painter().circle_filled(center, 8.0, palette.accent);
                         theme::paint_icon(
@@ -372,81 +374,6 @@ pub fn ballot(
             chat: message.chat.clone(),
             message: message.id.clone(),
         });
-    }
-}
-
-/// The message timestamp stays above this full-width action, like interactive cards.
-pub fn results_button(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    locale: crate::i18n::Locale,
-    message: &Message,
-    width: f32,
-    actions: &mut Vec<Action>,
-) {
-    let Content::Poll { state, .. } = &message.content else {
-        return;
-    };
-    let enabled = state.voters > 0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 39.0), Sense::hover());
-    let rect = rect.expand2(vec2(10.0, 0.0));
-    let rect = egui::Rect::from_min_max(rect.min, rect.max + vec2(0.0, 5.0));
-    let response = ui.interact(
-        rect,
-        super::conversation::bubble_id(&message.chat, &message.id).with("poll-results"),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let show_votes = crate::i18n::gettext(locale, "Show votes");
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, show_votes.as_ref())
-    });
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            super::conversation::bubble_id(&message.chat, &message.id).with("poll-results-rect"),
-            rect,
-        )
-    });
-    if enabled && (response.hovered() || response.has_focus()) {
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius {
-                sw: 10,
-                se: 10,
-                ..Default::default()
-            },
-            palette.text.gamma_multiply(0.04),
-        );
-    }
-    ui.painter().hline(
-        rect.x_range(),
-        rect.top(),
-        Stroke::new(1.0, palette.secondary.gamma_multiply(0.2)),
-    );
-    ui.painter().bidi_text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        crate::i18n::gettext(locale, "Show votes"),
-        theme::medium(13.5),
-        if enabled {
-            palette.link
-        } else {
-            palette.secondary
-        },
-    );
-    theme::reveal_focus(&response);
-    if enabled
-        && response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-    {
-        actions.push(Action::ShowDialog(Dialog::PollResults {
-            chat: message.chat.clone(),
-            message: message.id.clone(),
-        }));
     }
 }
 

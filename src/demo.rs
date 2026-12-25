@@ -7062,7 +7062,9 @@ mod tests {
             render(&mut app, &ctx);
             let bubble = crate::ui::conversation::bubble_id(SAMPLES[0].id, "poll-demo");
             let rect = ctx
-                .data(|data| data.get_temp::<egui::Rect>(bubble.with("poll-results-rect")))
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(bubble.with(("card-button", 0usize)).with("rect"))
+                })
                 .unwrap();
             let click = |pressed| egui::Event::PointerButton {
                 pos: rect.center(),
@@ -11465,7 +11467,7 @@ mod tests {
         let rect = |part: egui::Id| ctx.data(|data| data.get_temp::<egui::Rect>(part));
         let bubble = |message: &str| crate::ui::conversation::bubble_id(chat, message);
         let button = |message: &str, index: usize| {
-            rect(bubble(message).with(("contact-button", index)).with("rect"))
+            rect(bubble(message).with(("card-button", index)).with("rect"))
         };
         let whole =
             rect(bubble("shared-contact").with("rect")).expect("the received card is drawn");
@@ -11508,6 +11510,50 @@ mod tests {
             Some(known.id),
             "it opens the chat"
         );
+    }
+
+    /// Every card ends in buttons that share the whole foot of its bubble, and
+    /// one that leads nowhere cannot be clicked.
+    #[test]
+    fn the_buttons_of_cards_fill_the_foot_of_their_bubbles() {
+        let chat = SAMPLES[0].id;
+        for (page, index, leads_on) in [
+            ("cards", 1, true),
+            ("cards", 2, true),
+            ("cards", 3, true),
+            ("cards", 5, true),
+            ("cards-more", 0, true),
+            ("cards-more", 1, true),
+            ("cards-more", 2, true),
+            ("cards-more", 4, true),
+            ("cards-more", 5, false),
+        ] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            app.settings.auto_download = false;
+            // Alone in the chat, the card is on screen whole.
+            let id = format!("card-{index}");
+            let conversation = app.conversations.get_mut(chat).unwrap();
+            conversation.messages.retain(|message| message.id == id);
+            render(&mut app, &ctx);
+            render(&mut app, &ctx);
+            let bubble = crate::ui::conversation::bubble_id(chat, &id);
+            let rect = |part: egui::Id| ctx.data(|data| data.get_temp::<egui::Rect>(part));
+            let whole = rect(bubble.with("rect")).expect("the card is drawn");
+            let button = bubble.with(("card-button", 0usize));
+            let foot = rect(button.with("rect")).expect("its button is drawn");
+            assert!((foot.width() - whole.width()).abs() < 1.0, "{page} {index}");
+            assert!(
+                (foot.bottom() - whole.bottom()).abs() < 1.0,
+                "{page} {index}"
+            );
+            assert!(rect(bubble.with(("card-button", 1usize)).with("rect")).is_none());
+
+            let response = ctx.read_response(button).expect("the button is there");
+            assert_eq!(response.sense.senses_click(), leads_on, "{page} {index}");
+        }
     }
 
     /// Answering a photo, a GIF or a sticker shows it beside the text, on one
@@ -14334,7 +14380,7 @@ mod tests {
     }
 
     #[test]
-    fn sent_group_invite_keeps_the_expiry_above_its_wrapped_caption() {
+    fn sent_group_invite_says_it_expired_under_its_wrapped_caption() {
         let (_, drawn) = painted_texts("group-invitation");
         let rect = |needle: &str| {
             drawn
@@ -14346,8 +14392,8 @@ mod tests {
         let name = rect("Book club");
         let status = rect("Invite expired");
         let caption = rect("Here is the invitation");
-        assert!(name.bottom() <= status.top());
-        assert!(status.bottom() <= caption.top());
+        assert!(name.bottom() <= caption.top());
+        assert!(caption.bottom() <= status.top());
         assert!(caption.height() > 1.5 * name.height(), "the note wraps");
         let previews: Vec<_> = drawn.iter().filter(|(s, _)| s == "View invite").collect();
         assert_eq!(previews.len(), 1);
@@ -14396,37 +14442,51 @@ mod tests {
         }
     }
 
-    /// An invitation's card starts on the side the interface reads from, its
-    /// picture before the group's name and its status under the picture,
-    /// whoever sent it.
+    /// Every card starts on the side the interface reads from, whoever sent
+    /// it: its picture, then its title over its details in one column.
     #[test]
-    fn a_group_invitation_reads_in_the_interface_direction() {
+    fn every_card_reads_in_the_interface_direction() {
         use crate::i18n::{Locale, gettext};
         for locale in [Locale::English, Locale::Arabic, Locale::Hebrew] {
-            let (_, drawn) = painted_texts_in(locale, "group-invitation");
-            let labels: Vec<f32> = {
-                let label = gettext(locale, "WhatsApp group invite");
-                drawn
-                    .iter()
-                    .filter(|(painted, _)| *painted == label)
-                    .map(|(_, rect)| from_reading_start(locale, *rect))
-                    .collect()
-            };
-            for (name, status) in [
-                ("Weekend walkers", "View invite"),
-                ("Book club", "Invite expired"),
-            ] {
-                let name = from_reading_start(locale, painted_rect(&drawn, name));
-                let status =
-                    from_reading_start(locale, painted_rect(&drawn, &gettext(locale, status)));
-                assert!(
-                    (status + 42.0..status + 60.0).contains(&name),
-                    "{locale:?}: the name at {name}, past the picture over {status}"
-                );
-                assert!(
-                    labels.iter().any(|label| (label - name).abs() < 1.0),
-                    "{locale:?}: the name at {name} over its label, at {labels:?}"
-                );
+            let cards = [
+                ("cards", 1, "Ada's place", "12 St James's Square, London"),
+                ("cards", 2, "Location", "51.52370, -0.15850"),
+                ("cards-more", 0, "Live location", ""),
+                ("cards-more", 1, "Live location ended", ""),
+                ("cards-more", 4, "Weekend walkers", "WhatsApp group invite"),
+                ("cards-more", 5, "Book club", "WhatsApp group invite"),
+            ];
+            for page in ["cards", "cards-more"] {
+                let (ctx, drawn) = painted_texts_in(locale, page);
+                for (_, index, title, detail) in cards.iter().filter(|card| card.0 == page) {
+                    let id = format!("card-{index}");
+                    let bubble = crate::ui::conversation::bubble_id(SAMPLES[0].id, &id);
+                    let Some(bubble) =
+                        ctx.data(|data| data.get_temp::<egui::Rect>(bubble.with("rect")))
+                    else {
+                        // The taller page starts above the window.
+                        continue;
+                    };
+                    let at = |text: &str| {
+                        drawn
+                            .iter()
+                            .find(|(painted, rect)| *painted == text && bubble.contains_rect(*rect))
+                            .map(|(_, rect)| from_reading_start(locale, *rect))
+                    };
+                    let Some(name) = at(&gettext(locale, title)) else {
+                        assert!(bubble.top() < 0.0, "{locale:?}: {title:?} is drawn");
+                        continue;
+                    };
+                    let past = name - from_reading_start(locale, bubble);
+                    assert!(
+                        (60.0..100.0).contains(&past),
+                        "{locale:?}: {title:?} starts past the picture, at {past}"
+                    );
+                    if !detail.is_empty() {
+                        let detail = at(&gettext(locale, detail)).expect("the details are drawn");
+                        assert!((detail - name).abs() < 1.0, "{locale:?}: one column");
+                    }
+                }
             }
         }
     }
@@ -25294,7 +25354,8 @@ mod tests {
     /// Gives a poll's "Show votes" button keyboard focus, the way real Tab
     /// navigation does (see `track_keyboard_focus` in `ui/mod.rs`).
     fn focus_bubble(ctx: &egui::Context, chat: &str, message_id: &str) {
-        let target = crate::ui::conversation::bubble_id(chat, message_id).with("poll-results");
+        let target =
+            crate::ui::conversation::bubble_id(chat, message_id).with(("card-button", 0usize));
         ctx.data_mut(|data| data.insert_temp(crate::theme::keyboard_focus_id(), true));
         ctx.memory_mut(|memory| memory.request_focus(target));
     }

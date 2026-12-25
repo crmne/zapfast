@@ -522,9 +522,9 @@ If the location cannot be sent, the dialog comes back with the spot in it; if
 you have moved to another chat or opened something else since, the coordinates
 wait in that chat's message field instead.
 
-A location shows in a chat as a card with the place name and address when the
-sender's phone sent them (otherwise its coordinates), and a link that opens in
-your browser's map.
+A location shows in a chat as a card with a small map, and the place name and
+address when the sender's phone sent them (otherwise its coordinates). **Open
+in a map** at the foot of the card opens it in your browser.
 
 ## Interactive messages
 
@@ -1130,8 +1130,8 @@ pencil beside its name and click its photo to view, change or remove it. Clickin
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
 ZapFast. A private invitation shows the group name and picture on a card, with
 the sender’s note below it. Choose **View invite**, then **Join group** to
-accept an incoming invitation. Once an invitation expires, the card shows
-**Invite expired** and you can still read the note.
+accept an incoming invitation. Once an invitation expires, the card says
+**Invite expired** instead and you can still read the note.
 
 A group's details list its first ten members; when it has more, **View all**
 opens a page with every member and a search by name or number. Click a

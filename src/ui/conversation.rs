@@ -3191,15 +3191,20 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
             file_name, caption, ..
         } => {
             // A long name takes a second line before it is cut.
-            let per_row = (attachment_name_width(bubble) / 7.5).max(1.0);
+            let per_row = (card_title_width(bubble, CARD_PICTURE) / 8.0).max(1.0);
             let name_rows = (file_name.chars().count() as f32 / per_row)
                 .ceil()
-                .clamp(1.0, ATTACHMENT_NAME_ROWS as f32);
-            70.0 + (name_rows - 1.0) * 19.0 + caption_rows(caption)
+                .clamp(1.0, CARD_TITLE_ROWS as f32);
+            CARD_PICTURE.max(name_rows * 19.0 + 18.0) + CARD_BUTTON + caption_rows(caption)
         }
         Content::Sticker { .. } => 140.0,
         Content::Audio { .. } => 60.0,
-        Content::Contact { .. } => CONTACT_PHOTO + CONTACT_BUTTON,
+        Content::Contact { .. } => CARD_PICTURE + CARD_BUTTON,
+        Content::StickerPack { caption, .. } | Content::GroupInvitation { caption, .. } => {
+            CARD_PICTURE + CARD_BUTTON + caption_rows(caption)
+        }
+        Content::Location { .. } | Content::LiveLocation { .. } => CARD_MAP + CARD_BUTTON,
+        Content::Poll { options, .. } => 60.0 + options.len() as f32 * 52.0 + CARD_BUTTON,
         Content::DisappearingTimer { .. } => 0.0,
         _ => 40.0,
     };
@@ -6608,18 +6613,9 @@ fn bubble_frame(
         } else {
             footer(ui, view, last, slot, starred, pinned, actions);
         }
-        if matches!(message.content, Content::Poll { .. }) {
-            super::polls::results_button(
-                ui,
-                &palette,
-                view.locale,
-                message,
-                settled.unwrap_or(cap),
-                actions,
-            );
-        }
-        if matches!(message.content, Content::Contact { .. }) {
-            contact_buttons(ui, view, message, settled.unwrap_or(cap), actions);
+        let buttons = card_buttons(ui, view, message);
+        if !buttons.is_empty() {
+            card_foot(ui, view, message, buttons, settled.unwrap_or(cap), actions);
         }
         if let Content::Interactive {
             card: Some(card), ..
@@ -7012,14 +7008,18 @@ fn bubble_frame(
 /// Minimum shared width for cards inside message bubbles.
 const CARD_WIDTH: f32 = 320.0;
 const CAROUSEL_CARD_WIDTH: f32 = 280.0;
-/// A shared contact's card: the photo, the name and the buttons under them.
-const CONTACT_CARD_WIDTH: f32 = 280.0;
-/// The photo on a shared contact's card.
-const CONTACT_PHOTO: f32 = 48.0;
-/// Height of a row of buttons across the foot of a shared contact's card.
-const CONTACT_BUTTON: f32 = 42.0;
-/// Location cards: a map preview across the top, then the details.
-const LOCATION_CARD_WIDTH: f32 = 300.0;
+/// A card for a contact, a location or a sticker pack: a picture with the
+/// title and details beside it, and the buttons under them.
+const SMALL_CARD_WIDTH: f32 = 280.0;
+/// The round picture on a card.
+const CARD_PICTURE: f32 = 48.0;
+/// The map on a location's card. Phones send it about 100 pixels wide, so a
+/// larger one only shows it blurred.
+const CARD_MAP: f32 = 72.0;
+/// Between a card's picture and the words beside it.
+const CARD_GAP: f32 = 12.0;
+/// Height of a row of buttons across the foot of a card.
+const CARD_BUTTON: f32 = 42.0;
 const CAROUSEL_GAP: f32 = 8.0;
 
 /// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`. A
@@ -7030,17 +7030,19 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     {
         return Some(reply_card_width(ui, view, quoted, media, cap));
     }
-    if matches!(message.content, Content::GroupInvitation { .. }) {
-        return Some(CARD_WIDTH.min(cap));
-    }
-    if matches!(message.content, Content::Contact { .. }) {
-        return Some(CONTACT_CARD_WIDTH.min(cap));
-    }
     if matches!(
         message.content,
-        Content::Location { .. } | Content::LiveLocation { .. }
+        Content::Contact { .. }
+            | Content::Location { .. }
+            | Content::LiveLocation { .. }
+            | Content::StickerPack { .. }
+            | Content::GroupInvitation { .. }
+            | Content::PhoneOnly {
+                live_location: true,
+                ..
+            }
     ) {
-        return Some(LOCATION_CARD_WIDTH.min(cap));
+        return Some(SMALL_CARD_WIDTH.min(cap));
     }
     if let Content::Interactive {
         card: Some(card), ..
@@ -9907,16 +9909,12 @@ fn content(
                 message,
                 &message.id,
                 &title,
-                detail,
-                None,
-                (*latitude, *longitude),
-                actions,
+                detail.iter().map(String::as_str).collect(),
+                width,
             );
             None
         }
         Content::LiveLocation {
-            latitude,
-            longitude,
             accuracy_m,
             speed_mps,
             sequence,
@@ -9938,31 +9936,34 @@ fn content(
             } else {
                 crate::i18n::gettext(view.locale, "Live location")
             };
-            let detail = (!over).then(|| {
+            let mut details = Vec::new();
+            if !over {
                 // An absolute time stays true without repainting.
                 let at = if *updated > 0 {
                     *updated
                 } else {
                     message.timestamp
                 };
-                let mut meta = vec![
+                details.push(
                     crate::i18n::gettext(view.locale, "Updated {time}")
                         .replace("{time}", &crate::util::clock(at)),
-                ];
+                );
+                let mut meta = Vec::new();
                 if let Some(speed) = speed_mps.filter(|speed| *speed >= 0.5) {
                     meta.push(format!("{:.0} km/h", speed * 3.6));
                 }
                 if let Some(accuracy) = accuracy_m {
                     meta.push(format!("±{accuracy} m"));
                 }
-                meta.join(" · ")
-            });
+                if !meta.is_empty() {
+                    details.push(meta.join(" · "));
+                }
+            }
             // The phone holds the positions that follow this one: WhatsApp
             // keeps live locations off linked devices, so say where the rest
             // of the share is instead of letting the pin look live.
             let note = (!over && *newer_on_phone).then(|| {
                 crate::i18n::gettext(view.locale, "Open WhatsApp on your phone to follow it.")
-                    .into_owned()
             });
             // Each position gets its own preview, as a later one replaces the first.
             let key = format!("{}-{sequence}-{updated}", message.id);
@@ -9972,30 +9973,31 @@ fn content(
                 message,
                 &key,
                 &title,
-                detail,
-                note,
-                (*latitude, *longitude),
-                actions,
+                details.iter().map(String::as_str).collect(),
+                width,
             );
+            if let Some(note) = note {
+                ui.add_space(4.0);
+                let font = theme::regular(13.0);
+                let note = widgets::line(ui, &note, font, palette.secondary, width, 3);
+                let (rect, _) = ui.allocate_exact_size(vec2(width, note.size().y), Sense::hover());
+                let x = if view.locale.rtl() {
+                    rect.right() - note.size().x
+                } else {
+                    rect.left()
+                };
+                note.paint(ui, pos2(x, rect.top()), palette.secondary);
+            }
             None
         }
         Content::GroupInvitation {
             name,
             caption,
             expires,
-            missing_join_fields,
+            ..
         } => {
-            let card = ui.available_width().min(CARD_WIDTH);
-            group_invitation_card(
-                ui,
-                view,
-                message,
-                name.as_deref(),
-                *expires,
-                *missing_join_fields,
-                card,
-                actions,
-            );
+            let card = width;
+            group_invitation_card(ui, view, message, name.as_deref(), *expires, card);
             caption.as_ref().and_then(|caption| {
                 rich_body(
                     ui,
@@ -10019,38 +10021,38 @@ fn content(
             count,
             caption,
         } => {
-            let icon = |ui: &mut egui::Ui| {
-                theme::icon(ui, Icon::Sticker, 20.0, palette.accent);
+            let stickers = crate::i18n::ngettext(view.locale, "{} sticker", "{} stickers", *count)
+                .replace("{}", &count.to_string());
+            let detail = if publisher.trim().is_empty() {
+                stickers
+            } else {
+                format!("{publisher} · {stickers}")
             };
-            mirrored_row(ui, own, icon, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::rich_text(ui, name, theme::medium(14.0), palette.text);
-                    let stickers =
-                        crate::i18n::ngettext(view.locale, "{} sticker", "{} stickers", *count)
-                            .replace("{}", &count.to_string());
-                    let detail = if publisher.trim().is_empty() {
-                        stickers
-                    } else {
-                        format!("{publisher} · {stickers}")
-                    };
-                    widgets::rich_text(ui, &detail, theme::regular(12.5), palette.secondary);
-                    if let Some(caption) = caption {
-                        widgets::rich_text(ui, caption, theme::regular(13.5), palette.text);
-                    }
-                    if theme::link(
-                        ui,
-                        crate::i18n::gettext(view.locale, "View stickers"),
-                        theme::regular(12.5),
-                        palette.link,
-                    )
-                    .clicked()
-                    {
-                        actions.push(Action::ViewStickerPack(message.id.clone()));
-                    }
-                });
-            });
-            None
+            card_head(
+                ui,
+                view,
+                width,
+                CARD_PICTURE,
+                name,
+                &[&detail],
+                |ui, rect| {
+                    card_disc(ui, &palette, own, rect, Icon::Sticker);
+                },
+            );
+            if let Some(caption) = caption {
+                rich_body(
+                    ui,
+                    view,
+                    message,
+                    caption,
+                    width,
+                    Some(reserve),
+                    Some(width),
+                    actions,
+                )
+            } else {
+                None
+            }
         }
         Content::Poll { .. } => {
             super::polls::ballot(
@@ -10110,31 +10112,18 @@ fn content(
             live_location: true,
             ..
         } => {
-            mirrored_row(
+            let title = crate::i18n::gettext(view.locale, "Live location");
+            let note =
+                crate::i18n::gettext(view.locale, "Open WhatsApp on your phone to follow it.");
+            card_head(
                 ui,
-                own,
-                |ui| {
-                    theme::icon(ui, Icon::MapPin, 18.0, palette.accent);
-                },
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        widgets::rich_text(
-                            ui,
-                            &crate::i18n::gettext(view.locale, "Live location"),
-                            theme::medium(14.0),
-                            palette.text,
-                        );
-                        widgets::rich_text(
-                            ui,
-                            &crate::i18n::gettext(
-                                view.locale,
-                                "Open WhatsApp on your phone to follow it.",
-                            ),
-                            theme::regular(12.5),
-                            palette.secondary,
-                        );
-                    });
+                view,
+                width,
+                CARD_PICTURE,
+                &title,
+                &[&note],
+                |ui, rect| {
+                    card_disc(ui, &palette, own, rect, Icon::MapPin);
                 },
             );
             None
@@ -11657,105 +11646,156 @@ fn view_invitation_action(message: &Message) -> Action {
     }
 }
 
-/// The invitation and its status form an inset card; the optional note belongs to the bubble.
-#[expect(clippy::too_many_arguments)]
+/// Whether an invitation can no longer be used, or never could.
+fn invitation_status(
+    view: &View<'_>,
+    expires: Option<i64>,
+    missing_join_fields: bool,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use crate::i18n::gettext;
+    if expires.is_some_and(|until| until <= view.now) {
+        Some(gettext(view.locale, "Invite expired"))
+    } else if expires.is_none() || missing_join_fields {
+        Some(gettext(view.locale, "Invite unavailable"))
+    } else {
+        None
+    }
+}
+
+/// The group an invitation leads to, its picture beside its name. The note
+/// that came with it follows, and the button to view it is at the foot.
 fn group_invitation_card(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
     name: Option<&str>,
     expires: Option<i64>,
-    missing_join_fields: bool,
     width: f32,
-    actions: &mut Vec<Action>,
 ) {
-    use crate::i18n::gettext;
     let palette = view.palette;
+    let own = message.from_me;
     let remaining = expires.map(|until| until.saturating_sub(view.now));
     if let Some(seconds) = remaining.filter(|seconds| *seconds > 0) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(seconds.min(86400) as u64));
     }
-    let expired = remaining.is_some_and(|seconds| seconds <= 0);
-    let unavailable = expires.is_none() || missing_join_fields;
-    let can_preview = can_view_invitation(view, message);
+    let label = crate::i18n::gettext(view.locale, "WhatsApp group invite");
+    let (title, details) = match name {
+        Some(name) => (name, vec![label.as_ref()]),
+        None => (label.as_ref(), Vec::new()),
+    };
+    card_head(
+        ui,
+        view,
+        width,
+        CARD_PICTURE,
+        title,
+        &details,
+        |ui, rect| {
+            card_disc(ui, &palette, own, rect, Icon::Users);
+            if let Some(bytes) = message.thumbnail.as_deref() {
+                let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
+                paint_cover(ui, uri, rect, rect.width() / 2.0);
+            }
+        },
+    );
+}
+
+/// Lines a card's title may take before it is cut, so files whose long names
+/// share their start can be told apart.
+const CARD_TITLE_ROWS: usize = 2;
+
+/// The width of the words beside a picture `side` points wide, on a card
+/// `card` points wide.
+fn card_title_width(card: f32, side: f32) -> f32 {
+    (card - side - CARD_GAP).max(1.0)
+}
+
+/// The top of a card: a picture `side` points wide, which `picture` paints,
+/// with the title and its details beside it on one centre line. Returns where
+/// it is, and whether the title was cut.
+fn card_head(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    width: f32,
+    side: f32,
+    title: &str,
+    details: &[&str],
+    picture: impl FnOnce(&mut egui::Ui, Rect),
+) -> (Rect, bool) {
+    /// Lines a detail may take: an address or a hint needs more than one.
+    const DETAIL_ROWS: usize = 3;
+    let palette = view.palette;
+    let room = card_title_width(width, side);
+    let title = widgets::line(
+        ui,
+        title,
+        theme::semibold(15.0),
+        palette.text,
+        room,
+        CARD_TITLE_ROWS,
+    );
+    let cut = title.is_elided();
+    let details: Vec<_> = details
+        .iter()
+        .map(|detail| {
+            let font = theme::regular(13.0);
+            widgets::line(ui, detail, font, palette.secondary, room, DETAIL_ROWS)
+        })
+        .collect();
+    let text = title.size().y
+        + details
+            .iter()
+            .map(|detail| detail.size().y + 2.0)
+            .sum::<f32>();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, text.max(side)), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return (rect, cut);
+    }
     // The card starts on the reading side, whichever side the bubble is on.
-    let column = Layout::top_down(if view.locale.rtl() {
-        Align::Max
-    } else {
-        Align::Min
-    });
-    ui.allocate_ui_with_layout(vec2(width, 0.0), column, |ui| {
-        ui.set_width(width);
-        Frame::new()
-            .fill(Color32::from_black_alpha(30))
-            .corner_radius(6)
-            .show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
-                        ui.painter().circle_filled(
-                            rect.center(),
-                            rect.width() / 2.0,
-                            palette.secondary.gamma_multiply(0.55),
-                        );
-                        theme::paint_icon(ui, Icon::Users, rect, 24.0, palette.text);
-                        if ui.is_rect_visible(rect)
-                            && let Some(bytes) = message.thumbnail.as_deref()
-                        {
-                            let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
-                            paint_cover(ui, uri, rect, rect.width() / 2.0);
-                        }
-                        super::mirror::vertical(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if let Some(name) = name {
-                                widgets::rich_text(ui, name, theme::semibold(15.0), palette.text);
-                            }
-                            theme::text(
-                                ui,
-                                gettext(view.locale, "WhatsApp group invite"),
-                                theme::regular(13.0),
-                                palette.secondary,
-                            );
-                        });
-                    });
-                });
-                if expired || unavailable || can_preview {
-                    Frame::new()
-                        .fill(Color32::from_black_alpha(24))
-                        .corner_radius(CornerRadius {
-                            sw: 6,
-                            se: 6,
-                            ..Default::default()
-                        })
-                        .inner_margin(Margin::symmetric(8, 4))
-                        .show(ui, |ui| {
-                            ui.set_width((width - 16.0).max(1.0));
-                            if can_preview {
-                                if theme::link(
-                                    ui,
-                                    gettext(view.locale, "View invite"),
-                                    theme::medium(13.0),
-                                    palette.link,
-                                )
-                                .clicked()
-                                {
-                                    actions.push(view_invitation_action(message));
-                                }
-                            } else {
-                                let status = if expired {
-                                    gettext(view.locale, "Invite expired")
-                                } else {
-                                    gettext(view.locale, "Invite unavailable")
-                                };
-                                theme::text(ui, status, theme::regular(13.0), palette.secondary);
-                            }
-                        });
-                }
-            });
-    });
+    let rtl = view.locale.rtl();
+    let frame = Rect::from_center_size(
+        pos2(
+            if rtl {
+                rect.right() - side / 2.0
+            } else {
+                rect.left() + side / 2.0
+            },
+            rect.center().y,
+        ),
+        Vec2::splat(side),
+    );
+    picture(ui, frame);
+    let start = |line: f32| {
+        if rtl {
+            frame.left() - CARD_GAP - line
+        } else {
+            frame.right() + CARD_GAP
+        }
+    };
+    let mut y = rect.center().y - text / 2.0;
+    title.paint(ui, pos2(start(title.size().x), y), palette.text);
+    y += title.size().y + 2.0;
+    for detail in details {
+        detail.paint(ui, pos2(start(detail.size().x), y), palette.secondary);
+        y += detail.size().y + 2.0;
+    }
+    (rect, cut)
+}
+
+/// A tinted disc standing in for a card's picture, and the colour of what goes
+/// on it. The accent hardly shows on our own bubbles, which take the text's.
+fn card_disc_plate(ui: &egui::Ui, palette: &Palette, own: bool, rect: Rect) -> Color32 {
+    let tint = if own { palette.text } else { palette.accent };
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() / 2.0, tint.gamma_multiply(0.16));
+    tint
+}
+
+/// Stands in for a card's picture: `icon` on a tinted disc.
+fn card_disc(ui: &egui::Ui, palette: &Palette, own: bool, rect: Rect, icon: Icon) {
+    let tint = card_disc_plate(ui, palette, own, rect);
+    theme::paint_icon(ui, icon, rect, 22.0, tint);
 }
 
 /// A shared contact as the phone shows it: the person's photo with the name
@@ -11767,109 +11807,175 @@ fn contact_card(
     display_name: &str,
     width: f32,
 ) {
-    const GAP: f32 = 12.0;
     let palette = view.palette;
     let contact = shared_contact(ui.ctx(), message);
     let name = contact
         .as_ref()
         .map_or(display_name, |contact| contact.name.as_str());
-    let room = (width - CONTACT_PHOTO - GAP).max(1.0);
-    let title = widgets::line(ui, name, theme::semibold(15.0), palette.text, room, 2);
-    let number = contact.as_ref().map(|contact| {
-        widgets::line(
-            ui,
-            &shared_contact_number(contact),
-            theme::regular(13.0),
-            palette.secondary,
-            room,
-            1,
-        )
-    });
-    let below = number.as_ref().map_or(0.0, |number| number.size().y + 2.0);
-    let text = title.size().y + below;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, text.max(CONTACT_PHOTO)), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    // The card starts on the reading side, whichever side the bubble is on.
-    let rtl = view.locale.rtl();
-    let photo = Rect::from_center_size(
-        pos2(
-            if rtl {
-                rect.right() - CONTACT_PHOTO / 2.0
-            } else {
-                rect.left() + CONTACT_PHOTO / 2.0
-            },
-            rect.center().y,
-        ),
-        Vec2::splat(CONTACT_PHOTO),
-    );
+    let number = contact.as_deref().map(shared_contact_number);
     let chat = contact.as_ref().and_then(|contact| contact.chat());
-    widgets::paint_avatar(
-        ui,
-        &palette,
-        photo,
-        name,
-        chat.as_deref().unwrap_or(name),
-        chat.as_ref()
-            .and_then(|chat| view.avatars.get(chat))
-            .and_then(|picture| picture.as_deref()),
-    );
-    let start = |line: f32| {
-        if rtl {
-            photo.left() - GAP - line
-        } else {
-            photo.right() + GAP
+    let details: Vec<_> = number.iter().map(String::as_str).collect();
+    card_head(ui, view, width, CARD_PICTURE, name, &details, |ui, rect| {
+        widgets::paint_avatar(
+            ui,
+            &palette,
+            rect,
+            name,
+            chat.as_deref().unwrap_or(name),
+            chat.as_ref()
+                .and_then(|chat| view.avatars.get(chat))
+                .and_then(|picture| picture.as_deref()),
+        );
+    });
+}
+
+/// A button across the foot of a card. One without an action only says how
+/// things stand.
+struct CardButton {
+    label: std::borrow::Cow<'static, str>,
+    action: Option<Action>,
+}
+
+/// What can be done with `message`'s card, across the foot of its bubble as
+/// on the phone. Business messages have buttons of their own.
+fn card_buttons(ui: &egui::Ui, view: &View<'_>, message: &Message) -> Vec<CardButton> {
+    use crate::i18n::gettext;
+    let button = |label, action| vec![CardButton { label, action }];
+    match &message.content {
+        Content::Contact { .. } => contact_buttons(ui, view, message),
+        Content::Document { media, .. } => file_buttons(view, message, media),
+        // Drawn as a file until it has a frame to show.
+        Content::Video {
+            media, note: false, ..
+        } if message.thumbnail.is_none() && media.path.is_none() => {
+            file_buttons(view, message, media)
         }
-    };
-    let top = rect.center().y - text / 2.0;
-    title.paint(ui, pos2(start(title.size().x), top), palette.text);
-    if let Some(number) = number {
-        let at = pos2(start(number.size().x), top + text - number.size().y);
-        number.paint(ui, at, palette.secondary);
+        Content::Location {
+            latitude,
+            longitude,
+            ..
+        }
+        | Content::LiveLocation {
+            latitude,
+            longitude,
+            ..
+        } => {
+            let spot = Spot {
+                latitude: *latitude,
+                longitude: *longitude,
+            };
+            let open = Action::OpenUrl(crate::geo::map_url(spot));
+            button(gettext(view.locale, "Open in a map"), Some(open))
+        }
+        Content::StickerPack { .. } => {
+            let open = Action::ViewStickerPack(message.id.clone());
+            button(gettext(view.locale, "View stickers"), Some(open))
+        }
+        Content::GroupInvitation {
+            expires,
+            missing_join_fields,
+            ..
+        } => {
+            if let Some(label) = invitation_status(view, *expires, *missing_join_fields) {
+                return button(label, None);
+            }
+            if !can_view_invitation(view, message) {
+                return Vec::new();
+            }
+            let open = view_invitation_action(message);
+            button(gettext(view.locale, "View invite"), Some(open))
+        }
+        Content::Poll { state, .. } => {
+            let open = Action::ShowDialog(Dialog::PollResults {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+            });
+            let open = (state.voters > 0).then_some(open);
+            button(gettext(view.locale, "Show votes"), open)
+        }
+        _ => Vec::new(),
     }
 }
 
-/// What can be done with a shared contact, across the foot of its bubble as
-/// on the phone: write to the person, and save them unless they are known.
-/// The two share a row where both fit, and stack where they do not.
-fn contact_buttons(
-    ui: &mut egui::Ui,
-    view: &View<'_>,
-    message: &Message,
-    width: f32,
-    actions: &mut Vec<Action>,
-) {
+/// A file's buttons: download it, or open it and save a copy.
+fn file_buttons(view: &View<'_>, message: &Message, media: &Media) -> Vec<CardButton> {
+    use crate::i18n::gettext;
+    if let Some(path) = &media.path {
+        return vec![
+            CardButton {
+                label: gettext(view.locale, "Open"),
+                action: Some(Action::OpenFile(path.clone())),
+            },
+            CardButton {
+                label: gettext(view.locale, "Save as…"),
+                action: Some(Action::SaveAttachmentAs {
+                    path: path.clone(),
+                    name: attachment_name(&message.content, message.timestamp, path),
+                }),
+            },
+        ];
+    }
+    let download = Action::Download {
+        manual: true,
+        card: None,
+        chat: view.chat.id.clone(),
+        message: message.id.clone(),
+    };
+    let starts = download_starts_by_itself(&message.content, view.auto_download);
+    let (label, action) = match &media.state {
+        MediaState::Failed(_) => (gettext(view.locale, "Try again"), Some(download)),
+        MediaState::Idle if !starts => (gettext(view.locale, "Download"), Some(download)),
+        _ => (gettext(view.locale, "Downloading…"), None),
+    };
+    vec![CardButton { label, action }]
+}
+
+/// A shared contact's buttons: write to the person, and save them unless they
+/// are known.
+fn contact_buttons(ui: &egui::Ui, view: &View<'_>, message: &Message) -> Vec<CardButton> {
     use crate::i18n::gettext;
     let Some(contact) = shared_contact(ui.ctx(), message) else {
-        return;
+        return Vec::new();
     };
     let (Some(account), Some(chat)) = (&contact.account, contact.chat()) else {
-        return;
+        return Vec::new();
     };
-    let palette = view.palette;
-    let mut buttons = vec![(
-        gettext(view.locale, "Message"),
-        Action::StartChat {
+    let mut buttons = vec![CardButton {
+        label: gettext(view.locale, "Message"),
+        action: Some(Action::StartChat {
             id: chat.clone(),
             name: contact.name.clone(),
             dismiss_dialog: true,
-        },
-    )];
+        }),
+    }];
     if !view.contacts.contains_key(&chat) {
         // Split where the card's first name ends, so a first name of several
         // words stays whole.
         let (first, last) = crate::util::editor_names(&contact.name, contact.first_name.as_deref());
-        buttons.push((
-            gettext(view.locale, "Add contact"),
-            Action::NewContact {
+        buttons.push(CardButton {
+            label: gettext(view.locale, "Add contact"),
+            action: Some(Action::NewContact {
                 phone: format!("+{account}"),
                 first,
                 last,
                 to_phone: None,
-            },
-        ));
+            }),
+        });
     }
+    buttons
+}
+
+/// Draws a card's buttons across the foot of its bubble. Two share a row
+/// where both fit, and stack where they do not.
+fn card_foot(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    buttons: Vec<CardButton>,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
     // As the option rows of a business message: link colours are meant for
     // incoming bubbles, and an outgoing one is tinted.
     let color = if message.from_me {
@@ -11886,16 +11992,21 @@ fn contact_buttons(
     let font = theme::medium(14.0);
     let labels: Vec<_> = buttons
         .iter()
-        .map(|(label, _)| {
+        .map(|button| {
+            let color = if button.action.is_some() {
+                color
+            } else {
+                palette.secondary
+            };
             ui.painter()
-                .bidi_layout_no_wrap(label.to_string(), font.clone(), color)
+                .bidi_layout_no_wrap(button.label.to_string(), font.clone(), color)
         })
         .collect();
     let share = full / buttons.len() as f32;
     let beside = labels.iter().all(|label| label.size().x + 20.0 <= share);
     let rows = if beside { 1 } else { buttons.len() };
     let (rect, _) = ui.allocate_exact_size(
-        vec2(width, rows as f32 * CONTACT_BUTTON - bottom),
+        vec2(width, rows as f32 * CARD_BUTTON - bottom),
         Sense::hover(),
     );
     let area = Rect::from_min_max(rect.min - vec2(left, 0.0), rect.max + vec2(right, bottom));
@@ -11906,7 +12017,9 @@ fn contact_buttons(
     };
     let line = Stroke::new(1.0, palette.secondary.gamma_multiply(0.25));
     let count = buttons.len();
-    for (index, ((label, action), galley)) in buttons.into_iter().zip(labels).enumerate() {
+    for (index, (CardButton { label, action }, galley)) in
+        buttons.into_iter().zip(labels).enumerate()
+    {
         let button = if beside {
             // The first button is on the reading side.
             let column = if view.locale.rtl() {
@@ -11920,16 +12033,20 @@ fn contact_buttons(
             )
         } else {
             Rect::from_min_size(
-                pos2(area.left(), area.top() + index as f32 * CONTACT_BUTTON),
-                vec2(full, CONTACT_BUTTON),
+                pos2(area.left(), area.top() + index as f32 * CARD_BUTTON),
+                vec2(full, CARD_BUTTON),
             )
         };
-        let id = bubble_id(&message.chat, &message.id).with(("contact-button", index));
-        let response = ui
-            .interact(button, id, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let id = bubble_id(&message.chat, &message.id).with(("card-button", index));
+        let response = if action.is_some() {
+            ui.interact(button, id, Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            ui.interact(button, id, Sense::hover())
+        };
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+            let enabled = action.is_some() && ui.is_enabled();
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.as_ref())
         });
         theme::reveal_focus(&response);
         #[cfg(test)]
@@ -11943,7 +12060,7 @@ fn contact_buttons(
                     0
                 }
             };
-            if response.hovered() || response.has_focus() {
+            if action.is_some() && (response.hovered() || response.has_focus()) {
                 ui.painter().rect_filled(
                     button,
                     CornerRadius {
@@ -11969,7 +12086,7 @@ fn contact_buttons(
             ui.painter().galley(place, galley, color);
         }
         if response.clicked() {
-            actions.push(action);
+            actions.extend(action);
         }
     }
 }
@@ -12038,68 +12155,36 @@ fn preview_layout(
     .rect
 }
 
-/// A location as a card: the map preview WhatsApp sent across the top, then
-/// a pinned title, an optional detail line, and a link to open the spot.
-#[expect(clippy::too_many_arguments)]
+/// A location as a card: the map WhatsApp sent, or a pin where it sent none,
+/// with the place and its details beside it.
 fn location_card(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
     preview_key: &str,
     title: &str,
-    detail: Option<String>,
-    note: Option<String>,
-    (latitude, longitude): (f64, f64),
-    actions: &mut Vec<Action>,
+    details: Vec<&str>,
+    width: f32,
 ) {
     let palette = view.palette;
-    // A bounded, left-aligned layout: own bubbles inherit right-to-left flow,
-    // which would otherwise stretch the card and make its width oscillate.
-    let card = ui.available_width().min(LOCATION_CARD_WIDTH);
-    ui.allocate_ui_with_layout(vec2(card, 0.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(card);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        // The preview already marks the spot. Crop the square preview to the
-        // card's shape.
-        if let Some(bytes) = message.thumbnail.as_deref()
-            && !bytes.is_empty()
-        {
-            let uri = thumbnail_uri(ui.ctx(), &message.chat, preview_key, bytes);
-            let height = (card * 0.56).round();
-            let crop = (1.0 - height / card) / 2.0;
-            ui.add(
-                egui::Image::new(uri)
-                    .maintain_aspect_ratio(false)
-                    .uv(Rect::from_min_max(pos2(0.0, crop), pos2(1.0, 1.0 - crop)))
-                    .fit_to_exact_size(Vec2::new(card, height))
-                    .corner_radius(8.0),
-            );
-            ui.add_space(4.0);
-        }
-        ui.horizontal(|ui| {
-            theme::icon(ui, Icon::MapPin, 16.0, palette.accent);
-            widgets::rich_text(ui, title, theme::medium(14.0), palette.text);
-        });
-        if let Some(detail) = detail {
-            widgets::rich_text(ui, &detail, theme::regular(12.5), palette.secondary);
-        }
-        if let Some(note) = note {
-            widgets::rich_text(ui, &note, theme::regular(12.5), palette.secondary);
-        }
-        if theme::link(
-            ui,
-            crate::i18n::gettext(view.locale, "Open in a map").as_ref(),
-            theme::regular(12.5),
-            palette.link,
-        )
-        .clicked()
-        {
-            let spot = Spot {
-                latitude,
-                longitude,
-            };
-            actions.push(Action::OpenUrl(crate::geo::map_url(spot)));
-        }
+    let own = message.from_me;
+    let map = message
+        .thumbnail
+        .as_deref()
+        .filter(|bytes| !bytes.is_empty());
+    let side = if map.is_some() {
+        CARD_MAP
+    } else {
+        CARD_PICTURE
+    };
+    card_head(ui, view, width, side, title, &details, |ui, rect| {
+        let Some(bytes) = map else {
+            card_disc(ui, &palette, own, rect, Icon::MapPin);
+            return;
+        };
+        ui.painter().rect_filled(rect, 8.0, palette.surface);
+        let uri = thumbnail_uri(ui.ctx(), &message.chat, preview_key, bytes);
+        paint_cover(ui, uri, rect, 8.0);
     });
 }
 
@@ -13364,15 +13449,8 @@ fn fit_within(size: Vec2, rect: Rect) -> Rect {
     Rect::from_center_size(rect.center(), size * scale)
 }
 
-/// Lines an attachment's name may take before it is cut.
-const ATTACHMENT_NAME_ROWS: usize = 2;
-
-/// The width of an attachment card's name in a card `card` points wide: what
-/// the icon, the action and the gaps between them leave.
-fn attachment_name_width(card: f32) -> f32 {
-    (card - 70.0).max(0.0)
-}
-
+/// A file as a card. A click anywhere on it downloads the file or opens it,
+/// as the buttons at its foot do where it has any.
 #[allow(clippy::too_many_arguments)]
 fn attachment(
     ui: &mut egui::Ui,
@@ -13386,78 +13464,40 @@ fn attachment(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
-    // Include margins in the settled row width.
-    let card = (width - 20.0).max(0.0);
-    // The name takes a second line before it is cut, so files whose long
-    // names share their start can be told apart; one still cut shows whole
-    // under the pointer.
-    let name = widgets::line(
+    // A business message's own buttons are at its foot, so its file says on
+    // the disc that it has yet to be downloaded.
+    let business = matches!(message.content, Content::Interactive { .. });
+    let detail = match &media.state {
+        MediaState::Failed(error) if business => {
+            crate::i18n::gettext(view.locale, "{error}. Click to retry.").replace("{error}", error)
+        }
+        MediaState::Failed(error) => error.clone(),
+        _ => detail.to_owned(),
+    };
+    let (rect, cut) = card_head(
         ui,
+        view,
+        width,
+        CARD_PICTURE,
         title,
-        theme::medium(14.0),
-        palette.text,
-        attachment_name_width(card),
-        ATTACHMENT_NAME_ROWS,
-    );
-    let rows = name.galley.rows.len().max(1) as f32;
-    let taller = name.size().y * (rows - 1.0) / rows;
-    let cut = name.is_elided();
-    let response = Frame::new()
-        .fill(palette.window.gamma_multiply(0.35))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(card);
-
-            let disc = |ui: &mut egui::Ui| {
-                let (disc, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                ui.painter().circle_filled(
-                    disc.center(),
-                    18.0,
-                    palette.accent.gamma_multiply(0.25),
-                );
-                theme::paint_icon(ui, icon, disc, 18.0, palette.accent);
-            };
-            let action = |ui: &mut egui::Ui| match (&media.path, &media.state) {
-                (Some(_), _) => {
-                    theme::icon(ui, Icon::ExternalLink, 18.0, palette.secondary);
-                }
+        &[&detail],
+        |ui, rect| {
+            let own = message.from_me;
+            match (&media.path, &media.state) {
                 (None, MediaState::Downloading) => {
-                    theme::progress(ui, 18.0, download_fraction(view, message), palette.accent);
+                    let tint = card_disc_plate(ui, &palette, own, rect);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        ui.centered_and_justified(|ui| {
+                            theme::progress(ui, 24.0, download_fraction(view, message), tint);
+                        });
+                    });
                 }
-                (None, _) => {
-                    theme::icon(ui, Icon::Download, 18.0, palette.secondary);
-                }
-            };
-            let column = |ui: &mut egui::Ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.set_width(attachment_name_width(card));
-                    let (_, rect) = ui.allocate_space(name.size());
-                    name.paint(ui, rect.min, palette.text);
-                    let detail = match &media.state {
-                        MediaState::Failed(error) => {
-                            crate::i18n::gettext(view.locale, "{error}. Click to retry.")
-                                .replace("{error}", error)
-                        }
-                        _ => detail.to_owned(),
-                    };
-                    theme::text(ui, detail, theme::regular(12.0), palette.secondary);
-                });
-            };
-            // Fix the row left-to-right at the card width in own bubbles.
-            ui.allocate_ui_with_layout(
-                vec2(card, 52.0 + taller),
-                Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    disc(ui);
-                    column(ui);
-                    action(ui);
-                },
-            );
-        })
-        .response;
-    let auto = ui.is_rect_visible(response.rect)
+                (None, _) if business => card_disc(ui, &palette, own, rect, Icon::Download),
+                _ => card_disc(ui, &palette, own, rect, icon),
+            }
+        },
+    );
+    let auto = ui.is_rect_visible(rect)
         && media.path.is_none()
         && matches!(media.state, MediaState::Idle)
         && auto_download_allowed(media, false, view.auto_download);
@@ -13470,14 +13510,11 @@ fn attachment(
         });
     }
     ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            bubble_id(&view.chat.id, &message.id).with("card"),
-            response.rect,
-        );
+        data.insert_temp(bubble_id(&view.chat.id, &message.id).with("card"), rect);
     });
     let response = ui
         .interact(
-            response.rect,
+            rect,
             ui.scope_id().with(("attachment", &message.id)),
             Sense::click(),
         )
@@ -16659,10 +16696,10 @@ END:VCARD"
         };
         let height = |name: &str| estimated_height(&document(name), 900.0, false, 0);
         let short = height("Notes.pdf");
-        assert_eq!(short, 40.0 + 70.0);
+        assert_eq!(short, 40.0 + CARD_PICTURE + CARD_BUTTON);
         let start = "Winter 2027 price list, World of Toys ";
         let long = height(&start.repeat(2));
-        assert_eq!(long, short + 19.0);
+        assert!(long > short && long < short + 19.0, "{short} and {long}");
         assert_eq!(height(&start.repeat(20)), long);
     }
 
