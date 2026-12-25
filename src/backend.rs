@@ -1269,10 +1269,12 @@ pub enum Command {
         token: u64,
     },
     /// Deletes the files in this account's media cache, never the archive,
-    /// so attachments download again when viewed. Answered like
+    /// so attachments download again when viewed. The files in `keep` stay:
+    /// they are staged to be sent, and exist nowhere else. Answered like
     /// `LoadStorageStats`, with `cleared` set.
     ClearMediaCache {
         token: u64,
+        keep: Vec<PathBuf>,
     },
     /// Internal: a measurement made off the runtime, after a clear when
     /// `cleared`.
