@@ -1003,10 +1003,10 @@ pub enum Command {
         target: crate::app::AttachmentId,
         image: Option<egui::ColorImage>,
     },
-    /// Converts a staged HEIC photo to a picture WhatsApp shows, which takes
-    /// its place through `PictureEdited`. One that cannot be converted stays
-    /// staged as it is.
-    ConvertPicture {
+    /// Draws the preview of a staged HEIC photo, which nothing in the window
+    /// can, answered by `PicturePreviewReady`. One that cannot be read gets no
+    /// answer and keeps showing as a file.
+    PrepareHeicPreview {
         target: crate::app::AttachmentId,
         path: PathBuf,
     },
@@ -1269,12 +1269,10 @@ pub enum Command {
         token: u64,
     },
     /// Deletes the files in this account's media cache, never the archive,
-    /// so attachments download again when viewed. The files in `keep` stay:
-    /// they are staged to be sent, and exist nowhere else. Answered like
+    /// so attachments download again when viewed. Answered like
     /// `LoadStorageStats`, with `cleared` set.
     ClearMediaCache {
         token: u64,
-        keep: Vec<PathBuf>,
     },
     /// Internal: a measurement made off the runtime, after a clear when
     /// `cleared`.
