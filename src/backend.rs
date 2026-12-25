@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::model::{
-    Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, Message, PollDraft,
-    StatusUpdate, StickerPack, StorageStats,
+    Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, LinkHistory, Message,
+    PollDraft, StatusUpdate, StickerPack, StorageStats,
 };
 use crate::paths::AccountDirs;
 
@@ -43,6 +43,8 @@ pub enum LinkStatus {
         qr: Option<String>,
         pair_code: Option<String>,
         pairing_phone: Option<String>,
+        /// How much history the code shown asks the phone for.
+        history: LinkHistory,
     },
     Connecting,
     Connected,
@@ -129,6 +131,7 @@ mod tests {
             qr: Some(qr.into()),
             pair_code: Some(code.into()),
             pairing_phone: Some(phone.into()),
+            history: Default::default(),
         };
 
         // The previous Debug formatting leaked every field into zapfast.log.
@@ -1214,6 +1217,8 @@ pub enum Command {
         success: bool,
     },
     PairWithPhone(String),
+    /// Asks for a new code that carries this much history.
+    SetLinkHistory(LinkHistory),
     /// Unlinks the device remotely and locally.
     Unlink,
     /// Unlinks this account and deletes its local folders.
