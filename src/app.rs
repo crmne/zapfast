@@ -1427,6 +1427,24 @@ impl App {
             .find(|staged| staged.id == id)
     }
 
+    /// The files staged in the composer and in every chat's draft, of any
+    /// account. A cropped or converted picture is in the media cache only.
+    fn staged_files(&self) -> Vec<PathBuf> {
+        let parked = self
+            .accounts
+            .iter()
+            .flat_map(|account| account.attachment_drafts.values())
+            .flat_map(|draft| &draft.pending);
+        self.pending
+            .iter()
+            .chain(parked)
+            .filter_map(|staged| match &staged.item {
+                Pending::File(path) | Pending::Document(path) => Some(path.clone()),
+                Pending::Picture { .. } => None,
+            })
+            .collect()
+    }
+
     /// Forgets what was remembered about attachments that are no longer staged,
     /// so neither map keeps an entry for every picture ever cropped, and a
     /// removed picture's original does not outlive it. Attachments waiting in
@@ -12417,11 +12435,14 @@ impl App {
             }
             Action::RemoveAccount(id) => self.remove_account(id),
             Action::ClearMediaCache(id) => {
+                let keep = self.staged_files();
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
                     account.storage_clearing = true;
                     let token = account.storage_token;
-                    account.backend.send(Command::ClearMediaCache { token });
+                    account
+                        .backend
+                        .send(Command::ClearMediaCache { token, keep });
                 }
             }
             Action::SetAccountNotifications(id, on) => {
@@ -21135,6 +21156,7 @@ mod tests {
         );
 
         let dir = directory.path().join("edited");
+        std::fs::create_dir(&dir).unwrap();
         let jpeg = crate::backend::heic::convert_into(photo.clone(), dir)
             .await
             .expect("converted");
@@ -26176,11 +26198,19 @@ mod tests {
             .or_default()
             .messages
             .push(photo);
+        let edited = ["parked.jpg", "staged.jpg"].map(|name| cache.join("edited").join(name));
+        app.stage(Pending::File(edited[0].clone()));
+        app.save_attachment_draft(chat);
+        app.stage(Pending::File(edited[1].clone()));
         let id = app.account().id.clone();
         app.apply(Action::ClearMediaCache(id), &ctx);
         assert!(app.storage_clearing);
         let token = match commands.try_recv() {
-            Ok(Command::ClearMediaCache { token }) => token,
+            Ok(Command::ClearMediaCache { token, mut keep }) => {
+                keep.sort();
+                assert_eq!(keep, edited, "what is still to be sent stays");
+                token
+            }
             other => panic!("the account's backend empties its cache: {other:?}"),
         };
         assert!(token > asked);
