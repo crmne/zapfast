@@ -349,6 +349,26 @@ pub(crate) fn narrow(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < NARROW_WIDTH
 }
 
+/// The colour of what meets the bottom of the window, for the strip behind
+/// Android's navigation bar below it.
+#[cfg(target_os = "android")]
+pub(crate) fn bottom_background(app: &App, ctx: &egui::Context) -> egui::Color32 {
+    if !app.is_linked() || app.app_lock.is_locked() {
+        return app.palette.window;
+    }
+    let detail = !(narrow(ctx) && list_pane_only(app));
+    let color = if detail {
+        central_background(app)
+    } else {
+        app.palette.panel
+    };
+    if color == egui::Color32::TRANSPARENT {
+        app.palette.panel
+    } else {
+        color
+    }
+}
+
 fn central_background(app: &App) -> egui::Color32 {
     // The Calls tab shows the open chat beside its history, or its own pane.
     let chats = app.page == Page::Chats;

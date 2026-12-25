@@ -380,8 +380,14 @@ impl Window {
 
 impl eframe::App for Window {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // What shows behind the system bars.
-        self.app.borrow().palette.panel.to_normalized_gamma_f32()
+        // What shows behind the status bar, above the headers.
+        let app = self.app.borrow();
+        let color = if app.is_linked() {
+            app.palette.panel
+        } else {
+            app.palette.window
+        };
+        color.to_normalized_gamma_f32()
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
@@ -424,7 +430,19 @@ impl eframe::App for Window {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut app = self.app.borrow_mut();
-        app.frame_ui(ui);
+        // egui's root covers the whole screen; ZapFast keeps clear of the
+        // system bars and the keyboard.
+        let screen = ui.max_rect();
+        let content = ui.ctx().content_rect();
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(egui::pos2(screen.left(), content.bottom()), screen.max),
+            0.0,
+            crate::ui::bottom_background(&app, ui.ctx()),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new().id_salt("content").max_rect(content),
+            |ui| app.frame_ui(ui),
+        );
         // The accounts connect once there is a first frame to show.
         for account in &mut app.accounts {
             if let Some(startup) = account.backend.take_startup() {

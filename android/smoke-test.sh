@@ -34,6 +34,8 @@ trap save_logs EXIT
 
 adb install -r "$apk"
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
+# Granted here, as its question would cover the screen.
+adb shell dumpsys deviceidle whitelist "+$app" > /dev/null || true
 # A slow emulator says its own launcher hangs, over whatever is tested.
 adb shell settings put global hide_error_dialogs 1
 adb logcat -c
