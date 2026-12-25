@@ -4405,8 +4405,8 @@ impl Worker {
             .archive
             .group_messages_received_by(&format!("{lid}@lid"))
             .unwrap_or_default();
-        let changed = match self.archive.put_lid(lid, pn) {
-            Ok(changed) => changed,
+        let merged = match self.archive.put_lid(lid, pn) {
+            Ok(merged) => merged,
             Err(error) => {
                 log::warn!("could not remember an id mapping: {error}");
                 return;
@@ -4432,10 +4432,13 @@ impl Worker {
             }
             removed
         });
-        if changed || blocks_changed {
+        if merged.chats_changed || blocks_changed {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
+        }
+        if merged.hidden_calls_copied {
+            self.emit_call_log();
         }
         if statuses_moved {
             self.emit_statuses();

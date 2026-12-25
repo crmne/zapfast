@@ -2233,10 +2233,15 @@ mod tests {
             participants: None,
         });
         let id = worker.archive.call_log(10).unwrap().remove(0).id;
+        let _ = events.try_iter().count();
         worker.learn_lid(lid, phone);
         assert!(worker.archive.message(&old_chat, &id).unwrap().is_none());
         assert!(worker.archive.message(&new_chat, &id).unwrap().is_some());
-        let _ = events.try_iter().count();
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::CallLog { .. }))
+        );
 
         worker
             .handle_command(Command::RemoveCallLogEntry {
@@ -2248,6 +2253,69 @@ mod tests {
         assert!(matches!(events.try_iter().collect::<Vec<_>>().as_slice(),
             [Event::CallLog { entries, .. }] if entries.is_empty()));
         assert!(worker.archive.message(&new_chat, &id).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn mapping_a_contact_refreshes_the_call_log_after_an_individual_removal() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let lid = "167650256810092";
+        let phone = "4917663430455";
+        let old_chat = format!("{lid}@lid");
+        let new_chat = format!("{phone}@s.whatsapp.net");
+        for (chat, call_id, timestamp) in [
+            (&old_chat, "duplicate-call", 100),
+            (&new_chat, "duplicate-call", 100),
+            (&new_chat, "other-call", 1_000),
+        ] {
+            worker.file_call_entry(CallEntry {
+                chat: chat.clone(),
+                caller: None,
+                call_id: call_id.into(),
+                from_me: false,
+                timestamp,
+                video: false,
+                status: calls::CallOutcome::Missed,
+                duration: 0,
+                group: false,
+                participants: None,
+            });
+        }
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 3);
+        let removed = format!("{}duplicate-call", crate::model::CALL_ENTRY_PREFIX);
+        let other = format!("{}other-call", crate::model::CALL_ENTRY_PREFIX);
+        let session = worker.account_session;
+        let _ = events.try_iter().count();
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: old_chat,
+                message: removed.clone(),
+                session,
+            })
+            .await;
+        assert!(matches!(events.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::CallLog { entries, .. }]
+            if entries.len() == 2 && entries.iter().any(|entry| entry.chat == new_chat && entry.id == removed)));
+
+        worker.learn_lid(lid, phone);
+
+        assert!(
+            worker
+                .archive
+                .message(&new_chat, &removed)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            matches!(worker.archive.call_log(10).unwrap().as_slice(), [entry] if entry.id == other)
+        );
+        let snapshots = events
+            .try_iter()
+            .filter(|event| matches!(event, Event::CallLog { .. }))
+            .collect::<Vec<_>>();
+        assert!(matches!(snapshots.as_slice(),
+            [Event::CallLog { entries, session: event_session }]
+            if *event_session == session && matches!(entries.as_slice(), [entry] if entry.id == other)));
     }
 
     #[tokio::test]

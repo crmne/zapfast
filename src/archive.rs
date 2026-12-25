@@ -63,6 +63,12 @@ pub struct ArchivedSticker {
     pub raw: Option<Vec<u8>>,
 }
 
+/// Which views may need a new snapshot after merging a privacy id.
+pub(crate) struct LidMerge {
+    pub chats_changed: bool,
+    pub hidden_calls_copied: bool,
+}
+
 pub struct Archive {
     connection: Connection,
 }
@@ -1664,7 +1670,7 @@ impl Archive {
 
     /// Stores a privacy id mapping and reconciles history already filed under
     /// the privacy id with the canonical phone-number chat.
-    pub fn put_lid(&self, lid: &str, pn: &str) -> Result<bool> {
+    pub(crate) fn put_lid(&self, lid: &str, pn: &str) -> Result<LidMerge> {
         let transaction = Batch::begin(&self.connection)?;
         let lid_chat = format!("{lid}@lid");
         let phone_chat = format!("{pn}@s.whatsapp.net");
@@ -1798,7 +1804,7 @@ impl Archive {
              SELECT ?2, id FROM cleared_calls WHERE chat = ?1",
             params![lid_chat, phone_chat],
         )?;
-        transaction.execute(
+        let copied_hidden_calls = transaction.execute(
             "INSERT OR IGNORE INTO hidden_call_entries (chat, id)
              SELECT ?2, id FROM hidden_call_entries WHERE chat = ?1",
             params![lid_chat, phone_chat],
@@ -1910,7 +1916,10 @@ impl Archive {
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
+        Ok(LidMerge {
+            chats_changed: changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0,
+            hidden_calls_copied: copied_hidden_calls > 0,
+        })
     }
 
     /// How many distinct messages the unread counts of `from` and `to` cover,
@@ -5679,7 +5688,7 @@ pub(crate) mod tests {
         // The phone-number chat exists and is not muted.
         archive.ensure_chat(phone, "Fixture").unwrap();
         assert!(
-            archive.put_lid("42", "15550000000").unwrap(),
+            archive.put_lid("42", "15550000000").unwrap().chats_changed,
             "restoring the mute is a change the chat list must hear about"
         );
         assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, Some(0));
@@ -6201,7 +6210,7 @@ pub(crate) mod tests {
             .unwrap();
         archive.set_draft(lid, "unsent", 100).unwrap();
 
-        assert!(archive.put_lid("9", "1").unwrap());
+        assert!(archive.put_lid("9", "1").unwrap().chats_changed);
 
         let messages = archive.messages(phone, None, 50).unwrap();
         assert_eq!(messages.len(), 3);
@@ -6950,7 +6959,7 @@ pub(crate) mod tests {
             .connection
             .execute_batch("DROP TRIGGER refuse_delete")
             .unwrap();
-        assert!(archive.put_lid("9", "1").unwrap());
+        assert!(archive.put_lid("9", "1").unwrap().chats_changed);
         assert!(archive.message_removed(chat, "removed").unwrap());
         assert!(archive.message(chat, "removed").unwrap().is_none());
         assert!(archive.message(chat, "kept").unwrap().is_some());
