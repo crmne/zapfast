@@ -424,6 +424,7 @@ enum HeaderButton {
     NewCall,
     ClearCallLog,
     NewStatus,
+    NewCommunity,
     RefreshCommunities,
     HideList,
 }
@@ -457,7 +458,7 @@ fn header_buttons(ctx: &egui::Context, calls: bool) -> Vec<HeaderButton> {
 /// new-call list or the starred messages, whose Back leads out of them.
 fn list_header_buttons(app: &App, ctx: &egui::Context) -> Vec<HeaderButton> {
     if app.page == Page::Communities {
-        return vec![HeaderButton::RefreshCommunities];
+        return vec![HeaderButton::RefreshCommunities, HeaderButton::NewCommunity];
     }
     let calls = app.page == Page::Calls;
     if app.page == Page::Updates {
@@ -549,6 +550,26 @@ fn header_button_row(app: &mut App, ui: &mut egui::Ui, buttons: &[HeaderButton],
                 .clicked()
                 {
                     app.actions.push(Action::ComposeStatus);
+                }
+            }
+            HeaderButton::NewCommunity => {
+                let connected = app.is_connected();
+                let btn = ui
+                    .add_enabled_ui(connected, |ui| {
+                        theme::icon_button(
+                            ui,
+                            Icon::Plus,
+                            HEADER_ICON,
+                            palette.secondary,
+                            palette.text,
+                            crate::i18n::gettext(app.locale, "New community").as_ref(),
+                        )
+                    })
+                    .inner
+                    .tab_stop(Stop::NewChat);
+                if connected && btn.clicked() {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::CreateCommunity));
                 }
             }
             HeaderButton::RefreshCommunities => {

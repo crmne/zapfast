@@ -3711,6 +3711,20 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether the active account has admin rights to manage `community_id`.
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chat(community_id)
+            .is_some_and(crate::model::Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.community(community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chat(&announce.id))
+            .is_some_and(crate::model::Chat::can_manage_group)
+    }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -4997,8 +5011,18 @@ impl App {
                 self.communities = communities;
                 self.forward_titles.borrow_mut().clear();
                 self.communities_loading = false;
+                if let Some(pending) = &self.community_info_edit.pending_created_community
+                    && self.communities.iter().any(|c| c.id == *pending)
+                {
+                    self.community_info_edit.pending_created_community = None;
+                }
                 if let Some(selected) = &self.selected_community
                     && !self.communities.iter().any(|c| c.id == *selected)
+                    && self
+                        .community_info_edit
+                        .pending_created_community
+                        .as_deref()
+                        != Some(selected.as_str())
                 {
                     self.selected_community = None;
                 }
@@ -5035,6 +5059,76 @@ impl App {
                         );
                         self.actions.push(Action::OpenChat(subgroup));
                     }
+                }
+            }
+            Event::CommunityCreated {
+                request,
+                community,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .community_info_edit
+                    .finish_request(request, current_dialog.as_ref());
+                if let Some(id) = community {
+                    if owns_dialog {
+                        self.selected_community = Some(id.clone());
+                        self.community_info_edit.pending_created_community = Some(id);
+                    }
+                    if live {
+                        if owns_dialog {
+                            self.dialog = None;
+                            self.community_info_edit.reset_form();
+                        }
+                        if let Some(warning) = error {
+                            self.toast_error(warning);
+                        } else {
+                            self.toast(
+                                crate::i18n::gettext(self.locale, "Community created.").as_ref(),
+                            );
+                        }
+                    }
+                } else if let Some(error) = error {
+                    if owns_dialog {
+                        self.community_info_edit.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
+                    }
+                }
+            }
+            Event::CommunityInfoUpdated {
+                request,
+                community: _,
+                accepted_name,
+                accepted_description,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .community_info_edit
+                    .finish_request(request, current_dialog.as_ref());
+                if owns_dialog {
+                    if let Some(name) = accepted_name {
+                        self.community_info_edit.edit_orig_name = name;
+                    }
+                    if let Some(description) = accepted_description {
+                        self.community_info_edit.edit_orig_description = description;
+                    }
+                }
+                if let Some(error) = error {
+                    if owns_dialog {
+                        self.community_info_edit.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
+                    }
+                } else if live {
+                    if owns_dialog {
+                        self.dialog = None;
+                        self.community_info_edit.reset_form();
+                    }
+                    self.toast(
+                        crate::i18n::gettext(self.locale, "Community info updated.").as_ref(),
+                    );
                 }
             }
             Event::Drafts(drafts) => {
@@ -6629,6 +6723,7 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.community_info_edit.clear_all();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -11239,6 +11334,12 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(
+                    self.dialog,
+                    Some(Dialog::CreateCommunity | Dialog::EditCommunityInfo(_))
+                ) {
+                    self.community_info_edit.reset_form();
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -11260,6 +11361,22 @@ impl App {
                     };
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
+                }
+                match &dialog {
+                    Dialog::CreateCommunity => {
+                        self.community_info_edit.reset_form();
+                    }
+                    Dialog::EditCommunityInfo(community) => {
+                        self.community_info_edit.reset_form();
+                        if let Some(info) = self.community(community).cloned() {
+                            let desc = info.description.unwrap_or_default();
+                            self.community_info_edit.edit_orig_name = info.name.clone();
+                            self.community_info_edit.edit_orig_description = desc.clone();
+                            self.community_info_edit.edit_name = info.name;
+                            self.community_info_edit.edit_description = desc;
+                        }
+                    }
+                    _ => {}
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11305,6 +11422,12 @@ impl App {
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(
+                    self.dialog,
+                    Some(Dialog::CreateCommunity | Dialog::EditCommunityInfo(_))
+                ) {
+                    self.community_info_edit.reset_form();
+                }
                 self.dialog = if matches!(
                     self.dialog,
                     Some(Dialog::ConfirmBlock {
@@ -11539,6 +11662,57 @@ impl App {
                     self.backend.send(Command::JoinCommunitySubgroup {
                         community,
                         subgroup,
+                    });
+                }
+            }
+            Action::CreateCommunity {
+                name,
+                description,
+                create_general_chat,
+            } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    self.community_info_edit.error = Some(
+                        crate::i18n::gettext(self.locale, "Enter a community name.").into_owned(),
+                    );
+                } else if !self.is_connected() {
+                    self.community_info_edit.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if !self.community_info_edit.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.community_info_edit.start_request(dialog);
+                    self.backend.send(Command::CreateCommunity {
+                        request,
+                        name,
+                        description: description.trim().to_owned(),
+                        create_general_chat,
+                    });
+                }
+            }
+            Action::UpdateCommunityInfo {
+                community,
+                name,
+                description,
+            } => {
+                if name.is_none() && description.is_none() {
+                    if matches!(self.dialog, Some(Dialog::EditCommunityInfo(ref id)) if id == &community)
+                    {
+                        self.dialog = None;
+                        self.community_info_edit.reset_form();
+                    }
+                } else if !self.is_connected() {
+                    self.community_info_edit.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if !self.community_info_edit.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.community_info_edit.start_request(dialog);
+                    self.backend.send(Command::UpdateCommunityInfo {
+                        request,
+                        community,
+                        name,
+                        description,
                     });
                 }
             }

@@ -385,7 +385,14 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     let mut saved = None;
     let mut leave = false;
     // A group's name and photo, when WhatsApp lets us change them. Nothing is
-    // offered while a change is on its way.
+    // offered while a change is on its way. For a Community Announcements
+    // group ("Community info"), renaming targets the parent Community JID via
+    // EditCommunityInfo rather than the Announcements subgroup JID.
+    let announcements_community = app
+        .chat(id)
+        .filter(|chat| app.is_community_announcements(chat))
+        .and_then(|chat| app.community_of_chat(chat))
+        .map(|community| community.id.clone());
     let saving = app.group_saving.contains(id);
     let group_editable = shown.can_edit_info && !saving;
     let mut renaming = app.group_name_edit.take().filter(|_| group_editable);
@@ -457,18 +464,24 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(group_name_button_id(), pencil.rect));
                 if pencil.clicked() {
-                    // The field appears next frame; egui keeps a focus
-                    // request that long.
-                    ui.memory_mut(|memory| memory.request_focus(group_name_field_id()));
-                    // An unnamed group starts empty rather than from its
-                    // members' summary, the title `chat_title` falls back to.
-                    let unnamed = shown.subject.trim().is_empty()
-                        || (shown.subject == "Group" && !shown.subject_known);
-                    group_action = Some(Action::EditGroupName(if unnamed {
-                        String::new()
+                    if let Some(community_id) = &announcements_community {
+                        group_action = Some(Action::ShowDialog(
+                            crate::model::Dialog::EditCommunityInfo(community_id.clone()),
+                        ));
                     } else {
-                        shown.subject.clone()
-                    }));
+                        // The field appears next frame; egui keeps a focus
+                        // request that long.
+                        ui.memory_mut(|memory| memory.request_focus(group_name_field_id()));
+                        // An unnamed group starts empty rather than from its
+                        // members' summary, the title `chat_title` falls back to.
+                        let unnamed = shown.subject.trim().is_empty()
+                            || (shown.subject == "Group" && !shown.subject_known);
+                        group_action = Some(Action::EditGroupName(if unnamed {
+                            String::new()
+                        } else {
+                            shown.subject.clone()
+                        }));
+                    }
                 }
             });
         } else if let Some((first, last)) = editing.as_mut() {

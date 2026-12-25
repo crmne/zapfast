@@ -1394,6 +1394,36 @@ pub enum Command {
         subgroup: ChatId,
         result: Result<(), String>,
     },
+    /// Creates a new WhatsApp Community.
+    CreateCommunity {
+        request: u64,
+        name: String,
+        description: String,
+        create_general_chat: bool,
+    },
+    /// Internal result of creating a community.
+    CreateCommunityResult {
+        session: u64,
+        request: u64,
+        community: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Updates a community's name and/or description.
+    UpdateCommunityInfo {
+        request: u64,
+        community: ChatId,
+        name: Option<String>,
+        description: Option<String>,
+    },
+    /// Internal result of updating a community's info.
+    UpdateCommunityInfoResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        accepted_name: Option<String>,
+        accepted_description: Option<String>,
+        error: Option<String>,
+    },
     /// Internal pairing-code result.
     PairCode {
         result: Result<String, String>,
@@ -1520,6 +1550,20 @@ pub enum Event {
     SubgroupJoined {
         community: ChatId,
         subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Outcome of creating a community.
+    CommunityCreated {
+        request: u64,
+        community: Option<ChatId>,
+        error: Option<String>,
+    },
+    /// Outcome of updating a community's name/description.
+    CommunityInfoUpdated {
+        request: u64,
+        community: ChatId,
+        accepted_name: Option<String>,
+        accepted_description: Option<String>,
         error: Option<String>,
     },
     /// Unsent text stored for each chat, sent once at startup.

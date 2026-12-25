@@ -1273,7 +1273,9 @@ account's archive; the refresh button in the list's header reads them again.
   badge with the community's name at the end of their name line; hovering a
   shortened badge shows the full name. The community itself is not a chat, so
   it appears only under **Communities**.
-- ZapFast cannot create communities.
+- Use **New community** (`+`) in the Communities header to create a community,
+  and community admins can use **Edit info** (or the rename pencil in Community
+  info) to update a community's name and description.
 
 ## Notifications and the tray
 
