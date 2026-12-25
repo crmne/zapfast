@@ -12156,6 +12156,8 @@ mod tests {
             "failed",
             "info",
             "info-rename",
+            "info,contact-saved",
+            "info,contact-delete",
             "mention-info",
             "info-media",
             "info-docs",
