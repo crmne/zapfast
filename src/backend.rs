@@ -1394,6 +1394,37 @@ pub enum Command {
         subgroup: ChatId,
         result: Result<(), String>,
     },
+    /// Links existing standalone groups into a community.
+    LinkCommunitySubgroups {
+        request: u64,
+        community: ChatId,
+        subgroups: Vec<ChatId>,
+    },
+    /// Internal result of linking subgroups into a community.
+    LinkCommunitySubgroupsResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        linked_ids: Vec<ChatId>,
+        linked: usize,
+        failed: usize,
+        error: Option<String>,
+    },
+    /// Unlinks a subgroup from a community.
+    UnlinkCommunitySubgroup {
+        request: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        remove_orphan_members: bool,
+    },
+    /// Internal result of unlinking a subgroup from a community.
+    UnlinkCommunitySubgroupResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+    },
     /// Internal pairing-code result.
     PairCode {
         result: Result<String, String>,
@@ -1521,6 +1552,22 @@ pub enum Event {
         community: ChatId,
         subgroup: ChatId,
         error: Option<String>,
+    },
+    /// Outcome of linking existing groups into a community.
+    CommunitySubgroupsLinked {
+        request: u64,
+        community: ChatId,
+        linked: usize,
+        failed: usize,
+        error: Option<String>,
+    },
+    /// Outcome of unlinking a subgroup from a community.
+    CommunitySubgroupUnlinked {
+        request: u64,
+        community: ChatId,
+        subgroup: ChatId,
+        error: Option<String>,
+        warning: Option<String>,
     },
     /// Unsent text stored for each chat, sent once at startup.
     Drafts(Vec<(ChatId, String)>),

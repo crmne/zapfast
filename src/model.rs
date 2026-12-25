@@ -3656,6 +3656,13 @@ pub enum Dialog {
         video: bool,
         proxy: Option<crate::proxy::CallProxyKey>,
     },
+    /// Links existing standalone groups into a community.
+    LinkCommunityGroups(ChatId),
+    /// Confirms unlinking (removing) a subgroup from a community.
+    ConfirmUnlinkCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+    },
 }
 
 /// One recipient's receipts for one of our group messages.
@@ -4433,6 +4440,17 @@ pub enum Action {
     JoinCommunitySubgroup {
         community: ChatId,
         subgroup: ChatId,
+    },
+    /// Links existing standalone groups into a community.
+    LinkCommunitySubgroups {
+        community: ChatId,
+        subgroups: Vec<ChatId>,
+    },
+    /// Unlinks (removes) a subgroup from a community.
+    UnlinkCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+        remove_orphan_members: bool,
     },
     /// Replaces the labels worn by one chat.
     SetChatLabels {

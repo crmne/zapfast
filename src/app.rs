@@ -3711,6 +3711,43 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether the active account has admin rights to manage `community_id`.
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chat(community_id)
+            .is_some_and(crate::model::Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.community(community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chat(&announce.id))
+            .is_some_and(crate::model::Chat::can_manage_group)
+    }
+
+    /// Regular groups eligible to be linked into a community (not locked, not left,
+    /// not a community parent, and not already linked to any community).
+    pub fn linkable_groups_for_community(&self) -> Vec<&Chat> {
+        let mut groups: Vec<&Chat> = self
+            .chats
+            .iter()
+            .filter(|chat| {
+                chat.is_group()
+                    && !chat.left
+                    && !chat.locked
+                    && !self.is_community_parent(chat)
+                    && chat.parent_group_jid.is_none()
+                    && self.community_of_chat(chat).is_none()
+            })
+            .collect();
+        groups.sort_by(|a, b| {
+            b.can_manage_group()
+                .cmp(&a.can_manage_group())
+                .then_with(|| b.last_activity.cmp(&a.last_activity))
+        });
+        groups
+    }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -5034,6 +5071,99 @@ impl App {
                             crate::i18n::gettext(self.locale, "Joined community group.").as_ref(),
                         );
                         self.actions.push(Action::OpenChat(subgroup));
+                    }
+                }
+            }
+            Event::CommunitySubgroupsLinked {
+                request,
+                community: _,
+                linked,
+                failed,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .subgroup_link
+                    .finish_request(request, current_dialog.as_ref());
+                if let Some(error) = error {
+                    if owns_dialog {
+                        self.subgroup_link.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
+                    }
+                } else if linked > 0 {
+                    if live {
+                        if owns_dialog {
+                            self.dialog = None;
+                            self.subgroup_link.reset_form();
+                        }
+                        if failed > 0 {
+                            let message = crate::a11y::fill(
+                                crate::i18n::gettext(
+                                    self.locale,
+                                    "Added {linked} group(s) ({failed} could not be linked).",
+                                )
+                                .as_ref(),
+                                &[
+                                    ("linked", &linked.to_string()),
+                                    ("failed", &failed.to_string()),
+                                ],
+                            );
+                            self.toast(message);
+                        } else {
+                            let message = crate::i18n::ngettext(
+                                self.locale,
+                                "Added {} group to community.",
+                                "Added {} groups to community.",
+                                u32::try_from(linked).unwrap_or(u32::MAX),
+                            )
+                            .replace("{}", &linked.to_string());
+                            self.toast(message);
+                        }
+                    }
+                } else {
+                    let message = crate::i18n::gettext(
+                        self.locale,
+                        "Could not link the selected groups to this community.",
+                    )
+                    .into_owned();
+                    if owns_dialog {
+                        self.subgroup_link.error = Some(message);
+                    } else if live {
+                        self.toast_error(message);
+                    }
+                }
+            }
+            Event::CommunitySubgroupUnlinked {
+                request,
+                community: _,
+                subgroup,
+                error,
+                warning,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .subgroup_link
+                    .finish_request(request, current_dialog.as_ref());
+                self.unlinking_subgroups.remove(&subgroup);
+                if let Some(error) = error {
+                    if owns_dialog {
+                        self.subgroup_link.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
+                    }
+                } else if live {
+                    if owns_dialog {
+                        self.dialog = None;
+                        self.subgroup_link.reset_form();
+                    }
+                    if let Some(warning) = warning {
+                        self.toast_error(warning);
+                    } else {
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Removed group from community.")
+                                .as_ref(),
+                        );
                     }
                 }
             }
@@ -6629,6 +6759,8 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.unlinking_subgroups.clear();
+                self.subgroup_link.clear_all();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -11239,6 +11371,15 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(
+                    self.dialog,
+                    Some(
+                        Dialog::LinkCommunityGroups(_)
+                            | Dialog::ConfirmUnlinkCommunitySubgroup { .. }
+                    )
+                ) {
+                    self.subgroup_link.reset_form();
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -11260,6 +11401,12 @@ impl App {
                     };
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
+                }
+                if matches!(
+                    dialog,
+                    Dialog::LinkCommunityGroups(_) | Dialog::ConfirmUnlinkCommunitySubgroup { .. }
+                ) {
+                    self.subgroup_link.reset_form();
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11305,6 +11452,15 @@ impl App {
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(
+                    self.dialog,
+                    Some(
+                        Dialog::LinkCommunityGroups(_)
+                            | Dialog::ConfirmUnlinkCommunitySubgroup { .. }
+                    )
+                ) {
+                    self.subgroup_link.reset_form();
+                }
                 self.dialog = if matches!(
                     self.dialog,
                     Some(Dialog::ConfirmBlock {
@@ -11535,10 +11691,75 @@ impl App {
                 community,
                 subgroup,
             } => {
-                if self.is_connected() && self.joining_subgroups.insert(subgroup.clone()) {
+                if self.is_connected()
+                    && !self.unlinking_subgroups.contains(&subgroup)
+                    && self.joining_subgroups.insert(subgroup.clone())
+                {
                     self.backend.send(Command::JoinCommunitySubgroup {
                         community,
                         subgroup,
+                    });
+                }
+            }
+            Action::LinkCommunitySubgroups {
+                community,
+                subgroups,
+            } => {
+                let eligible: HashSet<ChatId> = self
+                    .linkable_groups_for_community()
+                    .into_iter()
+                    .filter(|chat| chat.can_manage_group())
+                    .map(|chat| chat.id.clone())
+                    .collect();
+                let subgroups: Vec<ChatId> = subgroups
+                    .into_iter()
+                    .filter(|id| eligible.contains(id))
+                    .collect();
+                if subgroups.is_empty() {
+                    self.subgroup_link.error = Some(
+                        crate::i18n::gettext(self.locale, "Select at least one group to add.")
+                            .into_owned(),
+                    );
+                } else if !self.is_connected() {
+                    self.subgroup_link.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if !self.subgroup_link.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.subgroup_link.start_request(dialog);
+                    self.backend.send(Command::LinkCommunitySubgroups {
+                        request,
+                        community,
+                        subgroups,
+                    });
+                }
+            }
+            Action::UnlinkCommunitySubgroup {
+                community,
+                subgroup,
+                remove_orphan_members,
+            } => {
+                if !self.is_connected() {
+                    self.subgroup_link.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if self.joining_subgroups.contains(&subgroup) {
+                    self.subgroup_link.error = Some(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Wait for the group join to finish before removing it.",
+                        )
+                        .into_owned(),
+                    );
+                } else if !self.subgroup_link.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.subgroup_link.start_request(dialog);
+                    self.unlinking_subgroups.insert(subgroup.clone());
+                    self.backend.send(Command::UnlinkCommunitySubgroup {
+                        request,
+                        community,
+                        subgroup,
+                        remove_orphan_members,
                     });
                 }
             }

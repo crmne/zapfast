@@ -84,6 +84,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 | Dialog::ConfirmRemoveMember { .. }
                 | Dialog::ConfirmCallWithoutProxy { .. }
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
+                Dialog::ConfirmUnlinkCommunitySubgroup { .. } => {
+                    380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(200.0))
+                }
+                Dialog::LinkCommunityGroups(_) => {
+                    440.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(200.0))
+                }
             });
             ui.spacing_mut().item_spacing.y = 8.0;
             // Mirrored, the dialog's rows start at its right: egui lays a
@@ -165,6 +171,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     video,
                     proxy,
                 } => confirm_join_call_link(app, ui, token, video, proxy),
+                Dialog::LinkCommunityGroups(community) => {
+                    super::communities::link_groups_dialog(app, ui, &community)
+                }
+                Dialog::ConfirmUnlinkCommunitySubgroup {
+                    community,
+                    subgroup,
+                } => super::communities::confirm_unlink_dialog(app, ui, &community, &subgroup),
             });
         });
     #[cfg(any(test, feature = "demo"))]
