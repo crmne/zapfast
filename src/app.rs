@@ -3812,11 +3812,6 @@ impl App {
         })
     }
 
-    /// Whether `chat` is a WhatsApp Community parent shell (hidden from regular Chats).
-    pub fn is_community_parent(&self, chat: &Chat) -> bool {
-        chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
-    }
-
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -4667,8 +4662,7 @@ impl App {
             .count()
     }
 
-    /// The taskbar count: unarchived, unmuted, unlocked chats that look
-    /// unread. WhatsApp counts chats here, not the messages inside them.
+    /// The taskbar count: see [`Account::unread_chat_count`].
     pub fn unread_chat_count(&self) -> u32 {
         self.account().unread_chat_count()
     }
@@ -32189,6 +32183,27 @@ mod tests {
         app.scroll_anchor = None;
         app.apply(Action::OpenChat(id.into()), &ctx);
         assert_eq!(app.scroll_anchor, None);
+    }
+
+    /// A chat the list never shows as unread must not hold the badge up: a
+    /// community's own shell, or a channel (#1711).
+    #[test]
+    fn the_app_badge_counts_only_what_the_unread_filter_lists() {
+        let mut app = app();
+        let unread = |id: &str| {
+            let mut chat = Chat::new(id.into(), id.into());
+            chat.unread = 1;
+            chat
+        };
+        let mut shell = unread("1@g.us");
+        shell.is_parent_group = true;
+        app.chats = vec![shell, unread("2@newsletter")];
+        app.chat_filter = ChatFilter::Unread;
+        assert!(app.visible_chats().is_empty());
+        assert_eq!(app.unread_chat_count(), 0);
+        app.chats.push(unread("3@g.us"));
+        assert_eq!(app.visible_chats().len(), 1);
+        assert_eq!(app.unread_chat_count(), 1);
     }
 
     #[test]

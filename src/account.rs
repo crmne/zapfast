@@ -426,15 +426,25 @@ impl Account {
         ) || (!self.chats.is_empty() && !matches!(self.link, LinkStatus::LoggedOut))
     }
 
-    /// The taskbar count: unarchived, unmuted, unlocked chats that look
-    /// unread. WhatsApp counts chats here, not the messages inside them.
+    /// Whether `chat` is a WhatsApp Community parent shell (hidden from regular Chats).
+    pub fn is_community_parent(&self, chat: &Chat) -> bool {
+        chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
+    }
+
+    /// The taskbar count: unarchived, unmuted, unlocked chats the Unread
+    /// filter lists, so the count never points at one that cannot be found.
+    /// WhatsApp counts chats here, not the messages inside them.
     pub fn unread_chat_count(&self) -> u32 {
         let now = crate::util::now();
         let chats = self
             .chats
             .iter()
             .filter(|chat| {
-                !chat.archived && !chat.locked && !chat.muted(now) && chat.looks_unread()
+                !chat.archived
+                    && !chat.locked
+                    && !chat.muted(now)
+                    && ChatFilter::Unread.matches(chat)
+                    && !self.is_community_parent(chat)
             })
             .count();
         u32::try_from(chats).unwrap_or(u32::MAX)
