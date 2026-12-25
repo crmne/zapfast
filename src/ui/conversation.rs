@@ -2434,7 +2434,7 @@ fn composer_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     super::focus::name_button(ui.ctx(), label, response.id);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+        .bidi_hover_text(label)
 }
 
 fn composer_transition(ui: &egui::Ui, id: egui::Id, active: bool) -> f32 {
@@ -2481,20 +2481,26 @@ fn composer_primary_button(
     let send = composer_transition(ui, button.id.with("send"), ready);
     let filled_mic = if editing { 0.0 } else { (1.0 - send) * hover };
     let fill = send + filled_mic;
-    let mut accent = palette
+    let base_accent = palette
         .accent
         .lerp_to_gamma(palette.accent_hover, send * hover);
+    let mut accent = base_accent;
     // The Figma solid glyphs are dark. Lighten accents that normally take white ink.
     if !editing && palette.on_accent.r() > 128 {
         accent = accent.lerp_to_gamma(Color32::WHITE, 0.4);
     }
     let button_fill = accent.gamma_multiply(fill);
+    let focus_fill = if fill > 0.5 {
+        base_accent
+    } else {
+        Color32::TRANSPARENT
+    };
     theme::focus_outline_on_fill(
         ui,
         button.id,
         button.rect,
         COMPOSER_CONTROL / 2.0,
-        button_fill,
+        focus_fill,
     );
     ui.painter()
         .circle_filled(button.rect.center(), COMPOSER_CONTROL / 2.0, button_fill);
@@ -14044,7 +14050,7 @@ mod tests {
         let id = egui::Id::unique("composer-transition-test");
         let step = |time: f64, active: bool| -> f32 {
             let mut value = 0.0;
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     time: Some(time),
                     ..Default::default()
@@ -14053,6 +14059,7 @@ mod tests {
                     value = composer_transition(ui, id, active);
                 },
             );
+            output.textures_delta.clear();
             value
         };
 
@@ -14079,7 +14086,7 @@ mod tests {
         let palette = Palette::dark();
         let mut button_id = egui::Id::NULL;
         for time in [0.500, 0.700] {
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     time: Some(time),
                     ..Default::default()
@@ -14088,18 +14095,14 @@ mod tests {
                     button_id = composer_primary_button(ui, &palette, true, false, "Send").id;
                 },
             );
+            output.textures_delta.clear();
         }
         let outline = ctx
             .data(|data| data.get_temp::<FocusOutline>(button_id.with("focus-outline")))
             .expect("primary button registers a focus outline");
-        let expected_fill = if palette.on_accent.r() > 128 {
-            palette.accent.lerp_to_gamma(egui::Color32::WHITE, 0.4)
-        } else {
-            palette.accent
-        };
         assert_eq!(
-            outline.fill, expected_fill,
-            "filled send button must report its painted accent fill for focus-ring contrast"
+            outline.fill, palette.accent,
+            "filled send button must report its accent fill for focus-ring contrast"
         );
     }
 
