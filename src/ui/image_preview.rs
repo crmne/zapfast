@@ -19,8 +19,9 @@ use super::conversation::thumbnail_uri;
 
 /// Height of the header across the top.
 const HEADER: f32 = 56.0;
-/// The room between the viewer's buttons and the window's caption buttons.
-const CAPTION_GAP: f32 = 24.0;
+/// The space between the header's own buttons and what stands beside them: the
+/// window's edge, or the line that sets them apart from the window's buttons.
+const CAPTION_GAP: f32 = 14.0;
 /// Height of the album strip along the bottom.
 const STRIP: f32 = 78.0;
 const THUMB: f32 = 56.0;
@@ -112,33 +113,44 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 super::titlebar_drag(ui, header_rect);
             }
             let room = super::caption_room(ui.ctx(), header_rect, 0.0);
+            let beside = |room: f32| if room > 0.0 { room + CAPTION_GAP } else { 0.0 };
             let left_inset = if theme::macos_chrome(ui.ctx()) {
                 theme::traffic_light_inset(ui.ctx()).max(14.0)
             } else {
-                14.0 + room.left
+                CAPTION_GAP + beside(room.left)
             };
-            // The viewer's own buttons are not the window's: a gap and a line
-            // set them apart from caption buttons in the same row (#1675).
-            let apart = if room.right > 0.0 { CAPTION_GAP } else { 0.0 };
-            let right_inset = 14.0 + room.right + apart;
+            let right_inset = CAPTION_GAP + beside(room.right);
             let min_x = header_rect.min.x + left_inset;
             let max_x = (header_rect.max.x - right_inset).max(min_x);
-            let inset = Rect::from_min_max(
-                pos2(min_x, header_rect.min.y),
-                pos2(max_x, header_rect.max.y),
+            // Level with the window's own buttons, and a line apart from
+            // them: they are two groups, not one uneven row.
+            let middle = if room.left > 0.0 || room.right > 0.0 {
+                super::caption_middle(ui.ctx())
+            } else {
+                None
+            }
+            .unwrap_or(header_rect.center().y);
+            for (room, x) in [
+                (room.left, header_rect.min.x + room.left + CAPTION_GAP),
+                (room.right, header_rect.max.x - room.right - CAPTION_GAP),
+            ] {
+                if room > 0.0 {
+                    ui.painter().vline(
+                        x,
+                        egui::Rangef::new(middle - 10.0, middle + 10.0),
+                        egui::Stroke::new(1.0, palette.dim.gamma_multiply(0.6)),
+                    );
+                }
+            }
+            let inset = Rect::from_x_y_ranges(
+                min_x..=max_x,
+                egui::Rangef::new(middle, middle).expand(header_rect.height() / 2.0),
             );
             let mut head = ui.new_child(
                 UiBuilder::new()
                     .max_rect(inset)
                     .layout(Layout::left_to_right(Align::Center)),
             );
-            if apart > 0.0 {
-                ui.painter().vline(
-                    header_rect.max.x - room.right - apart / 2.0,
-                    egui::Rangef::point(header_rect.center().y).expand(10.0),
-                    egui::Stroke::new(1.0, palette.outline),
-                );
-            }
             head.set_clip_rect(header_rect);
             header(
                 app,

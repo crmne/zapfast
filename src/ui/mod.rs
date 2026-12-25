@@ -1047,7 +1047,7 @@ const CAPTION_AREAS: [&str; 2] = ["fastframe-titlebar-left", "fastframe-titlebar
 /// The height the caption buttons ZapFast draws are centred at: not the
 /// middle of their footprint, which counts the margin above them. `None`
 /// before they were first drawn.
-fn caption_middle(ctx: &egui::Context) -> Option<f32> {
+pub(crate) fn caption_middle(ctx: &egui::Context) -> Option<f32> {
     CAPTION_AREAS
         .into_iter()
         .find_map(|area| ctx.memory(|memory| memory.area_rect(egui::Id::unique(area))))
