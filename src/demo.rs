@@ -17144,6 +17144,30 @@ mod tests {
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
     }
 
+    /// A HEIC photo is drawn from the backend's preview, again in a new window.
+    #[test]
+    fn attachment_review_draws_a_heic_photo_from_its_preview() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("staged"));
+        app.pending.clear();
+        app.stage(crate::app::Pending::File("/fixture/photo.heic".into()));
+        render(&mut app, &ctx);
+        assert!(
+            app.pending[0].texture.is_none(),
+            "shown as a file until then"
+        );
+        app.pending[0].preview = Some(std::sync::Arc::new(egui::ColorImage::example()));
+        for ctx in [ctx, egui::Context::default()] {
+            app.attach(&ctx);
+            assert!(app.pending[0].texture.is_none());
+            render(&mut app, &ctx);
+            let texture = app.pending[0].texture.as_ref().expect("uploaded");
+            assert!(ctx.tex_manager().read().meta(texture.id()).is_some());
+        }
+    }
+
     /// Tab reaches review controls and Space activates the focused close button.
     #[test]
     fn attachment_review_controls_join_the_keyboard_cycle() {
