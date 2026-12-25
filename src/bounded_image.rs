@@ -515,6 +515,25 @@ pub(crate) fn decode_photo(bytes: &[u8]) -> Result<image::DynamicImage, String> 
     Ok(image)
 }
 
+/// Decodes a HEIC photo whole, within the same bound, in the sRGB colours the
+/// interface and a JPEG without a profile are read as. The container says how
+/// the photo is turned, which heifer applies; an EXIF tag only repeats it.
+pub(crate) fn decode_heic(bytes: &[u8]) -> Result<image::RgbaImage, String> {
+    let max_pixels = PHOTO.max_alloc / 4;
+    let info = heifer::read_info(bytes).map_err(|err| err.to_string())?;
+    if info.width.max(info.height) > PHOTO.max_side
+        || u64::from(info.width) * u64::from(info.height) > max_pixels
+    {
+        return Err("Image size exceeds limit".to_owned());
+    }
+    let options = heifer::Options::new()
+        .with_max_pixels(max_pixels)
+        .with_fallback_to_coded_color(true);
+    let photo = heifer::decode_srgb_rgba8(bytes, &options).map_err(|err| err.to_string())?;
+    image::RgbaImage::from_raw(photo.width, photo.height, photo.data)
+        .ok_or_else(|| "Image size does not match its pixels".to_owned())
+}
+
 /// Decodes a still raster image, rejecting one that would allocate past the
 /// bound before reserving the buffer, and scaling down one with a side past
 /// `texture_side`, as the GPU takes no texture larger than that. Mirrors
@@ -940,6 +959,85 @@ mod tests {
         for side in [PHOTO.max_side + 1, 25_000] {
             assert!(decode_photo(&pixel_bomb_png(side)).is_err(), "{side}");
         }
+    }
+
+    /// As an iPhone writes a photo shot on its side: the container and an EXIF
+    /// tag both say a quarter turn clockwise, and an ICC profile Display P3. From
+    /// a 96x64 JPEG with that tag and profile, (200, 80, 60) on the left half
+    /// and (60, 90, 190) on the right:
+    /// `sips -s format heic -s formatOptions 90 sideways.jpg --out rotated.heic`
+    const HEIC_ROTATED: &[u8] = include_bytes!("../tests/fixtures/heic/rotated.heic");
+
+    /// Four 64x64 tiles of (200, 80, 60), which the container's own numbers
+    /// say is Display P3. The left half is clear and the top right half-clear:
+    /// `heif-enc -q 90 --cut-tiles 64 --matrix_coefficients 6
+    /// --colour_primaries 12 --transfer_characteristic 13 clear.png`
+    const HEIC_CLEAR: &[u8] = include_bytes!("../tests/fixtures/heic/clear.heic");
+
+    /// The same two colours in sRGB, from the primaries of both spaces.
+    const RED: [u8; 3] = [216, 69, 50];
+    const BLUE: [u8; 3] = [50, 91, 197];
+
+    #[track_caller]
+    fn close(pixel: &image::Rgba<u8>, colour: [u8; 3], alpha: u8) {
+        let near = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 3;
+        assert!(pixel.0[..3].iter().zip(&colour).all(near), "{pixel:?}");
+        assert!(pixel[3].abs_diff(alpha) <= 1, "{pixel:?}");
+    }
+
+    #[test]
+    fn a_heic_photo_is_turned_once_and_read_as_srgb() {
+        let picture = decode_heic(HEIC_ROTATED).unwrap();
+        assert_eq!(picture.dimensions(), (64, 96));
+        // Turned clockwise, the left half is now the top one.
+        close(picture.get_pixel(32, 20), RED, 255);
+        close(picture.get_pixel(32, 76), BLUE, 255);
+    }
+
+    #[test]
+    fn a_tiled_heif_photo_keeps_its_transparency() {
+        // The brand a file goes by when it names no codec, as `.heif` may.
+        let mut heif = HEIC_CLEAR.to_vec();
+        heif[8..12].copy_from_slice(b"mif1");
+        let picture = decode_heic(&heif).unwrap();
+        assert_eq!(picture.dimensions(), (128, 128));
+        assert_eq!(picture.get_pixel(16, 100)[3], 0);
+        close(picture.get_pixel(112, 16), RED, 128);
+        close(picture.get_pixel(112, 112), RED, 255);
+    }
+
+    #[test]
+    fn a_heic_photo_past_the_bound_is_refused_before_its_pixels() {
+        let grid = |width: u16, height: u16| {
+            // Two rows and two columns, then the size they add up to.
+            let mut heic = HEIC_CLEAR.to_vec();
+            let at = heic
+                .windows(8)
+                .position(|bytes| bytes == [0, 0, 1, 1, 0, 128, 0, 128])
+                .expect("the grid");
+            heic[at + 4..at + 6].copy_from_slice(&width.to_be_bytes());
+            heic[at + 6..at + 8].copy_from_slice(&height.to_be_bytes());
+            heic
+        };
+        assert!(decode_heic(&grid(128, 128)).is_ok());
+        // Too many pixels on sides that fit, then too long a side.
+        for (width, height) in [(12_000, 12_000), (30_001, 128)] {
+            assert_eq!(
+                decode_heic(&grid(width, height)),
+                Err("Image size exceeds limit".to_owned()),
+                "{width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_heic_photo_cut_short_is_an_error() {
+        for photo in [HEIC_ROTATED, HEIC_CLEAR] {
+            for end in 0..photo.len() {
+                assert!(decode_heic(&photo[..end]).is_err(), "{end}");
+            }
+        }
+        assert!(decode_heic(&encode_png(8, 8)).is_err());
     }
 
     /// Drives the loader to a terminal result, as repeated frames would.
