@@ -18,20 +18,19 @@ const RING_SAMPLES: usize = RING_SECONDS * 48_000 * 2;
 /// How often reading keeps the input working.
 const MAINTAIN_EVERY: Duration = Duration::from_millis(250);
 
-/// How many of a device's channels a recording keeps: a mono or stereo microphone's own, and only
-/// the first of a device with more. An audio interface's further channels are other inputs, or a
-/// loopback of what the computer plays: mixed in, they made the voice quieter and sent a call's
-/// other side its own sound back.
+/// How many of a device's channels a recording keeps: the first two at most. An audio interface's
+/// further channels are more inputs, or a loopback of what the computer plays: mixed in, they made
+/// the voice quieter and sent a call's other side its own sound back. The second stays, since the
+/// microphone may be plugged in there.
 fn kept_channels(channels: u16) -> u16 {
-    if channels > 2 { 1 } else { channels }
+    channels.min(2)
 }
 
 /// Takes what the input captures, on the audio thread.
 struct Tap {
     ring: rtrb::Producer<f32>,
-    /// Every how many samples one is kept: the device's channel count when only its first channel
-    /// is, else 1.
-    step: usize,
+    /// The device's channel count, and how many of them are kept.
+    frame: (usize, usize),
     /// The stream's rate and how many channels are kept, as the input last configured it.
     rate: Arc<AtomicU32>,
     channels: Arc<AtomicU32>,
@@ -41,16 +40,17 @@ impl Capture for Tap {
     fn configure(&mut self, sample_rate: u32, channels: u16) {
         self.rate.store(sample_rate, Ordering::Release);
         let kept = kept_channels(channels);
-        self.step = usize::from(channels / kept.max(1)).max(1);
+        self.frame = (usize::from(channels).max(1), usize::from(kept).max(1));
         self.channels.store(u32::from(kept), Ordering::Release);
     }
 
     fn capture(&mut self, input: &[f32]) {
         // A reader that fell two seconds behind loses what does not fit, not the audio thread.
-        let kept = input.iter().copied().step_by(self.step);
-        let room = self.ring.slots().min(kept.len());
+        let (channels, kept) = self.frame;
+        let room = self.ring.slots().min(input.len() / channels * kept);
         if let Ok(chunk) = self.ring.write_chunk_uninit(room) {
-            chunk.fill_from_iter(kept);
+            let frames = input.chunks_exact(channels);
+            chunk.fill_from_iter(frames.flat_map(|frame| &frame[..kept]).copied());
         }
     }
 }
@@ -81,7 +81,7 @@ impl Microphone {
         let channels = Arc::new(AtomicU32::new(0));
         let tap = Tap {
             ring: producer,
-            step: 1,
+            frame: (1, 1),
             rate: Arc::clone(&rate),
             channels: Arc::clone(&channels),
         };
@@ -213,7 +213,7 @@ mod tests {
         let told = Arc::new(AtomicU32::new(0));
         let mut tap = Tap {
             ring: producer,
-            step: 1,
+            frame: (1, 1),
             rate: Arc::new(AtomicU32::new(0)),
             channels: Arc::clone(&told),
         };
@@ -224,10 +224,10 @@ mod tests {
     }
 
     #[test]
-    fn an_interface_with_more_than_two_channels_records_only_its_first() {
-        // A voice on input 1, nothing on input 2, and the computer's own sound on a loopback pair.
-        let input = [0.5, 0.0, 0.9, 0.9, -0.25, 0.0, 0.8, 0.8];
-        assert_eq!(heard(4, &input), (vec![0.5, -0.25], 1));
+    fn an_interface_with_more_than_two_channels_records_its_first_two() {
+        // A voice on input 1, less on input 2, and the computer's own sound on a loopback pair.
+        let input = [0.5, 0.1, 0.9, 0.9, -0.25, 0.2, 0.8, 0.8];
+        assert_eq!(heard(4, &input), (vec![0.5, 0.1, -0.25, 0.2], 2));
     }
 
     #[test]

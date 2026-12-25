@@ -251,8 +251,8 @@ name or description, in the interface language or in English.
 
 - **Microphone**: what voice messages record from and calls send. **System
   default** follows the system's own default microphone as it changes.
-  From an audio interface with more than two input channels, only the first
-  is recorded: connect the microphone to input 1.
+  From an audio interface with more than two input channels, the first two
+  are recorded: connect the microphone to input 1 or 2.
 - **Speaker**: what voice messages, videos, calls, their ringing, and the
   notification sounds ZapFast plays itself play through (the system sound,
   and on macOS every sound that plays with a notification, follow the
