@@ -1185,7 +1185,7 @@ pub fn focus_outline(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, radius: f32)
     focus_outline_on_fill(ui, id, rect, radius, Color32::TRANSPARENT);
 }
 
-fn focus_outline_on_fill(
+pub fn focus_outline_on_fill(
     ui: &egui::Ui,
     id: egui::Id,
     rect: egui::Rect,

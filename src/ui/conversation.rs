@@ -2196,7 +2196,6 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
-            theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
             if (send_key || send_click)
                 && (!app.composer.trim().is_empty() || !app.pending.is_empty())
             {
@@ -2424,11 +2423,16 @@ fn composer_primary_button(
     if !editing && palette.on_accent.r() > 128 {
         accent = accent.lerp_to_gamma(Color32::WHITE, 0.4);
     }
-    ui.painter().circle_filled(
-        button.rect.center(),
+    let button_fill = accent.gamma_multiply(fill);
+    theme::focus_outline_on_fill(
+        ui,
+        button.id,
+        button.rect,
         COMPOSER_CONTROL / 2.0,
-        accent.gamma_multiply(fill),
+        button_fill,
     );
+    ui.painter()
+        .circle_filled(button.rect.center(), COMPOSER_CONTROL / 2.0, button_fill);
     if editing {
         theme::paint_icon(
             ui,
@@ -13060,6 +13064,73 @@ fn chat_of(chat: &ChatId) -> &str {
 
 #[cfg(test)]
 mod tests {
+    /// The composer state transition eases over 150 ms in both directions and
+    /// registers the primary button's filled background so keyboard focus rings
+    /// remain high-contrast over the accent fill.
+    #[test]
+    fn composer_transition_eases_over_150ms_and_primary_button_reports_fill() {
+        use super::{composer_primary_button, composer_transition};
+        use crate::theme::{FocusOutline, Palette};
+
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("composer-transition-test");
+        let step = |time: f64, active: bool| -> f32 {
+            let mut value = 0.0;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    value = composer_transition(ui, id, active);
+                },
+            );
+            value
+        };
+
+        assert_eq!(step(0.0, false), 0.0);
+        assert_eq!(step(0.016, false), 0.0);
+        // Starting the transition at t=0.032s, midpoint at +60ms is strictly
+        // between 0 and 1, and +160ms settles at 1.0.
+        let _ = step(0.032, true);
+        let mid = step(0.092, true);
+        assert!(mid > 0.0 && mid < 1.0, "midpoint should ease: {mid}");
+        assert!((step(0.200, true) - 1.0).abs() < 1e-4);
+
+        // Reversing back to false eases back to 0.0 over 150 ms.
+        let _ = step(0.216, false);
+        let mid_back = step(0.276, false);
+        assert!(
+            mid_back > 0.0 && mid_back < 1.0,
+            "reverse midpoint should ease: {mid_back}"
+        );
+        assert!(step(0.390, false).abs() < 1e-4);
+
+        // Ready primary button reports its non-transparent accent fill on its
+        // focus outline so keyboard focus stays visible in dark themes.
+        let palette = Palette::dark();
+        let mut button_id = egui::Id::NULL;
+        for time in [0.500, 0.700] {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    button_id = composer_primary_button(ui, &palette, true, false, "Send").id;
+                },
+            );
+        }
+        let outline = ctx
+            .data(|data| data.get_temp::<FocusOutline>(button_id.with("focus-outline")))
+            .expect("primary button registers a focus outline");
+        assert_ne!(
+            outline.fill,
+            egui::Color32::TRANSPARENT,
+            "filled send button must report its fill for focus-ring contrast"
+        );
+    }
+
     /// A participant named like a placeholder of the header's line goes in
     /// as they are, whoever else is typing or recording.
     #[test]
