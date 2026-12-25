@@ -4,36 +4,42 @@
 
 use std::path::{Path, PathBuf};
 
+use tokio::sync::Semaphore;
+
 use super::picture_edit::{self, Edited};
 
-/// How many photos convert at once. Each is held in memory at full size, so
-/// a large batch waits its turn.
-const AT_ONCE: usize = 2;
+/// How many photos convert at once, over all accounts. Each is held in memory
+/// at full size, so a large batch waits its turn.
+static TURNS: Semaphore = Semaphore::const_new(2);
 
 /// The photo at `path` as the picture it goes out as, or `None` when it
 /// cannot be converted.
 pub async fn convert(path: PathBuf) -> Option<Edited> {
-    in_turn(move || converted(&path)).await
+    in_turn(&TURNS, move || converted(&path)).await
 }
 
 /// Converts a staged photo and writes the result in `dir`, answering with the
 /// file to stage in its place, or `None` when it cannot be converted.
 pub async fn convert_into(path: PathBuf, dir: PathBuf) -> Option<PathBuf> {
-    in_turn(move || write(&path, &dir)).await
+    in_turn(&TURNS, move || write(&path, &dir)).await
 }
 
-/// Runs `work` on a blocking thread once it is its turn. Only the reason of a
-/// failure is logged, which names no file.
+/// Runs `work` on a blocking thread once it is its turn. The thread holds the
+/// turn, as it runs on when the account it works for closes. Only the reason of
+/// a failure is logged, which names no file.
 async fn in_turn<T: Send + 'static>(
+    turns: &'static Semaphore,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Option<T> {
-    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
-    let _turn = TURNS.acquire().await.ok()?;
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|error| Err(error.to_string()))
-        .inspect_err(|error| log::warn!("could not convert a HEIC photo: {error}"))
-        .ok()
+    let turn = turns.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        work()
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()))
+    .inspect_err(|error| log::warn!("could not convert a HEIC photo: {error}"))
+    .ok()
 }
 
 fn converted(path: &Path) -> Result<Edited, String> {
@@ -107,5 +113,24 @@ mod tests {
             assert!(write(&path, &dir).is_err());
             assert!(!dir.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn a_conversion_nobody_waits_for_keeps_its_turn_until_it_ends() {
+        static ONE: Semaphore = Semaphore::const_new(1);
+        let (started, on_start) = tokio::sync::oneshot::channel();
+        let (finish, on_finish) = std::sync::mpsc::channel::<()>();
+        let waiting = tokio::spawn(in_turn(&ONE, move || {
+            let _ = started.send(());
+            let _ = on_finish.recv();
+            Ok(())
+        }));
+        on_start.await.unwrap();
+        waiting.abort();
+        assert!(waiting.await.unwrap_err().is_cancelled());
+        assert_eq!(ONE.available_permits(), 0, "still converting");
+        drop(finish);
+        let next = tokio::time::timeout(std::time::Duration::from_secs(30), ONE.acquire());
+        assert!(next.await.is_ok(), "the turn is given back");
     }
 }
