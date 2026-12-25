@@ -33,6 +33,15 @@ pub async fn preview(path: PathBuf) -> Option<egui::ColorImage> {
     .await
 }
 
+/// The photo at `path` for the editor, which works on it as it would be sent.
+pub async fn inspect(path: PathBuf) -> Result<crate::model::InspectedPicture, String> {
+    in_turn(&TURNS, move || {
+        picture_edit::inspect(converted(&path)?.bytes)
+    })
+    .await
+    .ok_or_else(|| "This picture could not be read".to_owned())
+}
+
 /// Runs `work` on a blocking thread once it is its turn. The thread holds the
 /// turn, as it runs on when the account it works for closes. Only the reason of
 /// a failure is logged, which names no file.
@@ -52,7 +61,7 @@ async fn in_turn<T: Send + 'static>(
 }
 
 /// The photo at `path` as the picture it goes out as.
-pub fn converted(path: &Path) -> Result<Edited, String> {
+fn converted(path: &Path) -> Result<Edited, String> {
     picture_edit::encode(&decoded(path)?)
 }
 
@@ -66,7 +75,7 @@ fn decoded(path: &Path) -> Result<image::RgbaImage, String> {
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err(format!("larger than {} MB", MAX_BYTES / (1024 * 1024)));
+        return Err(format!("larger than {} MiB", MAX_BYTES / (1024 * 1024)));
     }
     crate::bounded_image::decode_heic(&bytes)
 }
@@ -116,7 +125,7 @@ mod tests {
         let path = photo(root.path(), b"");
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_len(MAX_BYTES + 1).unwrap();
-        assert_eq!(converted(&path).unwrap_err(), "larger than 64 MB");
+        assert_eq!(converted(&path).unwrap_err(), "larger than 64 MiB");
     }
 
     /// A named pipe nobody writes to would hold a turn for ever.
