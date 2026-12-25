@@ -419,6 +419,8 @@ pub enum Command {
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        /// How many of the newest matches to answer with.
+        limit: usize,
     },
     /// Stars or unstars one archived message.
     SetStar {
@@ -1550,7 +1552,7 @@ pub enum Event {
         until: Option<i64>,
         messages: Vec<Message>,
         /// Whether the archive held more matches than `messages` carries, so
-        /// the pane can say so instead of dropping them silently.
+        /// the pane can offer the older ones.
         truncated: bool,
     },
     /// One chat's media, documents and links, newest first, for the info

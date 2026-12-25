@@ -4899,6 +4899,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
             }
             "chat-search" => chat_search_sample(app, "engine"),
+            "chat-search-older" => {
+                chat_search_sample(app, "engine");
+                app.chat_search_truncated = true;
+            }
             // A search typed without accents finds the words written with
             // them, and in capitals.
             "chat-search-accents" => {
@@ -11839,6 +11843,7 @@ mod tests {
             "community-chat",
             "community-chat,light",
             "chat-search",
+            "chat-search-older",
             "chat-search-day",
             "chat-search-rtl",
             "chat-search-accents",

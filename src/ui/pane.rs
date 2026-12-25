@@ -360,26 +360,18 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                 }
             }
             if app.chat_search_truncated {
-                // The list is capped, so say so rather than dropping the rest
-                // without a word.
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    let notice = crate::i18n::gettext(
-                        app.locale,
-                        "Only the newest {} matches are listed. Narrow the search or pick a day.",
-                    )
-                    .replace("{}", &hits.len().to_string());
-                    let line = widgets::line(
+                ui.vertical_centered(|ui| {
+                    let older = theme::link(
                         ui,
-                        &notice,
-                        theme::regular(12.0),
-                        palette.dim,
-                        ui.available_width() - 14.0,
-                        3,
+                        crate::i18n::gettext(app.locale, "Show older matches"),
+                        theme::regular(12.5),
+                        palette.accent,
                     );
-                    let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
-                    line.paint(ui, rect.min, palette.dim);
+                    theme::reveal_focus(&older);
+                    if older.clicked() {
+                        app.actions.push(Action::OlderChatMatches);
+                    }
                 });
             }
             ui.add_space(8.0);
@@ -684,18 +676,22 @@ fn hit_row(
     }
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect.shrink(2.0), 6.0);
-    let stamp = util::chat_stamp(app.locale, hit.timestamp);
+    // Made only for a row on screen or read aloud: older matches can make the
+    // list thousands of rows long.
+    let stamp = || util::chat_stamp(app.locale, hit.timestamp);
     // The preview comes from the line the query matched: the archive searches
     // the whole text, so a hit on a later line would otherwise preview a first
     // line the query is nowhere in.
-    let line = hit
-        .text_matching(query)
-        .unwrap_or_else(|| hit.summary_in(app.locale));
-    let line = app.preview_line(&line, hit);
-    let (snippet, found) = snippet(&line, query);
-    let who = if hit.from_me {
-        None
-    } else if ChatKind::from_id(&hit.chat) == ChatKind::Group {
+    let line = || {
+        let line = hit
+            .text_matching(query)
+            .unwrap_or_else(|| hit.summary_in(app.locale));
+        app.preview_line(&line, hit)
+    };
+    let who = || {
+        if hit.from_me || ChatKind::from_id(&hit.chat) != ChatKind::Group {
+            return None;
+        }
         let sender = app.display_name_or(&hit.sender, hit.sender_name.as_deref());
         Some(
             sender
@@ -704,11 +700,10 @@ fn hit_row(
                 .unwrap_or(&sender)
                 .to_owned(),
         )
-    } else {
-        None
     };
     response.widget_info(|| {
-        let text = match &who {
+        let (stamp, line) = (stamp(), line());
+        let text = match who() {
             Some(who) => format!("{stamp}, {who}: {line}"),
             None => format!("{stamp}, {line}"),
         };
@@ -719,6 +714,8 @@ fn hit_row(
         if !ui.is_rect_visible(rect) {
             return;
         }
+        let (stamp, line, who) = (stamp(), line(), who());
+        let (snippet, found) = snippet(&line, query);
         // Highlighted like a chat-list row; the cards keep hits apart, so
         // no rule runs between them.
         if selected {

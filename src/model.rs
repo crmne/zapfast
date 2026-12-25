@@ -3466,6 +3466,9 @@ pub struct StickerPack {
     pub local: bool,
 }
 
+/// How many matches the in-chat search lists before older ones are asked for.
+pub const CHAT_SEARCH_PAGE: usize = 80;
+
 /// Markup offered for selected composer text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerFormat {
@@ -3965,6 +3968,8 @@ pub enum Action {
     ChatSearch(String),
     /// Restricts the in-chat search to a local calendar day.
     SetChatSearchDay(Option<jiff::civil::Date>),
+    /// Lists matches older than the ones the in-chat search shows.
+    OlderChatMatches,
     CloseChat,
     SendText {
         chat: ChatId,

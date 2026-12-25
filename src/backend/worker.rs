@@ -8909,7 +8909,8 @@ impl Worker {
                 query,
                 from,
                 until,
-            } => self.search_chat_messages(chat, query, from, until),
+                limit,
+            } => self.search_chat_messages(chat, query, from, until, limit),
             Command::LoadStarred => self.emit_starred(),
             Command::SetStar {
                 chat,
@@ -13250,10 +13251,6 @@ impl Worker {
         }
     }
 
-    /// How many in-chat matches the pane lists. One more is asked for, so a
-    /// full page can be told apart from a truncated one.
-    const CHAT_SEARCH_LIMIT: usize = 80;
-
     /// Answers the info panel with a chat's media, documents and links, or
     /// with why they could not be listed. A listing asked for while private
     /// content is withheld waits, as a transcript page does, so the panel is
@@ -13278,26 +13275,24 @@ impl Worker {
         self.emit(Event::ChatShared { request, result });
     }
 
-    /// Answers the in-chat search with its matches.
+    /// Answers the in-chat search with its newest `limit` matches.
     fn search_chat_messages(
         &mut self,
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        limit: usize,
     ) {
-        match self.archive.search_chat_messages(
-            &chat,
-            &query,
-            from,
-            until,
-            Self::CHAT_SEARCH_LIMIT + 1,
-        ) {
+        match self
+            .archive
+            .search_chat_messages(&chat, &query, from, until, limit + 1)
+        {
             Ok(mut messages) => {
                 // The extra row is not shown: it is how the pane learns the
-                // archive held more, so it can say the list was cut.
-                let truncated = messages.len() > Self::CHAT_SEARCH_LIMIT;
-                messages.truncate(Self::CHAT_SEARCH_LIMIT);
+                // archive holds more, so it can offer them.
+                let truncated = messages.len() > limit;
+                messages.truncate(limit);
                 for message in &mut messages {
                     self.polish(message);
                 }
@@ -22765,6 +22760,37 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(stored.mentions.is_empty());
+        }
+    }
+
+    /// The in-chat search answers with as many of the newest matches as asked
+    /// for, and says whether older ones are left.
+    #[test]
+    fn an_in_chat_search_says_whether_older_matches_are_left() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let mut chat = String::new();
+        for at in 1..=5 {
+            let mut row = receipt_tests::own_message(&format!("m{at}"), at);
+            row.content = Content::text("engine");
+            chat = row.chat.clone();
+            worker.archive.insert_message(&row, None).unwrap();
+        }
+        for (limit, ids, older) in [
+            (2, vec!["m5", "m4"], true),
+            (4, vec!["m5", "m4", "m3", "m2"], true),
+            (5, vec!["m5", "m4", "m3", "m2", "m1"], false),
+        ] {
+            worker.search_chat_messages(chat.clone(), "engine".into(), None, None, limit);
+            let Ok(Event::ChatHits {
+                messages,
+                truncated,
+                ..
+            }) = events.try_recv()
+            else {
+                panic!("no answer");
+            };
+            let found: Vec<_> = messages.iter().map(|row| row.id.as_str()).collect();
+            assert_eq!((found, truncated), (ids, older));
         }
     }
 

@@ -1104,7 +1104,8 @@ Messages older than the archiving, duplicate deliveries, and history replay
 leave archived chats in place.
 
 The search icon in a chat's header (`Ctrl+F`) opens a pane listing that
-chat's matches, newest first, by the same rules as the search bar. Its
+chat's matches, newest first, by the same rules as the search bar. After the
+first 80, **Show older matches** at the end of the list brings more. Its
 calendar narrows them to one day.
 
 Click the chat header, or choose **Info** in its menu, to open the info panel
