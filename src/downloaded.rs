@@ -3,10 +3,11 @@
 //! sent (#923): the `com.apple.quarantine` attribute on macOS and the Mark of
 //! the Web (the `Zone.Identifier` stream) on Windows. Linux has no equivalent.
 //!
-//! Only files that leave ZapFast are marked: what the reader saves, and
-//! downloads into a folder they chose. The mark names ZapFast and the time on
-//! macOS and only the zone on Windows, never the chat, a number or an address.
-//! The file's contents stay as they are, so ZapFast reads it as before.
+//! What the reader saves is marked, and so is every download, also in the
+//! cache: **Open in another app**, and a video ZapFast cannot play, hand
+//! cached files to the system. The mark names ZapFast and the time on macOS
+//! and only the zone on Windows, never the chat, a number or an address. The
+//! file's contents stay as they are, so ZapFast reads it as before.
 
 use std::path::Path;
 
