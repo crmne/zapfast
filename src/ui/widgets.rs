@@ -393,20 +393,16 @@ pub fn scaled_image(ui: &Ui, path: &Path, size: Vec2) -> egui::Image<'static> {
 
 /// The largest copy of `picture` already decoded at another size.
 fn standin(ui: &Ui, picture: &Path, size: Vec2) -> Option<egui::Image<'static>> {
-    let file = format!("file://{}", picture.display());
-    crate::image_cache::resident_scaled(ui.ctx(), &file)
-        .into_iter()
-        .find_map(|uri| {
-            let image = egui::Image::new(uri.clone()).fit_to_exact_size(size);
-            let ready = matches!(
-                image.load_for_size(ui.ctx(), size),
-                Ok(egui::load::TexturePoll::Ready { .. })
-            );
-            ready.then(|| {
-                crate::image_cache::touch(ui.ctx(), &uri);
-                image
-            })
-        })
+    let uri = crate::image_cache::resident_scaled(ui.ctx(), &crate::util::image_uri(picture))?;
+    let image = egui::Image::new(uri.clone()).fit_to_exact_size(size);
+    let ready = matches!(
+        image.load_for_size(ui.ctx(), size),
+        Ok(egui::load::TexturePoll::Ready { .. })
+    );
+    ready.then(|| {
+        crate::image_cache::touch(ui.ctx(), &uri);
+        image
+    })
 }
 
 /// Which of a chat's two pictures to draw at `size` points: the large one, or
