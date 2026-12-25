@@ -207,6 +207,62 @@ pub struct Account {
     pub communities_search: String,
     /// Subgroups whose join request is currently in flight.
     pub joining_subgroups: HashSet<ChatId>,
+    /// Subgroups whose unlink request is currently awaiting WhatsApp's reply.
+    pub unlinking_subgroups: HashSet<ChatId>,
+    /// Transient modal state for linking and unlinking community subgroups.
+    pub subgroup_link: SubgroupLinkState,
+}
+
+/// Modal form and request state for linking/unlinking community subgroups.
+#[derive(Debug, Default)]
+pub struct SubgroupLinkState {
+    pub search: String,
+    pub selected: HashSet<ChatId>,
+    pub remove_orphans: bool,
+    pub busy: bool,
+    pub request_seq: u64,
+    pub pending_request: Option<u64>,
+    pub pending_dialog: Option<crate::model::Dialog>,
+    pub error: Option<String>,
+}
+
+impl SubgroupLinkState {
+    pub fn start_request(&mut self, dialog: Option<crate::model::Dialog>) -> u64 {
+        self.request_seq = self.request_seq.wrapping_add(1).max(1);
+        self.busy = true;
+        self.pending_request = Some(self.request_seq);
+        self.pending_dialog = dialog;
+        self.error = None;
+        self.request_seq
+    }
+
+    pub fn finish_request(
+        &mut self,
+        request: u64,
+        current_dialog: Option<&crate::model::Dialog>,
+    ) -> bool {
+        if self.pending_request != Some(request) {
+            return false;
+        }
+        self.busy = false;
+        self.pending_request = None;
+        let expected = self.pending_dialog.take();
+        expected.is_some() && expected.as_ref() == current_dialog
+    }
+
+    pub fn reset_form(&mut self) {
+        self.search.clear();
+        self.selected.clear();
+        self.remove_orphans = false;
+        self.pending_dialog = None;
+        self.error = None;
+    }
+
+    pub fn clear_all(&mut self) {
+        self.reset_form();
+        self.busy = false;
+        self.pending_request = None;
+    }
 }
 
 /// A status draft as the composer holds it.
@@ -369,6 +425,8 @@ impl Account {
             selected_community: None,
             communities_search: String::new(),
             joining_subgroups: HashSet::new(),
+            unlinking_subgroups: HashSet::new(),
+            subgroup_link: SubgroupLinkState::default(),
         }
     }
 

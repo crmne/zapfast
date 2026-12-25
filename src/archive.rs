@@ -825,6 +825,7 @@ impl Archive {
         // Incomplete metadata must not erase a subject learned from history.
         // Keep unresolved subjects eligible for another metadata request.
         let name = name.filter(|name| !name.trim().is_empty());
+        let batch = Batch::begin(&self.connection)?;
         self.connection.execute(
             "UPDATE chats SET name = COALESCE(?2, name), participants = ?3, read_only = ?4,
                 group_subject_known = CASE WHEN ?2 IS NOT NULL THEN 1 ELSE group_subject_known END
@@ -836,6 +837,17 @@ impl Archive {
                 read_only
             ],
         )?;
+        if let Some(name) = name {
+            self.connection.execute(
+                "UPDATE community_subgroups SET name = ?2 WHERE subgroup_id = ?1",
+                params![id, name],
+            )?;
+            self.connection.execute(
+                "UPDATE communities SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            )?;
+        }
+        batch.commit()?;
         Ok(())
     }
 
@@ -868,6 +880,63 @@ impl Archive {
              WHERE id = ?1",
             params![id, parent_group_jid, is_parent_group, is_default_sub_group],
         )?;
+        Ok(())
+    }
+
+    /// Removes a subgroup from a community in the local archive and clears its
+    /// parent link on the chat row.
+    pub fn unlink_community_subgroup(&self, community_id: &str, subgroup_id: &str) -> Result<()> {
+        let batch = Batch::begin(&self.connection)?;
+        self.connection.execute(
+            "DELETE FROM community_subgroups WHERE community_id = ?1 AND subgroup_id = ?2",
+            params![community_id, subgroup_id],
+        )?;
+        self.connection.execute(
+            "UPDATE chats
+             SET parent_group_jid = NULL, is_parent_group = 0, is_default_sub_group = 0
+             WHERE id = ?1 AND parent_group_jid = ?2",
+            params![subgroup_id, community_id],
+        )?;
+        batch.commit()?;
+        Ok(())
+    }
+
+    /// Inserts or updates a single cached subgroup inside a community and
+    /// propagates the parent link onto its chat row.
+    pub fn upsert_community_subgroup(
+        &self,
+        community_id: &str,
+        subgroup: &crate::model::CommunitySubgroup,
+    ) -> Result<()> {
+        let batch = Batch::begin(&self.connection)?;
+        self.connection.execute(
+            "INSERT INTO community_subgroups (
+                community_id, subgroup_id, name, participant_count,
+                is_default_sub_group, is_general_chat, is_hidden_group
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(community_id, subgroup_id) DO UPDATE SET
+                name = excluded.name,
+                participant_count = COALESCE(excluded.participant_count, community_subgroups.participant_count),
+                is_default_sub_group = excluded.is_default_sub_group,
+                is_general_chat = excluded.is_general_chat,
+                is_hidden_group = excluded.is_hidden_group",
+            params![
+                community_id,
+                subgroup.id,
+                subgroup.name,
+                subgroup.participant_count,
+                subgroup.is_default_sub_group,
+                subgroup.is_general_chat,
+                subgroup.is_hidden_group,
+            ],
+        )?;
+        self.connection.execute(
+            "UPDATE chats
+             SET parent_group_jid = ?2, is_default_sub_group = ?3
+             WHERE id = ?1",
+            params![subgroup.id, community_id, subgroup.is_default_sub_group],
+        )?;
+        batch.commit()?;
         Ok(())
     }
 
@@ -1123,10 +1192,20 @@ impl Archive {
     }
 
     pub fn rename_chat(&self, id: &str, name: &str) -> Result<()> {
+        let batch = Batch::begin(&self.connection)?;
         self.connection.execute(
             "UPDATE chats SET name = ?2, group_subject_known = 1 WHERE id = ?1",
             params![id, name],
         )?;
+        self.connection.execute(
+            "UPDATE community_subgroups SET name = ?2 WHERE subgroup_id = ?1",
+            params![id, name],
+        )?;
+        self.connection.execute(
+            "UPDATE communities SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )?;
+        batch.commit()?;
         Ok(())
     }
 
