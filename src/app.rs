@@ -609,6 +609,19 @@ pub struct UnreadRow {
 /// How long dragged files rest over a chat in the list before it opens.
 pub const SPRING_LOAD: f64 = 0.6;
 
+/// How far dragged files move from where they opened a chat, in points,
+/// before they can open another one.
+const SPRING_LOAD_MOVED: f32 = 8.0;
+
+/// The chat that dragged files rest over.
+struct DropHover {
+    chat: ChatId,
+    /// When they came over it.
+    since: f64,
+    /// Whether it was opened for them already.
+    opened: bool,
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -784,9 +797,15 @@ pub struct App {
     /// Where files being dragged over the window are, when the platform can
     /// say. The window gets no pointer moves during such a drag.
     pub drop_pointer: Option<egui::Pos2>,
-    /// The chat that dragged files rest over, and since when, so it opens
-    /// after [`SPRING_LOAD`] for the drop (as Finder opens a folder).
-    drop_hover: Option<(ChatId, f64)>,
+    /// The chat that dragged files rest over, so it opens after
+    /// [`SPRING_LOAD`] for the drop (as Finder opens a folder).
+    drop_hover: Option<DropHover>,
+    /// Whether a row in the list had the files over it this frame.
+    drop_hover_seen: bool,
+    /// Where dragged files were when they opened a chat, until they move on.
+    /// Rows move under files that rest: opening an unread chat, or a new
+    /// message, puts another one there, which nobody pointed at.
+    drop_opened_at: Option<egui::Pos2>,
     /// Where the Ctrl/Cmd+V shortcut stands across frames.
     paste_keys: PasteKeys,
     /// The paste the composer menu queued, and the draft that asked for it.
@@ -2030,6 +2049,8 @@ impl App {
             dropping: false,
             drop_pointer: None,
             drop_hover: None,
+            drop_hover_seen: false,
+            drop_opened_at: None,
             paste_keys: PasteKeys::default(),
             pending_paste: None,
             picker: None,
@@ -14332,6 +14353,7 @@ impl App {
         }
         self.refresh_all_unread();
         crate::ui::show(self, ui);
+        self.settle_spring_load();
         self.apply_actions(ctx);
         if let Some(reopened) = first_touch {
             self.launch_touched(&reopened);
@@ -14678,32 +14700,68 @@ impl App {
         });
     }
 
-    /// Whether files dragged over the window are over `rect`, a chat's row in
+    /// Whether files dragged over the window are over `row`, a chat's row in
     /// the list; resting there for [`SPRING_LOAD`] opens the chat, so the
     /// files can be dropped into it.
-    pub fn spring_load(&mut self, chat: &ChatId, rect: egui::Rect, now: f64) -> bool {
-        if !self
-            .drop_pointer
-            .is_some_and(|pointer| rect.contains(pointer))
-        {
-            if self
-                .drop_hover
-                .as_ref()
-                .is_some_and(|(over, _)| over == chat)
-            {
-                self.drop_hover = None;
-            }
+    pub fn spring_load(&mut self, ctx: &egui::Context, chat: &ChatId, row: egui::Rect) -> bool {
+        let Some(pointer) = self.drop_pointer.filter(|pointer| row.contains(*pointer)) else {
             return false;
-        }
-        match &self.drop_hover {
-            Some((over, since)) if over == chat => {
-                if now - since >= SPRING_LOAD && self.open_chat.as_ref() != Some(chat) {
+        };
+        let now = ctx.input(|input| input.time);
+        let mut hover = match self.drop_hover.take() {
+            Some(hover) if hover.chat == *chat => hover,
+            _ if self
+                .drop_opened_at
+                .is_some_and(|opened| opened.distance(pointer) <= SPRING_LOAD_MOVED) =>
+            {
+                return false;
+            }
+            _ => DropHover {
+                chat: chat.clone(),
+                since: now,
+                opened: false,
+            },
+        };
+        self.drop_hover_seen = true;
+        if !hover.opened {
+            let left = SPRING_LOAD - (now - hover.since);
+            if left > 0.0 {
+                // Resting files send nothing, so the wait ends by the clock.
+                ctx.request_repaint_after(Duration::from_secs_f64(left));
+            } else {
+                hover.opened = true;
+                self.drop_opened_at = Some(pointer);
+                // The open chat may be behind another page, such as Settings.
+                if self.open_chat.as_ref() != Some(chat) || !self.chat_view() {
                     self.actions.push(Action::OpenChat(chat.clone()));
+                    // As a click does, so the row stays under the files.
+                    if !self.show_archived
+                        && !self.locked_folder_open()
+                        && self.search.trim().is_empty()
+                    {
+                        self.actions.push(Action::KeepUnread(chat.clone()));
+                    }
+                    ctx.request_repaint();
                 }
             }
-            _ => self.drop_hover = Some((chat.clone(), now)),
         }
+        self.drop_hover = Some(hover);
         true
+    }
+
+    /// Forgets the chat that dragged files rested over once no row has them:
+    /// they left it or were dropped, or the row scrolled away or was covered.
+    fn settle_spring_load(&mut self) {
+        if !std::mem::take(&mut self.drop_hover_seen) {
+            self.drop_hover = None;
+        }
+        if let Some(opened) = self.drop_opened_at
+            && self
+                .drop_pointer
+                .is_none_or(|pointer| pointer.distance(opened) > SPRING_LOAD_MOVED)
+        {
+            self.drop_opened_at = None;
+        }
     }
 
     /// Handles dropped files and pasted images for the open chat.
@@ -14719,12 +14777,6 @@ impl App {
             (dropped, hovering)
         });
         self.dropping = hovering && self.open_chat.is_some();
-        if hovering {
-            // Nothing else wakes the window while files rest over it.
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        } else {
-            self.drop_hover = None;
-        }
         let frame = ctx.cumulative_frame_nr();
         let drop_id = egui::Id::unique("dropped-files-input-frame");
         let already_staged = ctx.data(|data| data.get_temp::<u64>(drop_id) == Some(frame));
@@ -16774,40 +16826,120 @@ mod tests {
         );
     }
 
+    /// A moment past [`SPRING_LOAD`], which adding to the clock may round down.
+    const WAITED: f64 = SPRING_LOAD + 0.01;
+
     #[test]
     fn files_resting_over_a_chat_open_it_for_the_drop() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _) = two_accounts(directory.path());
         let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, 60.0));
+        let above = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 60.0));
         let chat: ChatId = "rest@s.whatsapp.net".into();
         let other: ChatId = "other@s.whatsapp.net".into();
+        let ctx = egui::Context::default();
+        // One frame of a list with the other chat above this one. Answers
+        // which of the two rows has the files, and when it asks for a frame.
+        let frame = |app: &mut App, time: f64| {
+            let mut over = [false; 2];
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                over = [(&other, above), (&chat, row)]
+                    .map(|(id, rect)| app.spring_load(ui.ctx(), id, rect));
+                app.settle_spring_load();
+            });
+            output.textures_delta.clear();
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            (over, delay)
+        };
         let opens = |app: &App| {
             app.actions
                 .iter()
                 .filter(|action| matches!(action, Action::OpenChat(id) if *id == chat))
                 .count()
         };
-        assert!(!app.spring_load(&chat, row, 0.0), "no files dragged");
+        // egui asks for frames of its own at first.
+        for time in [0.0, 0.1, 0.2] {
+            frame(&mut app, time);
+        }
+        assert_eq!(frame(&mut app, 0.3).0, [false, false], "no files dragged");
         app.drop_pointer = Some(egui::pos2(50.0, 130.0));
-        assert!(app.spring_load(&chat, row, 1.0));
-        assert!(app.spring_load(&chat, row, 1.0 + SPRING_LOAD / 2.0));
+        // One frame is asked for, when the wait is over.
+        let (over, delay) = frame(&mut app, 1.0);
+        assert_eq!(over, [false, true]);
+        assert!(delay > Duration::from_millis(500), "{delay:?}");
+        assert!(delay <= Duration::from_secs_f64(SPRING_LOAD), "{delay:?}");
+        let (over, delay) = frame(&mut app, 1.0 + SPRING_LOAD / 2.0);
+        assert_eq!(over, [false, true]);
+        assert!(delay <= Duration::from_secs_f64(SPRING_LOAD / 2.0));
         assert_eq!(opens(&app), 0, "not yet");
-        app.spring_load(&chat, row, 1.0 + SPRING_LOAD);
+        frame(&mut app, 1.0 + WAITED);
         assert_eq!(opens(&app), 1);
-        // Passing over another row starts the wait again.
+        // Files that rest on ask for nothing more.
+        frame(&mut app, 2.0);
+        let (over, delay) = frame(&mut app, 3.0);
+        assert_eq!(over, [false, true]);
+        assert!(delay > Duration::from_secs(60), "{delay:?}");
+        assert_eq!(opens(&app), 1, "opened once");
+        // Passing over another row starts the wait again, at once: there may
+        // be no later event to start it.
         app.actions.clear();
         app.drop_pointer = Some(egui::pos2(50.0, 10.0));
-        assert!(!app.spring_load(&chat, row, 2.0));
-        let above = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 60.0));
-        assert!(app.spring_load(&other, above, 2.0));
+        let (over, delay) = frame(&mut app, 4.1);
+        assert_eq!(over, [true, false]);
+        assert!(delay <= Duration::from_secs_f64(SPRING_LOAD), "{delay:?}");
         app.drop_pointer = Some(egui::pos2(50.0, 130.0));
-        app.spring_load(&chat, row, 2.1);
-        app.spring_load(&chat, row, 2.1 + SPRING_LOAD / 2.0);
+        frame(&mut app, 4.2);
+        frame(&mut app, 4.2 + SPRING_LOAD / 2.0);
         assert_eq!(opens(&app), 0);
-        // An open chat is not opened again.
+        // An open chat is not opened again, unless a page covers it.
         app.open_chat = Some(chat.clone());
-        app.spring_load(&chat, row, 2.1 + SPRING_LOAD);
+        app.page = Page::Chats;
+        frame(&mut app, 4.2 + WAITED);
         assert_eq!(opens(&app), 0);
+        app.drop_pointer = None;
+        frame(&mut app, 5.0);
+        app.page = Page::Settings;
+        app.drop_pointer = Some(egui::pos2(50.0, 130.0));
+        frame(&mut app, 6.0);
+        frame(&mut app, 6.0 + WAITED);
+        assert_eq!(opens(&app), 1, "back from Settings");
+    }
+
+    /// A wait that was cut short, as by the lock screen, does not count
+    /// towards the next one over the same chat.
+    #[test]
+    fn files_wait_anew_over_a_row_that_was_out_of_sight() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, 60.0));
+        let chat: ChatId = "rest@s.whatsapp.net".into();
+        let ctx = egui::Context::default();
+        let mut frame = |time: f64, drawn: bool| {
+            app.drop_pointer = Some(row.center());
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if drawn {
+                    app.spring_load(ui.ctx(), &chat, row);
+                }
+                app.settle_spring_load();
+            });
+            output.textures_delta.clear();
+            app.actions
+                .drain(..)
+                .any(|action| matches!(action, Action::OpenChat(_)))
+        };
+        assert!(!frame(1.0, true));
+        assert!(!frame(1.1, false));
+        assert!(!frame(5.0, true), "the wait starts here");
+        assert!(!frame(5.0 + SPRING_LOAD / 2.0, true));
+        assert!(frame(5.0 + WAITED, true));
     }
 
     /// While recording, the light, the timer and the waveform ask for a

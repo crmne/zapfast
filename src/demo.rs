@@ -26665,6 +26665,119 @@ mod tests {
         }
     }
 
+    /// Lays out the frame at `time`, with files dragged over the window at
+    /// `files` if any.
+    fn file_drag_frame(app: &mut App, ctx: &egui::Context, time: f64, files: Option<egui::Pos2>) {
+        app.drop_pointer = files;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1180.0, 780.0),
+            )),
+            time: Some(time),
+            hovered_files: vec![egui::HoveredFile::default(); usize::from(files.is_some())],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.background_frame(&ctx);
+            app.frame_ui(ui);
+        });
+        output.textures_delta.clear();
+    }
+
+    /// Opening an unread chat takes it off the Unread list, and any chat may
+    /// move when a message comes: the row that ends up under files still
+    /// resting there is not one they were taken to.
+    #[test]
+    fn resting_files_open_one_chat_however_the_list_moves() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.open_chat = None;
+        app.chat_filter = crate::model::ChatFilter::Unread;
+        for chat in app.chats.iter_mut().take(4) {
+            chat.unread = 2;
+        }
+        let row = |ctx: &egui::Context, chat: &str| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(crate::ui::chats::chat_row_id(chat)))
+        };
+        let unread = |app: &App| -> Vec<String> {
+            app.visible_chats()
+                .iter()
+                .filter(|chat| chat.unread > 0)
+                .map(|chat| chat.id.clone())
+                .collect()
+        };
+        for time in [1.0, 1.1] {
+            file_drag_frame(&mut app, &ctx, time, None);
+        }
+        let waiting = unread(&app);
+        assert!(waiting.len() > 1, "{waiting:?}");
+        let rest = row(&ctx, &waiting[0]).unwrap().center();
+        let mut time = 2.0;
+        let mut hold = |app: &mut App, at: egui::Pos2| {
+            for _ in 0..30 {
+                time += 0.1;
+                file_drag_frame(app, &ctx, time, Some(at));
+            }
+        };
+        hold(&mut app, rest);
+        assert_eq!(app.open_chat.as_ref(), Some(&waiting[0]));
+        assert_eq!(unread(&app), waiting[1..], "only that one was read");
+        assert_eq!(
+            app.visible_chats()[0].id,
+            waiting[0],
+            "its row stays, as after a click"
+        );
+        // A message moves another chat to the top, under the files.
+        let top = app.chats.iter().map(|chat| chat.last_activity).max();
+        for chat in &mut app.chats {
+            chat.pinned = false;
+            if chat.id == waiting[1] {
+                chat.last_activity = top.unwrap() + 60;
+            }
+        }
+        hold(&mut app, rest);
+        assert_eq!(app.visible_chats()[0].id, waiting[1], "it moved");
+        assert_eq!(app.open_chat.as_ref(), Some(&waiting[0]));
+        // Taken to it, they open it.
+        hold(&mut app, rest + egui::vec2(12.0, 0.0));
+        assert_eq!(app.open_chat.as_ref(), Some(&waiting[1]));
+    }
+
+    /// The list collapsed to avatars, and one read from the right.
+    #[test]
+    fn files_open_a_chat_from_every_form_of_the_list() {
+        for (page, id) in [
+            ("rail", crate::ui::chats::compact_chat_id as fn(&str) -> _),
+            ("chat", crate::ui::chats::chat_row_id),
+        ] {
+            for locale in [crate::i18n::Locale::English, crate::i18n::Locale::Arabic] {
+                let mut app = app();
+                let ctx = egui::Context::default();
+                app.attach(&ctx);
+                app.locale = locale;
+                apply_flags(&mut app, Some(page));
+                let [chat, open, ..] = sample_ids()[..] else {
+                    panic!("two chats");
+                };
+                app.open_chat = Some(open.to_owned());
+                for time in [1.0, 1.1] {
+                    file_drag_frame(&mut app, &ctx, time, None);
+                }
+                let row = ctx
+                    .data(|data| data.get_temp::<egui::Rect>(id(chat)))
+                    .unwrap();
+                for step in 0..8 {
+                    let time = 2.0 + f64::from(step) * 0.1;
+                    file_drag_frame(&mut app, &ctx, time, Some(row.center()));
+                }
+                assert_eq!(app.open_chat.as_deref(), Some(chat), "{page} {locale:?}");
+            }
+        }
+    }
+
     /// Link navigation uses the painted text bounds, while padding remains
     /// available for selection and reply without opening a browser.
     #[test]

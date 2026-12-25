@@ -898,6 +898,11 @@ impl Shell {
                 .then(|| zapfast::macos::pointer_in_window(frame, ctx))
                 .flatten();
         }
+        // No event says that the files moved there, so it is asked again.
+        #[cfg(any(windows, target_os = "macos"))]
+        if hovering {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         // winit moves the cursor with a file drag on Wayland and X11.
         #[cfg(all(unix, not(target_os = "macos")))]
         {
