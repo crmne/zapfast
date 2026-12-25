@@ -9,6 +9,7 @@
 
 use super::*;
 
+use crate::archive::STATUS_CHAT;
 use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
 
 /// Why a status has nobody to go to.
@@ -138,7 +139,10 @@ impl Worker {
             }
             return;
         }
-        if base.reaction_message.is_set() || base.enc_reaction_message.is_set() {
+        if base.reaction_message.is_set()
+            || base.enc_reaction_message.is_set()
+            || self.archive.status_removed(&info.id).unwrap_or(true)
+        {
             return;
         }
         let background = base
@@ -168,6 +172,7 @@ impl Worker {
         let sender_name = (!info.push_name.is_empty())
             .then(|| info.push_name.to_string())
             .or_else(|| self.name_for(&sender));
+        let seen_elsewhere = self.early.take_read(STATUS_CHAT, &info.id).is_some();
         let status = StatusUpdate {
             id: info.id.to_string(),
             sender: sender.clone(),
@@ -176,7 +181,7 @@ impl Worker {
             from_me,
             content,
             background,
-            viewed: from_me,
+            viewed: from_me || seen_elsewhere,
             download_failed: false,
         };
         if let Err(error) = self.archive.put_status(&status) {
@@ -522,6 +527,24 @@ impl Worker {
         self.emit_statuses();
     }
 
+    /// Marks statuses watched on another of our devices as viewed. One that
+    /// has not arrived yet, as after being offline, is marked once it does.
+    pub(super) fn statuses_seen_elsewhere<Id: AsRef<str>>(&mut self, ids: &[Id]) {
+        let mut changed = false;
+        for id in ids.iter().map(AsRef::as_ref) {
+            match self.archive.status(id) {
+                Ok(Some(status)) if !status.viewed => {
+                    changed |= self.archive.mark_status_viewed(id).is_ok();
+                }
+                Ok(None) => self.early.wait_read(STATUS_CHAT, id, false),
+                _ => {}
+            }
+        }
+        if changed {
+            self.emit_statuses();
+        }
+    }
+
     /// Picks a picture for a status post with the desktop picker.
     pub(super) fn pick_status_image(&self, token: u64) {
         let events = self.events.clone();
@@ -624,6 +647,50 @@ mod tests {
         });
         assert!(told, "the window hears it");
         assert!(worker.status_downloads.is_empty(), "nothing is in flight");
+    }
+
+    /// A status watched on the phone is no longer new here (#1617), whether
+    /// the phone's receipt comes after the status or, after being offline,
+    /// before it.
+    #[test]
+    fn a_status_watched_on_the_phone_is_viewed_here() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let mut message = wa::Message::default();
+        message.conversation = Some("A status".into());
+        let message = Arc::new(message);
+        let info = |id: &str| {
+            let mut info = MessageInfo {
+                id: id.into(),
+                timestamp: whatsapp_rust::wacore::time::from_secs(crate::util::now()).unwrap(),
+                ..Default::default()
+            };
+            info.source.chat = Jid::status_broadcast();
+            info.source.sender = jid(super::super::receipt_tests::PEER);
+            info
+        };
+        let seen =
+            |id: &str, kind| super::super::receipt_tests::receipt("status@broadcast", &[id], kind);
+        let viewed = |worker: &Worker, id: &str| worker.archive.status(id).unwrap().unwrap().viewed;
+
+        worker.ingest_status(&message, &info("after"));
+        worker.ingest_status(&message, &info("unseen"));
+        assert!(!viewed(&worker, "after"));
+        while events.try_recv().is_ok() {}
+        worker.on_receipt(&seen("after", ReceiptType::ReadSelf));
+        assert!(viewed(&worker, "after"));
+        assert!(
+            events.try_iter().any(|event| matches!(&event,
+                Event::Statuses(all) if all.iter().any(|one| one.id == "after" && one.viewed))),
+            "the Updates page hears it"
+        );
+
+        worker.on_receipt(&seen("before", ReceiptType::ReadSelf));
+        worker.ingest_status(&message, &info("before"));
+        assert!(viewed(&worker, "before"));
+
+        // Someone else watching a status says nothing about ours.
+        worker.on_receipt(&seen("unseen", ReceiptType::Read));
+        assert!(!viewed(&worker, "unseen"));
     }
 
     fn jid(id: &str) -> Jid {

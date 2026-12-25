@@ -1,10 +1,11 @@
 //! The lock screen: everything the app lock hides is left undrawn, and the
 //! window shows only this card.
 
-use egui::{Align, Key, Layout, Modifiers};
+use egui::{Align, Key, Modifiers};
 
 use crate::app::App;
 use crate::app_lock::Forgetting;
+use crate::bidi::{ResponseExt as _, TextEditExt as _};
 use crate::i18n::gettext;
 use crate::model::Action;
 use crate::theme;
@@ -58,14 +59,17 @@ fn password(app: &mut App, ui: &mut egui::Ui) {
     let mut submit = ui.memory(|memory| memory.has_focus(id))
         && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
     let checking = app.app_lock.checking();
-    let field = ui.add_enabled(
-        !checking,
-        egui::TextEdit::singleline(&mut app.app_lock.entry)
-            .id(id)
-            .password(true)
-            .hint_text(gettext(locale, "Password"))
-            .desired_width(f32::INFINITY),
-    );
+    let hint = gettext(locale, "Password");
+    let field = ui
+        .add_enabled(
+            !checking,
+            egui::TextEdit::singleline(&mut app.app_lock.entry)
+                .id(id)
+                .password(true)
+                .bidi_hint_text(ui, &*hint, egui::FontSelection::Default)
+                .desired_width(f32::INFINITY),
+        )
+        .bidi_hint(&hint);
     if ui.memory(|memory| memory.focused().is_none()) && !checking {
         field.request_focus();
     }
@@ -134,8 +138,8 @@ fn confirm_unlink(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    super::mirror::horizontal(ui, locale.rtl(), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if super::dialogs::danger_button(ui, app, &gettext(locale, "Unlink")).clicked() {
                 app.actions.push(Action::UnlinkLockedApp);
             }

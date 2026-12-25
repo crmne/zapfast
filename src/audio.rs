@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -123,6 +123,9 @@ pub struct Player {
     bars: HashMap<String, Vec<u8>>,
     /// Message whose clip just played to its end, waiting to be taken.
     finished: Option<String>,
+    /// The last message that played to its end and its length, which its
+    /// bubble still shows once the samples are gone.
+    ended: Option<(String, Duration)>,
 }
 
 struct Loaded {
@@ -135,7 +138,6 @@ struct Loaded {
     /// Restart position in the clip's own timeline.
     base: Duration,
     paused: bool,
-    done: bool,
 }
 
 struct Stretching {
@@ -174,6 +176,7 @@ impl Player {
             stretching: None,
             bars: HashMap::new(),
             finished: None,
+            ended: None,
         }
     }
 
@@ -199,9 +202,9 @@ impl Player {
     /// Whether `message` is still playing at an earlier speed while the
     /// compression for the chosen one builds.
     pub fn preparing_speed(&self, message: &str) -> bool {
-        self.loaded.as_ref().is_some_and(|loaded| {
-            loaded.message == message && !loaded.done && loaded.factor != self.speed
-        })
+        self.loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.message == message && loaded.factor != self.speed)
     }
 
     /// The samples that play at `speed` and the speed they represent: the
@@ -303,13 +306,10 @@ impl Player {
         }
     }
 
-    /// Plays or pauses a message. Finished clips restart; new clips decode first.
+    /// Plays or pauses a message. New and finished clips decode first.
     pub fn toggle(&mut self, message: &str, path: &Path) -> Result<(), String> {
         match self.loaded.as_mut() {
             Some(loaded) if loaded.message == message => {
-                if loaded.done {
-                    return self.restart(0.0);
-                }
                 if self.output.is_none() {
                     // Paused clips release their player so the shared device
                     // can sleep. Reopen it at the remembered position.
@@ -348,14 +348,26 @@ impl Player {
         self.stretching = None;
         // A clip the reader stopped is not one that played to its end.
         self.finished = None;
+        self.ended = None;
+    }
+
+    /// Lets go of a clip that played to its end: the output device, the
+    /// samples (11.5 MB a minute) and their faster copies. Played again, it
+    /// decodes again.
+    fn finish(&mut self) {
+        let Some(loaded) = self.loaded.take() else {
+            return;
+        };
+        self.output = None;
+        self.stretches.clear();
+        self.stretching = None;
+        self.finished = Some(loaded.message.clone());
+        self.ended = Some((loaded.message, clip_length(loaded.samples.len())));
     }
 
     /// The message of the clip in the player, until it ends.
     pub fn current(&self) -> Option<&str> {
-        self.loaded
-            .as_ref()
-            .filter(|loaded| !loaded.done)
-            .map(|loaded| loaded.message.as_str())
+        self.loaded.as_ref().map(|loaded| loaded.message.as_str())
     }
 
     /// Plays or pauses the clip in the player, whichever chat is on screen.
@@ -365,6 +377,52 @@ impl Player {
             Some(message) => self.toggle(&message, Path::new("")),
             None => Ok(()),
         }
+    }
+
+    /// Plays `samples`, mono 48 kHz, as the clip of `message`, from a
+    /// fraction from 0 to 1, without decoding a file.
+    pub fn play_samples(
+        &mut self,
+        message: &str,
+        samples: Arc<Vec<f32>>,
+        start: f32,
+    ) -> Result<(), String> {
+        self.stop();
+        if samples.is_empty() {
+            return Err("The clip is empty".to_owned());
+        }
+        self.loaded = Some(Loaded {
+            message: message.to_owned(),
+            buffer: Arc::clone(&samples),
+            samples,
+            factor: 1.0,
+            base: Duration::ZERO,
+            // Playing only once `restart` has a sound device: a device that
+            // fails to open leaves the clip paused, to try again on Play.
+            paused: true,
+        });
+        self.restart(start)?;
+        self.ensure_stretch();
+        Ok(())
+    }
+
+    /// Pauses the clip that is playing, and drops one still decoding, which
+    /// would otherwise start playing once it is ready.
+    pub fn hold(&mut self) -> Result<(), String> {
+        self.decoding = None;
+        if self.is_playing() {
+            self.toggle_current()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether the clip of `message` is in the player, playing or paused. One
+    /// that played to its end is let go.
+    pub fn holds(&self, message: &str) -> bool {
+        self.loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.message == message)
     }
 
     /// Holds a paused clip of `message`, without a sound device.
@@ -378,7 +436,6 @@ impl Player {
             factor: 1.0,
             base: Duration::from_secs(1),
             paused: true,
-            done: false,
         });
     }
 
@@ -391,6 +448,12 @@ impl Player {
         }
     }
 
+    /// Where the clip being decoded will start, as a fraction from 0 to 1.
+    #[cfg(test)]
+    pub fn decoding_start(&self) -> Option<f32> {
+        self.decoding.as_ref().map(|decoding| decoding.start)
+    }
+
     /// Takes the message whose clip just played to its end, once. The app uses
     /// it to carry on with the next unplayed voice message.
     pub fn take_finished(&mut self) -> Option<String> {
@@ -399,11 +462,7 @@ impl Player {
 
     /// Whether audio is currently playing.
     pub fn is_playing(&self) -> bool {
-        self.decoding.is_some()
-            || self
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| !loaded.paused && !loaded.done)
+        self.decoding.is_some() || self.loaded.as_ref().is_some_and(|loaded| !loaded.paused)
     }
 
     pub fn status(&self, message: &str) -> Status {
@@ -418,13 +477,6 @@ impl Player {
         match &self.loaded {
             Some(loaded) if loaded.message == message => {
                 let total = clip_length(loaded.samples.len());
-                if loaded.done {
-                    return Status {
-                        state: State::Idle,
-                        position: Duration::ZERO,
-                        total,
-                    };
-                }
                 let position = self
                     .output
                     .as_ref()
@@ -441,13 +493,37 @@ impl Player {
                     total,
                 }
             }
-            _ => Status::IDLE,
+            _ => match &self.ended {
+                Some((ended, total)) if ended == message => Status {
+                    total: *total,
+                    ..Status::IDLE
+                },
+                _ => Status::IDLE,
+            },
         }
     }
 
     /// Generated waveform for a decoded clip.
     pub fn bars(&self, message: &str) -> Option<&[u8]> {
         self.bars.get(message).map(Vec::as_slice)
+    }
+
+    /// Takes a decoded clip, paused at `start` until the output opens: if it
+    /// cannot, play tries again, with the faster copy on its way.
+    fn take_decoded(&mut self, message: String, samples: Vec<f32>, start: f32) {
+        let samples = Arc::new(samples);
+        self.bars
+            .entry(message.clone())
+            .or_insert_with(|| voice::waveform(&samples));
+        self.loaded = Some(Loaded {
+            message,
+            buffer: Arc::clone(&samples),
+            factor: 1.0,
+            base: clip_length(samples.len()).mul_f32(start.clamp(0.0, 1.0)),
+            samples,
+            paused: true,
+        });
+        self.ensure_stretch();
     }
 
     /// Handles completed decodes and finished playback once per frame.
@@ -465,21 +541,8 @@ impl Player {
             if samples.is_empty() {
                 return Err("The clip is empty".to_owned());
             }
-            let samples = Arc::new(samples);
-            self.bars
-                .entry(message.clone())
-                .or_insert_with(|| voice::waveform(&samples));
-            self.loaded = Some(Loaded {
-                message,
-                buffer: Arc::clone(&samples),
-                factor: 1.0,
-                samples,
-                base: Duration::ZERO,
-                paused: false,
-                done: false,
-            });
+            self.take_decoded(message, samples, start);
             self.restart(start)?;
-            self.ensure_stretch();
         }
         let compressed = self
             .stretching
@@ -493,17 +556,11 @@ impl Player {
             self.ensure_stretch();
         }
         self.recover_output()?;
-        let ended = match (&mut self.loaded, &self.output) {
-            (Some(loaded), Some((_, sink))) if !loaded.done && !loaded.paused && sink.empty() => {
-                loaded.done = true;
-                true
-            }
-            _ => false,
-        };
-        if ended {
-            // Release the device after playback ends.
-            self.output = None;
-            self.finished = self.loaded.as_ref().map(|loaded| loaded.message.clone());
+        if let (Some(loaded), Some((_, sink))) = (&self.loaded, &self.output)
+            && !loaded.paused
+            && sink.empty()
+        {
+            self.finish();
         }
         Ok(())
     }
@@ -529,7 +586,7 @@ impl Player {
             return Ok(());
         };
         loaded.base = position;
-        let paused = loaded.paused || loaded.done;
+        let paused = loaded.paused;
         let fraction = fraction_of(position, loaded.samples.len());
         let recent = self
             .output_failed
@@ -598,7 +655,6 @@ impl Player {
         loaded.base =
             Duration::from_secs_f64(fraction.clamp(0.0, 1.0) as f64 * total.as_secs_f64());
         loaded.paused = false;
-        loaded.done = false;
         Ok(())
     }
 }
@@ -674,6 +730,33 @@ struct Live {
     /// anything said before then is not recorded, so the take's time and its
     /// light wait for them.
     began: std::sync::OnceLock<Instant>,
+    /// Even while recording and odd while paused, moving on at every pause
+    /// and resume, so audio and the take so far tell which pause they belong
+    /// to. Shared with the thread that reads the microphone, which tags each
+    /// block with it as it is read.
+    phase: Arc<AtomicU64>,
+    /// When the current pause began and how long earlier pauses lasted, so
+    /// the take's time counts only what was recorded.
+    pauses: Mutex<Pauses>,
+    /// The take so far as mono 48 kHz samples, published once a pause takes
+    /// effect so it can be listened to; cleared on resume, under this lock
+    /// with [`Live::phase`] moving on.
+    so_far: Mutex<Option<Arc<Vec<f32>>>>,
+    /// The microphone's channel count and sample rate, once it is open.
+    format: std::sync::OnceLock<(u16, u32)>,
+}
+
+#[derive(Default)]
+struct Pauses {
+    since: Option<Instant>,
+    total: Duration,
+}
+
+impl Pauses {
+    /// How long the take has been paused in all.
+    fn paused_for(&self) -> Duration {
+        self.total + self.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
 }
 
 impl Live {
@@ -687,7 +770,44 @@ impl Live {
     fn begin(&self) {
         let _ = self.began.set(Instant::now());
     }
+
+    fn phase(&self) -> u64 {
+        self.phase.load(Ordering::Relaxed)
+    }
+
+    fn is_paused(&self) -> bool {
+        paused(self.phase())
+    }
+
+    /// Publishes `heard`, interleaved in the microphone's format, as the
+    /// take so far of the pause `phase`, unless that pause has already
+    /// ended: converting a long take takes a while, and a resume meanwhile
+    /// makes this copy out of date.
+    fn publish(&self, heard: &[f32], phase: u64) {
+        let (channels, rate) = self.format.get().copied().unwrap_or((1, voice::RATE));
+        let mono = voice::mono_at_rate(heard, channels, rate);
+        let mut so_far = self.so_far.lock().unwrap_or_else(|p| p.into_inner());
+        if self.phase() == phase {
+            *so_far = Some(Arc::new(mono));
+        }
+    }
+
+    /// Ends the pause: forgets the take so far and moves the phase on under
+    /// one lock, so a copy still being made for this pause is not published.
+    fn resume(&self) {
+        let mut so_far = self.so_far.lock().unwrap_or_else(|p| p.into_inner());
+        *so_far = None;
+        self.phase.fetch_add(1, Ordering::Relaxed);
+    }
 }
+
+/// Whether a [`Live::phase`] is a pause.
+fn paused(phase: u64) -> bool {
+    phase % 2 == 1
+}
+
+/// What [`Player`] calls the paused take it plays back.
+const TAKE_SO_FAR: &str = "voice-take-so-far";
 
 /// Records from the default microphone until told to stop.
 pub struct Recorder {
@@ -699,6 +819,9 @@ pub struct Recorder {
     stepped: Arc<AtomicBool>,
     outcome: Outcome,
     thread: Option<std::thread::JoinHandle<()>>,
+    waker: Waker,
+    /// Plays the take so far back while paused.
+    playback: Option<Player>,
 }
 
 impl Recorder {
@@ -719,6 +842,7 @@ impl Recorder {
         let live: Arc<Live> = Default::default();
         let stepped = Arc::new(AtomicBool::new(false));
         let outcome: Outcome = Default::default();
+        let playback_waker = waker.clone();
         let spawned = {
             let stop = Arc::clone(&stop);
             let live = Arc::clone(&live);
@@ -750,6 +874,8 @@ impl Recorder {
             stepped,
             outcome,
             thread,
+            waker: playback_waker,
+            playback: None,
         }
     }
 
@@ -765,6 +891,7 @@ impl Recorder {
                 .checked_sub(Duration::from_millis(4_500))
                 .map(std::sync::OnceLock::from)
                 .unwrap_or_default(),
+            ..Default::default()
         };
         Self {
             stop: Arc::new(AtomicBool::new(true)),
@@ -772,7 +899,43 @@ impl Recorder {
             stepped: Default::default(),
             outcome: Default::default(),
             thread: None,
+            waker: Waker::default(),
+            playback: None,
         }
+    }
+
+    /// A simulated take paused at 4.5 seconds, with that much of a
+    /// speech-like tone to listen back to.
+    #[cfg(any(test, feature = "demo"))]
+    pub fn paused_rehearsal() -> Self {
+        let recorder = Self::rehearsal();
+        let mut take = Vec::new();
+        for segment in 0..90 {
+            take.extend(rehearsal_segment(segment * voice::RATE as usize / 20));
+        }
+        *recorder
+            .live
+            .so_far
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(take));
+        recorder.live.phase.store(1, Ordering::Relaxed);
+        *recorder
+            .live
+            .pauses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Pauses {
+            since: Some(Instant::now()),
+            total: Duration::ZERO,
+        };
+        recorder
+    }
+
+    /// [`Recorder::paused_rehearsal`] whose microphone went away meanwhile.
+    #[cfg(test)]
+    pub(crate) fn ended_rehearsal() -> Self {
+        let recorder = Self::paused_rehearsal();
+        *recorder.outcome.lock().unwrap() = Some(Ok(vec![0.1; voice::RATE as usize]));
+        recorder
     }
 
     /// Creates a completed synthetic recording without opening an audio device.
@@ -786,10 +949,139 @@ impl Recorder {
     /// How long the take has recorded sound: zero while the microphone
     /// wakes.
     pub fn elapsed(&self) -> Duration {
+        let Some(began) = self.live.began.get() else {
+            return Duration::ZERO;
+        };
+        let paused = self
+            .live
+            .pauses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .paused_for();
+        began.elapsed().saturating_sub(paused)
+    }
+
+    /// Pauses the take: what the microphone hears from now on is dropped
+    /// until [`Recorder::resume`], and what was recorded can be played back
+    /// once [`Recorder::so_far`] has it. A take that is not listening yet
+    /// has nothing to pause.
+    pub fn pause(&mut self) {
+        if !self.listening() || self.is_paused() {
+            return;
+        }
         self.live
-            .began
-            .get()
-            .map_or(Duration::ZERO, Instant::elapsed)
+            .pauses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .since = Some(Instant::now());
+        self.live.phase.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether recording ended by itself: the microphone went away, or the
+    /// take reached its longest. Nothing more can be recorded into it.
+    pub fn ended(&self) -> bool {
+        self.outcome
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
+    /// Records again after a pause, stopping any playback of the take.
+    pub fn resume(&mut self) {
+        if !self.is_paused() {
+            return;
+        }
+        self.playback = None;
+        {
+            let mut pauses = self.live.pauses.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(since) = pauses.since.take() {
+                pauses.total += since.elapsed();
+            }
+        }
+        self.live.resume();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.live.is_paused()
+    }
+
+    /// The take so far as mono 48 kHz samples, once a pause has taken effect.
+    pub fn so_far(&self) -> Option<Arc<Vec<f32>>> {
+        self.live
+            .so_far
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Plays or pauses the paused take. Does nothing until the take so far
+    /// is ready, and while recording.
+    pub fn toggle_playback(&mut self) -> Result<(), String> {
+        let Some(take) = self.so_far().filter(|_| self.is_paused()) else {
+            return Ok(());
+        };
+        let waker = self.waker.clone();
+        let player = self.playback.get_or_insert_with(|| Player::new(waker));
+        if player.holds(TAKE_SO_FAR) {
+            player.toggle(TAKE_SO_FAR, Path::new(""))
+        } else {
+            player.play_samples(TAKE_SO_FAR, take, 0.0)
+        }
+    }
+
+    /// Plays the paused take from a fraction from 0 to 1.
+    pub fn seek_playback(&mut self, fraction: f32) -> Result<(), String> {
+        let Some(take) = self.so_far().filter(|_| self.is_paused()) else {
+            return Ok(());
+        };
+        let waker = self.waker.clone();
+        let player = self.playback.get_or_insert_with(|| Player::new(waker));
+        if player.holds(TAKE_SO_FAR) {
+            player.seek(TAKE_SO_FAR, Path::new(""), fraction)
+        } else {
+            player.play_samples(TAKE_SO_FAR, take, fraction)
+        }
+    }
+
+    /// Pauses playback of the take, if it is playing.
+    pub fn hold_playback(&mut self) {
+        if let Some(player) = self.playback.as_mut()
+            && player.status(TAKE_SO_FAR).state == State::Playing
+            && let Err(error) = player.toggle(TAKE_SO_FAR, Path::new(""))
+        {
+            log::debug!("recording: could not pause playback: {error}");
+        }
+    }
+
+    /// Where playback of the paused take is, and how long the take is.
+    pub fn playback(&self) -> Status {
+        match &self.playback {
+            Some(player) => player.status(TAKE_SO_FAR),
+            None => Status {
+                total: self
+                    .so_far()
+                    .map_or(Duration::ZERO, |take| clip_length(take.len())),
+                ..Status::IDLE
+            },
+        }
+    }
+
+    /// Whether the paused take is playing.
+    pub fn is_playing_back(&self) -> bool {
+        self.playback.as_ref().is_some_and(Player::is_playing)
+    }
+
+    /// Notices playback reaching the end of the take, once per frame.
+    pub fn poll_playback(&mut self) -> Result<(), String> {
+        match self.playback.as_mut() {
+            Some(player) => {
+                let polled = player.poll();
+                // The take is not a message: nothing plays after it.
+                player.take_finished();
+                polled
+            }
+            None => Ok(()),
+        }
     }
 
     /// Whether sound has started to arrive, so what is said now is recorded.
@@ -853,16 +1145,21 @@ impl Drop for Recorder {
 #[cfg(any(test, feature = "demo"))]
 fn rehearse(stop: &AtomicBool, live: &Live, wake: &dyn Fn()) -> Result<Vec<f32>, String> {
     live.begin();
-    let segment = voice::RATE as usize / 20;
     let mut samples = Vec::new();
+    let mut published = None;
     while !stop.load(Ordering::Relaxed) {
+        let phase = live.phase();
+        if paused(phase) {
+            if published != Some(phase) {
+                live.publish(&samples, phase);
+                published = Some(phase);
+                wake();
+            }
+            std::thread::sleep(POLL_MICROPHONE);
+            continue;
+        }
         let start = samples.len();
-        samples.extend((start..start + segment).map(|index| {
-            let t = index as f32 / voice::RATE as f32;
-            (t * 180.0 * std::f32::consts::TAU).sin()
-                * 0.35
-                * ((t * 2.3).sin() * (t * 0.9).cos()).abs()
-        }));
+        samples.extend(rehearsal_segment(start));
         let peak = samples[start..]
             .iter()
             .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
@@ -871,6 +1168,16 @@ fn rehearse(stop: &AtomicBool, live: &Live, wake: &dyn Fn()) -> Result<Vec<f32>,
         std::thread::sleep(Duration::from_millis(50));
     }
     Ok(samples)
+}
+
+/// 50 ms of [`rehearse`]'s tone, from sample `start` of the take.
+#[cfg(any(test, feature = "demo"))]
+fn rehearsal_segment(start: usize) -> impl Iterator<Item = f32> {
+    let segment = voice::RATE as usize / 20;
+    (start..start + segment).map(|index| {
+        let t = index as f32 / voice::RATE as f32;
+        (t * 180.0 * std::f32::consts::TAU).sin() * 0.35 * ((t * 2.3).sin() * (t * 0.9).cos()).abs()
+    })
 }
 
 fn record(stop: &AtomicBool, live: &Live, wake: &dyn Fn()) -> Result<Vec<f32>, String> {
@@ -909,6 +1216,7 @@ fn record_from<M: Iterator<Item = f32>>(
     let (samples_tx, samples) = mpsc::channel();
     {
         let done = Arc::clone(&done);
+        let phase = Arc::clone(&live.phase);
         std::thread::Builder::new()
             .name("voice-microphone".to_owned())
             .spawn(move || {
@@ -922,13 +1230,14 @@ fn record_from<M: Iterator<Item = f32>>(
                 let _ = opened_tx.send(Ok((channels, rate)));
                 // 10 ms blocks: a stop drops at most the block still being read.
                 let block = (chunk_len(channels, rate) / 5).max(1);
-                read_microphone(&mut microphone, block, &done, &samples_tx);
+                read_microphone(&mut microphone, block, &done, &phase, &samples_tx);
             })
             .map_err(|error| format!("Could not start recording: {error}"))?;
     }
     let outcome = loop {
         match opened.recv_timeout(POLL_MICROPHONE) {
             Ok(Ok((channels, rate))) => {
+                let _ = live.format.set((channels, rate));
                 let chunk = chunk_len(channels, rate);
                 let heard = capture(&samples, chunk, stalled, stop, &done, live, wake);
                 break Ok((heard, channels, rate));
@@ -964,20 +1273,45 @@ const STALLED_MICROPHONE: Duration = Duration::from_secs(1);
 /// How often a wait for the microphone looks at the stop and stall limits.
 const POLL_MICROPHONE: Duration = Duration::from_millis(10);
 
-/// Sends the microphone's samples in blocks of up to `block` until `done` or
-/// until nobody is listening. Empty reads are waited out, not taken for the
-/// end of the device (see [`STALLED_MICROPHONE`]).
+/// Samples as the microphone delivered them, with the take's
+/// [`Live::phase`] when they were read: a block heard during a pause stays
+/// out of the take even if it is collected after the resume.
+struct Block {
+    samples: Vec<f32>,
+    phase: u64,
+}
+
+/// Sends the microphone's samples in blocks of up to `block`, tagged with
+/// `phase`, until `done` or until nobody is listening. Empty reads are
+/// waited out, not taken for the end of the device (see
+/// [`STALLED_MICROPHONE`]).
 fn read_microphone(
     microphone: &mut impl Iterator<Item = f32>,
     block: usize,
     done: &AtomicBool,
-    samples: &mpsc::Sender<Vec<f32>>,
+    phase: &AtomicU64,
+    samples: &mpsc::Sender<Block>,
 ) {
+    let mut last = phase.load(Ordering::Relaxed);
     while !done.load(Ordering::Relaxed) {
         let read: Vec<f32> = microphone.by_ref().take(block).collect();
+        let now = phase.load(Ordering::Relaxed);
+        // The block holds what was heard since the read before it, so after
+        // a resume it can begin with sound from the pause.
+        let resumed = now != last && !paused(now);
+        last = now;
         if read.is_empty() {
             std::thread::sleep(POLL_MICROPHONE);
-        } else if samples.send(read).is_err() {
+            continue;
+        }
+        if resumed {
+            continue;
+        }
+        let block = Block {
+            samples: read,
+            phase: now,
+        };
+        if samples.send(block).is_err() {
             return;
         }
     }
@@ -988,7 +1322,7 @@ fn read_microphone(
 /// left to `stop`: a device can be slow to start. Sets `done` for the reader
 /// and keeps what had already arrived.
 fn capture(
-    samples: &mpsc::Receiver<Vec<f32>>,
+    samples: &mpsc::Receiver<Block>,
     chunk: usize,
     stalled: Duration,
     stop: &AtomicBool,
@@ -1018,11 +1352,39 @@ fn capture(
             wake();
         }
     };
-    while !stop.load(Ordering::Relaxed) && started.elapsed() < LONGEST_RECORDING {
+    // Pauses as this loop saw them: the longest take counts recorded time.
+    let mut paused_since: Option<Instant> = None;
+    let mut paused_for = Duration::ZERO;
+    let recorded = |paused_since: Option<Instant>, paused_for: Duration| {
+        started.elapsed().saturating_sub(
+            paused_for + paused_since.map_or(Duration::ZERO, |since| since.elapsed()),
+        )
+    };
+    // The pause whose take so far was last published.
+    let mut published = None;
+    while !stop.load(Ordering::Relaxed) && recorded(paused_since, paused_for) < LONGEST_RECORDING {
+        match (live.is_paused(), paused_since) {
+            (true, None) => paused_since = Some(Instant::now()),
+            (false, Some(since)) => {
+                paused_for += since.elapsed();
+                paused_since = None;
+            }
+            _ => {}
+        }
         match samples.recv_timeout(POLL_MICROPHONE) {
             Ok(block) => {
                 last_sample = Some(Instant::now());
-                take(&mut heard, block);
+                // While paused the microphone is still read, so it neither
+                // backs up nor looks stalled, but what it hears is dropped.
+                // The first block of a pause comes after everything heard
+                // before it, so the take so far is complete then.
+                if !paused(block.phase) {
+                    take(&mut heard, block.samples);
+                } else if published != Some(block.phase) {
+                    live.publish(&heard, block.phase);
+                    published = Some(block.phase);
+                    wake();
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if last_sample.is_some_and(|last| last.elapsed() >= stalled) {
@@ -1035,7 +1397,9 @@ fn capture(
     }
     done.store(true, Ordering::Relaxed);
     for block in samples.try_iter() {
-        take(&mut heard, block);
+        if !paused(block.phase) {
+            take(&mut heard, block.samples);
+        }
     }
     heard
 }
@@ -1049,6 +1413,18 @@ pub fn recording_path(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is left when the sound device cannot open.
+    #[test]
+    fn a_decoded_clip_waits_paused_with_its_faster_copy_on_the_way() {
+        let mut player = Player::new(Waker::default());
+        player.set_speed(2.0);
+        player.take_decoded("clip".to_owned(), vec![0.0; 48_000], 0.5);
+        let status = player.status("clip");
+        assert_eq!(status.state, State::Paused);
+        assert_eq!(status.position, Duration::from_millis(500));
+        assert_eq!(player.stretching.as_ref().map(|job| job.factor), Some(2.0));
+    }
 
     #[test]
     fn a_low_rate_file_is_bounded_by_its_time_not_its_samples() {
@@ -1132,18 +1508,55 @@ mod tests {
             stop_at_end: Some(&done),
         };
         let (samples, read) = mpsc::channel();
-        read_microphone(&mut microphone, 2, &done, &samples);
+        read_microphone(&mut microphone, 2, &done, &AtomicU64::new(0), &samples);
         drop(samples);
-        let blocks: Vec<Vec<f32>> = read.iter().collect();
+        let blocks: Vec<Vec<f32>> = read.iter().map(|block| block.samples).collect();
         assert_eq!(blocks, [vec![0.1, 0.2], vec![0.3, 0.4]]);
+    }
+
+    #[test]
+    fn a_block_read_across_a_resume_is_dropped() {
+        let done = AtomicBool::new(false);
+        let phase = AtomicU64::new(0);
+        // Each sample, and the phase from the moment it is read.
+        let mut script = [
+            (0.1, 0),
+            (0.2, 0),
+            (0.8, 1),
+            (0.8, 1),
+            (0.9, 1),
+            (0.9, 2),
+            (0.3, 2),
+            (0.4, 2),
+        ]
+        .into_iter();
+        let mut microphone = std::iter::from_fn(|| match script.next() {
+            Some((sample, now)) => {
+                phase.store(now, Ordering::Relaxed);
+                Some(sample)
+            }
+            None => {
+                done.store(true, Ordering::Relaxed);
+                None
+            }
+        });
+        let (samples, read) = mpsc::channel();
+        read_microphone(&mut microphone, 2, &done, &phase, &samples);
+        drop(samples);
+        let recorded: Vec<Vec<f32>> = read
+            .iter()
+            .filter(|block| !paused(block.phase))
+            .map(|block| block.samples)
+            .collect();
+        assert_eq!(recorded, [vec![0.1, 0.2], vec![0.3, 0.4]]);
     }
 
     #[test]
     fn a_microphone_that_goes_silent_ends_the_recording() {
         let stop = AtomicBool::new(false);
         let (samples, read) = mpsc::channel();
-        samples.send(vec![0.1, 0.2, 0.3]).unwrap();
-        samples.send(vec![0.4]).unwrap();
+        samples.send(block(vec![0.1, 0.2, 0.3])).unwrap();
+        samples.send(block(vec![0.4])).unwrap();
         let levels = Live::default();
         let started = Instant::now();
         let heard = capture(
@@ -1170,8 +1583,8 @@ mod tests {
     fn stopping_keeps_audio_that_has_already_arrived() {
         let stop = AtomicBool::new(true);
         let (samples, read) = mpsc::channel();
-        samples.send(vec![0.1, 0.2]).unwrap();
-        samples.send(vec![0.3, 0.4, 0.5]).unwrap();
+        samples.send(block(vec![0.1, 0.2])).unwrap();
+        samples.send(block(vec![0.3, 0.4, 0.5])).unwrap();
         let levels = Live::default();
         let heard = capture(
             &read,
@@ -1196,7 +1609,7 @@ mod tests {
         // to wake: the take's time starts with its first samples, not when
         // the device was asked for them.
         let stop = AtomicBool::new(true);
-        let (samples, read) = mpsc::channel::<Vec<f32>>();
+        let (samples, read) = mpsc::channel::<Block>();
         let live = Live::default();
         capture(
             &read,
@@ -1208,7 +1621,7 @@ mod tests {
             &|| {},
         );
         assert!(live.began.get().is_none(), "nothing has arrived yet");
-        samples.send(vec![0.1, 0.2]).unwrap();
+        samples.send(block(vec![0.1, 0.2])).unwrap();
         capture(
             &read,
             2,
@@ -1222,6 +1635,243 @@ mod tests {
     }
 
     #[test]
+    fn holding_the_player_drops_a_clip_still_decoding() {
+        // Decoded later, it would start over the sound that asked for quiet.
+        let mut player = Player::new(Waker::default());
+        let slot: Decoded = Arc::default();
+        player.decoding = Some(Decoding {
+            message: "voice".into(),
+            start: 0.0,
+            slot: Arc::clone(&slot),
+        });
+        assert!(player.is_playing());
+        player.hold().unwrap();
+        assert!(!player.is_playing());
+        *slot.lock().unwrap() = Some(Ok(vec![0.1; 4_800]));
+        player.poll().unwrap();
+        assert!(!player.is_playing(), "the finished decode does not play");
+        assert_eq!(player.status("voice").state, State::Idle);
+    }
+
+    #[test]
+    fn holding_the_player_leaves_a_paused_clip_paused() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused("voice");
+        player.hold().unwrap();
+        assert_eq!(player.status("voice").state, State::Paused);
+    }
+
+    /// Samples the microphone delivered while recording.
+    fn block(samples: Vec<f32>) -> Block {
+        Block { samples, phase: 0 }
+    }
+
+    #[test]
+    fn audio_heard_during_a_pause_stays_out_when_collected_after_the_resume() {
+        // The capture thread fell behind: the paused block is still queued
+        // when the reader resumes.
+        let stop = AtomicBool::new(false);
+        let live = Live::default();
+        live.phase.store(2, Ordering::Relaxed);
+        let (samples, read) = mpsc::channel();
+        for (samples_heard, phase) in [
+            (vec![0.1, 0.2], 0),
+            (vec![0.9, 0.9], 1),
+            (vec![0.3, 0.4], 2),
+        ] {
+            samples
+                .send(Block {
+                    samples: samples_heard,
+                    phase,
+                })
+                .unwrap();
+        }
+        let heard = capture(
+            &read,
+            2,
+            Duration::from_millis(30),
+            &stop,
+            &AtomicBool::new(false),
+            &live,
+            &|| {},
+        );
+        assert_eq!(heard, [0.1, 0.2, 0.3, 0.4], "the paused audio is not kept");
+        assert!(
+            live.so_far.lock().unwrap().is_none(),
+            "the pause had ended, so its take so far is not published"
+        );
+        drop(samples);
+    }
+
+    #[test]
+    fn a_take_so_far_from_an_earlier_pause_is_not_published() {
+        let mut recorder = Recorder::rehearsal();
+        recorder.pause();
+        let earlier = recorder.live.phase();
+        recorder.resume();
+        recorder.live.publish(&[0.1, 0.2], earlier);
+        assert!(recorder.so_far().is_none(), "not after the resume");
+        recorder.pause();
+        recorder.live.publish(&[0.1, 0.2], earlier);
+        assert!(recorder.so_far().is_none(), "nor during the next pause");
+        recorder
+            .live
+            .publish(&[0.1, 0.2, 0.3], recorder.live.phase());
+        assert_eq!(recorder.so_far().map(|take| take.len()), Some(3));
+    }
+
+    /// Waits up to a second for `ready`.
+    fn wait_for(ready: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while !ready() {
+            if started.elapsed() > Duration::from_secs(1) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    #[test]
+    fn audio_heard_while_paused_is_dropped_and_the_take_so_far_published() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let live: Arc<Live> = Arc::default();
+        let (samples, read) = mpsc::channel();
+        let capturing = {
+            let stop = Arc::clone(&stop);
+            let live = Arc::clone(&live);
+            std::thread::spawn(move || {
+                capture(
+                    &read,
+                    2,
+                    Duration::from_secs(60),
+                    &stop,
+                    &AtomicBool::new(false),
+                    &live,
+                    &|| {},
+                )
+            })
+        };
+        let levels = || live.levels.lock().unwrap().len();
+        samples.send(block(vec![0.1, 0.2])).unwrap();
+        assert!(wait_for(|| levels() == 1));
+        live.phase.store(1, Ordering::Relaxed);
+        samples
+            .send(Block {
+                samples: vec![0.9, 0.9],
+                phase: 1,
+            })
+            .unwrap();
+        assert!(wait_for(|| live.so_far.lock().unwrap().is_some()));
+        assert_eq!(
+            live.so_far.lock().unwrap().as_deref().map(Vec::as_slice),
+            Some([0.1, 0.2].as_slice()),
+            "the take so far is what was heard before the pause"
+        );
+        live.resume();
+        samples
+            .send(Block {
+                samples: vec![0.3, 0.4],
+                phase: 2,
+            })
+            .unwrap();
+        assert!(wait_for(|| levels() == 2));
+        stop.store(true, Ordering::Relaxed);
+        let heard = capturing.join().unwrap();
+        assert_eq!(heard, [0.1, 0.2, 0.3, 0.4], "the paused audio is not kept");
+        assert_eq!(levels(), 2, "no levels while paused");
+    }
+
+    #[test]
+    fn stopping_while_paused_drops_audio_still_arriving() {
+        let stop = AtomicBool::new(true);
+        let live = Live::default();
+        live.phase.store(1, Ordering::Relaxed);
+        let (samples, read) = mpsc::channel();
+        samples
+            .send(Block {
+                samples: vec![0.1, 0.2],
+                phase: 1,
+            })
+            .unwrap();
+        let heard = capture(
+            &read,
+            2,
+            STALLED_MICROPHONE,
+            &stop,
+            &AtomicBool::new(false),
+            &live,
+            &|| {},
+        );
+        assert!(heard.is_empty());
+    }
+
+    #[test]
+    fn a_paused_take_counts_only_recorded_time() {
+        let mut recorder = Recorder::rehearsal();
+        recorder.pause();
+        assert!(recorder.is_paused());
+        // Reading the two clocks can only add time, on a machine that stalls
+        // between them, so the least of a few readings is the true one.
+        let settled = |recorder: &Recorder| (0..20).map(|_| recorder.elapsed()).min().unwrap();
+        let paused_at = settled(&recorder);
+        std::thread::sleep(Duration::from_millis(80));
+        let still = settled(&recorder);
+        assert!(
+            still.saturating_sub(paused_at) < Duration::from_millis(20),
+            "{paused_at:?} became {still:?} while paused"
+        );
+        let before_resuming = Instant::now();
+        recorder.resume();
+        assert!(!recorder.is_paused());
+        std::thread::sleep(Duration::from_millis(80));
+        let resumed = recorder.elapsed();
+        let since_resuming = before_resuming.elapsed();
+        assert!(resumed >= still + Duration::from_millis(70), "{resumed:?}");
+        assert!(
+            resumed <= still + since_resuming,
+            "the pause is counted: {resumed:?} after {still:?} and {since_resuming:?}"
+        );
+    }
+
+    #[test]
+    fn a_take_that_is_not_listening_yet_cannot_pause() {
+        let mut recorder = Recorder::rehearsal();
+        recorder.live = Arc::default();
+        recorder.pause();
+        assert!(!recorder.is_paused());
+    }
+
+    #[test]
+    fn a_simulated_take_pauses_resumes_and_keeps_both_parts() {
+        let mut recorder = Recorder::simulated(Waker::default());
+        assert!(wait_for(|| recorder.levels().len() >= 3));
+        recorder.pause();
+        assert!(wait_for(|| recorder.so_far().is_some()));
+        let before = recorder.so_far().unwrap().len();
+        assert_eq!(before, recorder.levels().len() * voice::RATE as usize / 20);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            recorder.levels().len() * voice::RATE as usize / 20,
+            before,
+            "nothing is recorded while paused"
+        );
+        assert_eq!(
+            recorder.playback().total,
+            clip_length(before),
+            "playback offers the whole take so far"
+        );
+        recorder.resume();
+        assert!(recorder.so_far().is_none());
+        assert!(wait_for(|| recorder.levels().len() * voice::RATE as usize
+            / 20
+            > before));
+        let take = recorder.finish().unwrap();
+        assert!(take.len() > before);
+        assert!(take.len() < before + voice::RATE as usize, "{}", take.len());
+    }
+
+    #[test]
     fn a_recorder_shows_no_time_until_it_is_listening() {
         let recorder = Recorder {
             stop: Arc::new(AtomicBool::new(true)),
@@ -1229,6 +1879,8 @@ mod tests {
             stepped: Default::default(),
             outcome: Default::default(),
             thread: None,
+            waker: Waker::default(),
+            playback: None,
         };
         assert!(!recorder.listening());
         assert_eq!(recorder.elapsed(), Duration::ZERO);
@@ -1463,7 +2115,6 @@ mod tests {
             factor: 1.5,
             base: Duration::ZERO,
             paused: false,
-            done: false,
         };
         let mut stretches = vec![(1.5, Arc::clone(&one_and_a_half))];
 
@@ -1494,7 +2145,6 @@ mod tests {
             factor: 1.0,
             base: Duration::ZERO,
             paused: true,
-            done: false,
         });
         assert!(!player.preparing_speed("clip"));
         player.speed = 2.0;

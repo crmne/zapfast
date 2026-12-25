@@ -1,6 +1,7 @@
 //! Blocking controls shared by the contact panel, menus and privacy dialog.
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::i18n::gettext;
 use crate::model::{Action, Dialog};
 use crate::theme::{self, Icon};
@@ -151,7 +152,7 @@ pub(super) fn list(app: &mut App, ui: &mut egui::Ui) {
     let unblock = gettext(app.locale, "Unblock");
     let button_width = ui
         .painter()
-        .layout_no_wrap(unblock.to_string(), theme::semibold(13.0), palette.text)
+        .bidi_layout_no_wrap(unblock.to_string(), theme::semibold(13.0), palette.text)
         .size()
         .x
         + 36.0

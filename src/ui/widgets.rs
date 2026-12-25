@@ -10,6 +10,7 @@ use fastframe_ui::MessageStatus;
 use fastframe_ui::paint::{self, fill_outline};
 
 use crate::bidi;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::emoji;
 use crate::model::Delivery;
 use crate::theme::{self, Icon, Palette};
@@ -19,6 +20,7 @@ pub struct Line {
     pub galley: std::sync::Arc<egui::Galley>,
     placements: Vec<String>,
     accessible_text: String,
+    elided: bool,
 }
 
 impl Line {
@@ -26,9 +28,20 @@ impl Line {
         self.galley.size()
     }
 
+    pub fn is_elided(&self) -> bool {
+        self.elided
+    }
+
+    pub fn with_accessible_text(mut self, text: impl Into<String>) -> Self {
+        self.accessible_text = text.into();
+        self
+    }
+
     pub fn paint(&self, ui: &Ui, pos: egui::Pos2, fallback: Color32) {
+        // Hit, and found by a screen reader, where a mirrored row shows it;
+        // the paint below keeps `pos`, which the row's flip moves there.
         let response = ui.interact(
-            Rect::from_min_size(pos, self.size()),
+            super::mirror::place(ui, Rect::from_min_size(pos, self.size())),
             ui.scope_id()
                 .with(("painted-text", pos.x.to_bits(), pos.y.to_bits())),
             Sense::hover(),
@@ -36,8 +49,12 @@ impl Line {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &self.accessible_text)
         });
-        ui.painter().galley(pos, self.galley.clone(), fallback);
-        emoji::paint(ui, &self.galley, pos, &self.placements);
+        // The emoji are painted over the line's glyphs, so a mirrored row
+        // moves them with it.
+        super::mirror::unit(ui, || {
+            ui.painter().galley(pos, self.galley.clone(), fallback);
+            emoji::paint(ui, &self.galley, pos, &self.placements);
+        });
     }
 
     /// Takes the text's room in `ui`, placed as `ui`'s layout places a
@@ -51,8 +68,10 @@ impl Line {
         });
         if ui.is_rect_visible(rect) {
             let origin = rect.min - self.galley.rect.min.to_vec2();
-            ui.painter().galley(origin, self.galley.clone(), fallback);
-            emoji::paint(ui, &self.galley, origin, &self.placements);
+            super::mirror::unit(ui, || {
+                ui.painter().galley(origin, self.galley.clone(), fallback);
+                emoji::paint(ui, &self.galley, origin, &self.placements);
+            });
         }
         response
     }
@@ -75,10 +94,13 @@ pub fn paragraph(
     let mut placements = Vec::new();
     let format = egui::TextFormat::simple(font, color);
     emoji::append(ui, &mut job, &mut placements, text, &format);
+    let galley = bidi::layout_job(ui, job);
+    let elided = galley.elided;
     Line {
-        galley: bidi::layout_job(ui, job),
+        galley,
         placements,
         accessible_text: text.to_owned(),
+        elided,
     }
 }
 
@@ -111,10 +133,12 @@ pub fn line(
         &format,
     );
     let galley = bidi::layout_job(ui, job);
+    let elided = galley.elided;
     Line {
         galley,
         placements,
         accessible_text: text.to_owned(),
+        elided,
     }
 }
 
@@ -142,7 +166,8 @@ fn rtl_line(
         (bidi::layout_job(ui, job), placements)
     };
     let (mut galley, mut placements) = layout(single);
-    if galley.size().x > width {
+    let elided = galley.size().x > width;
+    if elided {
         let ends: Vec<usize> = single
             .char_indices()
             .map(|(at, _)| at)
@@ -169,6 +194,7 @@ fn rtl_line(
         galley,
         placements,
         accessible_text: text.to_owned(),
+        elided,
     }
 }
 
@@ -343,6 +369,19 @@ pub fn file_image(ui: &Ui, path: &Path) -> egui::Image<'static> {
     egui::Image::new(uri)
 }
 
+/// An image for a local file loaded with custom texture options, registered
+/// so egui's caches for it can be released once it leaves the screen without
+/// marking it as resident under default texture options.
+pub fn file_image_with_options(
+    ui: &Ui,
+    path: &Path,
+    options: egui::TextureOptions,
+) -> egui::Image<'static> {
+    let uri = crate::util::image_uri(path);
+    crate::image_cache::touch_with_options(ui.ctx(), &uri, options);
+    egui::Image::new(uri).texture_options(options)
+}
+
 /// An image for a local file shown at no more than `size` points, decoded
 /// only as large as that needs ([`crate::bounded_image::scaled_uri`]) and
 /// registered like [`file_image`].
@@ -430,7 +469,7 @@ pub fn paint_avatar(
                 theme::paint_icon(ui, icon, rect, size * 0.5, Color32::WHITE);
             }
             Placeholder::Initials(initials) => {
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     initials,
@@ -490,7 +529,11 @@ pub fn ticks_in(ui: &Ui, palette: &Palette, rect: Rect, status: Delivery, plain:
         _ => plain,
     };
     let square = Rect::from_center_size(rect.center(), Vec2::splat(rect.height()));
-    paint::message_status(ui.painter(), square, mark, color);
+    // Ticks are a mark, not a direction: a mirrored row moves them but keeps
+    // them facing as they do on a phone.
+    super::mirror::unit(ui, || {
+        paint::message_status(ui.painter(), square, mark, color)
+    });
 }
 
 /// The mark for a delivery state, if it has one: a clock while sending,
@@ -527,16 +570,19 @@ fn paint_badge(
     count: u32,
     muted: bool,
 ) -> f32 {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(badge_label(count), theme::semibold(11.0), palette.on_accent);
+    let galley = ui.painter().bidi_layout_no_wrap(
+        badge_label(count),
+        theme::semibold(11.0),
+        palette.on_accent,
+    );
     let width = (galley.size().x + 12.0).max(20.0);
     let center_x = if right_aligned { x - width / 2.0 } else { x };
     let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(width, 20.0));
     let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().rect_filled(rect, 10.0, fill);
+    let top = optical_top(&galley, rect.center().y, 11.0);
     ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
+        pos2(rect.center().x - galley.size().x / 2.0, top),
         galley,
         palette.on_accent,
     );
@@ -566,9 +612,11 @@ pub fn icon_badge(
     ring: Option<Color32>,
     max_right: f32,
 ) -> Rect {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(badge_label(count), theme::semibold(9.0), palette.on_accent);
+    let galley = ui.painter().bidi_layout_no_wrap(
+        badge_label(count),
+        theme::semibold(9.0),
+        palette.on_accent,
+    );
     let size = vec2(
         (galley.size().x + 8.0).max(ICON_BADGE_HEIGHT),
         ICON_BADGE_HEIGHT,
@@ -582,8 +630,9 @@ pub fn icon_badge(
         painter.rect_filled(outer, outer.height() / 2.0, ring);
     }
     painter.rect_filled(rect, rect.height() / 2.0, palette.accent);
+    let top = optical_top(&galley, rect.center().y, 9.0);
     painter.galley(
-        rect.center() - galley.size() / 2.0,
+        pos2(rect.center().x - galley.size().x / 2.0, top),
         galley,
         palette.on_accent,
     );
@@ -593,9 +642,9 @@ pub fn icon_badge(
 /// Bold accent "@" without a circle: an unread message mentions us,
 /// right-aligned to `right` and centred vertically at `center_y`.
 pub fn mention_badge(ui: &Ui, palette: &Palette, right: f32, center_y: f32) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap("@".to_owned(), theme::bold(16.0), palette.accent);
+    let galley =
+        ui.painter()
+            .bidi_layout_no_wrap("@".to_owned(), theme::bold(16.0), palette.accent);
     let size = galley.size();
     let pos = pos2(right - size.x, center_y - size.y / 2.0 - 0.5);
     ui.painter().galley(pos, galley, palette.accent);
@@ -685,7 +734,7 @@ pub fn menu_width(ui: &Ui, labels: &[&str], icons: bool) -> f32 {
         .iter()
         .map(|label| {
             ui.painter()
-                .layout_no_wrap(label.to_string(), theme::regular(13.5), Color32::WHITE)
+                .bidi_layout_no_wrap(label.to_string(), theme::regular(13.5), Color32::WHITE)
                 .size()
                 .x
         })
@@ -734,7 +783,11 @@ pub fn submenu<R>(
         ui.ctx(),
         egui::containers::menu::SubMenu::id_from_widget_id(response.id),
     );
-    if ui.is_rect_visible(rect) {
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::mirrored(ui, rtl, |ui| {
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
         if response.hovered() || open {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
@@ -746,7 +799,7 @@ pub fn submenu<R>(
             pos2(rect.right() - 16.0, rect.center().y),
             Vec2::splat(14.0),
         );
-        Icon::ChevronRight
+        super::mirror::icon(Icon::ChevronRight, rtl)
             .image(palette.secondary, 14.0)
             .paint_at(ui, chevron);
         let x = rect.left() + 36.0;
@@ -767,9 +820,29 @@ pub fn submenu<R>(
             galley,
             palette.text,
         );
+    });
+    let in_menu = ui
+        .stack()
+        .iter()
+        .any(|stack| matches!(stack.kind(), Some(egui::UiKind::Menu | egui::UiKind::Popup)));
+    if !in_menu {
+        return None;
     }
     let width = submenu_width(ui, items);
-    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
+    // egui opens a submenu to the right of its row wherever there is room.
+    // Mirrored, it belongs to the left, where the chevron points: egui places
+    // it by the response's `interact_rect` (and hovers by its `rect`), so that
+    // one moves to where opening to the right lands left of the menu.
+    let mut anchor = response.clone();
+    if rtl {
+        let frame = egui::Frame::menu(ui.style()).total_margin().sum().x;
+        let gap = frame / 2.0 + egui::containers::menu::MenuConfig::find(ui).submenu_gap;
+        let left = rect.left() - gap - (width + frame);
+        if left >= ui.ctx().content_rect().left() {
+            anchor.interact_rect = Rect::from_x_y_ranges(left - gap..=left - gap, rect.y_range());
+        }
+    }
+    egui::containers::menu::SubMenu::new().show(ui, &anchor, |ui| {
         ui.set_width(width);
         add_contents(ui)
     })
@@ -846,7 +919,11 @@ pub fn menu_item_focusable(
     if focusable {
         note_menu_row(ui, response.id, label);
     }
-    if ui.is_rect_visible(rect) {
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::mirrored(ui, rtl, |ui| {
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
         if response.hovered() && enabled {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
@@ -856,15 +933,16 @@ pub fn menu_item_focusable(
         if let Some(icon) = icon {
             let icon_rect =
                 Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
-            icon.image(
-                if enabled {
-                    palette.secondary
-                } else {
-                    palette.dim
-                },
-                16.0,
-            )
-            .paint_at(ui, icon_rect);
+            super::mirror::icon(icon, rtl)
+                .image(
+                    if enabled {
+                        palette.secondary
+                    } else {
+                        palette.dim
+                    },
+                    16.0,
+                )
+                .paint_at(ui, icon_rect);
             x += 26.0;
         }
         let mut job = egui::text::LayoutJob::simple_singleline(
@@ -884,7 +962,7 @@ pub fn menu_item_focusable(
             galley,
             color,
         );
-    }
+    });
     if enabled && response.clicked() {
         ui.close();
     }
@@ -1117,12 +1195,13 @@ pub fn empty_state(ui: &mut Ui, palette: &Palette, icon: Icon, title: &str, body
         theme::text(ui, title, theme::semibold(16.0), palette.text);
         ui.add_space(2.0);
         ui.add(
-            egui::Label::new(
+            crate::bidi::label_widget(
+                ui,
                 egui::RichText::new(body)
                     .font(theme::regular(13.5))
                     .color(palette.secondary),
+                egui::TextWrapMode::Wrap,
             )
-            .wrap()
             .selectable(false),
         );
     });
@@ -1168,8 +1247,24 @@ pub fn search_field(
         (false, false) => palette.surface,
     };
     ui.painter().rect_filled(rect, height / 2.0, fill);
-    let icon_rect =
-        Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
+    // Mirrored, the magnifier starts the field on the right and Clear ends it
+    // on the left.
+    let rtl = locale.rtl();
+    let start_x = |inset: f32| {
+        if rtl {
+            rect.right() - inset
+        } else {
+            rect.left() + inset
+        }
+    };
+    let end_x = |inset: f32| {
+        if rtl {
+            rect.left() + inset
+        } else {
+            rect.right() - inset
+        }
+    };
+    let icon_rect = Rect::from_center_size(pos2(start_x(18.0), rect.center().y), Vec2::splat(16.0));
     Icon::Search
         .image(palette.secondary, 16.0)
         .paint_at(ui, icon_rect);
@@ -1185,8 +1280,8 @@ pub fn search_field(
     let middle = paint::cap_middle(ui.ctx(), &probe);
     let top = fastframe_text::snap_to_pixels(rect.center().y - middle, ui.ctx().pixels_per_point());
     let field_rect = Rect::from_min_max(
-        pos2(rect.left() + 34.0, top),
-        pos2(rect.right() - 30.0, top + line_height),
+        pos2(start_x(34.0).min(end_x(30.0)), top),
+        pos2(start_x(34.0).max(end_x(30.0)), top + line_height),
     );
     // The editor is one line tall now; the rest of the pill still focuses
     // it, as it did when the editor filled the pill. Registered first, so
@@ -1206,17 +1301,20 @@ pub fn search_field(
     let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _: f32| {
         bidi::layout_field(ui, buffer.as_str(), &format)
     };
-    let align = if bidi::base_rtl(text) {
+    // An empty field's hint and caret start where the interface reads from.
+    let align = if text.is_empty() && rtl || !text.is_empty() && bidi::base_rtl(text) {
         Align::RIGHT
     } else {
         Align::LEFT
     };
     let output = egui::TextEdit::singleline(text)
         .id(id)
-        .hint_text(
+        .bidi_hint_text(
+            ui,
             egui::RichText::new(hint)
                 .color(palette.dim)
                 .font(theme::regular(14.0)),
+            theme::regular(14.0),
         )
         .font(theme::regular(14.0))
         .text_color(palette.text)
@@ -1232,7 +1330,7 @@ pub fn search_field(
             Rect::from_min_size(output.galley_pos, output.galley.size()),
         );
     });
-    let response = output.response.response;
+    let response = output.response.response.bidi_hint(hint);
     theme::focus_outline(ui, response.id, rect, height / 2.0);
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(hint));
@@ -1240,7 +1338,7 @@ pub fn search_field(
         // The button's own size: a smaller box let it overflow downwards,
         // which put the cross below the field's middle.
         let clear_rect = Rect::from_center_size(
-            pos2(rect.right() - 17.0, rect.center().y),
+            pos2(end_x(17.0), rect.center().y),
             Vec2::splat(15.0 + theme::ICON_BUTTON_PAD),
         );
         let mut clear = ui.new_child(
@@ -1271,32 +1369,88 @@ pub fn search_field(
 /// white knob carrying a check (WCAG 1.4.1).
 /// fastframe-ui's toggle, which the look draws as ZapFast's switch.
 pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
-    ui.add(fastframe_ui::Toggle::without_label(on).style(&fastframe_ui::toggle_styles::Switch))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    super::mirror::in_place(ui, |ui| {
+        ui.add(fastframe_ui::Toggle::without_label(on).style(&fastframe_ui::toggle_styles::Switch))
+    })
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The author's website, linked from the credit line.
 pub const AUTHOR_URL: &str = "https://paolino.me";
 
+/// The author's name in the credit line.
+pub const AUTHOR: &str = "Carmine Paolino";
+
 /// "Built with love by Carmine Paolino", with the name linking to
 /// [`AUTHOR_URL`]. Returns whether the name was clicked.
+///
+/// The sentence is one paragraph, so bidi puts a right-to-left translation's
+/// words in their order around the name. The name's glyphs are the link.
 pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bool {
     // Translators: {name} is replaced by the author's name, shown as a link.
     let sentence = crate::i18n::gettext(locale, "Built with love by {name}");
     let (before, after) = sentence.split_once("{name}").unwrap_or((&sentence, ""));
-    let mut clicked = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        theme::text(ui, "\u{2665}  ", theme::regular(13.0), palette.danger);
-        theme::text(ui, before, theme::regular(13.0), palette.secondary);
-        clicked = theme::link(ui, "Carmine Paolino", theme::medium(13.0), palette.link)
-            .on_hover_text(AUTHOR_URL)
-            .clicked();
-        if !after.is_empty() {
-            theme::text(ui, after, theme::regular(13.0), palette.secondary);
-        }
+    let plain = egui::TextFormat::simple(theme::regular(13.0), palette.secondary);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        "\u{2665}  ",
+        0.0,
+        egui::TextFormat::simple(theme::regular(13.0), palette.danger),
+    );
+    job.append(before, 0.0, plain.clone());
+    let name = job.text.len()..job.text.len() + AUTHOR.len();
+    job.append(
+        AUTHOR,
+        0.0,
+        egui::TextFormat::simple(theme::medium(13.0), palette.link),
+    );
+    job.append(after, 0.0, plain);
+    let (pos, galley, mut response) = bidi::label_widget(ui, job, egui::TextWrapMode::Wrap)
+        .selectable(false)
+        .sense(Sense::click())
+        .layout_in_ui(ui);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
     });
-    clicked
+    // The name's run on each row it wraps onto, where the glyphs were drawn.
+    let name_rects: Vec<Rect> = galley
+        .rows
+        .iter()
+        .filter_map(|placed| {
+            placed
+                .row
+                .glyphs
+                .iter()
+                .filter(|glyph| name.contains(&(glyph.cluster as usize)))
+                .map(egui::epaint::text::Glyph::logical_rect)
+                .reduce(|a, b| a.union(b))
+                .map(|rect| rect.translate(pos.to_vec2() + placed.pos.to_vec2()))
+        })
+        .collect();
+    let on_name = |at: Option<egui::Pos2>| {
+        at.is_some_and(|at| name_rects.iter().any(|rect| rect.contains(at)))
+    };
+    let hovered = on_name(response.hover_pos());
+    if ui.is_rect_visible(response.rect) {
+        ui.painter().galley(pos, galley.clone(), palette.secondary);
+        if hovered {
+            for rect in &name_rects {
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() - 1.0,
+                    Stroke::new(1.0, palette.link),
+                );
+            }
+        }
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        response = response.bidi_hover_text(AUTHOR_URL);
+    }
+    // Enter on the focused line, or a screen reader's click, has no pointer to
+    // place: it opens the page, as the name alone did when it was a widget.
+    let by_pointer = response.clicked_by(egui::PointerButton::Primary);
+    response.clicked() && (!by_pointer || on_name(response.interact_pointer_pos()))
 }
 
 /// Labeled settings row.
@@ -1308,7 +1462,7 @@ pub fn setting_row(
     control: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.set_width((ui.available_width() - 260.0).max(120.0));
             rich_text(ui, label, theme::medium(14.0), palette.text);
             if !description.is_empty() {
@@ -1326,7 +1480,7 @@ pub fn setting_row(
                 }
             }
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), control);
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), control);
     });
     ui.add_space(10.0);
 }
@@ -1430,6 +1584,26 @@ pub fn dialog_row_highlight(ui: &Ui, rect: Rect, color: Color32) {
     );
 }
 
+/// Fades the end of a chip row where chips scroll on past it: the right,
+/// or the left when `rtl` lays the row out from the right.
+pub fn fade_hidden_chips<R>(
+    ui: &Ui,
+    row: &egui::scroll_area::ScrollAreaOutput<R>,
+    rtl: bool,
+    color: Color32,
+) {
+    let offset = row.state.clamped_offset().x;
+    let after = row.content_size.x - offset - row.inner_rect.width();
+    let width = super::chats::CHIP_FADE;
+    if rtl {
+        if offset > 0.5 {
+            fade_left(ui, row.inner_rect, width, color);
+        }
+    } else if after > 0.5 {
+        fade_right(ui, row.inner_rect, width, color);
+    }
+}
+
 /// Fades the rightmost `width` points of `rect` into `color`, over content
 /// that scrolls on past the edge. One gradient quad.
 pub fn fade_right(ui: &Ui, rect: Rect, width: f32, color: Color32) {
@@ -1491,18 +1665,53 @@ fn vertical_fade(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
 pub fn chip_scroll_row<R>(
     ui: &mut Ui,
     id_salt: &str,
+    rtl: bool,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
-    ui.scope(|ui| {
-        ui.style_mut().always_scroll_the_only_direction = true;
-        egui::ScrollArea::horizontal()
-            .id_salt(id_salt)
-            .animated(false)
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, add_contents)
-    })
-    .inner
+    // Mirrored, the caller lays the chips out last to first: a row that fits
+    // is pushed against the right edge by the room it left last frame, and a
+    // longer one opens scrolled to its right end, on the first chip.
+    let natural_id = egui::Id::unique(("chip-row-width", id_salt));
+    let natural = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(natural_id))
+        .unwrap_or(0.0);
+    let pad = if rtl {
+        (ui.available_width() - natural).max(0.0)
+    } else {
+        0.0
+    };
+    let output = ui
+        .scope(|ui| {
+            ui.style_mut().always_scroll_the_only_direction = true;
+            egui::ScrollArea::horizontal()
+                .id_salt(id_salt)
+                .stick_to_right(rtl)
+                .animated(false)
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    if pad > 0.0 {
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            add_contents(ui)
+                        })
+                        .inner
+                    } else {
+                        add_contents(ui)
+                    }
+                })
+        })
+        .inner;
+    let width = output.content_size.x - pad;
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(natural_id, width));
+    // Measured with stale padding, or none when the row was too wide for
+    // it, the row is padded right on the next pass.
+    if rtl && (width - natural).abs() > 0.5 {
+        ui.ctx().request_discard("the chips' width changed");
+    }
+    output
 }
 
 /// How far the shadow of a bar or panel reaches over the content beside it.
@@ -1526,12 +1735,16 @@ pub fn paint_shadow_below(ui: &Ui, palette: &Palette, left: f32, right: f32, edg
 /// palette's outline colour and inside the panel, as the one along a bar's
 /// bottom is. A stroke centred on the edge would lose the half the content
 /// beside it paints over, and all but vanish at some display scales.
-pub fn paint_edge_beside(ui: &Ui, palette: &Palette, panel: Rect) {
+pub fn paint_edge_beside(ui: &Ui, palette: &Palette, panel: Rect, rtl: bool) {
+    // A mirrored interface has the panel on the right, so its inner edge
+    // is its left.
+    let x = if rtl {
+        panel.left() + 1.0
+    } else {
+        panel.right()
+    };
     ui.painter().rect_filled(
-        Rect::from_min_max(
-            pos2(panel.right() - 1.0, panel.top()),
-            pos2(panel.right(), panel.bottom()),
-        ),
+        Rect::from_min_max(pos2(x - 1.0, panel.top()), pos2(x, panel.bottom())),
         0.0,
         palette.outline,
     );
@@ -1539,11 +1752,28 @@ pub fn paint_edge_beside(ui: &Ui, palette: &Palette, panel: Rect) {
 
 /// The same shadow cast to the right of `edge`, from `top` to `bottom`: for
 /// a panel beside content on a lower level, as the chat list is beside the
-/// conversation. The panel draws its own hairline.
-pub fn paint_shadow_beside(ui: &Ui, palette: &Palette, edge: f32, top: f32, bottom: f32) {
-    let rect = Rect::from_min_max(pos2(edge, top), pos2(edge + SHADOW_REACH, bottom));
-    ui.painter()
-        .add(shadow_mesh(palette, rect, [true, false, false, true]));
+/// conversation. The panel draws its own hairline. `rtl` casts it to the
+/// left, from a panel on the right.
+pub fn paint_shadow_beside(
+    ui: &Ui,
+    palette: &Palette,
+    edge: f32,
+    top: f32,
+    bottom: f32,
+    rtl: bool,
+) {
+    let (rect, dark) = if rtl {
+        (
+            Rect::from_min_max(pos2(edge - SHADOW_REACH, top), pos2(edge, bottom)),
+            [false, true, true, false],
+        )
+    } else {
+        (
+            Rect::from_min_max(pos2(edge, top), pos2(edge + SHADOW_REACH, bottom)),
+            [true, false, false, true],
+        )
+    };
+    ui.painter().add(shadow_mesh(palette, rect, dark));
 }
 
 /// One gradient quad over `rect`, dark at the corners marked in `dark`
@@ -1723,7 +1953,7 @@ fn soft_triangle(points: &[egui::Pos2], color: Color32, blur: f32) -> egui::Shap
 pub fn chip(ui: &mut Ui, palette: &Palette, label: &str) -> egui::Response {
     let galley =
         ui.painter()
-            .layout_no_wrap(label.to_owned(), theme::medium(12.0), palette.secondary);
+            .bidi_layout_no_wrap(label.to_owned(), theme::medium(12.0), palette.secondary);
     let size = galley.size() + vec2(20.0, 10.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -1823,9 +2053,9 @@ fn dotted_chip(
         palette.secondary
     };
     let painter = ui.painter();
-    let text = painter.layout_no_wrap(label.to_owned(), theme::medium(12.5), color);
-    let number =
-        (count > 0).then(|| painter.layout_no_wrap(count.to_string(), theme::regular(11.5), color));
+    let text = painter.bidi_layout_no_wrap(label.to_owned(), theme::medium(12.5), color);
+    let number = (count > 0)
+        .then(|| painter.bidi_layout_no_wrap(count.to_string(), theme::regular(11.5), color));
     let gap = 5.0;
     let dot_width = if dot.is_some() { 8.0 + gap } else { 0.0 };
     let width =
@@ -1863,17 +2093,31 @@ fn dotted_chip(
         }
         let mut pos = pos2(
             rect.left() + 9.0 + dot_width,
-            rect.center().y - text.size().y / 2.0,
+            optical_top(&text, rect.center().y, 12.5),
         );
         let advance = text.size().x + gap;
         ui.painter().galley(pos, text, color);
         if let Some(number) = number {
             pos.x += advance;
-            pos.y = rect.center().y - number.size().y / 2.0;
+            pos.y = optical_top(&number, rect.center().y, 11.5);
             ui.painter().galley(pos, number, color);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Where to put one line of text of `size` points so its letters, not its
+/// line box, sit on `center_y`. A font's line box keeps room for descenders
+/// and the platform's line gap (Segoe UI's is large), so centring the box
+/// left short labels sitting low in their pills; the middle of the capital
+/// letters, about 0.35 em above the baseline, is what the eye centres.
+pub fn optical_top(galley: &egui::Galley, center_y: f32, size: f32) -> f32 {
+    let baseline = galley
+        .rows
+        .first()
+        .and_then(|row| Some(row.pos.y + row.row.glyphs.first()?.pos.y))
+        .unwrap_or(galley.size().y * 0.8);
+    center_y + 0.35 * size - baseline
 }
 
 /// What a screen reader reads for a chip that counts unread chats: its name,
@@ -2232,9 +2476,15 @@ mod tests {
     /// Opens a submenu of `items` in a window `window` points wide, and
     /// returns its rows' rect with what `menu_width` asks for them.
     fn shown_submenu(items: &[&str], window: f32) -> (Rect, f32) {
+        submenu_beside(items, window, pos2(60.0, 60.0), false)
+    }
+
+    /// [`shown_submenu`] for a menu whose row under the pointer is at `row`,
+    /// in a mirrored interface when `rtl`.
+    fn submenu_beside(items: &[&str], window: f32, row: egui::Pos2, rtl: bool) -> (Rect, f32) {
         let palette = Palette::dark();
         let ctx = egui::Context::default();
-        let row = pos2(60.0, 60.0);
+        super::super::mirror::set_rtl(&ctx, rtl);
         let frame = |events| {
             let mut shown = None;
             let mut expected = 0.0;
@@ -2285,6 +2535,60 @@ mod tests {
             "a submenu for {items:?} is {} points wide, not about {expected}",
             rect.width()
         );
+    }
+
+    /// A submenu opens on the side its row's chevron points to: to the right
+    /// of its menu, or to the left when mirrored, and just as far off. Where
+    /// the left has no room for it, it opens to the right after all.
+    #[test]
+    fn a_submenu_opens_where_the_interface_reads_to() {
+        let items = ["24 hours", "7 days", "30 days"];
+        let row = pos2(600.0, 60.0);
+        // The menu starts 40 points left of that point and is 200 wide.
+        let menu = row.x - 40.0..=row.x + 160.0;
+        let (right, _) = submenu_beside(&items, 1600.0, row, false);
+        let (left, _) = submenu_beside(&items, 1600.0, row, true);
+        let gaps = (right.left() - menu.end(), menu.start() - left.right());
+        assert!((0.0..8.0).contains(&gaps.0), "{right:?} beside {menu:?}");
+        assert!((gaps.0 - gaps.1).abs() < 1.0, "{left:?} and {right:?}");
+        assert_eq!(left.top(), right.top());
+
+        let (rect, _) = submenu_beside(&items, 1600.0, pos2(60.0, 60.0), true);
+        assert!(rect.left() > 60.0, "{rect:?} has no room on the left");
+    }
+
+    /// The chevron of a submenu's row points to where the submenu opens.
+    #[test]
+    fn a_submenus_chevron_points_where_the_interface_reads_to() {
+        for (rtl, expected) in [(false, Icon::ChevronRight), (true, Icon::ChevronLeft)] {
+            let palette = Palette::dark();
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            super::super::mirror::set_rtl(&ctx, rtl);
+            let mut pictures = Vec::new();
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    submenu(ui, &palette, Icon::Pin, "Pin", &[], |_| ());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    expected.image(palette.secondary, 14.0).paint_at(ui, rect);
+                });
+                output.textures_delta.clear();
+                pictures = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(rect) => rect.brush.as_ref(),
+                        _ => None,
+                    })
+                    .map(|brush| brush.fill_texture_id)
+                    .collect();
+            }
+            let [pin, chevron, wanted] = pictures[..] else {
+                panic!("the row's two icons and the one to compare: {pictures:?}");
+            };
+            assert_ne!(pin, chevron);
+            assert_eq!(chevron, wanted, "mirrored: {rtl}");
+        }
     }
 
     /// A label wider than the window, such as a custom sound's long file
@@ -2391,6 +2695,42 @@ mod tests {
         }
     }
 
+    /// A line painted in a mirrored row is registered where the row shows
+    /// it, so hovering and a screen reader find it there, not where it was
+    /// painted before the flip.
+    #[test]
+    fn a_line_in_a_mirrored_row_is_registered_where_it_is_seen() {
+        for rtl in [true, false] {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                super::super::mirror::set_rtl(ui.ctx(), rtl);
+                let column = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 40.0));
+                let mut row = ui.new_child(egui::UiBuilder::new().max_rect(column));
+                super::super::mirror::row(&mut row, |ui| {
+                    let text = line(
+                        ui,
+                        "Ada",
+                        egui::FontId::proportional(13.0),
+                        Color32::WHITE,
+                        20.0,
+                        1,
+                    );
+                    let pos = egui::pos2(10.0, 0.0);
+                    text.paint(ui, pos, Color32::WHITE);
+                    let id = ui
+                        .scope_id()
+                        .with(("painted-text", pos.x.to_bits(), pos.y.to_bits()));
+                    let rect = ui.ctx().read_response(id).unwrap().rect;
+                    // Painted 10 points from the left of a 200-point row:
+                    // mirrored, it ends 10 points from the right.
+                    let expected = if rtl { 190.0 - text.size().x } else { 10.0 };
+                    assert!((rect.left() - expected).abs() < 0.01, "rtl {rtl}: {rect:?}");
+                });
+            });
+            output.textures_delta.clear();
+        }
+    }
+
     /// A raised frame lies on its edge: one point higher, under its fill, in
     /// the palette's raised-edge colour, with the bubble's lift shadow.
     /// A line of Arabic cut to its width ends with the ellipsis where the
@@ -2455,7 +2795,7 @@ mod tests {
                 ui,
                 &palette,
                 egui::Frame::new().fill(palette.surface).inner_margin(8),
-                |ui| ui.label("x"),
+                |ui| crate::bidi::label(ui, "x"),
             )
             .response
             .rect;
@@ -2861,6 +3201,44 @@ mod tests {
         }
         assert_eq!(Palette::dark().bubble_out_gradient(), None);
         assert_eq!(Palette::light().bubble_out_gradient(), None);
+    }
+
+    /// The ink of a count's digits sits in the middle of its badge, not
+    /// low, as centring the font's line box left it.
+    #[test]
+    fn a_badge_count_sits_in_the_middle_of_its_badge() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let palette = Palette::light();
+        let at = pos2(60.0, 40.0);
+        let icon = Rect::from_min_size(pos2(100.0, 100.0), vec2(24.0, 24.0));
+        let mut ring = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            badge(ui, &palette, at, 2, false);
+            ring = Some(icon_badge(ui, &palette, icon, 2, None, 400.0));
+        });
+        output.textures_delta.clear();
+        let ink: Vec<f32> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    let row = text.galley.rows.first()?;
+                    let glyph = row.row.glyphs.first()?;
+                    let top = text.pos.y + row.pos.y + glyph.pos.y + glyph.uv_rect.offset.y;
+                    Some(top + glyph.uv_rect.size.y / 2.0)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ink.len(), 2, "both badges draw their count");
+        let icon_middle = ring.expect("drawn").center().y;
+        for (middle, centre) in ink.into_iter().zip([at.y, icon_middle]) {
+            assert!(
+                (middle - centre).abs() <= 1.0,
+                "the digits' middle {middle} is off the badge's {centre}"
+            );
+        }
     }
 
     /// The knob radius and the track outline a switch paints in one state.
