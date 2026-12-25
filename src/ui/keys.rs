@@ -47,11 +47,18 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+/// How long after a file drag has left the window the Escape that cancelled
+/// it can still arrive, in seconds. The two take different ways here but have
+/// one cause, and a press later than this is meant for the window.
+const DRAG_ESCAPE_LAG: f64 = 0.25;
+
 /// A file drag over the window, and the Escape that cancels it.
 #[derive(Clone, Copy, Default)]
 struct DragEscape {
-    /// When files were last over the window, while its Escape may still come.
-    seen: Option<f64>,
+    /// Whether files were over the window in the last frame.
+    over: bool,
+    /// When they left it without a drop, while the Escape may still come.
+    left: Option<f64>,
     /// The Escape came while they were still over the window.
     cancelled: bool,
     /// That press is held, so its repeats belong to it.
@@ -86,17 +93,18 @@ fn swallow_drag_escape(ctx: &egui::Context) {
         )
     });
     if hovering {
-        drag.seen = Some(now);
-    } else if dropped || std::mem::take(&mut drag.cancelled) {
-        drag.seen = None;
+        drag.left = None;
+    } else if drag.over {
+        // Files may have rested for long with no frame, so the time counts
+        // from the frame they are gone in.
+        let cancelled = std::mem::take(&mut drag.cancelled);
+        drag.left = (!dropped && !cancelled).then_some(now);
     }
+    drag.over = hovering;
     if pressed {
-        // The press can arrive just after the drag has left.
-        drag.held = drag.seen.is_some_and(|seen| now - seen < 1.0);
-        if drag.held {
-            drag.cancelled = hovering;
-            drag.seen = None;
-        }
+        drag.held = hovering || drag.left.is_some_and(|left| now - left < DRAG_ESCAPE_LAG);
+        drag.cancelled = hovering;
+        drag.left = None;
     }
     if drag.held {
         ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
@@ -2751,6 +2759,18 @@ mod tests {
         assert!(!frame(5.1, true, true));
         assert!(!frame(5.2, false, false), "left as the key came up");
         assert!(frame(5.3, false, true), "a new press straight after");
+        frame(5.4, false, false);
+        // Files that rested for long with no frame, then left.
+        assert!(!frame(6.0, true, false));
+        assert!(
+            !frame(20.0, false, true),
+            "came with the frame they left in"
+        );
+        assert!(!frame(20.1, false, false));
+        // Files taken across the window and dropped elsewhere.
+        assert!(!frame(30.0, true, false));
+        assert!(!frame(30.1, false, false));
+        assert!(frame(30.6, false, true), "a press of its own");
     }
 
     #[test]
