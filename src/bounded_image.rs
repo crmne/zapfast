@@ -526,9 +526,7 @@ pub(crate) fn decode_heic(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     {
         return Err("Image size exceeds limit".to_owned());
     }
-    let options = heifer::Options::new()
-        .with_max_pixels(max_pixels)
-        .with_fallback_to_coded_color(true);
+    let options = heifer::Options::new().with_max_pixels(max_pixels);
     let photo = heifer::decode_srgb_rgba8(bytes, &options).map_err(|err| err.to_string())?;
     image::RgbaImage::from_raw(photo.width, photo.height, photo.data)
         .ok_or_else(|| "Image size does not match its pixels".to_owned())
@@ -1028,6 +1026,18 @@ mod tests {
                 "{width}x{height}"
             );
         }
+    }
+
+    /// Its colours would be wrong in a JPEG without the profile.
+    #[test]
+    fn a_heic_photo_with_an_unknown_colour_profile_is_an_error() {
+        let mut heic = HEIC_ROTATED.to_vec();
+        let at = heic
+            .windows(8)
+            .position(|bytes| bytes == b"RGB XYZ ")
+            .expect("the profile's colour spaces");
+        heic[at..at + 4].copy_from_slice(b"CMYK");
+        assert!(decode_heic(&heic).is_err());
     }
 
     #[test]
