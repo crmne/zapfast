@@ -1105,14 +1105,15 @@ impl Worker {
             log::debug!("[CALL] not filing a call under our own chat");
             return;
         }
-        // The call log also lists calls from before a chat was deleted, on the
-        // phone or here: filing one would bring the chat back (#896).
-        if self.predates_removal(&entry.chat, entry.timestamp) {
-            log::debug!("[CALL] not filing a call from before its chat was deleted");
-            return;
-        }
         let id = format!("{}{}", crate::model::CALL_ENTRY_PREFIX, entry.call_id);
         if self.settle_group_call_entry(&entry, &id) {
+            return;
+        }
+        // The call log also lists calls from before a chat was deleted, on the
+        // phone or here: filing one would bring the chat back (#896).
+        // A group's call has left its caller's own chat by now all the same.
+        if self.predates_removal(&entry.chat, entry.timestamp) {
+            log::debug!("[CALL] not filing a call from before its chat was deleted");
             return;
         }
         match self.archive.call_entry_near(
@@ -2614,6 +2615,36 @@ mod tests {
                 "notice first: {notice_first}"
             );
         }
+    }
+
+    /// The phone's record of a call in a group deleted since takes the notice
+    /// out of its caller's own chat, without bringing the group back (#896).
+    #[tokio::test]
+    async fn a_deleted_groups_call_still_leaves_its_callers_own_chat() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        worker.missed_call_entry(&whatsapp_rust::types::call::MissedCall::new(
+            caller.clone(),
+            "CALLGROUP".to_owned(),
+            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            whatsapp_rust::types::call::MissedReason::Offline,
+        ));
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+        worker.ensure_chat(group, None);
+        worker
+            .archive
+            .remove_chat_through(group, at + 10, true)
+            .unwrap();
+
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+        assert!(worker.archive.call_log(10).unwrap().is_empty());
+        assert!(worker.archive.chat(group).unwrap().is_none());
     }
 
     /// A missed group call cleared from the Calls page while it stood in its
