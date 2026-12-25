@@ -1458,6 +1458,11 @@ impl Worker {
 
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
+        if self.archive.in_batch() {
+            self.call_log_refresh_pending = true;
+            return;
+        }
+        self.call_log_refresh_pending = false;
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
             Ok(entries) => self.emit(Event::CallLog {
                 entries,
@@ -2255,8 +2260,28 @@ mod tests {
         assert!(worker.archive.message(&new_chat, &id).unwrap().is_some());
     }
 
+    #[derive(Clone, Copy)]
+    enum MappingBatch {
+        Commit,
+        RollBack,
+    }
+
     #[tokio::test]
     async fn mapping_a_contact_refreshes_the_call_log_after_an_individual_removal() {
+        check_call_log_after_contact_mapping(None).await;
+    }
+
+    #[tokio::test]
+    async fn mapping_a_contact_waits_for_the_outer_commit_to_refresh_calls() {
+        check_call_log_after_contact_mapping(Some(MappingBatch::Commit)).await;
+    }
+
+    #[tokio::test]
+    async fn mapping_a_contact_refreshes_calls_from_the_archive_after_rollback() {
+        check_call_log_after_contact_mapping(Some(MappingBatch::RollBack)).await;
+    }
+
+    async fn check_call_log_after_contact_mapping(batch: Option<MappingBatch>) {
         let (mut worker, events, _, _) = super::super::receipt_tests::worker();
         let lid = "167650256810092";
         let phone = "4917663430455";
@@ -2297,7 +2322,39 @@ mod tests {
             [Event::CallLog { entries, .. }]
             if entries.len() == 2 && entries.iter().any(|entry| entry.chat == new_chat && entry.id == removed)));
 
-        worker.learn_lid(lid, phone);
+        let fail_commit = matches!(batch, Some(MappingBatch::RollBack));
+        if fail_commit {
+            // The nested savepoint can release, but the outermost RELEASE fails.
+            worker.archive.execute_for_tests(
+                "PRAGMA foreign_keys = ON;
+                 CREATE TEMP TABLE fixture_parent (id INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE fixture_child (
+                    parent INTEGER REFERENCES fixture_parent(id) DEFERRABLE INITIALLY DEFERRED
+                 );",
+            );
+        }
+        if batch.is_some() {
+            let outer = worker.open_batch();
+            assert!(outer);
+            worker.in_one_commit(|worker| worker.learn_lid(lid, phone));
+            assert!(worker.archive.in_batch());
+            assert!(
+                !events
+                    .try_iter()
+                    .any(|event| matches!(event, Event::CallLog { .. })),
+                "releasing a nested savepoint must not refresh Calls"
+            );
+            assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+            if fail_commit {
+                worker
+                    .archive
+                    .execute_for_tests("INSERT INTO fixture_child VALUES (1)");
+            }
+            worker.close_batch(outer);
+            assert!(!worker.archive.in_batch());
+        } else {
+            worker.learn_lid(lid, phone);
+        }
 
         assert!(
             worker
@@ -2306,16 +2363,39 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(
-            matches!(worker.archive.call_log(10).unwrap().as_slice(), [entry] if entry.id == other)
+        let mut expected = vec![(&new_chat, &other)];
+        if fail_commit {
+            expected.push((&new_chat, &removed));
+        }
+        let visible = worker.archive.call_log(10).unwrap();
+        assert_eq!(
+            visible
+                .iter()
+                .map(|entry| (&entry.chat, &entry.id))
+                .collect::<Vec<_>>(),
+            expected
         );
         let snapshots = events
             .try_iter()
             .filter(|event| matches!(event, Event::CallLog { .. }))
             .collect::<Vec<_>>();
-        assert!(matches!(snapshots.as_slice(),
-            [Event::CallLog { entries, session: event_session }]
-            if *event_session == session && matches!(entries.as_slice(), [entry] if entry.id == other)));
+        let [
+            Event::CallLog {
+                entries,
+                session: event_session,
+            },
+        ] = snapshots.as_slice()
+        else {
+            panic!("expected exactly one Calls snapshot after the archive settled");
+        };
+        assert_eq!(*event_session, session);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (&entry.chat, &entry.id))
+                .collect::<Vec<_>>(),
+            expected
+        );
     }
 
     #[tokio::test]
