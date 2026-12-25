@@ -4368,6 +4368,9 @@ pub enum Action {
         start: usize,
         end: usize,
     },
+    /// Wraps or unwraps the composer's current selection in WhatsApp markup,
+    /// resolved when applied after the frame's `TextEdit` input has run.
+    FormatComposerSelection(ComposerFormat),
     /// Copies the composer's selected character range.
     CopyComposer {
         start: usize,

@@ -99,7 +99,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         composer_can_type && app.editing.is_none() && app.picker != Some(PickerTab::Emoji);
     let format_keys_allowed = composer_can_type && app.picker.is_none() && !menu_open;
     let mut actions = Vec::new();
-    let mut format_key = None;
+    let mut format_keys = Vec::new();
     ctx.input_mut(|input| {
         // The message list's key counts only with its modifier alone:
         // `consume_key` would also take Alt+Shift+2, and on macOS
@@ -118,7 +118,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         // Before ToggleSidebar: Ctrl+B formats bold in the focused composer and
         // toggles the chat list everywhere else.
         if format_keys_allowed {
-            format_key = take_format_key(input);
+            format_keys = take_format_keys(input);
         }
         let mut key = |modifiers: Modifiers, key: Key, action: Action| {
             if input.consume_key(modifiers, key) {
@@ -227,9 +227,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         }
     });
     drop_shortcut_text(ctx);
-    if let Some(format) = format_key {
-        let (start, end) = composer_selection(ctx, &app.composer);
-        actions.push(Action::FormatComposer { format, start, end });
+    for format in format_keys {
+        actions.push(Action::FormatComposerSelection(format));
     }
     // Escape cancels the topmost state. Menus handle Escape themselves.
     let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
@@ -752,18 +751,16 @@ fn take_chat_number(input: &mut egui::InputState) -> Option<usize> {
     number
 }
 
-/// Takes a formatting shortcut for the focused composer: Ctrl+B (bold),
-/// Ctrl+I (italic), Ctrl+Shift+X (strikethrough), Ctrl+Shift+M (monospace).
-/// Uses exact modifiers so AltGr combinations and Ctrl+X (cut) stay untouched.
-fn take_format_key(input: &mut egui::InputState) -> Option<crate::model::ComposerFormat> {
+/// Takes every formatting shortcut in this frame for the focused composer:
+/// Ctrl+B (bold), Ctrl+I (italic), Ctrl+Shift+X (strikethrough), Ctrl+Shift+M
+/// (monospace). Uses exact modifiers so AltGr combinations and Ctrl+X (cut)
+/// stay untouched, and consumes all of them before general shortcut routing.
+fn take_format_keys(input: &mut egui::InputState) -> Vec<crate::model::ComposerFormat> {
     use crate::model::ComposerFormat;
     let cmd = Modifiers::COMMAND;
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-    let mut matched = None;
+    let mut matched = Vec::new();
     input.events.retain(|event| {
-        if matched.is_some() {
-            return true;
-        }
         if let egui::Event::Key {
             key,
             pressed: true,
@@ -771,34 +768,21 @@ fn take_format_key(input: &mut egui::InputState) -> Option<crate::model::Compose
             ..
         } = event
         {
-            matched = match key {
+            let format = match key {
                 Key::B if modifiers.matches_exact(cmd) => Some(ComposerFormat::Bold),
                 Key::I if modifiers.matches_exact(cmd) => Some(ComposerFormat::Italic),
                 Key::X if modifiers.matches_exact(cmd_shift) => Some(ComposerFormat::Strikethrough),
                 Key::M if modifiers.matches_exact(cmd_shift) => Some(ComposerFormat::Monospace),
                 _ => None,
             };
-            return matched.is_none();
+            if let Some(format) = format {
+                matched.push(format);
+                return false;
+            }
         }
         true
     });
     matched
-}
-
-/// The composer's current character selection (or caret position when empty).
-fn composer_selection(ctx: &egui::Context, text: &str) -> (usize, usize) {
-    egui::TextEdit::load_state(ctx, egui::Id::unique("composer-text"))
-        .and_then(|state| state.cursor.char_range())
-        .map_or_else(
-            || {
-                let end = text.chars().count();
-                (end, end)
-            },
-            |range| {
-                let sorted = range.as_sorted_char_range();
-                (sorted.start.0, sorted.end.0)
-            },
-        )
 }
 
 /// Takes this frame's first Ctrl+. or Ctrl+;, the emoji picker's keys. On
@@ -3620,15 +3604,36 @@ mod tests {
                 !press_focused(&mut app, key, modifiers),
                 "{key:?} was not consumed"
             );
-            assert_eq!(
-                app.actions,
-                [Action::FormatComposer {
-                    format: expected,
-                    start: 0,
-                    end: 5,
-                }]
-            );
+            assert_eq!(app.actions, [Action::FormatComposerSelection(expected)]);
         }
+
+        // Two formatting shortcuts in one frame are both consumed in order,
+        // and Ctrl+B does not leak to ToggleSidebar.
+        app.actions.clear();
+        ctx.memory_mut(|memory| memory.request_focus(composer));
+        let mut raw = egui::RawInput::default();
+        for key in [Key::I, Key::B] {
+            raw.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: cmd,
+            });
+        }
+        let mut leftover = false;
+        let _ = ctx.run_ui(raw, |ui| {
+            handle(&mut app, ui.ctx());
+            leftover = ui.ctx().input(|input| !input.events.is_empty());
+        });
+        assert!(!leftover, "both formatting keys should be consumed");
+        assert_eq!(
+            app.actions,
+            [
+                Action::FormatComposerSelection(ComposerFormat::Italic),
+                Action::FormatComposerSelection(ComposerFormat::Bold),
+            ]
+        );
 
         // Plain Ctrl+X (Cut) is left alone.
         assert!(press_focused(&mut app, Key::X, cmd));
@@ -3639,11 +3644,7 @@ mod tests {
         assert!(!press_focused(&mut app, Key::B, cmd));
         assert_eq!(
             app.actions,
-            [Action::FormatComposer {
-                format: ComposerFormat::Bold,
-                start: 0,
-                end: 5,
-            }]
+            [Action::FormatComposerSelection(ComposerFormat::Bold)]
         );
         app.editing = None;
 

@@ -11042,6 +11042,22 @@ impl App {
             Action::FormatComposer { format, start, end } => {
                 self.format_composer(ctx, format, start, end);
             }
+            Action::FormatComposerSelection(format) => {
+                let (start, end) =
+                    egui::TextEdit::load_state(ctx, egui::Id::unique("composer-text"))
+                        .and_then(|state| state.cursor.char_range())
+                        .map_or_else(
+                            || {
+                                let end = self.composer.chars().count();
+                                (end, end)
+                            },
+                            |range| {
+                                let sorted = range.as_sorted_char_range();
+                                (sorted.start.0, sorted.end.0)
+                            },
+                        );
+                self.format_composer(ctx, format, start, end);
+            }
             Action::CopyComposer { start, end } => {
                 self.copy_composer(ctx, start, end);
             }
@@ -15571,12 +15587,15 @@ fn toggle_composer_format(
     // Expand outer spans to include adjacent markers when the selection sits
     // right inside them (as it does immediately after wrapping).
     let mut candidate = spans.clone();
+    let mut expanded_left = false;
+    let mut expanded_right = false;
     if let Some((s, e)) = candidate.first_mut()
         && !has_prefix(*s, *e)
         && *s >= mlen
         && chars[*s - mlen..*s] == marker_chars[..]
     {
         *s -= mlen;
+        expanded_left = true;
     }
     if let Some((s, e)) = candidate.last_mut()
         && !has_suffix(*s, *e)
@@ -15584,15 +15603,21 @@ fn toggle_composer_format(
         && chars[*e..*e + mlen] == marker_chars[..]
     {
         *e += mlen;
+        expanded_right = true;
     }
 
+    // When the user's selection sits directly inside an enclosing marker pair
+    // (as right after wrapping), allow unwrapping even if the inner content
+    // itself contains the marker (e.g. `a*b` -> `*a*b*` -> `a*b`).
+    let inner_selection = candidate.len() == 1 && expanded_left && expanded_right;
     let is_wrapped = |s: usize, e: usize| {
         e - s >= 2 * mlen
             && chars[s..s + mlen] == marker_chars[..]
             && chars[e - mlen..e] == marker_chars[..]
-            && !chars[s + mlen..e - mlen]
-                .windows(mlen)
-                .any(|window| window == marker_chars.as_slice())
+            && (inner_selection
+                || !chars[s + mlen..e - mlen]
+                    .windows(mlen)
+                    .any(|window| window == marker_chars.as_slice()))
     };
 
     let mut updated = text.to_owned();
@@ -16567,6 +16592,17 @@ mod tests {
             Some(("a\nb".into(), 0, 3))
         );
 
+        // Content that already contains the marker still round-trips on a
+        // repeated toggle because the inner selection sits right inside the
+        // added delimiters.
+        let (interior, is, ie) = toggle_composer_format("a*b", 0, 3, Bold).unwrap();
+        assert_eq!(interior, "*a*b*");
+        assert_eq!((is, ie), (1, 4));
+        assert_eq!(
+            toggle_composer_format(&interior, is, ie, Bold),
+            Some(("a*b".into(), 0, 3))
+        );
+
         // Two separate bold spans selected together must not strip outer markers
         // and leave broken inner ones.
         let (two, ts, te) = toggle_composer_format("*a* *b*", 0, 7, Bold).unwrap();
@@ -16577,6 +16613,45 @@ mod tests {
         assert_eq!(toggle_composer_format("a  \n b", 1, 5, Bold), None);
         assert_eq!(toggle_composer_format("abc", 2, 1, Bold), None);
         assert_eq!(toggle_composer_format("abc", 0, 4, Bold), None);
+
+        // FormatComposerSelection resolves against the current composer state
+        // (after TextEdit input) and chains multiple shortcuts in order.
+        let ctx = egui::Context::default();
+        let composer = egui::Id::unique("composer-text");
+        let mut app = app();
+        let chat = "peer@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Peer".into()));
+        app.open_chat = Some(chat.into());
+        app.composer = "hello!".into();
+        let mut state = egui::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(6),
+            )));
+        egui::TextEdit::store_state(&ctx, composer, state);
+        app.apply(Action::FormatComposerSelection(Bold), &ctx);
+        assert_eq!(app.composer, "hello!**");
+        let range = egui::TextEdit::load_state(&ctx, composer)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap()
+            .as_sorted_char_range();
+        assert_eq!((range.start.0, range.end.0), (7, 7));
+
+        app.composer = "hello".into();
+        let mut state = egui::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(5),
+            )));
+        egui::TextEdit::store_state(&ctx, composer, state);
+        app.apply(Action::FormatComposerSelection(Italic), &ctx);
+        app.apply(Action::FormatComposerSelection(Bold), &ctx);
+        assert_eq!(app.composer, "_*hello*_");
     }
 
     /// A demo wakes the window the shell attaches its waker to, so background
