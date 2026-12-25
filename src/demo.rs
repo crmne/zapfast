@@ -13451,6 +13451,16 @@ mod tests {
         let direct = SAMPLES[2].id;
         // The sample has someone typing here, which the row shows instead.
         let typing = SAMPLES[1].id;
+        // An instant an hour ahead keeps the typing sign up however long a
+        // loaded run takes: it goes `TYPING_TIMEOUT` after it by the wall clock.
+        app.typing.insert(
+            typing.into(),
+            vec![(
+                typing.into(),
+                crate::model::ChatActivity::Typing,
+                std::time::Instant::now() + std::time::Duration::from_secs(3600),
+            )],
+        );
         let long = "The venue moved to the courtyard because the hall is being painted, \
                     bring a jacket since it gets cold after sunset and the tail marker";
         let sender = "4930111222333@s.whatsapp.net";
