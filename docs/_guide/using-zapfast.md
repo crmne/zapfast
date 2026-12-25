@@ -43,7 +43,9 @@ composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
 **Select all** and **Paste**. Cut and Copy need a selection; Select all and
 Paste are always available, and Paste here stages copied files and pictures the
 same way Ctrl+V (Command+V on macOS) does. Below them are the formatting items:
-select text for **Bold**, **Italic**, **Strikethrough**, or **Monospace**.
+select text for **Bold** (`Ctrl+B`, Command+B on macOS), **Italic** (`Ctrl+I`,
+Command+I on macOS), **Strikethrough**, or **Monospace**. Choose one again to
+take it off. Without a selection `Ctrl+B` hides the chat list.
 Spaces at the edges of the selection stay outside the markers, and bold, italic
 and strikethrough mark each selected line. Formatting keeps the text selected
 and can be undone.

@@ -14358,17 +14358,67 @@ impl App {
             return;
         };
         let marker = format.marker();
-        let selected = (
-            first.0 + marker.len(),
-            last.1 + marker.len() * (2 * spans.len() - 1),
-        );
+        let chars: Vec<char> = self.composer.chars().collect();
+        let marker_at = |at: usize| {
+            chars
+                .get(at..at + marker.len())
+                .is_some_and(|found| found.iter().copied().eq(marker.chars()))
+        };
+        // What is formatted this way already, with its markers inside or just
+        // outside the selection.
+        let formatted: Vec<Option<(usize, usize)>> = spans
+            .iter()
+            .map(|&(from, to)| {
+                let from = if marker_at(from) {
+                    from + marker.len()
+                } else {
+                    from
+                };
+                let to = to
+                    .checked_sub(marker.len())
+                    .filter(|&end| end > from && marker_at(end))
+                    .unwrap_or(to);
+                (from < to
+                    && from >= marker.len()
+                    && marker_at(from - marker.len())
+                    && marker_at(to))
+                .then_some((from, to))
+            })
+            .collect();
+        // All of it formatted loses the markers; otherwise the rest gets them.
+        let remove = formatted.iter().all(Option::is_some);
+        let changed: Vec<(usize, usize)> = if remove {
+            formatted.iter().copied().flatten().collect()
+        } else {
+            spans
+                .iter()
+                .zip(&formatted)
+                .filter(|(_, formatted)| formatted.is_none())
+                .map(|(span, _)| *span)
+                .collect()
+        };
+        // The text keeps its selection, without the outermost markers.
+        let from = formatted[0].map_or(first.0, |span| span.0);
+        let to = formatted[spans.len() - 1].map_or(last.1, |span| span.1);
+        let before = |at: usize| {
+            let markers = changed
+                .iter()
+                .map(|&(from, to)| usize::from(from <= at) + usize::from(to < at))
+                .sum::<usize>();
+            markers * marker.len()
+        };
+        let selected = if remove {
+            (from - before(from), to - before(to))
+        } else {
+            (from + before(from), to + before(to))
+        };
         let byte = |at| {
             self.composer
                 .char_indices()
                 .nth(at)
                 .map_or(self.composer.len(), |(byte, _)| byte)
         };
-        let bytes: Vec<(usize, usize)> = spans
+        let bytes: Vec<(usize, usize)> = changed
             .iter()
             .map(|&(from, to)| (byte(from), byte(to)))
             .collect();
@@ -14382,8 +14432,13 @@ impl App {
         undo.add_undo(&(original, self.composer.clone()));
         // From the end, so each insertion leaves the offsets before it valid.
         for &(from, to) in bytes.iter().rev() {
-            self.composer.insert_str(to, marker);
-            self.composer.insert_str(from, marker);
+            if remove {
+                self.composer.replace_range(to..to + marker.len(), "");
+                self.composer.replace_range(from - marker.len()..from, "");
+            } else {
+                self.composer.insert_str(to, marker);
+                self.composer.insert_str(from, marker);
+            }
         }
         let range = egui::text::CCursorRange::two(
             egui::text::CCursor::new(selected.0),
@@ -16543,6 +16598,27 @@ mod tests {
             format(" a\nb ", 0, 5, Monospace),
             (" ```a\nb``` ".into(), Some(4..7))
         );
+        // Formatted again, the text is as it was, and still selected.
+        assert_eq!(
+            format("say *hello* there", 4, 11, Bold),
+            ("say hello there".into(), Some(4..9))
+        );
+        for (text, start, end, kind, again) in [
+            ("say *hello* there", 5, 10, Bold, ("say hello there", 4..9)),
+            ("_one_\n_two é_", 1, 12, Italic, ("one\ntwo é", 0..9)),
+            ("```a\nb```", 3, 6, Monospace, ("a\nb", 0..3)),
+            // Only one line is bold, so the other becomes bold too.
+            ("*one*\ntwo", 1, 9, Bold, ("*one*\n*two*", 1..10)),
+            ("one\n*two*", 0, 8, Bold, ("*one*\n*two*", 1..10)),
+        ] {
+            assert_eq!(
+                format(text, start, end, kind),
+                (again.0.into(), Some(again.1)),
+                "{text}"
+            );
+        }
+        // Part of a row of markers is text like any other.
+        assert_eq!(format("````", 0, 1, Monospace).0, "`".repeat(10));
         // The same selections read back with no marker left literal.
         for (text, start, end) in [("say hello there", 3, 10), ("one \n\n  two é", 0, 13)] {
             let (formatted, _) = format(text, start, end, Bold);
