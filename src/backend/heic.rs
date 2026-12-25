@@ -1,6 +1,6 @@
 //! HEIC and HEIF photos, the format iPhones shoot in. WhatsApp shows them only
-//! as documents, so one that is attached becomes a picture it does show,
-//! before it is reviewed and sent.
+//! as documents, so one that is attached becomes a picture it does show on its
+//! way out. Nothing is written to disk for it.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,11 +22,15 @@ pub async fn convert(path: PathBuf) -> Option<Edited> {
     in_turn(&TURNS, move || converted(&path)).await
 }
 
-/// Converts a staged photo and writes the result in `dir`, answering with the
-/// file to stage in its place, or `None` when it cannot be converted. `dir`
-/// must exist: unlinking the account removes it, and nothing is written then.
-pub async fn convert_into(path: PathBuf, dir: PathBuf) -> Option<PathBuf> {
-    in_turn(&TURNS, move || write(&path, &dir)).await
+/// A small picture of the photo at `path` to review it by before it is sent, or
+/// `None` when it cannot be read.
+pub async fn preview(path: PathBuf) -> Option<egui::ColorImage> {
+    in_turn(&TURNS, move || {
+        let photo = decoded(&path)?;
+        picture_edit::preview(photo.width() as usize, photo.height() as usize, &photo)
+            .ok_or_else(|| "empty".to_owned())
+    })
+    .await
 }
 
 /// Runs `work` on a blocking thread once it is its turn. The thread holds the
@@ -47,7 +51,16 @@ async fn in_turn<T: Send + 'static>(
     .ok()
 }
 
-fn converted(path: &Path) -> Result<Edited, String> {
+/// The photo at `path` as the picture it goes out as.
+pub fn converted(path: &Path) -> Result<Edited, String> {
+    picture_edit::encode(&decoded(path)?)
+}
+
+fn decoded(path: &Path) -> Result<image::RgbaImage, String> {
+    // Reading a pipe could wait forever, and hold a turn meanwhile.
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err("not a file".to_owned());
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
@@ -55,22 +68,7 @@ fn converted(path: &Path) -> Result<Edited, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("larger than {} MB", MAX_BYTES / (1024 * 1024)));
     }
-    picture_edit::encode(&crate::bounded_image::decode_heic(&bytes)?)
-}
-
-/// The name comes from the picture's own bytes, so a file already there is
-/// this one, whole, and may be in use by another attachment.
-fn write(path: &Path, dir: &Path) -> Result<PathBuf, String> {
-    let picture = converted(path)?;
-    if !dir.is_dir() {
-        return Err("the account's media cache is gone".to_owned());
-    }
-    let name = super::sticker_store::content_hash(&picture.bytes);
-    let target = dir.join(format!("{name}.{}", picture.extension));
-    if !target.is_file() {
-        fastframe_file::write(&target, picture.bytes).map_err(|error| error.to_string())?;
-    }
-    Ok(target)
+    crate::bounded_image::decode_heic(&bytes)
 }
 
 #[cfg(test)]
@@ -81,72 +79,55 @@ mod tests {
     const ROTATED: &[u8] = include_bytes!("../../tests/fixtures/heic/rotated.heic");
     const CLEAR: &[u8] = include_bytes!("../../tests/fixtures/heic/clear.heic");
 
-    /// Writes `bytes` as a photo, answering with its path and a folder for
-    /// what comes out of it.
-    fn photo(root: &Path, bytes: &[u8]) -> (PathBuf, PathBuf) {
+    fn photo(root: &Path, bytes: &[u8]) -> PathBuf {
         let path = root.join("IMG_0001.HEIC");
         std::fs::write(&path, bytes).unwrap();
-        let dir = root.join("edited");
-        std::fs::create_dir_all(&dir).unwrap();
-        (path, dir)
+        path
     }
 
     #[test]
-    fn a_photo_becomes_a_plain_upright_jpeg_named_by_its_content() {
+    fn a_photo_becomes_a_plain_upright_jpeg() {
         let root = tempfile::tempdir().unwrap();
-        let (path, dir) = photo(root.path(), ROTATED);
-        let written = write(&path, &dir).unwrap();
-        let bytes = std::fs::read(&written).unwrap();
-        let name = crate::backend::sticker_store::content_hash(&bytes);
-        assert_eq!(written, dir.join(format!("{name}.jpg")));
-        let mut decoder =
-            image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&bytes)).unwrap();
+        let picture = converted(&photo(root.path(), ROTATED)).unwrap();
+        assert_eq!(picture.extension, "jpg");
+        let bytes = std::io::Cursor::new(&picture.bytes);
+        let mut decoder = image::codecs::jpeg::JpegDecoder::new(bytes).unwrap();
         assert_eq!(decoder.dimensions(), (64, 96), "turned upright");
         // No tag is left for a viewer to turn it again, or to say where it
         // was taken, and its colours need no profile.
         assert_eq!(decoder.exif_metadata().unwrap(), None);
         assert_eq!(decoder.icc_profile().unwrap(), None);
-        // Attached again, it is the same file, and nothing else is left.
-        assert_eq!(write(&path, &dir).unwrap(), written);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]
     fn a_photo_with_a_see_through_part_becomes_a_png() {
         let root = tempfile::tempdir().unwrap();
-        let (path, dir) = photo(root.path(), CLEAR);
-        let written = write(&path, &dir).unwrap();
-        assert_eq!(written.extension().unwrap(), "png");
-        let picture = image::open(written).unwrap().into_rgba8();
+        let picture = converted(&photo(root.path(), CLEAR)).unwrap();
+        assert_eq!(picture.extension, "png");
+        let picture = image::load_from_memory(&picture.bytes)
+            .unwrap()
+            .into_rgba8();
         assert_eq!(picture.get_pixel(16, 16)[3], 0);
-    }
-
-    #[test]
-    fn a_photo_that_cannot_be_read_leaves_nothing_behind() {
-        let root = tempfile::tempdir().unwrap();
-        for bytes in [&ROTATED[..ROTATED.len() / 2], b"not a photo", b""] {
-            let (path, dir) = photo(root.path(), bytes);
-            assert!(write(&path, &dir).is_err());
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        }
     }
 
     #[test]
     fn a_file_too_large_for_a_photo_is_not_read_whole() {
         let root = tempfile::tempdir().unwrap();
-        let (path, _) = photo(root.path(), b"");
-        let file = std::fs::File::create(&path).unwrap();
+        let path = photo(root.path(), b"");
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_len(MAX_BYTES + 1).unwrap();
         assert_eq!(converted(&path).unwrap_err(), "larger than 64 MB");
     }
 
+    /// A named pipe nobody writes to would hold a turn for ever.
+    #[cfg(unix)]
     #[test]
-    fn a_photo_of_an_account_unlinked_meanwhile_is_not_written() {
+    fn what_is_not_a_file_is_not_opened() {
         let root = tempfile::tempdir().unwrap();
-        let (path, dir) = photo(root.path(), ROTATED);
-        std::fs::remove_dir(&dir).unwrap();
-        assert!(write(&path, &dir).is_err());
-        assert!(!dir.exists());
+        let path = root.path().join("pipe.heic");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        assert_eq!(converted(&path).unwrap_err(), "not a file");
     }
 
     #[tokio::test]
