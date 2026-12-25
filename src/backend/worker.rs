@@ -9771,6 +9771,18 @@ impl Worker {
             Command::PicturePreviewReady { target, image } => {
                 self.emit(Event::PicturePreviewReady { target, image });
             }
+            Command::ConvertPicture { target, path } => {
+                let commands = self.commands.clone();
+                let dir = self.dirs.media_cache_dir().join("edited");
+                tokio::spawn(async move {
+                    if let Some(converted) = super::heic::convert_into(path, dir).await {
+                        let _ = commands.send(Command::PictureEdited {
+                            target,
+                            result: Ok(converted),
+                        });
+                    }
+                });
+            }
             Command::InspectPicture { target, path } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
@@ -14072,12 +14084,7 @@ impl Worker {
 
             tokio::spawn(async move {
                 let outcome = async {
-                    let bytes = tokio::fs::read(&path)
-                        .await
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
-                    let mime = mime_guess2::from_path(&path)
-                        .first_or_octet_stream()
-                        .to_string();
+                    let (bytes, mime) = file_to_send(&path, documents).await?;
                     let file_name = path
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned());
@@ -16783,6 +16790,27 @@ async fn prepare_photo(
         mime,
         file_name: None,
     })
+}
+
+/// The bytes an attached file goes out as, and their type. A HEIC photo sent
+/// before its staged conversion landed is converted here, unless it goes as a
+/// document or cannot be converted.
+async fn file_to_send(path: &Path, documents: bool) -> Result<(Vec<u8>, String), String> {
+    let mime = |path: &Path| {
+        mime_guess2::from_path(path)
+            .first_or_octet_stream()
+            .to_string()
+    };
+    if !documents
+        && crate::app::Pending::is_heic_file(path)
+        && let Some(photo) = super::heic::convert(path.to_owned()).await
+    {
+        return Ok((photo.bytes, mime(&path.with_extension(photo.extension))));
+    }
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((bytes, mime(path)))
 }
 
 /// Uploads a file and builds its message.
@@ -23300,6 +23328,24 @@ mod tests {
                 image::load_from_memory_with_format(&thumbnail, image::ImageFormat::Jpeg).unwrap();
             assert!(small.width() <= THUMBNAIL_SIDE && small.height() <= THUMBNAIL_SIDE);
         }
+    }
+
+    /// Sent before its staged conversion landed, a HEIC photo is converted on
+    /// the way out. Picked as a document, or unreadable, it goes as it is.
+    #[tokio::test]
+    async fn a_heic_photo_goes_out_as_a_jpeg_unless_it_is_a_document() {
+        let heic = include_bytes!("../../tests/fixtures/heic/rotated.heic");
+        let root = tempfile::tempdir().unwrap();
+        let photo = root.path().join("IMG_0001.HEIC");
+        std::fs::write(&photo, heic).unwrap();
+        let (bytes, mime) = file_to_send(&photo, false).await.unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let sent = InlinePhoto::from_file(bytes.clone()).unwrap();
+        assert_eq!((sent.bytes, sent.width, sent.height), (bytes, 64, 96));
+        let original = |bytes: &[u8]| Ok((bytes.to_vec(), "image/heic".to_owned()));
+        assert_eq!(file_to_send(&photo, true).await, original(heic));
+        std::fs::write(&photo, &heic[..500]).unwrap();
+        assert_eq!(file_to_send(&photo, false).await, original(&heic[..500]));
     }
 
     /// Pasted, PNG and WebP pictures alike (#792, #1510).
@@ -29986,6 +30032,38 @@ mod receipt_tests {
         assert!(events.try_iter().any(|event| matches!(event,
             Event::SendRefused { unsent: Unsent::Image { view_once: true, caption: Some(caption), .. }, reason: Refusal::Offline, .. }
                 if caption == "Pasted fixture")));
+    }
+
+    /// A converted photo reaches the window as an edited one does. One that
+    /// cannot be converted says nothing, and stays staged as it was.
+    #[tokio::test]
+    async fn a_staged_heic_photo_is_converted_and_an_unreadable_one_is_left() {
+        let (mut worker, events, mut commands, _wa) = worker();
+        let root = tempfile::tempdir().unwrap();
+        for (target, bytes) in [
+            (1, &b"not a photo"[..]),
+            (2, include_bytes!("../../tests/fixtures/heic/rotated.heic")),
+        ] {
+            let path = root.path().join(format!("{target}.heic"));
+            std::fs::write(&path, bytes).unwrap();
+            worker
+                .handle_command(Command::ConvertPicture { target, path })
+                .await;
+        }
+        let answer = tokio::time::timeout(Duration::from_secs(30), commands.recv())
+            .await
+            .expect("an answer")
+            .expect("the worker listens");
+        worker.handle_command(answer).await;
+        let landed: Vec<_> = events.try_iter().collect();
+        assert!(
+            matches!(landed.as_slice(), [Event::PictureEdited { target: 2, result: Ok(path) }]
+                if path.starts_with(worker.dirs.media_cache_dir()) && path.is_file()),
+        );
+        // Every sender but the worker's own is gone, so no conversion is left
+        // to answer.
+        drop(worker);
+        assert!(commands.recv().await.is_none());
     }
 
     /// Enumerates synthetic send commands and matching unsent payloads with a shared quote target.
