@@ -862,13 +862,11 @@ pub(crate) fn measure_media(dir: &Path) -> io::Result<crate::model::StorageStats
 }
 
 /// Deletes the files under `dir`, the account's media cache, leaving the
-/// folders, the files in `keep` and any download still being written.
-pub(crate) fn clear_media(dir: &Path, keep: &[PathBuf]) -> io::Result<()> {
+/// folders and any download still being written.
+pub(crate) fn clear_media(dir: &Path) -> io::Result<()> {
     let mut failed = None;
     walk_media(dir, &mut |path, _| {
-        if !keep.iter().any(|kept| kept == path)
-            && let Err(error) = std::fs::remove_file(path)
-        {
+        if let Err(error) = std::fs::remove_file(path) {
             failed = Some(error);
         }
         Ok(())
@@ -3425,15 +3423,13 @@ impl Worker {
         self.emit_chats();
     }
 
-    /// Measures the media cache off the runtime, emptying it first of all but
-    /// the files in `clear`, if given, and hands the result back as `Command::StorageMeasured`.
-    fn measure_storage(&mut self, token: u64, clear: Option<Vec<PathBuf>>) {
+    /// Measures the media cache off the runtime, emptying it first when
+    /// `clear`, and hands the result back as `Command::StorageMeasured`.
+    fn measure_storage(&mut self, token: u64, clear: bool) {
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
-            if let Some(keep) = &clear
-                && clear_media(&dir, keep).is_err()
-            {
+            if clear && clear_media(&dir).is_err() {
                 log::warn!("could not delete every cached attachment");
             }
             let stats = match measure_media(&dir) {
@@ -3446,7 +3442,7 @@ impl Worker {
             let _ = commands.send(Command::StorageMeasured {
                 stats,
                 token,
-                cleared: clear.is_some(),
+                cleared: clear,
             });
         });
     }
@@ -9065,8 +9061,8 @@ impl Worker {
                     });
                 });
             }
-            Command::LoadStorageStats { token } => self.measure_storage(token, None),
-            Command::ClearMediaCache { token, keep } => self.measure_storage(token, Some(keep)),
+            Command::LoadStorageStats { token } => self.measure_storage(token, false),
+            Command::ClearMediaCache { token } => self.measure_storage(token, true),
             Command::StorageMeasured {
                 stats,
                 token,
@@ -9775,25 +9771,24 @@ impl Worker {
             Command::PicturePreviewReady { target, image } => {
                 self.emit(Event::PicturePreviewReady { target, image });
             }
-            Command::ConvertPicture { target, path } => {
+            Command::PrepareHeicPreview { target, path } => {
                 let commands = self.commands.clone();
-                let dir = self.dirs.media_cache_dir().join("edited");
-                let _ = std::fs::create_dir_all(&dir);
                 tokio::spawn(async move {
-                    if let Some(converted) = super::heic::convert_into(path, dir).await {
-                        let _ = commands.send(Command::PictureEdited {
-                            target,
-                            result: Ok(converted),
-                        });
+                    if let image @ Some(_) = super::heic::preview(path).await {
+                        let _ = commands.send(Command::PicturePreviewReady { target, image });
                     }
                 });
             }
             Command::InspectPicture { target, path } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
-                    let result = std::fs::read(&path)
-                        .map_err(|error| error.to_string())
-                        .and_then(super::picture_edit::inspect);
+                    // The editor works on a HEIC photo as it would be sent.
+                    let bytes = if crate::app::Pending::is_heic_file(&path) {
+                        super::heic::converted(&path).map(|photo| photo.bytes)
+                    } else {
+                        std::fs::read(&path).map_err(|error| error.to_string())
+                    };
+                    let result = bytes.and_then(super::picture_edit::inspect);
                     let _ = commands.send(Command::PictureInspected { target, result });
                 });
             }
@@ -14089,7 +14084,7 @@ impl Worker {
 
             tokio::spawn(async move {
                 let outcome = async {
-                    let (bytes, mime) = file_to_send(&path, documents).await?;
+                    let (bytes, mime) = file_to_send(&path, documents, view_once).await?;
                     let file_name = path
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned());
@@ -16797,20 +16792,26 @@ async fn prepare_photo(
     })
 }
 
-/// The bytes an attached file goes out as, and their type. A HEIC photo sent
-/// before its staged conversion landed is converted here, unless it goes as a
-/// document or cannot be converted.
-async fn file_to_send(path: &Path, documents: bool) -> Result<(Vec<u8>, String), String> {
+/// The bytes an attached file goes out as, and their type. A HEIC photo
+/// becomes a picture WhatsApp shows, unless it goes as a document or cannot be
+/// converted. One meant to be seen once is refused then, never sent as a file.
+async fn file_to_send(
+    path: &Path,
+    documents: bool,
+    view_once: bool,
+) -> Result<(Vec<u8>, String), String> {
     let mime = |path: &Path| {
         mime_guess2::from_path(path)
             .first_or_octet_stream()
             .to_string()
     };
-    if !documents
-        && crate::app::Pending::is_heic_file(path)
-        && let Some(photo) = super::heic::convert(path.to_owned()).await
-    {
-        return Ok((photo.bytes, mime(&path.with_extension(photo.extension))));
+    if !documents && crate::app::Pending::is_heic_file(path) {
+        if let Some(photo) = super::heic::convert(path.to_owned()).await {
+            return Ok((photo.bytes, mime(&path.with_extension(photo.extension))));
+        }
+        if view_once {
+            return Err("View once is only available for photos".to_owned());
+        }
     }
     let bytes = tokio::fs::read(path)
         .await
@@ -23335,22 +23336,26 @@ mod tests {
         }
     }
 
-    /// Sent before its staged conversion landed, a HEIC photo is converted on
-    /// the way out. Picked as a document, or unreadable, it goes as it is.
+    /// A HEIC photo is converted on the way out. Picked as a document, or
+    /// unreadable, it goes as it is, unless it is to be seen once.
     #[tokio::test]
     async fn a_heic_photo_goes_out_as_a_jpeg_unless_it_is_a_document() {
         let heic = include_bytes!("../../tests/fixtures/heic/rotated.heic");
         let root = tempfile::tempdir().unwrap();
         let photo = root.path().join("IMG_0001.HEIC");
         std::fs::write(&photo, heic).unwrap();
-        let (bytes, mime) = file_to_send(&photo, false).await.unwrap();
+        let (bytes, mime) = file_to_send(&photo, false, true).await.unwrap();
         assert_eq!(mime, "image/jpeg");
         let sent = InlinePhoto::from_file(bytes.clone()).unwrap();
         assert_eq!((sent.bytes, sent.width, sent.height), (bytes, 64, 96));
         let original = |bytes: &[u8]| Ok((bytes.to_vec(), "image/heic".to_owned()));
-        assert_eq!(file_to_send(&photo, true).await, original(heic));
+        assert_eq!(file_to_send(&photo, true, false).await, original(heic));
         std::fs::write(&photo, &heic[..500]).unwrap();
-        assert_eq!(file_to_send(&photo, false).await, original(&heic[..500]));
+        assert_eq!(
+            file_to_send(&photo, false, false).await,
+            original(&heic[..500])
+        );
+        assert!(file_to_send(&photo, false, true).await.is_err());
     }
 
     /// Pasted, PNG and WebP pictures alike (#792, #1510).
@@ -27653,11 +27658,7 @@ mod receipt_tests {
         );
         assert_eq!(stats.bytes_total(), 37);
         assert_eq!((stats.other, stats.other_bytes), (1, 4));
-        let staged = dir.join("cards/d.pdf");
-        clear_media(&dir, std::slice::from_ref(&staged)).expect("cleared");
-        assert_eq!(measure_media(&dir).expect("measured").files_total(), 1);
-        assert!(staged.exists(), "a file staged to be sent stays");
-        clear_media(&dir, &[]).expect("cleared");
+        clear_media(&dir).expect("cleared");
         assert_eq!(measure_media(&dir).expect("measured").files_total(), 0);
         assert!(
             dir.join(".e.part").exists(),
@@ -27700,7 +27701,7 @@ mod receipt_tests {
                 .expect("path")
                 .expect("row");
         }
-        clear_media(&cache, &[]).expect("cleared");
+        clear_media(&cache).expect("cleared");
         worker
             .handle_command(Command::StorageMeasured {
                 stats: Some(measure_media(&cache).expect("measured")),
@@ -30043,34 +30044,67 @@ mod receipt_tests {
                 if caption == "Pasted fixture")));
     }
 
-    /// A converted photo reaches the window as an edited one does. One that
-    /// cannot be converted says nothing, and stays staged as it was.
+    /// A staged HEIC photo gets a preview, and opens in the editor as the JPEG
+    /// it would be sent as. An unreadable one gets no preview. Neither leaves a
+    /// file behind.
     #[tokio::test]
-    async fn a_staged_heic_photo_is_converted_and_an_unreadable_one_is_left() {
+    async fn a_staged_heic_photo_is_previewed_and_edited_from_memory() {
         let (mut worker, events, mut commands, _wa) = worker();
         let root = tempfile::tempdir().unwrap();
-        for (target, bytes) in [
-            (1, &b"not a photo"[..]),
-            (2, include_bytes!("../../tests/fixtures/heic/rotated.heic")),
-        ] {
-            let path = root.path().join(format!("{target}.heic"));
+        let [unreadable, photo] = [
+            &b"not a photo"[..],
+            include_bytes!("../../tests/fixtures/heic/rotated.heic"),
+        ]
+        .map(|bytes| {
+            let path = root.path().join(format!("{}.heic", bytes.len()));
             std::fs::write(&path, bytes).unwrap();
-            worker
-                .handle_command(Command::ConvertPicture { target, path })
-                .await;
+            path
+        });
+        for command in [
+            Command::PrepareHeicPreview {
+                target: 1,
+                path: unreadable,
+            },
+            Command::PrepareHeicPreview {
+                target: 2,
+                path: photo.clone(),
+            },
+            Command::InspectPicture {
+                target: 3,
+                path: photo,
+            },
+        ] {
+            worker.handle_command(command).await;
         }
-        let answer = tokio::time::timeout(Duration::from_secs(30), commands.recv())
-            .await
-            .expect("an answer")
-            .expect("the worker listens");
-        worker.handle_command(answer).await;
-        let landed: Vec<_> = events.try_iter().collect();
-        assert!(
-            matches!(landed.as_slice(), [Event::PictureEdited { target: 2, result: Ok(path) }]
-                if path.starts_with(worker.dirs.media_cache_dir()) && path.is_file()),
-        );
-        // Every sender but the worker's own is gone, so no conversion is left
-        // to answer.
+        for _ in 0..2 {
+            let answer = tokio::time::timeout(Duration::from_secs(30), commands.recv())
+                .await
+                .expect("an answer")
+                .expect("the worker listens");
+            worker.handle_command(answer).await;
+        }
+        let (mut previewed, mut inspected) = (false, false);
+        for event in events.try_iter() {
+            match event {
+                Event::PicturePreviewReady {
+                    target: 2,
+                    image: Some(image),
+                } => previewed = image.resolution() == [64, 96],
+                Event::PictureInspected {
+                    target: 3,
+                    result: Ok(picture),
+                } => {
+                    inspected = (picture.width, picture.height) == (64, 96)
+                        && image::guess_format(&picture.file.bytes).unwrap()
+                            == image::ImageFormat::Jpeg;
+                }
+                _ => panic!("no other event"),
+            }
+        }
+        assert!(previewed && inspected);
+        assert!(!worker.dirs.media_cache_dir().join("edited").exists());
+        // Every sender but the worker's own is gone, so nothing is left to
+        // answer.
         drop(worker);
         assert!(commands.recv().await.is_none());
     }
