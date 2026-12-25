@@ -20,7 +20,11 @@ pub struct AppDirs {
 
 impl AppDirs {
     pub fn discover() -> Self {
-        let dirs = match Self::of("zapfast") {
+        Self::platform_dirs().with_overrides(|key| std::env::var_os(key))
+    }
+
+    fn platform_dirs() -> Self {
+        match Self::of("zapfast") {
             Some(dirs) => dirs,
             None => {
                 let fallback = std::env::current_dir().unwrap_or_default();
@@ -31,8 +35,7 @@ impl AppDirs {
                     runtime: fallback.join("zapfast-run"),
                 }
             }
-        };
-        dirs.with_overrides(|key| std::env::var_os(key))
+        }
     }
 
     fn with_overrides(mut self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
@@ -70,23 +73,39 @@ impl AppDirs {
         // Only the app's own directories move. eframe's `app.ron` stays where
         // it is: ZapFast keeps its window in the settings and builds no eframe
         // storage to read that file (#874).
+        let defaults = Self::platform_dirs();
         for name in ["fastsapp", "fastwhatsapp"] {
             if let Some(old) = Self::of(name) {
-                self.adopt(&old)?;
+                self.adopt(&old, &defaults)?;
             }
         }
         Ok(())
     }
 
-    fn adopt(&self, old: &Self) -> std::io::Result<()> {
-        for (from, to) in [
-            (&old.config, &self.config),
-            (&old.state, &self.state),
-            (&old.cache, &self.cache),
+    fn adopt(&self, old: &Self, defaults: &Self) -> std::io::Result<()> {
+        // Overrides select independent locations. Never move a legacy profile
+        // onto another volume or split a shared macOS folder between them.
+        // If either shared path still uses the default, the whole directory
+        // stays together at that default, just as on an ordinary upgrade.
+        for (from, default, selected) in [
+            (&old.config, &defaults.config, &self.config),
+            (&old.state, &defaults.state, &self.state),
+            (&old.cache, &defaults.cache, &self.cache),
         ] {
-            adopt_directory(from, to)?;
+            if selected == default {
+                adopt_directory(from, default)?;
+            }
         }
         Ok(())
+    }
+
+    fn skips_single_account(&self, defaults: &Self) -> bool {
+        self.state != defaults.state
+            && (defaults.session_db().is_file() || defaults.archive_db().is_file())
+            && !defaults.account(&AccountId::first()).session_db().exists()
+            && !self.session_db().exists()
+            && !self.archive_db().exists()
+            && !self.state.join("accounts").exists()
     }
 
     /// Places all data under one directory for tests and temporary runs.
@@ -146,6 +165,12 @@ impl AppDirs {
     /// so a build from before 0.19 made them after the move (#620). Both stay
     /// as they are and the account folder is the one used.
     pub fn adopt_single_account(&self) -> std::io::Result<()> {
+        if self.skips_single_account(&Self::platform_dirs()) {
+            log::warn!(
+                "ZAPFAST_STATE_DIR selects a new profile. The single-account setup in the default \
+                 location is untouched. Unset ZAPFAST_STATE_DIR and restart to upgrade it."
+            );
+        }
         self.adopt_single_account_with(|from, to| {
             crate::archive::copy_archive_key(from, to)
                 .map_err(|error| std::io::Error::other(format!("{error:#}")))
@@ -582,8 +607,8 @@ mod tests {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, b"preserved").unwrap();
             }
-            new.adopt(&old).unwrap();
-            new.adopt(&old).unwrap(); // A second launch is a no-op.
+            new.adopt(&old, &new).unwrap();
+            new.adopt(&old, &new).unwrap(); // A second launch is a no-op.
             for path in [
                 new.settings_file(),
                 new.session_db(),
@@ -615,8 +640,8 @@ mod tests {
         std::fs::write(recent.settings_file(), b"old settings").unwrap();
         std::fs::write(recent.archive_db(), b"recent archive").unwrap();
         std::fs::write(oldest.archive_db(), b"oldest archive").unwrap();
-        new.adopt(&recent).unwrap();
-        new.adopt(&oldest).unwrap();
+        new.adopt(&recent, &new).unwrap();
+        new.adopt(&oldest, &new).unwrap();
         assert_eq!(std::fs::read(new.settings_file()).unwrap(), b"new settings");
         assert_eq!(
             std::fs::read(recent.settings_file()).unwrap(),
@@ -647,9 +672,77 @@ mod tests {
         };
         old.ensure().unwrap();
         std::fs::write(old.session_db(), b"session").unwrap();
-        new.adopt(&old).unwrap();
+        new.adopt(&old, &new).unwrap();
         assert_eq!(std::fs::read(new.session_db()).unwrap(), b"session");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn overrides_never_receive_legacy_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = AppDirs::under(&tmp.path().join("fastsapp"));
+        let defaults = AppDirs::under(&tmp.path().join("zapfast"));
+        let selected = AppDirs::under(&tmp.path().join("other-volume"));
+        old.ensure().unwrap();
+        std::fs::write(old.session_db(), b"session").unwrap();
+        selected.adopt(&old, &defaults).unwrap();
+        assert_eq!(std::fs::read(old.session_db()).unwrap(), b"session");
+        assert!(old.config.exists() && old.cache.exists());
+        assert!(!tmp.path().join("other-volume").exists());
+
+        let mut mixed = selected;
+        mixed.config = defaults.config.clone();
+        mixed.adopt(&old, &defaults).unwrap();
+        assert!(defaults.config.exists());
+        assert!(old.session_db().exists() && old.cache.exists());
+    }
+
+    #[test]
+    fn splitting_shared_paths_keeps_the_legacy_profile_together_at_the_default() {
+        for override_config in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut old = AppDirs::under(&tmp.path().join("fastsapp"));
+            old.config = old.state.clone();
+            let mut defaults = AppDirs::under(&tmp.path().join("zapfast"));
+            defaults.config = defaults.state.clone();
+            old.ensure().unwrap();
+            std::fs::write(old.settings_file(), b"settings").unwrap();
+            let session = old.account(&AccountId::first()).session_db();
+            std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+            std::fs::write(session, b"session").unwrap();
+            let mut selected = defaults.clone();
+            let custom = tmp.path().join("custom");
+            if override_config {
+                selected.config = custom.clone();
+            } else {
+                selected.state = custom.clone();
+            }
+            selected.adopt(&old, &defaults).unwrap();
+            assert!(!custom.exists());
+            assert_eq!(
+                std::fs::read(defaults.settings_file()).unwrap(),
+                b"settings"
+            );
+            assert_eq!(
+                std::fs::read(defaults.account(&AccountId::first()).session_db()).unwrap(),
+                b"session"
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_state_override_reports_an_unmigrated_default_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let defaults = AppDirs::under(&tmp.path().join("zapfast"));
+        let selected = AppDirs::under(&tmp.path().join("custom"));
+        defaults.ensure().unwrap();
+        selected.ensure().unwrap();
+        assert!(!selected.skips_single_account(&defaults));
+        std::fs::write(defaults.archive_db(), b"archive").unwrap();
+        assert!(selected.skips_single_account(&defaults));
+        assert!(!defaults.skips_single_account(&defaults));
+        std::fs::write(selected.session_db(), b"new").unwrap();
+        assert!(!selected.skips_single_account(&defaults));
     }
 
     #[test]
@@ -660,10 +753,10 @@ mod tests {
         old.ensure().unwrap();
         std::fs::write(old.session_db(), b"session").unwrap();
         std::fs::write(root.join("blocked"), b"not a directory").unwrap();
-        assert!(new.adopt(&old).is_err());
+        assert!(new.adopt(&old, &new).is_err());
         assert_eq!(std::fs::read(old.session_db()).unwrap(), b"session");
         std::fs::remove_file(root.join("blocked")).unwrap();
-        new.adopt(&old).unwrap();
+        new.adopt(&old, &new).unwrap();
         assert_eq!(std::fs::read(new.session_db()).unwrap(), b"session");
         std::fs::remove_dir_all(root).unwrap();
     }

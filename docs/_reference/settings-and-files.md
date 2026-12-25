@@ -32,7 +32,17 @@ puts settings in `/data/zap/settings.json`. Unset, empty or relative values
 keep the platform default. The runtime lock and socket stay in their usual
 location. Changing a path does not move existing files.
 Use dedicated folders. On Unix, ZapFast sets their permissions to `0700`
-(owner access only), even if the folders already exist.
+(owner access only), even if the folders already exist. On Windows, check
+the folder's access permissions (ACL) before setting `ZAPFAST_STATE_DIR`.
+ZapFast leaves inherited permissions unchanged. Other users with read access
+could read your device keys even if your archive is encrypted.
+
+A new state folder starts a separate profile. To upgrade a single-account
+installation from before 0.19, start once with the default paths first.
+ZapFast never moves data from FastsApp or FastWhatsApp into an override.
+Only folders still using their defaults are adopted. On macOS, if either
+config or state still uses the shared default, the old folder moves there
+intact. Unset the overrides to use that profile again.
 
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
