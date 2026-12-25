@@ -20,8 +20,6 @@ import android.os.PowerManager;
 import android.os.Process;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
-import android.system.ErrnoException;
-import android.system.Os;
 import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.View;
@@ -69,6 +67,9 @@ public final class MainActivity extends NativeActivity {
     static {
         System.loadLibrary("zapfast");
     }
+
+    /** Sets an environment variable; only before {@code super.onCreate}. */
+    private static native void nativeSet(String name, String value);
 
     private static native void nativeEdit(long sequence, int before, int delete, String insert, int after);
 
@@ -125,18 +126,18 @@ public final class MainActivity extends NativeActivity {
     private void prepareEnvironment() {
         File files = getFilesDir();
         File cache = getCacheDir();
-        set("HOME", files.getPath());
-        set("XDG_CONFIG_HOME", new File(files, "config").getPath());
-        set("XDG_DATA_HOME", new File(files, "data").getPath());
-        set("XDG_STATE_HOME", new File(files, "state").getPath());
-        set("XDG_CACHE_HOME", cache.getPath());
-        set("XDG_RUNTIME_DIR", new File(cache, "run").getPath());
-        set("TMPDIR", cache.getPath());
+        nativeSet("HOME", files.getPath());
+        nativeSet("XDG_CONFIG_HOME", new File(files, "config").getPath());
+        nativeSet("XDG_DATA_HOME", new File(files, "data").getPath());
+        nativeSet("XDG_STATE_HOME", new File(files, "state").getPath());
+        nativeSet("XDG_CACHE_HOME", cache.getPath());
+        nativeSet("XDG_RUNTIME_DIR", new File(cache, "run").getPath());
+        nativeSet("TMPDIR", cache.getPath());
         Locale locale = Locale.getDefault();
-        set("ZAPFAST_PHONE", Build.MODEL);
-        set("LANG", locale.getLanguage() + "_" + locale.getCountry() + ".UTF-8");
+        nativeSet("ZAPFAST_PHONE", Build.MODEL);
+        nativeSet("LANG", locale.getLanguage() + "_" + locale.getCountry() + ".UTF-8");
         if (!DateFormat.is24HourFormat(this)) {
-            set("ZAPFAST_TWELVE_HOUR", "1");
+            nativeSet("ZAPFAST_TWELVE_HOUR", "1");
         }
         // Where the fonts for scripts Inter lacks are looked for.
         File fonts = new File(cache, "fonts.conf");
@@ -144,17 +145,9 @@ public final class MainActivity extends NativeActivity {
                 new FileOutputStream(fonts), StandardCharsets.UTF_8)) {
             writer.write("<?xml version=\"1.0\"?>\n<fontconfig><dir>/system/fonts</dir>"
                     + "<dir>/product/fonts</dir></fontconfig>\n");
-            set("FONTCONFIG_FILE", fonts.getPath());
+            nativeSet("FONTCONFIG_FILE", fonts.getPath());
         } catch (IOException error) {
             Log.w(TAG, "could not name the font folders", error);
-        }
-    }
-
-    private static void set(String name, String value) {
-        try {
-            Os.setenv(name, value, true);
-        } catch (ErrnoException error) {
-            Log.w(TAG, "could not set " + name, error);
         }
     }
 

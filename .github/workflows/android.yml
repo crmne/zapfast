@@ -170,8 +170,7 @@ jobs:
               picture.save(small, "JPEG", quality=70)
               print("PICTURE", path, base64.b64encode(small.getvalue()).decode())
           PY
-          grep -aiE "zapfast|RustStdoutStderr|AndroidRuntime|DEBUG  *:|libc  *:" smoke/logcat.txt \
-            | grep -v "ActivityTaskManager\|PackageManager" | tail -150 || true
+          grep -aE "I RustStdoutStderr|ZapFast *:|AndroidRuntime|DEBUG  *:|F libc|ANR in|died" smoke/logcat.txt | tail -150 || true
 
       - uses: actions/upload-artifact@v4
         if: always()

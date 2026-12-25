@@ -257,6 +257,24 @@ fn text(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
     env.get_string(value).ok().map(Into::into)
 }
 
+/// Sets an environment variable: where the app's folders are, and what the
+/// phone's settings say. Java's own `Os.setenv` is not used because it can
+/// reach another copy of the C library, on phones and emulators that
+/// translate this one's instructions.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_abhida_zapfast_MainActivity_nativeSet<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    name: JString<'a>,
+    value: JString<'a>,
+) {
+    if let (Some(name), Some(value)) = (text(&mut env, &name), text(&mut env, &value)) {
+        // SAFETY: the activity calls this only before it starts `android_main`,
+        // so no other thread of this library exists to read the environment.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 /// The keyboard changed the text field: see [`keyboard::Edit`].
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_abhida_zapfast_MainActivity_nativeEdit<'a>(
