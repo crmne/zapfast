@@ -13428,6 +13428,9 @@ impl Worker {
     /// The interface already shows the new text; the archive takes it only
     /// once WhatsApp accepts the edit, and a refusal puts the original back.
     fn edit_text(&mut self, chat: ChatId, id: String, text: String, mentions: Vec<String>) {
+        // Record the attempt before early failures so an older in-flight edit
+        // is superseded and cannot return stale text after this one fails.
+        let generation = self.begin_edit(&chat, &id);
         let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
             self.emit_message(&chat, &id);
             self.emit(Event::EditFailed {
@@ -13456,7 +13459,6 @@ impl Worker {
                     return;
                 }
             };
-        let generation = self.begin_edit(&chat, &id);
         let commands = self.commands.clone();
         let session = self.account_session;
         let locale = self.locale;
@@ -22897,6 +22899,8 @@ mod tests {
         worker.archive.insert_message(&original, None).unwrap();
         assert!(worker.client.is_none(), "offline");
 
+        // An earlier in-flight edit is superseded when a newer edit fails offline.
+        let older = worker.begin_edit(&chat, &original.id);
         worker.edit_text(chat.clone(), original.id.clone(), TYPED.into(), Vec::new());
         let batch: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
         assert!(
@@ -22917,6 +22921,19 @@ mod tests {
                     && error == "Not connected to WhatsApp"
             ),
             "offline edit should restore the bubble and return the typed text: {batch:?}"
+        );
+
+        worker.edit_settled(
+            chat,
+            original.id,
+            older,
+            "older stale wording".into(),
+            Err("refused".into()),
+        );
+        let stale: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(
+            matches!(stale.as_slice(), [Event::Error(error)] if error == "refused"),
+            "superseded earlier edit must not return stale text after offline failure: {stale:?}"
         );
     }
 

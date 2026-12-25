@@ -2307,8 +2307,22 @@ impl App {
             .map(|chat| (self.account().id.clone(), chat))
     }
 
+    /// Leaves an edit when navigating away from a chat. Normal edits restore
+    /// their pre-edit draft; a recovered failed edit (`edit_draft.is_none()`)
+    /// has no pre-edit draft behind it, so its text stays to be saved as the
+    /// chat's draft.
+    fn leave_edit(&mut self) {
+        if self.editing.is_some() && self.edit_draft.is_none() {
+            self.editing = None;
+            self.emoji_start = None;
+            self.mention_start = None;
+        } else {
+            self.end_edit();
+        }
+    }
+
     fn park_composer(&mut self) {
-        self.end_edit();
+        self.leave_edit();
         if let Some(previous) = self.open_chat.clone() {
             self.save_attachment_draft(&previous);
             let draft = std::mem::take(&mut self.composer);
@@ -7464,18 +7478,19 @@ impl App {
     fn edit_failed(&mut self, chat: ChatId, id: String, text: String, error: String) {
         if !text.trim().is_empty() {
             let open = !self.events_hidden && self.open_chat.as_deref() == Some(chat.as_str());
+            let composer_idle = self.composer.trim().is_empty()
+                && self.editing.is_none()
+                && self.reply_to.is_none()
+                && self.pending.is_empty()
+                && self.recording.is_none();
             let editable = open
                 && self
                     .conversations
                     .get(&chat)
                     .and_then(|conversation| conversation.message(&id))
                     .is_some_and(|message| matches!(message.content, Content::Text { .. }));
-            if editable
-                && self.composer.trim().is_empty()
-                && self.editing.is_none()
-                && self.reply_to.is_none()
-            {
-                self.edit_draft = Some((String::new(), Vec::new()));
+            if editable && composer_idle {
+                self.edit_draft = None;
                 self.editing = Some(id);
                 self.composer_tools_open = false;
                 self.composer = text;
@@ -7483,7 +7498,7 @@ impl App {
                 self.emoji_start = None;
                 self.mention_start = None;
                 self.focus_composer = true;
-            } else {
+            } else if !open || composer_idle {
                 self.restore_text(&chat, text);
             }
         }
@@ -8045,8 +8060,9 @@ impl App {
             self.emoji_jump = None;
             self.jump_highlight = None;
             if let Some(previous) = self.open_chat.take() {
-                // An unfinished edit is discarded, never kept as a draft.
-                self.end_edit();
+                // An unfinished edit is discarded, never kept as a draft,
+                // unless it holds a failed edit's recovered correction.
+                self.leave_edit();
                 self.save_attachment_draft(&previous);
                 let draft = std::mem::take(&mut self.composer);
                 // Text a link brought, and the reader never changed, is not
@@ -15910,6 +15926,34 @@ mod tests {
         app.apply_backend_event(fail("carefully corrected wording"), true);
         assert!(app.editing.is_none());
         assert_eq!(app.composer, "carefully corrected wording");
+
+        // Switching chats after a reopened failed edit keeps the recovered text as a draft.
+        let mut app = setup();
+        app.apply_backend_event(fail("carefully corrected wording"), true);
+        assert_eq!(app.editing.as_deref(), Some("sent"));
+        app.open_chat(other.into());
+        assert_eq!(
+            app.drafts.get(chat).map(String::as_str),
+            Some("carefully corrected wording")
+        );
+
+        // Active reply or staged attachment is never hijacked by a failed edit.
+        let mut app = setup();
+        app.reply_to = Some(ReplyTarget {
+            id: "sent".into(),
+            chat: None,
+        });
+        app.apply_backend_event(fail("carefully corrected wording"), true);
+        assert!(app.editing.is_none());
+        assert!(app.composer.is_empty());
+        assert!(app.reply_to.is_some());
+
+        let mut app = setup();
+        app.stage_files(vec!["photo.jpg".into()]);
+        app.apply_backend_event(fail("carefully corrected wording"), true);
+        assert!(app.editing.is_none());
+        assert!(app.composer.is_empty());
+        assert!(!app.pending.is_empty());
     }
 
     /// Editing owns a distinct history from another message and the draft.
