@@ -1500,7 +1500,12 @@ pub fn paint_vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color3
 /// The hover or selection behind a chat-list row: a rounded card inset from
 /// the list's edges rather than a full-width band.
 pub fn row_highlight(ui: &Ui, palette: &Palette, rect: Rect, color: Color32) {
-    highlight_card(ui, palette, rect.shrink2(vec2(8.0, 2.0)), color);
+    highlight_card(ui, palette, row_card(rect), color);
+}
+
+/// Where in a chat-list row [`row_highlight`] paints its card.
+pub fn row_card(row: Rect) -> Rect {
+    row.shrink2(vec2(8.0, 2.0))
 }
 
 /// The card `row_highlight` paints, over `card` itself: the rail's lit and

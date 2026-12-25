@@ -26675,8 +26675,13 @@ mod tests {
     }
 
     /// Lays out the frame at `time`, with files dragged over the window at
-    /// `files` if any.
-    fn file_drag_frame(app: &mut App, ctx: &egui::Context, time: f64, files: Option<egui::Pos2>) {
+    /// `files` if any, and answers what it painted.
+    fn file_drag_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        time: f64,
+        files: Option<egui::Pos2>,
+    ) -> Vec<egui::epaint::ClippedShape> {
         app.drop_pointer = files;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -26693,6 +26698,7 @@ mod tests {
             app.frame_ui(ui);
         });
         output.textures_delta.clear();
+        output.shapes
     }
 
     /// Nothing opens behind what covers the list, nor while something in the
@@ -26873,9 +26879,21 @@ mod tests {
                 let row = ctx
                     .data(|data| data.get_temp::<egui::Rect>(id(chat)))
                     .unwrap();
+                let accent = app.palette.accent;
                 for step in 0..8 {
                     let time = 2.0 + f64::from(step) * 0.1;
-                    file_drag_frame(&mut app, &ctx, time, Some(row.center()));
+                    let shapes = file_drag_frame(&mut app, &ctx, time, Some(row.center()));
+                    // The ring is on the row's highlight, off the list's edges.
+                    let ring = shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) => (rect.stroke == egui::Stroke::new(2.0, accent)
+                            && row.contains(rect.rect.center()))
+                        .then_some(rect.rect),
+                        _ => None,
+                    });
+                    let ring = ring.expect("the row is ringed");
+                    let edges = [ring.left() - row.left(), row.right() - ring.right()];
+                    let inset = if page == "rail" { 2.0 } else { 8.0 };
+                    assert_eq!(edges, [inset; 2], "{page} {locale:?}");
                 }
                 assert_eq!(app.open_chat.as_deref(), Some(chat), "{page} {locale:?}");
             }

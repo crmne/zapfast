@@ -2030,9 +2030,10 @@ fn person_row_ltr(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Rings a chat's row while dragged files rest over it, and opens the chat
-/// once they have rested there long enough, ready for the drop.
-fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, rect: Rect) {
+/// Rings a chat's `card`, where its highlight is, while dragged files rest
+/// over its row, and opens the chat once they have rested there long enough,
+/// ready for the drop.
+fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, row: Rect, card: (Rect, u8)) {
     // Not the part of a row scrolled out of view, nor one under a dialog.
     // What is unfinished in the open chat would end with it, so it stays open.
     let reachable = ui.is_enabled()
@@ -2041,10 +2042,10 @@ fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, rect: Rect) {
             .drop_pointer
             .and_then(|pointer| ui.ctx().layer_id_at(pointer))
             .is_none_or(|layer| layer == ui.layer_id());
-    if reachable && app.spring_load(ui.ctx(), chat, rect.intersect(ui.clip_rect())) {
+    if reachable && app.spring_load(ui.ctx(), chat, row.intersect(ui.clip_rect())) {
         ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            theme::RADIUS,
+            card.0,
+            card.1,
             Stroke::new(2.0, app.palette.accent),
             egui::StrokeKind::Inside,
         );
@@ -2272,7 +2273,8 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         };
         preview.paint(ui, pos2(x, line_y), preview_color);
     }
-    spring_load(app, ui, &chat.id, response.rect);
+    let card = (widgets::row_card(response.rect), theme::RADIUS + 2);
+    spring_load(app, ui, &chat.id, response.rect, card);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some((area, prefix, full)) = full_preview {
         // The area answers the pointer where the line is seen.
@@ -2568,6 +2570,11 @@ const COMPACT_AVATAR: f32 = 36.0;
 /// Height of the fade over the rail's avatars where they scroll on.
 const COMPACT_FADE: f32 = 16.0;
 
+/// Where in an avatar's cell its hover plate is.
+fn compact_card(cell: Rect) -> Rect {
+    Rect::from_center_size(cell.center(), Vec2::splat(COMPACT_CELL - 4.0))
+}
+
 /// Where one avatar in the collapsed chat list was drawn.
 pub fn compact_chat_id(chat: &str) -> egui::Id {
     egui::Id::unique(("chat-rail", chat))
@@ -2746,7 +2753,7 @@ fn compact_locked_entry(app: &mut App, ui: &mut egui::Ui) {
     if ui.is_rect_visible(rect) {
         if response.hovered() {
             ui.painter().rect_filled(
-                Rect::from_center_size(rect.center(), Vec2::splat(COMPACT_CELL - 4.0)),
+                compact_card(rect),
                 egui::CornerRadius::same(theme::RADIUS),
                 palette.surface_hover,
             );
@@ -2799,7 +2806,7 @@ fn compact_row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) 
     if ui.is_rect_visible(rect) {
         if response.hovered() {
             ui.painter().rect_filled(
-                Rect::from_center_size(rect.center(), Vec2::splat(COMPACT_CELL - 4.0)),
+                compact_card(rect),
                 egui::CornerRadius::same(theme::RADIUS),
                 palette.surface_hover,
             );
@@ -2844,7 +2851,8 @@ fn compact_row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) 
     }
     ui.ctx()
         .data_mut(|data| data.insert_temp(compact_chat_id(&chat.id), response.rect));
-    spring_load(app, ui, &chat.id, response.rect);
+    let card = (compact_card(response.rect), theme::RADIUS);
+    spring_load(app, ui, &chat.id, response.rect, card);
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .bidi_hover_text(title);
