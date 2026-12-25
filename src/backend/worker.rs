@@ -61,6 +61,7 @@ mod link_preview;
 mod link_preview_setting;
 mod link_watch;
 mod message_secrets;
+mod mp4_index;
 mod new_group;
 mod poll_history;
 mod polls;
@@ -16807,6 +16808,10 @@ async fn prepare_media(
     let size = bytes.len() as u64;
     let mime_owned = mime.to_owned();
     if whatsapp_video_mime(mime) {
+        // Phones refuse a video whose index follows its media (#1685).
+        let bytes = tokio::task::spawn_blocking(move || mp4_index::index_first(bytes))
+            .await
+            .map_err(|error| error.to_string())?;
         // The picture, size, and length phones show before downloading it.
         // Reading a second of frames takes a moment, so off the runtime.
         let poster = {
