@@ -19,6 +19,8 @@ use super::conversation::thumbnail_uri;
 
 /// Height of the header across the top.
 const HEADER: f32 = 56.0;
+/// The room between the viewer's buttons and the window's caption buttons.
+const CAPTION_GAP: f32 = 24.0;
 /// Height of the album strip along the bottom.
 const STRIP: f32 = 78.0;
 const THUMB: f32 = 56.0;
@@ -115,7 +117,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             } else {
                 14.0 + room.left
             };
-            let right_inset = 14.0 + room.right;
+            // The viewer's own buttons are not the window's: a gap and a line
+            // set them apart from caption buttons in the same row (#1675).
+            let apart = if room.right > 0.0 { CAPTION_GAP } else { 0.0 };
+            let right_inset = 14.0 + room.right + apart;
             let min_x = header_rect.min.x + left_inset;
             let max_x = (header_rect.max.x - right_inset).max(min_x);
             let inset = Rect::from_min_max(
@@ -127,6 +132,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     .max_rect(inset)
                     .layout(Layout::left_to_right(Align::Center)),
             );
+            if apart > 0.0 {
+                ui.painter().vline(
+                    header_rect.max.x - room.right - apart / 2.0,
+                    egui::Rangef::point(header_rect.center().y).expand(10.0),
+                    egui::Stroke::new(1.0, palette.outline),
+                );
+            }
             head.set_clip_rect(header_rect);
             header(
                 app,
