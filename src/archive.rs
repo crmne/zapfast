@@ -155,6 +155,11 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, timestamp);
+CREATE TABLE IF NOT EXISTS cleared_calls (
+    chat TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (chat, id)
+);
 CREATE TABLE IF NOT EXISTS motion_clips (
     chat TEXT NOT NULL,
     parent TEXT NOT NULL,
@@ -403,6 +408,10 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The chat WhatsApp sends status updates in, under which the archive keeps
+/// the deletion barriers of those taken back.
+pub(crate) const STATUS_CHAT: &str = "status@broadcast";
+
 /// One copy of a message that a merge meets twice, as stored.
 struct MessageCopy {
     chat: String,
@@ -464,6 +473,7 @@ fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
             });
             Some(LastMessage {
                 labelled: content.labelled(),
+                missed_call: content.is_missed_call(),
                 from_me: row.get(8)?,
                 sender: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
                 sender_name: row.get(9)?,
@@ -523,61 +533,72 @@ const SEARCH_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp,
 /// never drawn.
 const BARE_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, NULL AS thumbnail, mentions, forwarded, delivered_at, read_at, history_order";
 
-/// The text a search matches, folded by [`SEARCH_KEY`] so case and accents
-/// do not matter: text, captions, file names, poll questions, contact names
-/// and places, one per line. `Content::text_matching` previews from the same
-/// fields.
-const SEARCHED_TEXT: &str = "search_key(
+/// The text a search looks in: text, captions, file names, poll questions,
+/// contact names and places, one per line. `Content::text_matching` previews
+/// from the same fields.
+const SEARCHED_TEXT: &str = "(
     coalesce(json_extract(content, '$.text'), '') || char(10) ||
     coalesce(json_extract(content, '$.caption'), '') || char(10) ||
     coalesce(json_extract(content, '$.file_name'), '') || char(10) ||
+    coalesce(json_extract(content, '$.card.document.file_name'), '') || char(10) ||
     coalesce(json_extract(content, '$.question'), '') || char(10) ||
     coalesce(json_extract(content, '$.display_name'), '') || char(10) ||
     coalesce(json_extract(content, '$.name'), '')
 )";
 
-/// The SQL function that folds text as [`crate::util::search_key`] does, so
-/// "voce" finds "Você" in the archive as it does in the chat list.
-const SEARCH_KEY: &str = "search_key";
-
-/// Lets the archive's SQL call [`SEARCH_KEY`].
-fn register_search_key(connection: &Connection) -> Result<()> {
+/// Lets the archive's SQL call `holds_words(text, words)`: whether `text`,
+/// folded by [`crate::util::search_key`], holds every one of `words`, from
+/// [`search_words`]. "voce" finds "Você" in the archive as it does in the
+/// chat list.
+fn register_holds_words(connection: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     connection.create_scalar_function(
-        SEARCH_KEY,
-        1,
+        "holds_words",
+        2,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         |context| {
-            let text = context
-                .get_raw(0)
-                .as_str_or_null()
-                .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))?;
-            Ok(text.map(crate::util::search_key))
+            let argument = |index| {
+                context
+                    .get_raw(index)
+                    .as_str_or_null()
+                    .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))
+            };
+            let (Some(text), Some(words)) = (argument(0)?, argument(1)?) else {
+                return Ok(false);
+            };
+            let mut key = crate::util::search_key(text);
+            // Only a phrase holds a space, and the text may put more than one,
+            // or a line break, between the same words.
+            if words.contains(' ') {
+                key = key.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            Ok(words.split('\n').all(|word| key.contains(word)))
         },
     )
 }
 
-/// A `LIKE` pattern that finds `needle` anywhere, folded as the searched
-/// text is and with its wildcards taken as text, or `None` for a blank
-/// needle.
-fn search_pattern(needle: &str) -> Option<String> {
+/// The words of `needle`, folded as the searched text is, one per line, or
+/// `None` for a blank needle.
+fn search_words(needle: &str) -> Option<String> {
     let needle = needle.trim();
     (!needle.is_empty()).then(|| {
+        let words = crate::util::search_terms(needle);
         // A lone accent folds to nothing; kept as typed, it matches nothing
         // rather than every message.
-        let key = crate::util::search_key(needle);
-        let key = if key.is_empty() {
+        if words.is_empty() {
             needle.to_owned()
         } else {
-            key
-        };
-        format!(
-            "%{}%",
-            key.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        )
+            words.join("\n")
+        }
     })
+}
+
+/// The whole of `needle` as one phrase, folded as the searched text is, its
+/// words one space apart, or `None` for a single word.
+fn search_phrase(needle: &str) -> Option<String> {
+    let key = crate::util::search_key(needle);
+    let words: Vec<&str> = key.split_whitespace().collect();
+    (words.len() > 1).then(|| words.join(" "))
 }
 
 /// A message from a row of [`SEARCH_COLUMNS`].
@@ -730,7 +751,7 @@ impl Archive {
 
     fn prepare(connection: Connection) -> Result<Self> {
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        register_search_key(&connection)?;
+        register_holds_words(&connection)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
         connection.execute_batch(polls::SCHEMA)?;
@@ -1177,6 +1198,41 @@ impl Archive {
         Ok(())
     }
 
+    /// Every chat with a notification sound of its own; an error if any of
+    /// them cannot be read.
+    pub fn chat_sounds(&self) -> Result<Vec<(String, crate::settings::NotificationSound)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, notification_sound FROM chats WHERE notification_sound IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut sounds = Vec::new();
+        for row in rows {
+            let (id, sound) = row?;
+            let sound = serde_json::from_str(&sound).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            sounds.push((id, sound));
+        }
+        Ok(sounds)
+    }
+
+    /// A chat's sound as a version this one does not know would save it.
+    #[cfg(test)]
+    pub(crate) fn set_unreadable_sound(&self, id: &str) {
+        self.connection
+            .execute(
+                "UPDATE chats SET notification_sound = '{\"later\":1}' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+    }
+
     /// A chat's own voice message speed; `None` follows Settings. Any other
     /// speed is stored as the nearest supported one.
     pub fn set_voice_speed(&self, id: &str, speed: Option<f32>) -> Result<()> {
@@ -1537,7 +1593,7 @@ impl Archive {
         sender: &str,
         raw: &[u8],
     ) -> Result<bool> {
-        if self.message_removed(chat, parent)? {
+        if self.message_gone(chat, parent)? {
             return Ok(false);
         }
         self.connection.execute(
@@ -1600,7 +1656,8 @@ impl Archive {
     pub fn media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
         let mut statement = self.connection.prepare(
             "SELECT chat, id, coalesce(json_extract(content, '$.media.path'),
-                 json_extract(content, '$.card.image.path')) AS path
+                 json_extract(content, '$.card.image.path'),
+                 json_extract(content, '$.card.document.media.path')) AS path
              FROM messages WHERE path IS NOT NULL",
         )?;
         let rows = statement.query_map([], |row| {
@@ -1734,6 +1791,9 @@ impl Archive {
              FROM chats WHERE id = ?1",
             params![lid_chat, phone_chat],
         )?;
+        // Before the messages move: each chat counts its newest ones, which are
+        // the other chat's as well when both ids carried them.
+        let unread = self.unread_of_both(&lid_chat, &phone_chat)?;
         let copies = self.duplicate_copies(&lid_chat, &phone_chat)?;
         transaction.execute(
             "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
@@ -1756,6 +1816,12 @@ impl Archive {
                 read_at = COALESCE(messages.read_at, excluded.read_at),
                 history_order = COALESCE(messages.history_order, excluded.history_order),
                 broadcast_list = COALESCE(messages.broadcast_list, excluded.broadcast_list)",
+            params![lid_chat, phone_chat],
+        )?;
+        // Keep the old key too: the phone can replay a call under either id.
+        transaction.execute(
+            "INSERT OR IGNORE INTO cleared_calls (chat, id)
+             SELECT ?2, id FROM cleared_calls WHERE chat = ?1",
             params![lid_chat, phone_chat],
         )?;
         Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
@@ -1939,7 +2005,7 @@ impl Archive {
             "UPDATE chats SET
                 name = CASE WHEN name = '' OR name = ?2 THEN (SELECT name FROM chats WHERE id = ?1) ELSE name END,
                 last_activity = MAX(last_activity, (SELECT last_activity FROM chats WHERE id = ?1)),
-                unread = MAX(unread, (SELECT unread FROM chats WHERE id = ?1)),
+                unread = MAX(unread, (SELECT unread FROM chats WHERE id = ?1), ?5),
                 read_through = CASE WHEN read_through IS NULL THEN (SELECT read_through FROM chats WHERE id = ?1)
                     WHEN (SELECT read_through FROM chats WHERE id = ?1) IS NULL THEN read_through
                     ELSE MAX(read_through, (SELECT read_through FROM chats WHERE id = ?1)) END,
@@ -1963,7 +2029,7 @@ impl Archive {
                 voice_speed = COALESCE(voice_speed, (SELECT voice_speed FROM chats WHERE id = ?1)),
                 history_start = MAX(history_start, COALESCE((SELECT history_start FROM chats WHERE id = ?1), 0))
              WHERE id = ?4 AND EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
-            params![lid_chat, pn, phone_chat, phone_chat],
+            params![lid_chat, pn, phone_chat, phone_chat, unread],
         )?;
         // A mute saved for the removed chat outlives the merge. The privacy id
         // may have recreated the row unmuted, so restore it unless the merged
@@ -1984,6 +2050,28 @@ impl Archive {
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
         Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
+    }
+
+    /// How many distinct messages the unread counts of `from` and `to` cover,
+    /// past the read position of either and `to`'s removal point.
+    fn unread_of_both(&self, from: &str, to: &str) -> Result<i64> {
+        const NEWEST_UNREAD: &str = "SELECT id, timestamp FROM messages
+             WHERE chat = {chat} AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             LIMIT COALESCE((SELECT unread FROM chats WHERE id = {chat}), 0)";
+        self.connection.query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT id) FROM
+                 (SELECT * FROM ({}) UNION ALL SELECT * FROM ({}))
+                 WHERE timestamp > MAX(
+                    COALESCE((SELECT MAX(read_through) FROM chats WHERE id IN (?1, ?2)), -1),
+                    COALESCE((SELECT through FROM chat_removals WHERE chat = ?2), -1))",
+                NEWEST_UNREAD.replace("{chat}", "?1"),
+                NEWEST_UNREAD.replace("{chat}", "?2"),
+            ),
+            params![from, to],
+            |row| row.get(0),
+        )
     }
 
     /// Both copies of each message that merging `from` into `to` meets and
@@ -2326,7 +2414,7 @@ impl Archive {
              WHERE chat = ?1 AND timestamp >= ?2 AND timestamp < ?3
              AND json_valid(content)
              AND json_extract(content, '$.kind') != 'disappearing_timer'
-             AND (?4 IS NULL OR {SEARCHED_TEXT} LIKE ?4 ESCAPE '\\')
+             AND (?4 IS NULL OR holds_words({SEARCHED_TEXT}, ?4))
              ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
              LIMIT ?5"
         );
@@ -2336,7 +2424,7 @@ impl Archive {
                 chat,
                 from.unwrap_or(i64::MIN),
                 until.unwrap_or(i64::MAX),
-                search_pattern(needle),
+                search_words(needle),
                 limit as i64
             ],
             searched_message,
@@ -2400,19 +2488,28 @@ impl Archive {
         rows.collect()
     }
 
-    /// Searches visible message text, filenames, polls, contacts, and places,
-    /// ignoring case and accents as the chat list's search does.
+    /// Searches visible message text, filenames, polls, contacts, and places
+    /// for every word of `needle`, in any order, ignoring case and accents as
+    /// the chat list's search does.
+    ///
+    /// Messages with the whole phrase come first, then the others, newest
+    /// first in each group. Words match inside longer ones too, "te amo" in
+    /// "gente, vamos", and enough newer matches like that would push the
+    /// message meant past the limit. This reads every message anyway;
+    /// [`Self::search_chat_messages`] stops at its limit, so it stays newest
+    /// first.
     pub fn search_messages(&self, needle: &str, limit: usize) -> Result<Vec<Message>> {
         let sql = format!(
             "SELECT {SEARCH_COLUMNS}
              FROM messages
-             WHERE json_valid(content) AND {SEARCHED_TEXT} LIKE ?1 ESCAPE '\\'
-             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             WHERE json_valid(content) AND holds_words({SEARCHED_TEXT}, ?1)
+             ORDER BY CASE WHEN ?3 IS NULL THEN 0 ELSE holds_words({SEARCHED_TEXT}, ?3) END DESC,
+                 timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
              LIMIT ?2"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(
-            params![search_pattern(needle), limit as i64],
+            params![search_words(needle), limit as i64, search_phrase(needle)],
             searched_message,
         )?;
         rows.collect()
@@ -2598,12 +2695,21 @@ impl Archive {
 
     /// Messages filed as unsupported without a named kind, with their raw protobuf.
     pub fn unsupported_with_raw(&self) -> Result<Vec<(String, String, Vec<u8>)>> {
+        self.unsupported_kind_with_raw("message")
+    }
+
+    /// Messages filed under a particular unsupported kind, with their raw protobuf.
+    pub(crate) fn unsupported_kind_with_raw(
+        &self,
+        kind: &str,
+    ) -> Result<Vec<(String, String, Vec<u8>)>> {
         let mut statement = self.connection.prepare(
             "SELECT chat, id, raw FROM messages WHERE raw IS NOT NULL AND json_valid(content)
              AND json_extract(content, '$.kind') = 'unsupported'
-             AND json_extract(content, '$.what') = 'message'",
+             AND json_extract(content, '$.what') = ?1",
         )?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let rows =
+            statement.query_map([kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
     }
 
@@ -2798,6 +2904,11 @@ impl Archive {
             let media =
                 self.cached_media("m.chat = ?1 AND m.timestamp <= ?2", params![chat, through])?;
             self.connection.execute(
+                "DELETE FROM message_pins WHERE chat = ?1 AND id IN
+                 (SELECT id FROM messages WHERE chat = ?1 AND timestamp <= ?2)",
+                params![chat, through],
+            )?;
+            self.connection.execute(
                 "DELETE FROM messages WHERE chat = ?1 AND timestamp <= ?2",
                 params![chat, through],
             )?;
@@ -2879,6 +2990,7 @@ impl Archive {
             "poll_history",
             "drafts",
             "stars",
+            "message_pins",
         ] {
             self.connection.execute(
                 &format!("DELETE FROM {table} WHERE chat = ?1"),
@@ -3070,8 +3182,8 @@ impl Archive {
     }
 
     /// Whether a message other than `id` in the JSON list `chats` points at
-    /// `file`, as an attachment, a card or carousel picture, a motion clip or
-    /// a sticker's sound.
+    /// `file`, as an attachment, a card picture or document, a carousel
+    /// picture, a motion clip or a sticker's sound.
     fn file_used_outside(&self, chats: &str, id: &str, file: &Path) -> Result<bool> {
         self.connection
             .prepare_cached(
@@ -3079,6 +3191,7 @@ impl Archive {
                      WHERE NOT (id = ?2 AND chat IN (SELECT value FROM json_each(?1)))
                        AND (json_extract(content, '$.media.path') = ?3
                             OR json_extract(content, '$.card.image.path') = ?3
+                            OR json_extract(content, '$.card.document.media.path') = ?3
                             OR json_extract(content, '$.motion.path') = ?3
                             OR json_extract(content, '$.audio.path') = ?3
                             OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
@@ -3088,13 +3201,15 @@ impl Archive {
     }
 
     /// Attachment paths of the messages matching `filter` (over `messages m`),
-    /// including an interactive card's image and each carousel card's image.
+    /// including an interactive card's image or document and each carousel card's image.
     fn cached_media(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<PathBuf>> {
         let mut statement = self.connection.prepare(&format!(
             "SELECT file FROM (
                  SELECT json_extract(m.content, '$.media.path') AS file FROM messages m WHERE {filter}
                  UNION ALL
                  SELECT json_extract(m.content, '$.card.image.path') FROM messages m WHERE {filter}
+                 UNION ALL
+                 SELECT json_extract(m.content, '$.card.document.media.path') FROM messages m WHERE {filter}
                  UNION ALL
                  SELECT json_extract(m.content, '$.motion.path') FROM messages m WHERE {filter}
                  UNION ALL
@@ -3462,7 +3577,8 @@ impl Archive {
         Ok(changed > 0)
     }
 
-    /// Replaces an edited body and its mention metadata in one write.
+    /// Replaces an edited body and its mention metadata in one write. An edit
+    /// that arrives after the message was deleted for everyone changes nothing.
     pub fn set_edited_content(
         &self,
         chat: &str,
@@ -3471,7 +3587,9 @@ impl Archive {
         mentions: &[crate::model::MentionRef],
     ) -> Result<bool> {
         let changed = self.connection.execute(
-            "UPDATE messages SET content = ?3, mentions = ?4, edited = 1 WHERE chat = ?1 AND id = ?2",
+            "UPDATE messages SET content = ?3, mentions = ?4, edited = 1
+             WHERE chat = ?1 AND id = ?2
+               AND NOT (json_valid(content) AND json_extract(content, '$.kind') = 'revoked')",
             params![
                 chat,
                 id,
@@ -3690,11 +3808,18 @@ impl Archive {
         Ok(())
     }
 
-    /// Forgets one status update.
+    /// Forgets a status update its poster took back, and keeps it out should
+    /// it be delivered again.
     pub fn remove_status(&self, id: &str) -> Result<()> {
-        self.connection
-            .execute("DELETE FROM statuses WHERE id = ?1", params![id])?;
-        Ok(())
+        let transaction = Batch::begin(&self.connection)?;
+        self.delete_message(STATUS_CHAT, id)?;
+        transaction.execute("DELETE FROM statuses WHERE id = ?1", params![id])?;
+        transaction.commit()
+    }
+
+    /// Whether a status update was taken back by its poster.
+    pub fn status_removed(&self, id: &str) -> Result<bool> {
+        self.message_removed(STATUS_CHAT, id)
     }
 
     /// Marks one status update as seen on this device.
@@ -3809,7 +3934,7 @@ impl Archive {
     pub fn clear(&self) -> Result<()> {
         let batch = Batch::begin(&self.connection)?;
         batch.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM label_tombstones; DELETE FROM reserved_remote_label_ids; DELETE FROM chat_label_state; DELETE FROM provisional_chat_labels; DELETE FROM label_edit_queue; DELETE FROM label_association_queue; DELETE FROM label_reorder_queue; DELETE FROM pending_remote_chat_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM label_tombstones; DELETE FROM reserved_remote_label_ids; DELETE FROM chat_label_state; DELETE FROM provisional_chat_labels; DELETE FROM label_edit_queue; DELETE FROM label_association_queue; DELETE FROM label_reorder_queue; DELETE FROM pending_remote_chat_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )?;
         batch.commit()
     }
@@ -4703,6 +4828,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn clearing_a_chat_frees_its_pins() {
+        let chat = "1-2@g.us";
+        let by = Pinner {
+            by_me: false,
+            sender: "2@s.whatsapp.net".into(),
+        };
+        // Cleared whole, and with a message newer than the clear.
+        for newer in [false, true] {
+            let archive = Archive::in_memory().unwrap();
+            archive.ensure_chat(chat, "Fixture").unwrap();
+            for id in ["a", "b", "c"] {
+                archive
+                    .insert_message(&message(chat, id, 100, false), None)
+                    .unwrap();
+                archive.pin_from(chat, id, 110, 9_000, &by).unwrap();
+            }
+            if newer {
+                archive
+                    .insert_message(&message(chat, "d", 300, false), None)
+                    .unwrap();
+            }
+            archive.remove_chat_through(chat, 200, false).unwrap();
+            assert!(archive.pinned_ids(chat, 400).unwrap().is_empty());
+            // History brings the cleared messages' pins again.
+            for id in ["a", "b", "c"] {
+                assert!(!archive.pin_from(chat, id, 110, 9_000, &by).unwrap());
+            }
+            if !newer {
+                archive
+                    .insert_message(&message(chat, "d", 300, false), None)
+                    .unwrap();
+            }
+            assert!(!archive.pin_full(chat, "d", 400).unwrap());
+            assert!(archive.pin(chat, "d", 310, 9_000).unwrap());
+            archive.remove_chat_through(chat, 250, false).unwrap();
+            assert!(archive.pinned_ids(chat, 400).unwrap().contains("d"));
+        }
+    }
+
+    #[test]
     fn an_older_pin_does_not_undo_a_newer_unpin() {
         let archive = Archive::in_memory().unwrap();
         archive.ensure_chat("1@s.whatsapp.net", "Fixture").unwrap();
@@ -4835,7 +5000,7 @@ pub(crate) mod tests {
         let hits = archive.search_messages("ENGINE", 10).expect("search");
         let ids: Vec<&str> = hits.iter().map(|hit| hit.id.as_str()).collect();
         assert_eq!(ids, vec!["m2", "m1"]);
-        // Escape LIKE wildcards from the search query.
+        // Punctuation in the search query is text.
         let hits = archive.search_messages("100%", 10).expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "m2");
@@ -4885,6 +5050,10 @@ pub(crate) mod tests {
             ("café", vec!["m3"]),
             ("manha", vec!["m3", "m1"]),
             ("as seis", vec!["m2"]),
+            // Every word has to be there, in any order.
+            ("amanha voce", vec!["m1"]),
+            ("manha  cafe", vec!["m3"]),
+            ("voce cafe", vec![]),
         ] {
             assert_eq!(
                 ids(archive.search_messages(typed, 10).expect("search")),
@@ -4913,6 +5082,46 @@ pub(crate) mod tests {
                 .expect("search")
                 .is_empty()
         );
+    }
+
+    /// Short words sit inside many longer ones, so newer messages that only
+    /// hold the pieces must not push the phrase typed past the limit.
+    #[test]
+    fn the_phrase_typed_comes_before_newer_messages_with_its_words() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").expect("chat");
+        let insert = |id: &str, timestamp: i64, text: &str| {
+            let mut row = message(chat, id, timestamp, false);
+            row.content = Content::text(text);
+            archive.insert_message(&row, None).expect("insert");
+        };
+        insert("spaced", 0, "Te\n  amo");
+        insert("older", 1, "Eu te amo");
+        insert("newer", 2, "TE AMO!");
+        for minute in 0..60 {
+            insert(&format!("m{minute}"), 10 + minute, "Gente, vamos almoçar?");
+        }
+        let expected: Vec<String> = ["newer", "older", "spaced"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain((13..60).rev().map(|minute| format!("m{minute}")))
+            .collect();
+        let ids =
+            |hits: Vec<Message>| -> Vec<String> { hits.into_iter().map(|hit| hit.id).collect() };
+        for typed in ["te amo", "  Té   AMO "] {
+            assert_eq!(
+                ids(archive.search_messages(typed, 50).expect("search")),
+                expected,
+                "search for {typed:?}"
+            );
+        }
+        // The other order is no phrase of theirs: newest first throughout.
+        let hits = ids(archive.search_messages("amo te", 50).expect("search"));
+        assert_eq!(hits[0], "m59");
+        // One chat's search stops at its limit, so it stays newest first.
+        let hits = archive.search_chat_messages(chat, "te amo", None, None, 50);
+        assert_eq!(ids(hits.expect("search"))[0], "m59");
     }
 
     #[test]
@@ -5893,6 +6102,30 @@ pub(crate) mod tests {
                 |row| row.get(0),
             )
             .expect("count")
+    }
+
+    /// The clip travels as a message of its own, so it can arrive again after
+    /// the photo was deleted for everyone.
+    #[test]
+    fn a_deleted_photo_takes_no_clip_back() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "photo", 100, false), None)
+            .unwrap();
+        archive
+            .put_motion_clip(chat, "photo", chat, b"clip")
+            .unwrap();
+        archive
+            .set_content(chat, "photo", &Content::Revoked, false)
+            .unwrap();
+        assert!(
+            !archive
+                .put_motion_clip(chat, "photo", chat, b"clip")
+                .unwrap()
+        );
+        assert_eq!(archive.motion_clip(chat, "photo").unwrap(), None);
     }
 
     #[test]
@@ -7825,6 +8058,23 @@ mod sticker_tests {
             forwarded: false,
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn clearing_the_archive_forgets_stickers_and_pins() {
+        let archive = Archive::in_memory().unwrap();
+        archive
+            .upsert_phone_sticker("aa", b"one", 100, 0.5)
+            .unwrap();
+        archive.pin("1@s.whatsapp.net", "m", 100, 9_000).unwrap();
+        archive.clear().unwrap();
+        assert!(archive.phone_stickers().unwrap().is_empty());
+        assert!(
+            archive
+                .pinned_ids("1@s.whatsapp.net", 200)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

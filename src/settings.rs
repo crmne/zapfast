@@ -14,9 +14,8 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn unhex(value: &str) -> Option<Vec<u8>> {
-    value
-        .len()
-        .is_multiple_of(2)
+    // Slicing by bytes would panic inside a character of more than one.
+    (value.len().is_multiple_of(2) && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| {
             (0..value.len())
                 .step_by(2)
@@ -63,6 +62,18 @@ impl ThemeChoice {
             Self::Messages => "Messages".into(),
         }
     }
+}
+
+/// How the tray icon is drawn on Linux and Windows: in colour, or white or
+/// black to match the panel. The macOS menu bar always gets the template
+/// image, which it draws black or white to match itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayIcon {
+    #[default]
+    Colour,
+    White,
+    Black,
 }
 
 /// The typeface the interface is drawn with.
@@ -450,6 +461,12 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub system_theme_cache: Option<crate::theme::CustomTheme>,
+    /// The theme as ZapFast last wrote it, set only when the file is
+    /// written: a `theme` or `custom_theme` that no longer matches it was
+    /// chosen by something else since (Home Manager, a hand edit, an older
+    /// release).
+    #[serde(default, skip_serializing)]
+    pub(crate) theme_written: Written,
     /// egui zoom factor.
     pub zoom: f32,
     pub sidebar_width: f32,
@@ -460,6 +477,10 @@ pub struct Settings {
     /// Whether Enter sends. Off, Enter adds a line and Ctrl+Enter (Cmd+Enter
     /// on macOS) sends.
     pub enter_sends: bool,
+    /// The picker's tab used last, which the emoji button opens again. A
+    /// value this build does not know reads as Emoji, keeping the rest.
+    #[serde(deserialize_with = "picker_tab_or_emoji")]
+    pub picker_tab: crate::model::PickerTab,
     /// Send read receipts, subject to the account privacy setting.
     pub send_read_receipts: bool,
     /// Send typing state while composing.
@@ -491,6 +512,8 @@ pub struct Settings {
     /// where a closed ZapFast always stays in the Dock, whether it has a
     /// menu-bar item.
     pub keep_running_in_background: bool,
+    /// Linux and Windows: the tray icon's colour.
+    pub tray_icon: TrayIcon,
     /// Desktop notifications while away from the chat.
     pub notifications: bool,
     /// Notifications name the chat and sender and show the message. Off,
@@ -518,6 +541,9 @@ pub struct Settings {
     /// Proxy for WhatsApp, media, and updates, such as
     /// `socks5h://127.0.0.1:9050`. Empty follows `ALL_PROXY` / `HTTPS_PROXY`.
     pub proxy: String,
+    /// The current proxy endpoint the reader agreed calls may bypass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remembered_call_proxy: Option<crate::proxy::CallProxyKey>,
     /// Ask GitHub once a day whether a newer release exists.
     pub check_for_updates: bool,
     /// Download verified updates in the background; restarting remains explicit.
@@ -694,11 +720,13 @@ impl Default for Settings {
             custom_theme: None,
             custom_theme_cache: None,
             system_theme_cache: None,
+            theme_written: Written::default(),
             zoom: 1.0,
             sidebar_width: 300.0,
             search_pane_width: 380.0,
             info_pane_width: 380.0,
             enter_sends: true,
+            picker_tab: crate::model::PickerTab::Emoji,
             send_read_receipts: true,
             send_typing: true,
             auto_download: true,
@@ -712,6 +740,7 @@ impl Default for Settings {
             reaction_emoji: Vec::new(),
             giphy_key: String::new(),
             keep_running_in_background: true,
+            tray_icon: TrayIcon::Colour,
             notifications: true,
             notification_content: true,
             message_sound: NotificationSound::Receive,
@@ -721,6 +750,7 @@ impl Default for Settings {
             keep_chats_archived: true,
             sync_whatsapp_lists: true,
             proxy: String::new(),
+            remembered_call_proxy: None,
             check_for_updates: true,
             download_updates_automatically: false,
             save_contacts_to_phone: true,
@@ -782,6 +812,37 @@ impl Settings {
         theme.map(|theme| theme.palette)
     }
 
+    /// Whether the theme in the file was chosen by something other than
+    /// ZapFast since ZapFast last wrote it. A file without the mark, from
+    /// before themes were per account, counts as chosen elsewhere.
+    pub fn theme_chosen_elsewhere(&self) -> bool {
+        self.theme_written.0.as_ref().is_none_or(|written| {
+            written.theme != self.theme || written.custom != self.custom_theme
+        })
+    }
+
+    /// The theme on screen, to be kept as an account's own.
+    pub fn account_theme(&self) -> AccountTheme {
+        AccountTheme {
+            theme: self.theme,
+            custom: self.custom_theme.clone(),
+            custom_cache: self.custom_theme_cache.clone(),
+        }
+    }
+
+    /// Shows an account's own theme. The fields here stay the theme on
+    /// screen: the lock and linking screens draw with it, and an older
+    /// release reads it. Returns whether anything changed.
+    pub fn show_account_theme(&mut self, theme: &AccountTheme) -> bool {
+        if self.account_theme() == *theme {
+            return false;
+        }
+        self.theme = theme.theme;
+        self.custom_theme = theme.custom.clone();
+        self.custom_theme_cache = theme.custom_cache.clone();
+        true
+    }
+
     /// Returns the user key, built-in key, or `None`.
     pub fn effective_giphy_key(&self) -> Option<String> {
         let own = self.giphy_key.trim();
@@ -815,6 +876,12 @@ impl Settings {
     }
 
     pub fn load(path: &Path) -> Self {
+        Self::load_checked(path).0
+    }
+
+    /// [`Settings::load`], and whether a file stood behind it: `false` when
+    /// it is missing, or could not be read or parsed, and defaults stand in.
+    pub fn load_checked(path: &Path) -> (Self, bool) {
         match std::fs::read_to_string(path) {
             Ok(contents) => match serde_json::from_str::<Self>(&contents) {
                 Ok(mut settings) => {
@@ -826,17 +893,17 @@ impl Settings {
                             log::warn!("could not replace the legacy locked-chat code: {error}");
                         }
                     }
-                    settings
+                    (settings, true)
                 }
                 Err(_error) => {
                     log::warn!("settings file is unreadable, using defaults");
-                    Self::default()
+                    (Self::default(), false)
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Self::default(), false),
             Err(error) => {
                 log::warn!("could not read settings: {error}");
-                Self::default()
+                (Self::default(), false)
             }
         }
     }
@@ -867,6 +934,13 @@ impl Settings {
         {
             fields.insert("theme".into(), serde_json::to_value(ThemeChoice::System)?);
             fields.insert("messages_theme".into(), true.into());
+        }
+        if let Some(fields) = value.as_object_mut() {
+            let written = WrittenTheme {
+                theme: self.theme,
+                custom: self.custom_theme.clone(),
+            };
+            fields.insert("theme_written".into(), serde_json::to_value(written)?);
         }
         Ok(value)
     }
@@ -977,6 +1051,61 @@ pub struct AccountSettings {
     /// The chip the Calls page last showed, as
     /// [`crate::model::CallFilter::key`] writes it; `None` shows every call.
     pub call_filter: Option<String>,
+    /// The theme Settings > Appearance chose while this account was on
+    /// screen. `None` until the account has been shown, which then keeps
+    /// the theme on screen as its own.
+    #[serde(deserialize_with = "or_none", skip_serializing_if = "Option::is_none")]
+    pub theme: Option<AccountTheme>,
+}
+
+/// Reads a theme that may be unreadable here (a choice a newer release
+/// added, or a damaged edit) as none, so the preferences beside it in the
+/// same file (read receipts, the app lock) are never replaced by defaults.
+fn or_none<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+/// What ZapFast last wrote to `settings.json`. It describes the file, not a
+/// preference, so two settings that differ only in it compare equal.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Written(#[serde(deserialize_with = "or_none")] pub(crate) Option<WrittenTheme>);
+
+impl PartialEq for Written {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Which theme ZapFast wrote to `settings.json`, kept beside it so a change
+/// made by something else can be told from one ZapFast made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WrittenTheme {
+    pub(crate) theme: ThemeChoice,
+    #[serde(default)]
+    pub(crate) custom: Option<String>,
+}
+
+/// One account's theme: a built-in choice, or a local palette with the copy
+/// of it last read, so the account looks right before the themes folder is
+/// read and after its file goes missing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountTheme {
+    pub theme: ThemeChoice,
+    /// Filename of the local JSON palette, which wins over `theme`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "fastframe_theme::read_cached_theme",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub custom_cache: Option<crate::theme::CustomTheme>,
 }
 
 impl Default for AccountSettings {
@@ -993,6 +1122,7 @@ impl Default for AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            theme: None,
         }
     }
 }
@@ -1011,6 +1141,7 @@ impl AccountSettings {
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
+            theme: Some(settings.account_theme()),
         }
     }
 
@@ -1103,9 +1234,33 @@ impl AccountRoster {
     }
 }
 
+/// Reads the picker's remembered tab, taking Emoji for a value this build does
+/// not know: a hand-edited or newer tab name must not cost the other settings.
+fn picker_tab_or_emoji<'de, D>(deserializer: D) -> Result<crate::model::PickerTab, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unknown remembered tab opens Emoji and keeps every other setting.
+    #[test]
+    fn an_unknown_picker_tab_keeps_the_other_settings() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"picker_tab":"gif","enter_sends":false}"#).unwrap();
+        assert_eq!(settings.picker_tab, crate::model::PickerTab::Emoji);
+        assert!(!settings.enter_sends);
+        let settings: Settings = serde_json::from_str(r#"{"picker_tab":"stickers"}"#).unwrap();
+        assert_eq!(settings.picker_tab, crate::model::PickerTab::Stickers);
+        let saved = serde_json::to_string(&settings).unwrap();
+        let read: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.picker_tab, crate::model::PickerTab::Stickers);
+    }
 
     #[test]
     fn theme_defaults_to_follow_system_for_new_and_missing_settings() {
@@ -1274,6 +1429,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_tray_icon_stays_in_colour_unless_chosen_and_round_trips() {
+        assert_eq!(Settings::default().tray_icon, TrayIcon::Colour);
+        for (choice, word) in [
+            (TrayIcon::Colour, "colour"),
+            (TrayIcon::White, "white"),
+            (TrayIcon::Black, "black"),
+        ] {
+            let settings = Settings {
+                tray_icon: choice,
+                ..Settings::default()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["tray_icon"], word);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.tray_icon, choice);
+        }
+    }
+
     /// The geometry fastframe-shell remembers lands in the settings' own
     /// fields and comes back from a saved file unchanged.
     #[test]
@@ -1378,6 +1552,111 @@ mod tests {
         assert!(!settings.enter_sends);
         assert!(settings.custom_theme_cache.is_none());
         assert_eq!(settings.custom_theme.as_deref(), Some("mine.json"));
+    }
+
+    /// Account settings from before themes were per account have none, which
+    /// the app fills with the theme on screen; an account's own theme, local
+    /// palette and its cached copy included, survives a save and a load.
+    #[test]
+    fn an_accounts_theme_round_trips_and_older_files_have_none() {
+        let older: AccountSettings = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
+        assert!(!older.notifications);
+        assert!(older.theme.is_none());
+        assert!(!serde_json::to_string(&older).unwrap().contains("theme"));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let theme = AccountTheme {
+            theme: ThemeChoice::Messages,
+            custom: Some("mine.json".into()),
+            custom_cache: Some(crate::theme::CustomTheme {
+                filename: "mine.json".into(),
+                palette: crate::theme::Palette::light(),
+            }),
+        };
+        let settings = AccountSettings {
+            theme: Some(theme.clone()),
+            ..AccountSettings::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(AccountSettings::load(&path).theme, Some(theme));
+    }
+
+    /// A theme this release cannot read (a choice a newer one added, or a
+    /// damaged edit) is dropped on its own: the privacy and lock settings
+    /// in the same file are kept.
+    #[test]
+    fn an_unreadable_theme_keeps_the_rest_of_the_file() {
+        let account: AccountSettings =
+            serde_json::from_str(r#"{"send_read_receipts": false, "theme": {"theme": "sepia"}}"#)
+                .unwrap();
+        assert!(!account.send_read_receipts);
+        assert_eq!(account.theme, None);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"app_lock_hash": "kept", "theme": "dark", "theme_written": {"theme": 7}}"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings.app_lock_hash.as_deref(), Some("kept"));
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert!(settings.theme_chosen_elsewhere());
+    }
+
+    /// ZapFast marks the theme it writes, so a theme changed in the file by
+    /// something else (Home Manager merges declared keys into it) is told
+    /// from one ZapFast wrote, Messages included.
+    #[test]
+    fn a_theme_changed_in_the_file_is_told_from_one_zapfast_wrote() {
+        assert!(Settings::default().theme_chosen_elsewhere(), "no mark yet");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let settings = Settings {
+            theme: ThemeChoice::Messages,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.theme, ThemeChoice::Messages);
+        assert!(!loaded.theme_chosen_elsewhere());
+
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        file["theme"] = "dark".into();
+        file["messages_theme"] = false.into();
+        std::fs::write(&path, file.to_string()).unwrap();
+        let edited = Settings::load(&path);
+        assert_eq!(edited.theme, ThemeChoice::Dark);
+        assert!(edited.theme_chosen_elsewhere());
+
+        file["theme"] = "system".into();
+        file["messages_theme"] = true.into();
+        file["custom_theme"] = "mine.json".into();
+        std::fs::write(&path, file.to_string()).unwrap();
+        assert!(Settings::load(&path).theme_chosen_elsewhere());
+    }
+
+    /// The first account, moved over from a single-account setup, keeps the
+    /// theme that setup showed, and showing it changes nothing.
+    #[test]
+    fn the_legacy_account_keeps_the_theme_on_screen() {
+        let mut settings = Settings {
+            theme: ThemeChoice::Light,
+            ..Settings::default()
+        };
+        let theme = AccountSettings::from_legacy(&settings).theme.unwrap();
+        assert_eq!(theme.theme, ThemeChoice::Light);
+        assert!(!settings.show_account_theme(&theme));
+        let dark = AccountTheme {
+            theme: ThemeChoice::Dark,
+            custom: None,
+            custom_cache: None,
+        };
+        assert!(settings.show_account_theme(&dark));
+        assert_eq!(settings.theme, ThemeChoice::Dark);
     }
 
     #[test]
@@ -1750,6 +2029,22 @@ mod tests {
         let roster = AccountRoster::load(&dir.path().join("accounts.json")).unwrap();
         assert_eq!(roster, AccountRoster::default());
     }
+
+    #[test]
+    fn loading_says_whether_the_file_stood_behind_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(
+            !Settings::load_checked(&path).1,
+            "a missing file is reported"
+        );
+        Settings::default().save(&path).unwrap();
+        assert!(Settings::load_checked(&path).1);
+        std::fs::write(&path, "{ not json").unwrap();
+        let (settings, loaded) = Settings::load_checked(&path);
+        assert!(!loaded, "an unreadable file is reported");
+        assert_eq!(settings, Settings::default());
+    }
 }
 
 #[cfg(test)]
@@ -1789,6 +2084,14 @@ mod giphy_tests {
         let again: AccountSettings =
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn hex_with_other_letters_is_refused() {
+        assert_eq!(unhex("00ff"), Some(vec![0, 255]));
+        for value in ["0", "zz", "aéa", "+f"] {
+            assert_eq!(unhex(value), None, "{value}");
+        }
     }
 
     #[test]

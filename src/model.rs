@@ -395,13 +395,99 @@ pub struct LastMessage {
     /// Whether `summary` and `full` start with a content label such as
     /// "Photo" rather than the message's own text.
     pub labelled: bool,
+    /// Whether this preview stands in for a missed or unanswered call.
+    pub missed_call: bool,
     pub status: Delivery,
+}
+
+/// Kind of labelled content shown in a chat-list preview row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    MissedCall,
+    Call,
+    Photo,
+    Video,
+    Gif,
+    Voice,
+    Audio,
+    Document,
+    Sticker,
+    Location,
+    Contact,
+    Poll,
+    ViewOnce,
+    Deleted,
+    PhoneOnly,
 }
 
 impl LastMessage {
     /// `full` with its content label in `locale`.
     pub fn full_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
         self.localized(locale, &self.full)
+    }
+
+    /// Which icon-backed content kind this preview represents, if any.
+    pub fn preview_kind(&self) -> Option<PreviewKind> {
+        if self.missed_call {
+            return Some(PreviewKind::MissedCall);
+        }
+        if !self.labelled {
+            return None;
+        }
+        let label = self.preview_label()?;
+        Some(match label {
+            "Missed voice call" | "Missed video call" => PreviewKind::MissedCall,
+            "Voice call" | "Video call" => PreviewKind::Call,
+            "Photo" => PreviewKind::Photo,
+            "Video" | "Video message" => PreviewKind::Video,
+            "GIF" => PreviewKind::Gif,
+            "Voice message" => PreviewKind::Voice,
+            "Audio" => PreviewKind::Audio,
+            "Document" => PreviewKind::Document,
+            "Sticker" | "Sticker pack" => PreviewKind::Sticker,
+            "Location" | "Live location" | "Live location ended" => PreviewKind::Location,
+            "Contact" => PreviewKind::Contact,
+            "Poll" => PreviewKind::Poll,
+            "View once photo"
+            | "View once video"
+            | "View once voice message"
+            | "View once audio"
+            | "View once message" => PreviewKind::ViewOnce,
+            "This message was deleted" => PreviewKind::Deleted,
+            "Message on your phone" => PreviewKind::PhoneOnly,
+            _ => return None,
+        })
+    }
+
+    /// Text to show beside the preview icon in `locale`. When an icon is shown
+    /// and `full` carries a payload after `": "` (such as `"Document: file.pdf"`
+    /// or `"Photo: caption"`), the redundant prefix is dropped so the icon
+    /// stands in for it.
+    pub fn preview_text_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
+        if self.preview_kind().is_some()
+            && let Some(label) = self.preview_label()
+            && let Some(rest) = self.full.strip_prefix(label)
+            && let Some(body) = rest.strip_prefix(": ")
+            && !body.trim().is_empty()
+        {
+            return std::borrow::Cow::Borrowed(body);
+        }
+        self.full_in(locale)
+    }
+
+    fn preview_label(&self) -> Option<&'static str> {
+        if !self.labelled {
+            return None;
+        }
+        SUMMARY_LABELS
+            .iter()
+            .copied()
+            .filter(|label| {
+                self.summary.strip_prefix(label).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(':') || rest.starts_with(" (")
+                })
+            })
+            .max_by_key(|label| label.len())
     }
 
     fn localized<'a>(
@@ -457,6 +543,11 @@ impl Chat {
     /// Newsletter publishing permissions are not supported by this client.
     pub fn can_send(&self) -> bool {
         !self.read_only && !self.left && !self.is_parent_group && self.kind != ChatKind::Broadcast
+    }
+
+    /// Posting restrictions in an announcement group do not forbid reactions.
+    pub fn can_react(&self) -> bool {
+        !self.left && (self.can_send() || self.is_group())
     }
 
     /// A followed WhatsApp channel (newsletter).
@@ -692,6 +783,27 @@ impl Message {
     pub fn known_to_phone(&self) -> bool {
         !timer_notice_id(&self.id)
             && !(self.from_me && matches!(self.status, Delivery::Pending | Delivery::Failed))
+    }
+
+    /// Whether a group admin may delete this message for everyone on its
+    /// sender's behalf: someone else's message in a group, from a person the
+    /// revoke can name, and neither a notice nor an entry only this computer
+    /// has (a call record). The server checks the admin rights.
+    pub fn admin_revocable(&self) -> bool {
+        !self.from_me
+            && !local_message_id(&self.id)
+            && ChatKind::from_id(&self.chat) == ChatKind::Group
+            && !matches!(self.content, Content::DisappearingTimer { .. })
+            && self.sender.split_once('@').is_some_and(|(user, server)| {
+                !user.is_empty() && matches!(server, "s.whatsapp.net" | "lid")
+            })
+    }
+
+    /// Our own photo, video, sticker or file that WhatsApp does not hold yet.
+    /// As in WhatsApp, it can't be starred, pinned, forwarded or deleted for
+    /// everyone until it is sent.
+    pub fn unsent_media(&self) -> bool {
+        !self.known_to_phone() && self.content.media().is_some()
     }
 
     /// Returns a valid individual sender only for an incoming, non-revoked group message.
@@ -950,6 +1062,16 @@ pub enum Content {
         /// The new duration in seconds; `0` means the timer was turned off.
         seconds: u32,
     },
+    /// A private membership invitation. Its token stays in the archived protobuf.
+    #[serde(rename = "group_invitation")]
+    GroupInvitation {
+        name: Option<String>,
+        caption: Option<String>,
+        /// WhatsApp can retain the deadline after dropping the join credentials.
+        expires: Option<i64>,
+        #[serde(default)]
+        missing_join_fields: bool,
+    },
     /// Unsupported content with a user-facing description.
     Unsupported {
         what: String,
@@ -1082,6 +1204,9 @@ pub struct InteractiveCard {
     pub body: String,
     pub buttons: Vec<InteractiveButton>,
     pub image: Option<Media>,
+    /// The message's own document; carousel cards remain image-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<InteractiveDocument>,
     /// Unrenderable attachments, forms, or missing message text.
     pub needs_phone: bool,
     /// Independent carousel cards, in wire order. No protocol ids or keys.
@@ -1089,6 +1214,14 @@ pub struct InteractiveCard {
     pub carousel: Vec<InteractiveCard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InteractiveDocument {
+    pub media: Media,
+    pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1387,26 +1520,39 @@ impl Content {
         }
     }
 
-    /// The first line of the text the archive search looks at that contains
-    /// `query`, trimmed, or `None` when no line has it. Case and accents do
+    /// The line with the most words of `query`, trimmed, when the text the
+    /// archive search looks at holds them all, or `None`. Case and accents do
     /// not matter, as in the archive's search.
     pub fn text_matching(&self, query: &str) -> Option<String> {
-        let needle = crate::util::search_key(query.trim());
-        if needle.is_empty() {
-            return None;
-        }
-        self.searchable_fields()
+        let terms = crate::util::search_terms(query);
+        let lines: Vec<(&str, String)> = self
+            .searchable_fields()
             .into_iter()
             .flat_map(str::lines)
-            .find(|line| crate::util::search_key(line).contains(&needle))
-            .map(|line| line.trim().to_owned())
+            .map(|line| (line, crate::util::search_key(line)))
+            .collect();
+        let held = |key: &str| terms.iter().filter(|term| key.contains(*term)).count();
+        let all = terms
+            .iter()
+            .all(|term| lines.iter().any(|(_, key)| key.contains(term)));
+        if terms.is_empty() || !all {
+            return None;
+        }
+        // The first of the lines that tie.
+        lines
+            .iter()
+            .min_by_key(|(_, key)| std::cmp::Reverse(held(key)))
+            .map(|(line, _)| line.trim().to_owned())
     }
 
     /// The text fields the archive search matches (its `SEARCHED_TEXT`), so
     /// a preview is built from the same set.
     fn searchable_fields(&self) -> Vec<&str> {
         match self {
-            Self::Text { text, .. } | Self::Interactive { text, .. } => vec![text],
+            Self::Text { text, .. } => vec![text],
+            Self::Interactive { text, .. } => std::iter::once(text.as_str())
+                .chain(self.document_name())
+                .collect(),
             Self::Image { caption, .. } | Self::Video { caption, .. } => {
                 caption.as_deref().into_iter().collect()
             }
@@ -1418,10 +1564,27 @@ impl Content {
             Self::StickerPack { name, caption, .. } => std::iter::once(name.as_str())
                 .chain(caption.as_deref())
                 .collect(),
+            Self::GroupInvitation { name, caption, .. } => {
+                name.iter().chain(caption).map(String::as_str).collect()
+            }
             Self::Poll { question, .. } => vec![question],
             Self::Contact { display_name, .. } => vec![display_name],
             Self::Location { name, .. } => name.as_deref().into_iter().collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The sender's name for a standalone or interactive document.
+    pub fn document_name(&self) -> Option<&str> {
+        match self {
+            Self::Document { file_name, .. } => Some(file_name),
+            Self::Interactive {
+                card: Some(card), ..
+            } => card
+                .document
+                .as_ref()
+                .map(|document| document.file_name.as_str()),
+            _ => None,
         }
     }
 
@@ -1484,7 +1647,15 @@ impl Content {
     /// Whether [`Self::summary`] starts with a content label such as "Photo"
     /// rather than the message's own text.
     pub fn labelled(&self) -> bool {
-        !matches!(self, Self::Text { .. } | Self::Interactive { .. })
+        match self {
+            Self::Interactive {
+                card: Some(card), ..
+            } => card.document.is_some() && card.body.is_empty() && card.buttons.is_empty(),
+            Self::Text { .. }
+            | Self::Interactive { .. }
+            | Self::GroupInvitation { name: Some(_), .. } => false,
+            _ => true,
+        }
     }
 
     /// [`Self::summary`] with its content label in `locale`.
@@ -1560,6 +1731,11 @@ impl Content {
                     "Live location".to_owned()
                 }
             }
+            Self::GroupInvitation { name, .. } => name
+                .as_deref()
+                .and_then(|name| name.lines().next())
+                .unwrap_or("Invited")
+                .to_owned(),
             Self::Contact { display_name, .. } => format!("Contact: {display_name}"),
             Self::Poll { question, .. } => format!("Poll: {question}"),
             Self::DisappearingTimer { seconds } => {
@@ -1615,6 +1791,17 @@ impl Content {
         matches!(self, Self::Unsupported { .. } | Self::PhoneOnly { .. })
     }
 
+    /// Whether this is a missed incoming call or an unanswered outgoing call.
+    pub fn is_missed_call(&self) -> bool {
+        matches!(
+            self,
+            Self::Call {
+                status: CallStatus::Missed | CallStatus::NoAnswer,
+                ..
+            }
+        )
+    }
+
     pub fn media(&self) -> Option<&Media> {
         match self {
             Self::Image { media, .. }
@@ -1624,7 +1811,10 @@ impl Content {
             | Self::Sticker { media, .. } => Some(media),
             Self::Interactive {
                 card: Some(card), ..
-            } => card.image.as_ref(),
+            } => card
+                .image
+                .as_ref()
+                .or_else(|| card.document.as_ref().map(|document| &document.media)),
             _ => None,
         }
     }
@@ -1918,7 +2108,10 @@ impl Content {
             | Self::Sticker { media, .. } => Some(media),
             Self::Interactive {
                 card: Some(card), ..
-            } => card.image.as_mut(),
+            } => card
+                .image
+                .as_mut()
+                .or_else(|| card.document.as_mut().map(|document| &mut document.media)),
             _ => None,
         }
     }
@@ -1959,7 +2152,7 @@ fn video_label(gif: bool, note: bool) -> &'static str {
 /// The labels a summary of content other than text starts with. Summaries
 /// are made in English where the archive and the worker build them, and
 /// [`localized_summary`] translates the label when one is shown.
-const SUMMARY_LABELS: [&str; 26] = [
+const SUMMARY_LABELS: [&str; 27] = [
     "Photo",
     "Video",
     "GIF",
@@ -1969,6 +2162,7 @@ const SUMMARY_LABELS: [&str; 26] = [
     "Document",
     "Sticker",
     "Sticker pack",
+    "Invited",
     "Location",
     "Live location",
     "Live location ended",
@@ -2004,6 +2198,7 @@ fn summary_label(
         "Document" => gettext(locale, "Document"),
         "Sticker" => gettext(locale, "Sticker"),
         "Sticker pack" => gettext(locale, "Sticker pack"),
+        "Invited" => gettext(locale, "Invited"),
         "Location" => gettext(locale, "Location"),
         "Live location" => gettext(locale, "Live location"),
         "Live location ended" => gettext(locale, "Live location ended"),
@@ -2393,8 +2588,10 @@ pub enum CallDirection {
 }
 
 /// The tabs of the picker above the composer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PickerTab {
+    #[default]
     Emoji,
     Gifs,
     Stickers,
@@ -2640,6 +2837,29 @@ pub enum PictureSource {
     Pasted(Arc<Vec<u8>>),
 }
 
+/// What reading a staged file for the editor finds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InspectedPicture {
+    pub width: u32,
+    pub height: u32,
+    pub file: PictureFile,
+}
+
+/// A staged file's bytes as the editor opened on them. The preview, the block
+/// colours and the written edit all come from these, so another picture saved
+/// under the same name meanwhile is never drawn on in its place.
+#[derive(Clone, Debug)]
+pub struct PictureFile {
+    pub hash: String,
+    pub bytes: egui::load::Bytes,
+}
+
+impl PartialEq for PictureFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
+
 /// A staged picture on its way to being cropped and sent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureEdit {
@@ -2647,12 +2867,22 @@ pub struct PictureEdit {
     /// removing another attachment cannot point it at a different picture.
     pub target: crate::app::AttachmentId,
     pub source: PictureSource,
+    /// The source file as the editor opened on it. A pasted picture has none.
+    pub file: Option<PictureFile>,
     /// The source picture's own size, before any turn.
     pub width: u32,
     pub height: u32,
     pub crop: PictureCrop,
     /// Quarter turns clockwise already applied to the source.
     pub turns: u8,
+    /// What has been drawn on the picture, oldest first.
+    pub marks: Vec<Mark>,
+    /// Marks taken back by Undo, the latest last, for Redo to put back.
+    pub undone: Vec<Mark>,
+    /// The mark the pointer is drawing now, until it lets go.
+    pub drawing: Option<Mark>,
+    /// The colours a pixelated region is painted in.
+    pub blocks: BlockColours,
 }
 
 impl PictureEdit {
@@ -2666,11 +2896,123 @@ impl PictureEdit {
         Self {
             target,
             source,
+            file: None,
             width: width.max(1),
             height: height.max(1),
             crop: PictureCrop::full(width, height),
             turns: 0,
+            marks: Vec::new(),
+            undone: Vec::new(),
+            drawing: None,
+            blocks: BlockColours::Unread,
         }
+    }
+
+    /// The editor on a staged file, as it was just read.
+    pub fn of_file(
+        target: crate::app::AttachmentId,
+        path: PathBuf,
+        read: InspectedPicture,
+    ) -> Self {
+        Self {
+            file: Some(read.file),
+            ..Self::new(target, PictureSource::File(path), read.width, read.height)
+        }
+    }
+
+    /// The editor reopened on a picture edited before, with its crop, turn
+    /// and marks as they were left.
+    pub fn reopened(target: crate::app::AttachmentId, origin: PictureOrigin) -> Self {
+        Self {
+            crop: origin.crop,
+            turns: origin.turns,
+            marks: origin.marks,
+            file: origin.file,
+            ..Self::new(target, origin.source, origin.width, origin.height)
+        }
+    }
+
+    /// What applying the edit writes, and what reopening it starts from.
+    pub fn origin(&self) -> PictureOrigin {
+        PictureOrigin {
+            source: self.source.clone(),
+            file: self.file.clone(),
+            width: self.width,
+            height: self.height,
+            crop: self.crop,
+            turns: self.turns,
+            marks: self.marks.clone(),
+        }
+    }
+
+    /// Starts a mark at `at`, in the source's own pixels. The crop tool
+    /// draws nothing. Pixelating asks again for block colours that could not
+    /// be read.
+    pub fn begin_mark(&mut self, brush: Brush, at: Point) {
+        if brush.tool == PictureTool::Pixelate && self.blocks == BlockColours::Failed {
+            self.blocks = BlockColours::Unread;
+        }
+        self.drawing = Mark::start(brush, self.inside(at), self.width, self.height);
+    }
+
+    /// Carries the mark being drawn to `at`. A pen only takes a point once
+    /// it is at least `step` pixels from the last one.
+    pub fn extend_mark(&mut self, at: Point, step: f32) {
+        let at = self.inside(at);
+        if let Some(mark) = &mut self.drawing {
+            mark.extend(at, step);
+        }
+    }
+
+    /// Keeps the mark being drawn, unless it came to nothing. A new mark
+    /// leaves nothing for Redo.
+    pub fn finish_mark(&mut self) {
+        if let Some(mark) = self.drawing.take()
+            && mark.visible(self.width, self.height)
+        {
+            self.marks.push(mark);
+            self.undone.clear();
+        }
+    }
+
+    /// Picks another tool for the brush. The mark being drawn is kept as it
+    /// stands, since only the tool that began it sees the pointer let go.
+    pub fn pick_tool(&mut self, brush: &mut Brush, tool: PictureTool) {
+        if brush.tool != tool {
+            self.finish_mark();
+            brush.tool = tool;
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(mark) = self.marks.pop() {
+            self.undone.push(mark);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(mark) = self.undone.pop() {
+            self.marks.push(mark);
+        }
+    }
+
+    /// Whether the block colours are still to be asked for: only pixelating
+    /// needs them, and reading them decodes the whole picture.
+    pub fn wants_blocks(&self, tool: PictureTool) -> bool {
+        self.blocks == BlockColours::Unread
+            && (tool == PictureTool::Pixelate
+                || self
+                    .marks
+                    .iter()
+                    .any(|mark| matches!(mark, Mark::Pixelate { .. })))
+    }
+
+    /// A point held inside the source picture.
+    fn inside(&self, [x, y]: Point) -> Point {
+        [
+            x.clamp(0.0, self.width as f32),
+            y.clamp(0.0, self.height as f32),
+        ]
     }
 
     /// The source turned to the side the crop is measured in.
@@ -2708,6 +3050,9 @@ impl PictureEdit {
         Self {
             crop: PictureCrop::full(self.width, self.height),
             turns: 0,
+            marks: Vec::new(),
+            undone: Vec::new(),
+            drawing: None,
             ..self
         }
     }
@@ -2719,10 +3064,384 @@ impl PictureEdit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureOrigin {
     pub source: PictureSource,
+    pub file: Option<PictureFile>,
     pub width: u32,
     pub height: u32,
     pub crop: PictureCrop,
     pub turns: u8,
+    /// Kept apart from the pixels, so reopening the picture can still take
+    /// them back.
+    pub marks: Vec<Mark>,
+}
+
+/// A point on a picture being edited, in the source's own pixels before any
+/// turn, so turning or cropping afterwards leaves a mark where it was drawn.
+pub type Point = [f32; 2];
+
+/// What a drag on the picture does in the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureTool {
+    Crop,
+    Pen,
+    Highlighter,
+    Arrow,
+    Rectangle,
+    Pixelate,
+}
+
+impl PictureTool {
+    /// Every tool, in the order the editor offers them.
+    pub const ALL: [Self; 6] = [
+        Self::Crop,
+        Self::Pen,
+        Self::Highlighter,
+        Self::Arrow,
+        Self::Rectangle,
+        Self::Pixelate,
+    ];
+
+    /// Whether the tool draws in an ink and a thickness.
+    pub fn inked(self) -> bool {
+        !matches!(self, Self::Crop | Self::Pixelate)
+    }
+}
+
+/// The editor's fixed choice of colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+    White,
+    Black,
+}
+
+impl Ink {
+    pub const ALL: [Self; 7] = [
+        Self::Red,
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Purple,
+        Self::White,
+        Self::Black,
+    ];
+
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Red => [235, 64, 52],
+            Self::Yellow => [250, 204, 21],
+            Self::Green => [34, 197, 94],
+            Self::Blue => [59, 130, 246],
+            Self::Purple => [168, 85, 247],
+            Self::White => [255, 255, 255],
+            Self::Black => [17, 17, 17],
+        }
+    }
+}
+
+/// A line's weight, measured against the picture's longer side so a mark
+/// looks the same on a small screenshot as on a large photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thickness {
+    Thin,
+    Medium,
+    Thick,
+}
+
+impl Thickness {
+    /// The line's width in the pixels of a picture this big.
+    pub fn pixels(self, width: u32, height: u32) -> f32 {
+        let share = match self {
+            Self::Thin => 0.004,
+            Self::Medium => 0.008,
+            Self::Thick => 0.016,
+        };
+        (width.max(height) as f32 * share).max(2.0)
+    }
+}
+
+/// How many times wider a highlighter is than a pen of the same thickness.
+pub const HIGHLIGHTER_SPREAD: f32 = 3.0;
+/// The highlighter's opacity, so what is under it still reads.
+pub const HIGHLIGHTER_ALPHA: u8 = 102;
+
+/// The editor's drawing choices. The app keeps them for the session, never
+/// in settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Brush {
+    pub tool: PictureTool,
+    pub ink: Ink,
+    pub thickness: Thickness,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self {
+            tool: PictureTool::Pen,
+            ink: Ink::Red,
+            thickness: Thickness::Medium,
+        }
+    }
+}
+
+/// Something drawn on a picture, in the source's own pixels before any turn.
+/// Widths are in the same pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mark {
+    Pen {
+        points: Vec<Point>,
+        ink: Ink,
+        width: f32,
+    },
+    Highlighter {
+        points: Vec<Point>,
+        ink: Ink,
+        width: f32,
+    },
+    Arrow {
+        from: Point,
+        to: Point,
+        ink: Ink,
+        width: f32,
+    },
+    Rectangle {
+        from: Point,
+        to: Point,
+        ink: Ink,
+        width: f32,
+    },
+    /// Every block of `pixel_block`'s side the region touches is painted
+    /// over with its average colour.
+    Pixelate { from: Point, to: Point },
+}
+
+impl Mark {
+    /// The corners of a region of a picture this big that holds all of the
+    /// mark, its width included.
+    pub fn bounds(&self, width: u32, height: u32) -> [Point; 2] {
+        let around = |points: &[Point], room: f32| {
+            points.iter().fold(
+                [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]],
+                |[low, high], [x, y]| {
+                    [
+                        [low[0].min(x - room), low[1].min(y - room)],
+                        [high[0].max(x + room), high[1].max(y + room)],
+                    ]
+                },
+            )
+        };
+        match self {
+            Self::Pen { points, width, .. } | Self::Highlighter { points, width, .. } => {
+                around(points, *width)
+            }
+            Self::Arrow {
+                from, to, width, ..
+            } => {
+                let [one, other] = arrow_barbs(*from, *to, *width);
+                around(&[*from, *to, one, other], *width)
+            }
+            Self::Rectangle {
+                from, to, width, ..
+            } => around(&[*from, *to], *width),
+            Self::Pixelate { from, to } => around(&[*from, *to], pixel_block(width, height) as f32),
+        }
+    }
+
+    /// The mark a drag starting at `at` begins, on a picture this big.
+    fn start(brush: Brush, at: Point, width: u32, height: u32) -> Option<Self> {
+        let ink = brush.ink;
+        let line = brush.thickness.pixels(width, height);
+        Some(match brush.tool {
+            PictureTool::Crop => return None,
+            PictureTool::Pen => Self::Pen {
+                points: vec![at],
+                ink,
+                width: line,
+            },
+            PictureTool::Highlighter => Self::Highlighter {
+                points: vec![at],
+                ink,
+                width: line * HIGHLIGHTER_SPREAD,
+            },
+            PictureTool::Arrow => Self::Arrow {
+                from: at,
+                to: at,
+                ink,
+                width: line,
+            },
+            PictureTool::Rectangle => Self::Rectangle {
+                from: at,
+                to: at,
+                ink,
+                width: line,
+            },
+            PictureTool::Pixelate => Self::Pixelate { from: at, to: at },
+        })
+    }
+
+    fn extend(&mut self, at: Point, step: f32) {
+        match self {
+            Self::Pen { points, .. } | Self::Highlighter { points, .. } => {
+                let far = points
+                    .last()
+                    .is_none_or(|last| (last[0] - at[0]).hypot(last[1] - at[1]) >= step);
+                if far {
+                    points.push(at);
+                }
+            }
+            Self::Arrow { to, .. } | Self::Rectangle { to, .. } | Self::Pixelate { to, .. } => {
+                *to = at;
+            }
+        }
+    }
+
+    /// Whether the mark leaves anything to see on a picture this big: a
+    /// click with the pen leaves a dot, but a shape needs some size, and a
+    /// pixelated region at least one block.
+    fn visible(&self, width: u32, height: u32) -> bool {
+        let sized = |from: &Point, to: &Point| (from[0] - to[0]).hypot(from[1] - to[1]) >= 1.0;
+        match self {
+            Self::Pen { .. } | Self::Highlighter { .. } => true,
+            Self::Arrow { from, to, .. } | Self::Rectangle { from, to, .. } => sized(from, to),
+            Self::Pixelate { from, to } => {
+                sized(from, to) && !pixel_cells(*from, *to, width, height).is_empty()
+            }
+        }
+    }
+
+    /// The colour it is drawn in, straight RGBA, when it has one.
+    pub fn rgba(&self) -> Option<[u8; 4]> {
+        let ([r, g, b], alpha) = match self {
+            Self::Pen { ink, .. } | Self::Arrow { ink, .. } | Self::Rectangle { ink, .. } => {
+                (ink.rgb(), u8::MAX)
+            }
+            Self::Highlighter { ink, .. } => (ink.rgb(), HIGHLIGHTER_ALPHA),
+            Self::Pixelate { .. } => return None,
+        };
+        Some([r, g, b, alpha])
+    }
+}
+
+/// The ends of an arrow's two barbs, which both start at its point.
+pub fn arrow_barbs(from: Point, to: Point, width: f32) -> [Point; 2] {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let length = dx.hypot(dy).max(f32::EPSILON);
+    let head = (width * 4.0).min(length * 0.6);
+    let (ux, uy) = (dx / length, dy / length);
+    let (sin, cos) = std::f32::consts::FRAC_PI_6.sin_cos();
+    [-1.0f32, 1.0].map(|side| {
+        let (rx, ry) = (ux * cos - side * uy * sin, side * ux * sin + uy * cos);
+        [to[0] - rx * head, to[1] - ry * head]
+    })
+}
+
+/// How far the editor is with the colours of its pixelated regions, which are
+/// read from the picture off the interface thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BlockColours {
+    Unread,
+    Reading,
+    Read(std::sync::Arc<PictureBlocks>),
+    Failed,
+}
+
+impl BlockColours {
+    pub fn read(&self) -> Option<&PictureBlocks> {
+        match self {
+            Self::Read(blocks) => Some(blocks),
+            Self::Unread | Self::Reading | Self::Failed => None,
+        }
+    }
+}
+
+/// Every pixelation block's average colour, on the grid `pixel_cells` lays
+/// out. The written picture and the editor's preview both paint from it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureBlocks {
+    block: u32,
+    columns: u32,
+    colours: Vec<[u8; 4]>,
+}
+
+impl PictureBlocks {
+    /// The blocks of a picture this big, each painted by `average` from the
+    /// `[left, top, right, bottom]` region it covers.
+    pub fn new(width: u32, height: u32, average: impl Fn([u32; 4]) -> [u8; 4]) -> Self {
+        let block = pixel_block(width, height);
+        let columns = width.div_ceil(block);
+        let colours = (0..height.div_ceil(block))
+            .flat_map(|row| {
+                (0..columns).map(move |column| {
+                    let (x, y) = (column * block, row * block);
+                    [x, y, (x + block).min(width), (y + block).min(height)]
+                })
+            })
+            .map(average)
+            .collect();
+        Self {
+            block,
+            columns,
+            colours,
+        }
+    }
+
+    /// The straight RGBA colour of a cell `pixel_cells` gave.
+    pub fn colour(&self, [left, top, ..]: [u32; 4]) -> Option<[u8; 4]> {
+        let at = (top / self.block) * self.columns + left / self.block;
+        self.colours.get(at as usize).copied()
+    }
+}
+
+/// The side of a pixelated block in a picture this big, in its pixels.
+pub fn pixel_block(width: u32, height: u32) -> u32 {
+    (width.max(height) / 60).max(8)
+}
+
+/// The blocks a pixelated region covers, as `[left, top, right, bottom]` in
+/// the source's pixels: the region grown out to whole blocks of a grid that
+/// starts at the picture's corner, and kept inside the picture.
+pub fn pixel_cells(from: Point, to: Point, width: u32, height: u32) -> Vec<[u32; 4]> {
+    let block = pixel_block(width, height);
+    let span = |a: f32, b: f32, limit: u32| {
+        let low = (a.min(b).max(0.0) as u32 / block) * block;
+        let high = (a.max(b).max(0.0).ceil() as u32).min(limit);
+        (low, high)
+    };
+    let (left, right) = span(from[0], to[0], width);
+    let (top, bottom) = span(from[1], to[1], height);
+    let mut cells = Vec::new();
+    for y in (top..bottom).step_by(block as usize) {
+        for x in (left..right).step_by(block as usize) {
+            cells.push([x, y, (x + block).min(width), (y + block).min(height)]);
+        }
+    }
+    cells
+}
+
+/// Where a point of the source is once the picture is turned `turns`
+/// quarters clockwise. `width` and `height` are the source's own.
+pub fn turned_point([x, y]: Point, turns: u8, width: u32, height: u32) -> Point {
+    let (w, h) = (width as f32, height as f32);
+    match turns % 4 {
+        1 => [h - y, x],
+        2 => [w - x, h - y],
+        3 => [y, w - x],
+        _ => [x, y],
+    }
+}
+
+/// The source's point that a point of the turned picture shows.
+pub fn unturned_point([x, y]: Point, turns: u8, width: u32, height: u32) -> Point {
+    let (w, h) = (width as f32, height as f32);
+    match turns % 4 {
+        1 => [y, h - x],
+        2 => [w - x, h - y],
+        3 => [w - y, x],
+        _ => [x, y],
+    }
 }
 
 /// A picture on its way to becoming a sticker.
@@ -2837,6 +3556,7 @@ pub enum Dialog {
     ConfirmRemoveAccount(AccountId),
     /// Confirms emptying one account's media cache.
     ConfirmClearMediaCache(AccountId),
+    ConfirmClearCallLog(AccountId),
     /// Phone number used for pairing-code linking.
     PairWithPhone,
     /// Contacts and the self-chat shortcut.
@@ -2891,6 +3611,8 @@ pub enum Dialog {
     CreatePoll(ChatId),
     /// Picks the spot to send, from coordinates or a map link.
     SendLocation(ChatId),
+    /// Picks a contact to send to the chat as a contact card.
+    SendContact(ChatId),
     PollResults {
         chat: ChatId,
         message: String,
@@ -2922,12 +3644,20 @@ pub enum Dialog {
         chat: ChatId,
         member: ChatId,
     },
+    /// Asks before placing a call while a proxy is set: call audio and
+    /// video travel over UDP straight to WhatsApp's relays, around it.
+    ConfirmCallWithoutProxy {
+        chat: ChatId,
+        video: bool,
+        proxy: crate::proxy::CallProxyKey,
+    },
     /// Asks before joining a call link, whose text or button may say
     /// something else, since joining turns on the microphone (and the
     /// camera for a video link).
     ConfirmJoinCallLink {
         token: String,
         video: bool,
+        proxy: Option<crate::proxy::CallProxyKey>,
     },
 }
 
@@ -3001,10 +3731,17 @@ impl MessageReceipts {
     }
 }
 
-/// A group invite link being previewed or joined.
+/// Public links and invitations addressed to one recipient use different WhatsApp operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InviteTarget {
+    Link(String),
+    Message { chat: ChatId, id: String },
+}
+
+/// A group invitation being previewed or joined.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupInvite {
-    pub code: String,
+    pub target: InviteTarget,
     pub state: InviteState,
 }
 
@@ -3022,7 +3759,7 @@ pub struct InviteInfo {
     pub id: ChatId,
     pub subject: String,
     pub description: Option<String>,
-    pub members: usize,
+    pub members: Option<usize>,
     /// Admins approve new members before they join.
     pub approval: bool,
 }
@@ -3066,6 +3803,29 @@ pub fn forward_limit(frequently_forwarded: bool) -> usize {
         1
     } else {
         FORWARD_LIMIT
+    }
+}
+
+/// How long a pinned message stays pinned, matching WhatsApp's choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinDuration {
+    Hours24,
+    #[default]
+    Days7,
+    Days30,
+}
+
+impl PinDuration {
+    /// Choices in the order WhatsApp presents them.
+    pub const ALL: [Self; 3] = [Self::Hours24, Self::Days7, Self::Days30];
+
+    /// Length in seconds, matching `whatsapp_rust::send::PinDuration`.
+    pub const fn secs(self) -> i64 {
+        match self {
+            Self::Hours24 => 86_400,
+            Self::Days7 => 604_800,
+            Self::Days30 => 2_592_000,
+        }
     }
 }
 
@@ -3135,8 +3895,16 @@ pub enum Action {
     FetchStatusVideo {
         id: String,
     },
+    /// Places a call the reader agreed may skip the proxy.
+    CallWithoutProxy {
+        chat: ChatId,
+        video: bool,
+        proxy: crate::proxy::CallProxyKey,
+    },
     /// Answers the ringing incoming call.
     AnswerCall,
+    /// Confirms answering this generation around the proxy.
+    AnswerCallWithoutProxy(u64, crate::proxy::CallProxyKey),
     /// Declines the ringing incoming call.
     DeclineCall,
     /// Ends the current call.
@@ -3166,6 +3934,10 @@ pub enum Action {
         name: String,
         dismiss_dialog: bool,
     },
+    /// The reader followed a link to this chat: its first history load may
+    /// ask the phone even with Fetch older history off. Queued beside the
+    /// `StartChat` it belongs to, so both run in the same account (#842).
+    IntendChatHistory(ChatId),
     /// Puts a template in the named chat's composer without sending it, the
     /// way a share link's `text=` asks. Carries the chat it belongs to, since
     /// a chat the app refuses to open must not put its text in another one.
@@ -3211,6 +3983,20 @@ pub enum Action {
         /// Quoted message, in this chat or, for a private reply, in its group.
         quoting: Option<ReplyTarget>,
     },
+    /// Asks before sending the contact picked in the Send contact dialog.
+    PickContact(ChatId),
+    /// Returns from that question to the list, keeping its search.
+    BackToContacts,
+    /// Sends one of the reader's contacts as a contact card.
+    SendContact {
+        /// The account and chat the picker was opened for.
+        account: AccountId,
+        chat: ChatId,
+        /// The contact's id, a phone-number address.
+        contact: ChatId,
+        /// The name the card shows: how the contact is named here.
+        name: String,
+    },
     ReplyInteractive {
         chat: ChatId,
         message: String,
@@ -3236,6 +4022,7 @@ pub enum Action {
         composing: bool,
     },
     MarkRead(ChatId),
+    MarkAllRead,
     /// Marks a read chat unread, here and on the phone; does not invent a
     /// pending count.
     MarkUnread(ChatId),
@@ -3324,6 +4111,14 @@ pub enum Action {
     StartRecording,
     CancelRecording,
     SendRecording,
+    /// Pauses the voice recording, keeping what it has so far, or records
+    /// again after a pause.
+    PauseRecording,
+    ResumeRecording,
+    /// Plays or pauses what a paused recording has so far.
+    PlayRecording,
+    /// Plays a paused recording from a fraction from 0 to 1.
+    SeekRecording(f32),
     /// Drops a voice message the worker refused to send.
     DiscardUnsentVoice,
     /// Opens a downloaded image in ZapFast's native preview. Only the file
@@ -3388,9 +4183,12 @@ pub enum Action {
     JoinCallLink {
         token: String,
         video: bool,
+        proxy: Option<crate::proxy::CallProxyKey>,
     },
     CopyText(String),
     CopyImage(PathBuf),
+    /// Copies a downloaded file (such as a video) to the system clipboard's file list.
+    CopyFile(PathBuf),
     /// Closes the toast at this index. Only errors wait to be dismissed.
     DismissToast(usize),
     /// Starts a reply to a message in the open chat.
@@ -3611,10 +4409,11 @@ pub enum Action {
     ClearChat(ChatId),
     SetPinned(ChatId, bool),
     /// Pins or unpins one message for everyone in the chat.
+    /// `Some(duration)` pins for that length; `None` unpins.
     SetMessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<PinDuration>,
     },
     /// Marks a chat as a favorite, or removes the mark, here and on the phone.
     SetFavorite(ChatId, bool),
@@ -3624,6 +4423,7 @@ pub enum Action {
     SetChatFilter(ChatFilter),
     /// Picks the chip the Calls page's history shows.
     SetCallFilter(CallFilter),
+    ClearCallLog(AccountId),
     /// Picks the label the chat list shows; `None` shows every chat.
     SelectLabel(Option<String>),
     /// Refreshes WhatsApp Communities and their linked subgroups from the server.
@@ -3683,6 +4483,11 @@ pub enum Action {
     },
     /// Mutes (`true`) or unmutes every followed channel.
     MuteAllChannels(bool),
+    /// Opens a private invitation from the conversation without joining.
+    ViewGroupInvitation {
+        chat: ChatId,
+        id: String,
+    },
     /// Joins the group of the invite being previewed.
     JoinGroup,
     /// Gives the New chat dialog's contacts check boxes, to make a group.
@@ -3929,6 +4734,8 @@ pub enum Action {
     ApplyPictureEdit,
     /// Closes the cropper, leaving the staged picture as it was.
     CancelPictureEdit,
+    /// Read the colours the open editor paints pixelated regions in.
+    SamplePicture,
     /// Removes all pending attachments and keeps the composer draft.
     ClearPending,
 }
@@ -4042,6 +4849,18 @@ mod tests {
             None,
             "an empty query matches nothing"
         );
+        let words = super::Content::text("Oi!\nA reunião é hoje\nReunião de março");
+        assert_eq!(
+            words.text_matching("marco reuniao").as_deref(),
+            Some("Reunião de março"),
+            "the line with the most words"
+        );
+        assert_eq!(
+            words.text_matching("marco hoje").as_deref(),
+            Some("A reunião é hoje"),
+            "the first of two lines with one word each"
+        );
+        assert_eq!(words.text_matching("marco zebra"), None, "every word");
         // A caption is searched too, and previewed the same way.
         let photo = super::Content::Image {
             motion: None,
@@ -4357,6 +5176,202 @@ mod tests {
         assert_eq!(edit.turns, 0, "the turn goes back too");
         assert_eq!(edit.displayed_size(), (800, 600));
         assert_eq!(edit.crop, PictureCrop::full(800, 600));
+    }
+
+    fn pen() -> super::Brush {
+        super::Brush::default()
+    }
+
+    fn drawn(edit: &mut PictureEdit, from: super::Point, to: super::Point) {
+        edit.begin_mark(pen(), from);
+        edit.extend_mark(to, 1.0);
+        edit.finish_mark();
+    }
+
+    #[test]
+    fn a_point_turned_and_turned_back_lands_where_it_started() {
+        use super::{turned_point, unturned_point};
+        let (width, height) = (800, 600);
+        let point = [100.0, 50.0];
+        // A quarter clockwise puts the top-left corner at the top right of
+        // a picture 600 wide.
+        assert_eq!(turned_point([0.0, 0.0], 1, width, height), [600.0, 0.0]);
+        assert_eq!(turned_point(point, 1, width, height), [550.0, 100.0]);
+        assert_eq!(turned_point(point, 2, width, height), [700.0, 550.0]);
+        assert_eq!(turned_point(point, 3, width, height), [50.0, 700.0]);
+        for turns in 0..8 {
+            let shown = turned_point(point, turns, width, height);
+            assert_eq!(
+                unturned_point(shown, turns, width, height),
+                point,
+                "{turns}"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_takes_the_latest_mark_back_and_redo_returns_it() {
+        let mut edit =
+            PictureEdit::new(0, PictureSource::File(PathBuf::from("photo.jpg")), 800, 600);
+        drawn(&mut edit, [10.0, 10.0], [20.0, 20.0]);
+        drawn(&mut edit, [30.0, 30.0], [40.0, 40.0]);
+        assert_eq!(edit.marks.len(), 2);
+        let latest = edit.marks[1].clone();
+        edit.undo();
+        assert_eq!(edit.marks.len(), 1);
+        edit.redo();
+        assert_eq!(edit.marks.last(), Some(&latest));
+        edit.undo();
+        edit.undo();
+        edit.undo();
+        assert!(edit.marks.is_empty(), "nothing left to undo");
+        edit.redo();
+        assert_eq!(edit.marks.len(), 1, "the oldest comes back first");
+        drawn(&mut edit, [50.0, 50.0], [60.0, 60.0]);
+        edit.redo();
+        assert_eq!(edit.marks.len(), 2);
+        assert!(edit.undone.is_empty());
+    }
+
+    #[test]
+    fn picking_another_tool_keeps_the_mark_being_drawn() {
+        let mut edit =
+            PictureEdit::new(0, PictureSource::File(PathBuf::from("photo.jpg")), 800, 600);
+        let mut brush = pen();
+        edit.begin_mark(brush, [10.0, 10.0]);
+        edit.extend_mark([20.0, 20.0], 1.0);
+        edit.pick_tool(&mut brush, super::PictureTool::Pen);
+        assert!(edit.drawing.is_some(), "the tool in use goes on drawing");
+        edit.pick_tool(&mut brush, super::PictureTool::Crop);
+        assert_eq!(brush.tool, super::PictureTool::Crop);
+        assert!(edit.drawing.is_none());
+        assert_eq!(edit.marks.len(), 1, "the line so far is kept");
+        edit.undo();
+        assert!(edit.marks.is_empty(), "and Undo takes it back");
+    }
+
+    #[test]
+    fn marks_stay_inside_the_picture_and_shapes_need_some_size() {
+        let mut edit =
+            PictureEdit::new(0, PictureSource::File(PathBuf::from("photo.jpg")), 800, 600);
+        let arrow = super::Brush {
+            tool: super::PictureTool::Arrow,
+            ..pen()
+        };
+        edit.begin_mark(arrow, [5.0, 5.0]);
+        edit.finish_mark();
+        assert!(edit.marks.is_empty(), "a click draws no arrow");
+        edit.begin_mark(arrow, [-50.0, 5.0]);
+        edit.extend_mark([900.0, 700.0], 1.0);
+        edit.finish_mark();
+        assert!(matches!(
+            edit.marks[0],
+            super::Mark::Arrow {
+                from: [0.0, 5.0],
+                to: [800.0, 600.0],
+                ..
+            }
+        ));
+        edit.begin_mark(pen(), [5.0, 5.0]);
+        edit.finish_mark();
+        assert_eq!(edit.marks.len(), 2);
+        edit.begin_mark(
+            super::Brush {
+                tool: super::PictureTool::Crop,
+                ..pen()
+            },
+            [5.0, 5.0],
+        );
+        assert!(edit.drawing.is_none());
+    }
+
+    /// A drag along the picture's top edge spans no rows, so it pixelates
+    /// nothing and leaves nothing to undo.
+    #[test]
+    fn a_pixelated_region_without_a_block_is_not_kept() {
+        let mut edit =
+            PictureEdit::new(0, PictureSource::File(PathBuf::from("photo.jpg")), 800, 600);
+        let pixelate = super::Brush {
+            tool: super::PictureTool::Pixelate,
+            ..pen()
+        };
+        edit.begin_mark(pixelate, [10.0, -5.0]);
+        edit.extend_mark([200.0, -40.0], 1.0);
+        edit.finish_mark();
+        assert!(edit.marks.is_empty(), "nothing pixelated along the edge");
+        edit.begin_mark(pixelate, [10.0, 0.0]);
+        edit.extend_mark([200.0, 3.0], 1.0);
+        edit.finish_mark();
+        assert_eq!(edit.marks.len(), 1, "a sliver still covers a row of blocks");
+    }
+
+    #[test]
+    fn reset_takes_the_marks_away_and_a_turn_keeps_them() {
+        let mut edit =
+            PictureEdit::new(0, PictureSource::File(PathBuf::from("photo.jpg")), 800, 600);
+        drawn(&mut edit, [10.0, 10.0], [20.0, 20.0]);
+        drawn(&mut edit, [30.0, 30.0], [40.0, 40.0]);
+        edit.undo();
+        let turned = edit.clone().turned(true);
+        assert_eq!(turned.marks, edit.marks, "marks are in the source's pixels");
+        let reset = turned.reset();
+        assert!(reset.marks.is_empty());
+        assert!(reset.undone.is_empty(), "nothing to redo after a reset");
+    }
+
+    #[test]
+    fn reopening_an_edit_keeps_its_marks() {
+        let mut edit =
+            PictureEdit::new(3, PictureSource::File(PathBuf::from("photo.jpg")), 800, 600)
+                .turned(true);
+        drawn(&mut edit, [10.0, 10.0], [20.0, 20.0]);
+        let again = PictureEdit::reopened(3, edit.origin());
+        assert_eq!(again.marks, edit.marks);
+        assert_eq!((again.turns, again.crop), (edit.turns, edit.crop));
+    }
+
+    #[test]
+    fn lines_keep_their_weight_against_the_picture() {
+        use super::Thickness;
+        assert_eq!(Thickness::Medium.pixels(1000, 400), 8.0);
+        assert_eq!(Thickness::Thick.pixels(300, 2000), 32.0);
+        assert_eq!(
+            Thickness::Thin.pixels(100, 100),
+            2.0,
+            "never thinner than 2"
+        );
+    }
+
+    #[test]
+    fn pixelated_blocks_cover_the_region_on_the_pictures_grid() {
+        use super::{pixel_block, pixel_cells};
+        assert_eq!(pixel_block(100, 100), 8);
+        assert_eq!(pixel_block(1200, 900), 20);
+        // From the middle of one block to the middle of another: both whole.
+        let cells = pixel_cells([12.0, 3.0], [21.0, 9.0], 100, 100);
+        assert_eq!(
+            cells,
+            [
+                [8, 0, 16, 8],
+                [16, 0, 24, 8],
+                [8, 8, 16, 16],
+                [16, 8, 24, 16]
+            ]
+        );
+        // Dragged backwards, and past the edge, the blocks stay inside.
+        let edge = pixel_cells([100.0, 100.0], [95.0, 97.0], 100, 100);
+        assert_eq!(edge, [[88, 96, 96, 100], [96, 96, 100, 100]]);
+    }
+
+    #[test]
+    fn an_arrows_barbs_spread_back_from_its_point() {
+        let [left, right] = super::arrow_barbs([0.0, 0.0], [100.0, 0.0], 5.0);
+        assert!(left[0] < 100.0 && right[0] < 100.0);
+        assert!(
+            (left[1] + right[1]).abs() < 1e-4,
+            "symmetric about the shaft"
+        );
+        assert!((left[0] - (100.0 - 20.0 * 30f32.to_radians().cos())).abs() < 1e-3);
     }
 
     use super::*;
@@ -4854,6 +5869,7 @@ mod tests {
         // A text message that reads like the label is the sender's words.
         let words = LastMessage {
             from_me: false,
+            missed_call: false,
             sender: "1@s.whatsapp.net".into(),
             sender_name: None,
             summary: "Unsupported message: please call".into(),
@@ -4893,6 +5909,7 @@ mod tests {
             summary: "Photo: look".into(),
             full: "Photo: look\nagain".into(),
             labelled,
+            missed_call: false,
             status: Delivery::Read,
         };
         assert_eq!(last(true).full_in(Locale::Spanish), "Foto: look\nagain");
