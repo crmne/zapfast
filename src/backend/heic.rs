@@ -68,6 +68,8 @@ async fn in_turn<T: Send + 'static>(
 fn converted(path: &Path) -> Result<Edited, String> {
     let bytes = read(path)?;
     if let Some(extension) = misnamed(&bytes) {
+        // One that is broken cannot go as a picture either.
+        crate::bounded_image::decode_photo(&bytes)?;
         return Ok(Edited { bytes, extension });
     }
     picture_edit::encode(&crate::bounded_image::decode_heic(&bytes)?)
