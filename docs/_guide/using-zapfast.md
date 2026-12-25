@@ -319,8 +319,6 @@ The sticker is a 512 × 512 WebP under WhatsApp's 100 KB limit.
 
 Paste a picture or copied files, drop files on the window, or select them with
 the paperclip.
-On macOS and Windows, to send files to another chat, hold them over that chat
-in the list: it opens after a moment, ready for the drop.
 On Wayland, attachment paste uses the window's native clipboard, including
 inside Flatpak without an X11 connection.
 A pasted or dropped attachment is ready at once, so the send key sends it even
@@ -328,6 +326,12 @@ when pressed straight after pasting, and a quick Ctrl+V tap pastes a picture
 just as a held one does. Other text fields, such as search, paste only text,
 and nothing is staged while a menu, the picker, a recording, or a full-size
 video is open.
+
+**Development builds** can take files you are dragging to another chat, on
+Linux, macOS and Windows: hold them over that chat in the list, and it opens
+after a moment, ready for the drop. It is marked as read, as when you click it.
+While you edit a message, record, or select messages, the open chat stays.
+
 Staged files open a review area below the chat header. The selected photo
 is shown large and fitted whole; other files show their name and size. A
 picture with a side past the largest texture the graphics card takes (4096
