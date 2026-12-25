@@ -6665,6 +6665,24 @@ fn bubble_frame(
     let keyboard_clicked =
         bubble.clicked() && bubble.has_focus() && !ui.input(|input| input.pointer.any_click());
     let popup_id = bubble_id.with("popup");
+    // Text selected from this press on is this message's (#1462).
+    if let Some(pointer) = ui.input(|input| {
+        input
+            .pointer
+            .button_pressed(egui::PointerButton::Primary)
+            .then(|| input.pointer.interact_pos())
+            .flatten()
+    }) && inner.response.rect.contains(pointer)
+        && viewport.contains(pointer)
+        && ui
+            .ctx()
+            .layer_id_at(pointer)
+            .is_none_or(|layer| layer == bubble.layer_id)
+    {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(crate::transcript::pressed_message_id(), popup_id);
+        });
+    }
     let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     // A menu opened without the pointer stays beside its message for as
     // long as it is open, not only in the frame that opened it: the
@@ -6748,15 +6766,18 @@ fn bubble_frame(
         .data_mut(|data| data.insert_temp(keys_menu_id(popup_id), keys_menu));
     if right_clicked {
         ui.ctx().data_mut(|data| {
-            for (from, to) in [
-                (right_clicked_link_id(), context_link_id(popup_id)),
-                (
-                    crate::transcript::selected_text_id(),
-                    context_selection_id(popup_id),
-                ),
+            let link = data.get_temp::<String>(right_clicked_link_id());
+            data.remove::<String>(right_clicked_link_id());
+            // Words selected in another message are not this one's.
+            let selected = data
+                .get_temp::<crate::transcript::SelectedText>(crate::transcript::selected_text_id())
+                .filter(|selected| selected.message == popup_id)
+                .map(|selected| selected.text);
+            data.remove::<crate::transcript::SelectedText>(crate::transcript::selected_text_id());
+            for (text, to) in [
+                (link, context_link_id(popup_id)),
+                (selected, context_selection_id(popup_id)),
             ] {
-                let text = data.get_temp::<String>(from);
-                data.remove::<String>(from);
                 if let Some(text) = text {
                     data.insert_temp(to, text);
                 } else {
@@ -15505,6 +15526,14 @@ END:VCARD"
         msg: &Message,
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, Vec<Action>) {
+        run_bubbles(ctx, &[msg], events)
+    }
+
+    fn run_bubbles(
+        ctx: &egui::Context,
+        messages: &[&Message],
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<Action>) {
         let mut actions = Vec::new();
         let mut output = None;
         with_still_view(|view| {
@@ -15515,18 +15544,20 @@ END:VCARD"
                     ..Default::default()
                 },
                 |ui| {
-                    bubble(
-                        ui,
-                        view,
-                        msg,
-                        None,
-                        RunPlace {
-                            show_sender: false,
-                            show_avatar: false,
-                            tailed: false,
-                        },
-                        &mut actions,
-                    );
+                    for msg in messages {
+                        bubble(
+                            ui,
+                            view,
+                            msg,
+                            None,
+                            RunPlace {
+                                show_sender: false,
+                                show_avatar: false,
+                                tailed: false,
+                            },
+                            &mut actions,
+                        );
+                    }
                 },
             );
             out.textures_delta.clear();
@@ -15622,6 +15653,69 @@ END:VCARD"
         }
         assert_eq!(copies().as_deref(), Some("today"));
         assert_eq!(copies().as_deref(), Some(text), "the selection is over");
+    }
+
+    /// Words selected in one message are not copied from the menu of another
+    /// that happens to have them too (#1462).
+    #[test]
+    fn copy_text_leaves_out_a_selection_in_another_message() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let texts = ["Meet me at noon today", "Lunch is on me today"];
+        ctx.add_plugin(crate::transcript::CopyAnnotator {
+            rows: std::sync::Arc::new(std::sync::Mutex::new(
+                texts
+                    .iter()
+                    .map(|text| crate::transcript::Row {
+                        body: (*text).to_owned(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            )),
+        });
+        let [mut first, mut second] = texts.map(|text| message(Content::text(text)));
+        first.id = "first".into();
+        second.id = "second".into();
+        let run = |events| run_bubbles(&ctx, &[&first, &second], events);
+        run(Vec::new());
+        let word = |msg: &Message| {
+            let body = ctx
+                .data(|data| {
+                    data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", &msg.id).with("body"))
+                })
+                .expect("body rect");
+            pos2(body.right() - 12.0, body.center().y)
+        };
+        let select = |msg: &Message| {
+            // Let an earlier click grow old, or this would be a triple click.
+            for _ in 0..60 {
+                run(Vec::new());
+            }
+            for _ in 0..2 {
+                run(click_events(word(msg), egui::PointerButton::Primary));
+            }
+            for _ in 0..3 {
+                run(Vec::new());
+            }
+        };
+        let copy = |msg: &Message| {
+            run(click_events(word(msg), egui::PointerButton::Secondary));
+            let (menu, _) = run(Vec::new());
+            let item = menu_button_rect(&menu, "Copy text").expect("the menu is open");
+            let (_, actions) = run(click_events(item.center(), egui::PointerButton::Primary));
+            run(Vec::new());
+            actions.into_iter().find_map(|action| match action {
+                Action::CopyText(copied) => Some(copied),
+                _ => None,
+            })
+        };
+        select(&first);
+        assert_eq!(copy(&second).as_deref(), Some(texts[1]));
+        select(&first);
+        assert_eq!(copy(&first).as_deref(), Some("today"));
+        select(&second);
+        assert_eq!(copy(&second).as_deref(), Some("today"));
     }
 
     #[test]
