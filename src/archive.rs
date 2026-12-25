@@ -48,6 +48,8 @@ pub struct Removed {
     pub existed: bool,
     /// Attachment paths the removed messages pointed at.
     pub media: Vec<PathBuf>,
+    /// Whether starred messages survived the clear in the archive.
+    pub kept_starred: bool,
 }
 
 /// Recent phone sticker metadata, last-used time, and optional local file.
@@ -1815,8 +1817,11 @@ impl Archive {
         transaction.execute(
             "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
              SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list
-             FROM messages WHERE chat = ?1 AND timestamp > COALESCE(
-                (SELECT through FROM chat_removals WHERE chat = ?2), -1)
+             FROM messages WHERE chat = ?1 AND (
+                timestamp > COALESCE((SELECT through FROM chat_removals WHERE chat = ?2), -1)
+                OR EXISTS (SELECT 1 FROM stars s
+                    WHERE s.chat = messages.chat AND s.id = messages.id AND s.starred = 1)
+             )
              ON CONFLICT(chat, id) DO UPDATE SET
                 content = CASE WHEN excluded.edited > messages.edited THEN excluded.content ELSE messages.content END,
                 sender_name = COALESCE(messages.sender_name, excluded.sender_name),
@@ -2793,13 +2798,13 @@ impl Archive {
         delete_starred: bool,
     ) -> Result<Removed> {
         let transaction = Batch::begin(&self.connection)?;
-        let through = self
+        let barrier = self
             .removal_point(chat)?
             .map_or(through, |old| old.max(through));
         self.connection.execute(
             "INSERT INTO chat_removals (chat, through) VALUES (?1, ?2)
              ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through)",
-            params![chat, through],
+            params![chat, barrier],
         )?;
         let keep_starred = !delete && !delete_starred;
         let newer: bool = self.connection.query_row(
@@ -2842,7 +2847,7 @@ impl Archive {
                 &format!("DELETE FROM messages AS m WHERE {filter}"),
                 params![chat, through],
             )?;
-            media.retain(|file| !self.file_in_use(file).unwrap_or(true));
+            self.drop_referenced_media(&mut media)?;
             let existed = if newer {
                 self.connection.execute(
                     "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages
@@ -2862,7 +2867,11 @@ impl Archive {
                     params![chat],
                 )? > 0
             };
-            Removed { existed, media }
+            Removed {
+                existed,
+                media,
+                kept_starred,
+            }
         } else if delete {
             self.delete_chat(chat)?
         } else {
@@ -2897,7 +2906,11 @@ impl Archive {
             .execute("DELETE FROM chats WHERE id = ?1", params![chat])?
             > 0;
         self.purge_chat_rows(chat)?;
-        Ok(Removed { existed, media })
+        Ok(Removed {
+            existed,
+            media,
+            kept_starred: false,
+        })
     }
 
     /// Removes a chat's unstarred messages while keeping the chat itself,
@@ -2928,7 +2941,7 @@ impl Archive {
             &format!("DELETE FROM messages AS m WHERE {filter}"),
             params![chat],
         )?;
-        media.retain(|file| !self.file_in_use(file).unwrap_or(true));
+        self.drop_referenced_media(&mut media)?;
         self.connection
             .execute("DELETE FROM drafts WHERE chat = ?1", params![chat])?;
         let existed = self.connection.execute(
@@ -2937,7 +2950,11 @@ impl Archive {
                  WHERE id = ?1",
             params![chat],
         )? > 0;
-        Ok(Removed { existed, media })
+        Ok(Removed {
+            existed,
+            media,
+            kept_starred: true,
+        })
     }
 
     /// Removes every message and chat-scoped row while keeping the chat row.
@@ -2950,7 +2967,11 @@ impl Archive {
             params![chat],
         )? > 0;
         self.purge_chat_rows(chat)?;
-        Ok(Removed { existed, media })
+        Ok(Removed {
+            existed,
+            media,
+            kept_starred: false,
+        })
     }
 
     /// Drops every chat-scoped row outside the `chats` table itself.
@@ -3159,6 +3180,18 @@ impl Archive {
                                        WHERE json_extract(c.value, '$.image.path') = ?3)))",
             )?
             .query_row(params![chats, id, file.to_string_lossy()], |row| row.get(0))
+    }
+
+    /// Drops paths from `media` that are still referenced by any surviving
+    /// message in one pass, avoiding per-file scans when clearing large chats.
+    fn drop_referenced_media(&self, media: &mut Vec<PathBuf>) -> Result<()> {
+        if media.is_empty() {
+            return Ok(());
+        }
+        let in_use: std::collections::HashSet<PathBuf> =
+            self.cached_media("1=1", [])?.into_iter().collect();
+        media.retain(|file| !in_use.contains(file));
+        Ok(())
     }
 
     /// Attachment paths of the messages matching `filter` (over `messages m`),
@@ -6350,7 +6383,24 @@ pub(crate) mod tests {
         assert_eq!(row.unread, 0);
         assert!(row.last.is_some());
 
-        // Phone clear with delete_starred=true removes the remaining starred message too.
+        // An earlier delete_starred=true cutoff (100) must not delete the
+        // starred message at 200 even though the replay barrier stays at 300.
+        let earlier = archive
+            .clear_chat_through(chat, 100, true)
+            .expect("earlier delete_starred clear");
+        assert!(earlier.media.is_empty());
+        assert_eq!(archive.removal_point(chat).expect("barrier"), Some(300));
+        assert_eq!(
+            archive
+                .messages(chat, None, 50)
+                .expect("messages")
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            ["starred"]
+        );
+
+        // Phone clear with delete_starred=true through 300 removes the remaining starred message too.
         let removed_all = archive
             .clear_chat_through(chat, 300, true)
             .expect("clear deleting starred");
@@ -6373,6 +6423,31 @@ pub(crate) mod tests {
                 .expect("still listed")
                 .last
                 .is_none()
+        );
+
+        // Mapping a LID chat to its phone chat preserves starred messages
+        // retained behind the LID chat's clear cutoff.
+        let lid = "77@lid";
+        let phone = "5511999990000@s.whatsapp.net";
+        archive.ensure_chat(lid, "Ada").expect("lid chat");
+        archive
+            .insert_message(&message(lid, "m100", 100, false), None)
+            .expect("insert");
+        archive.star(lid, "m100", 110).expect("star");
+        archive.clear_chat_through(lid, 200, false).expect("clear");
+        archive.put_lid("77", "5511999990000").expect("put_lid");
+        let moved: Vec<String> = archive
+            .messages(phone, None, 50)
+            .expect("phone messages")
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(moved, ["m100"]);
+        assert!(
+            archive
+                .starred_ids(phone)
+                .expect("phone stars")
+                .contains("m100")
         );
     }
 

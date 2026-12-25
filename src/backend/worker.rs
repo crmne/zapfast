@@ -2876,6 +2876,7 @@ impl Worker {
                             chat: chat.to_owned(),
                             through,
                             delete_starred: true,
+                            kept_starred: false,
                         });
                         self.emit_chat(chat);
                         // The older pictures, documents and links went with
@@ -2916,6 +2917,7 @@ impl Worker {
                         chat: chat.to_owned(),
                         through,
                         delete_starred,
+                        kept_starred: removed.kept_starred,
                     });
                     self.emit_chat(chat);
                     self.emit(Event::ChatSharedChanged(chat.to_owned()));
@@ -32969,6 +32971,7 @@ mod chat_removal_tests {
             Event::ChatCleared {
                 chat,
                 delete_starred: false,
+                kept_starred: true,
                 ..
             } if chat == CHAT
         )));
@@ -32982,6 +32985,7 @@ mod chat_removal_tests {
             Event::ChatCleared {
                 chat,
                 delete_starred: true,
+                kept_starred: false,
                 ..
             } if chat == CHAT
         )));
