@@ -3136,6 +3136,36 @@ impl Worker {
         });
     }
 
+    fn deactivate_community(&mut self, request: u64, community: ChatId) {
+        let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
+        else {
+            self.emit(Event::CommunityDeactivated {
+                request,
+                community,
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
+            });
+            return;
+        };
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            let error = client
+                .community()
+                .deactivate(&community_jid)
+                .await
+                .err()
+                .map(|error| error.to_string());
+            let _ = commands.send(Command::DeactivateCommunityResult {
+                session,
+                request,
+                community,
+                error,
+            });
+        });
+    }
+
     /// Every label in creation order, so the UI can draw tabs and menus.
     fn emit_labels(&self) {
         match self.archive.labels() {
@@ -10929,6 +10959,27 @@ impl Worker {
                 community,
                 subgroup,
             } => self.join_community_subgroup(community, subgroup),
+            Command::DeactivateCommunity { request, community } => {
+                self.deactivate_community(request, community);
+            }
+            Command::DeactivateCommunityResult {
+                session,
+                request,
+                community,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if error.is_none() {
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunityDeactivated {
+                    request,
+                    community,
+                    error,
+                });
+            }
             Command::JoinSubgroupResult {
                 session,
                 community,

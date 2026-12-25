@@ -3656,6 +3656,8 @@ pub enum Dialog {
         video: bool,
         proxy: Option<crate::proxy::CallProxyKey>,
     },
+    /// Confirms permanently deactivating a WhatsApp Community.
+    ConfirmDeactivateCommunity(ChatId),
 }
 
 /// One recipient's receipts for one of our group messages.
@@ -4434,6 +4436,8 @@ pub enum Action {
         community: ChatId,
         subgroup: ChatId,
     },
+    /// Permanently deactivates a WhatsApp Community.
+    DeactivateCommunity(ChatId),
     /// Replaces the labels worn by one chat.
     SetChatLabels {
         chat: ChatId,

@@ -3711,6 +3711,20 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether the active account has admin rights to manage `community_id`.
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chat(community_id)
+            .is_some_and(crate::model::Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.community(community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chat(&announce.id))
+            .is_some_and(crate::model::Chat::can_manage_group)
+    }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -5034,6 +5048,36 @@ impl App {
                             crate::i18n::gettext(self.locale, "Joined community group.").as_ref(),
                         );
                         self.actions.push(Action::OpenChat(subgroup));
+                    }
+                }
+            }
+            Event::CommunityDeactivated {
+                request,
+                community,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .community_deactivate
+                    .finish_request(request, current_dialog.as_ref());
+                if let Some(error) = error {
+                    if owns_dialog {
+                        self.community_deactivate.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
+                    }
+                } else {
+                    if self.selected_community.as_deref() == Some(community.as_str()) {
+                        self.selected_community = None;
+                    }
+                    if live {
+                        if owns_dialog {
+                            self.dialog = None;
+                            self.community_deactivate.reset_form();
+                        }
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Community deactivated.").as_ref(),
+                        );
                     }
                 }
             }
@@ -6629,6 +6673,7 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.community_deactivate.clear_all();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -11239,6 +11284,9 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(self.dialog, Some(Dialog::ConfirmDeactivateCommunity(_))) {
+                    self.community_deactivate.reset_form();
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -11260,6 +11308,9 @@ impl App {
                     };
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
+                }
+                if matches!(dialog, Dialog::ConfirmDeactivateCommunity(_)) {
+                    self.community_deactivate.reset_form();
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11305,6 +11356,9 @@ impl App {
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(self.dialog, Some(Dialog::ConfirmDeactivateCommunity(_))) {
+                    self.community_deactivate.reset_form();
+                }
                 self.dialog = if matches!(
                     self.dialog,
                     Some(Dialog::ConfirmBlock {
@@ -11540,6 +11594,18 @@ impl App {
                         community,
                         subgroup,
                     });
+                }
+            }
+            Action::DeactivateCommunity(community) => {
+                if !self.is_connected() {
+                    self.community_deactivate.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if !self.community_deactivate.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.community_deactivate.start_request(dialog);
+                    self.backend
+                        .send(Command::DeactivateCommunity { request, community });
                 }
             }
             Action::SetChatLabels { chat, labels } => {
