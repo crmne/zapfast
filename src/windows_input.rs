@@ -1,15 +1,35 @@
-//! Restore the Windows layout's text for Ctrl+Alt+Q.
+//! Restore the Windows layout's text for Ctrl+Alt+Q, and the keyboard focus a
+//! window loses while it opens.
 
 use egui::{Event, Key, RawInput};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, ToUnicodeEx, VK_CONTROL, VK_LCONTROL,
-    VK_LMENU, VK_MENU,
+    GetActiveWindow, GetFocus, GetKeyboardLayout, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, SetFocus,
+    ToUnicodeEx, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_MENU,
 };
 
 #[cfg(windows)]
 pub(super) fn restore_at(input: &mut RawInput) {
     restore_at_if(input, layout_types_at);
+}
+
+/// Gives the keyboard focus to `window` when it is this thread's active window
+/// and nothing has the focus.
+///
+/// Opening maximized shows and hides the window before its first frame. The
+/// hide takes the focus but leaves the window active, so showing it again
+/// activates nothing and the focus stays empty. Windows then sends each key as
+/// a system key, which types its character and also plays the error sound.
+#[cfg(windows)]
+pub(super) fn restore_focus(window: isize) {
+    let window = window as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: these read and set this thread's own focus. A handle that is not
+    // its active window is left alone.
+    unsafe {
+        if !window.is_null() && GetActiveWindow() == window && GetFocus().is_null() {
+            SetFocus(window);
+        }
+    }
 }
 
 fn restore_at_if(input: &mut RawInput, layout_types_at: impl Fn() -> bool) {
@@ -62,6 +82,48 @@ fn layout_types_at() -> bool {
 mod tests {
     use super::*;
     use egui::Modifiers;
+
+    /// A window hidden and shown again before its first frame is active with no
+    /// keyboard focus, and gets it back.
+    #[cfg(windows)]
+    #[test]
+    fn a_window_hidden_while_opening_gets_the_keyboard_focus_back() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SW_HIDE, SW_SHOW, ShowWindow, WS_EX_LAYERED,
+            WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::w;
+
+        // SAFETY: the window is created, used and destroyed on this thread. A
+        // layered window without attributes is never drawn.
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_LAYERED,
+                w!("STATIC"),
+                w!("focus test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            for command in [SW_SHOW, SW_HIDE, SW_SHOW] {
+                let _ = ShowWindow(window, command);
+            }
+            assert_eq!(GetActiveWindow(), window.0, "the window stays active");
+            assert!(GetFocus().is_null(), "and lost the focus");
+
+            restore_focus(window.0 as isize);
+            assert_eq!(GetFocus(), window.0);
+
+            DestroyWindow(window).unwrap();
+        }
+    }
 
     #[test]
     fn ctrl_alt_q_enters_one_at_sign_in_the_focused_field() {

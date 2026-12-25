@@ -885,6 +885,8 @@ impl Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         #[cfg(target_os = "windows")]
+        restore_focus(frame);
+        #[cfg(target_os = "windows")]
         if let (Some(window), Some(count)) = (frame.winit_window(), app.taskbar_badge_count())
             && let Some(at) = self.taskbar.show(
                 window,
@@ -987,6 +989,22 @@ fn raise_window(frame: &eframe::Frame) -> bool {
         }
         let _ = SetForegroundWindow(hwnd);
         GetForegroundWindow() == hwnd
+    }
+}
+
+/// Gives a visible window back the keyboard focus it lost while opening.
+#[cfg(target_os = "windows")]
+fn restore_focus(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let visible = frame
+        .winit_window()
+        .is_some_and(|window| window.is_visible() == Some(true));
+    if visible
+        && let Ok(handle) = frame.window_handle()
+        && let RawWindowHandle::Win32(handle) = handle.as_raw()
+    {
+        windows_input::restore_focus(handle.hwnd.get());
     }
 }
 
