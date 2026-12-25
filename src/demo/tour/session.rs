@@ -202,6 +202,7 @@ pub fn respond(app: &mut App) {
                 from,
                 until,
                 limit,
+                request: _,
             } => {
                 // Newest first, as the archive answers.
                 let mut hits: Vec<_> = app

@@ -8910,7 +8910,8 @@ impl Worker {
                 from,
                 until,
                 limit,
-            } => self.search_chat_messages(chat, query, from, until, limit),
+                request,
+            } => self.search_chat_messages(chat, query, (from, until), limit, request),
             Command::LoadStarred => self.emit_starred(),
             Command::SetStar {
                 chat,
@@ -13280,9 +13281,9 @@ impl Worker {
         &mut self,
         chat: ChatId,
         query: String,
-        from: Option<i64>,
-        until: Option<i64>,
+        (from, until): (Option<i64>, Option<i64>),
         limit: usize,
+        request: u64,
     ) {
         match self
             .archive
@@ -13301,7 +13302,7 @@ impl Worker {
                     query,
                     from,
                     until,
-                    limit,
+                    request,
                     messages,
                     truncated,
                 });
@@ -13311,13 +13312,7 @@ impl Worker {
                     crate::i18n::gettext(self.locale, "Could not search: {error}")
                         .replace("{error}", &error.to_string()),
                 ));
-                self.emit(Event::ChatSearchFailed {
-                    chat,
-                    query,
-                    from,
-                    until,
-                    limit,
-                });
+                self.emit(Event::ChatSearchFailed(request));
             }
         }
     }
@@ -22790,7 +22785,7 @@ mod tests {
             (4, vec!["m5", "m4", "m3", "m2"], true),
             (5, vec!["m5", "m4", "m3", "m2", "m1"], false),
         ] {
-            worker.search_chat_messages(chat.clone(), "engine".into(), None, None, limit);
+            worker.search_chat_messages(chat.clone(), "engine".into(), (None, None), limit, 1);
             let Ok(Event::ChatHits {
                 messages,
                 truncated,
@@ -22812,16 +22807,18 @@ mod tests {
         worker
             .archive
             .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
-        worker.search_chat_messages("1@s.whatsapp.net".into(), "engine".into(), None, None, 160);
+        worker.search_chat_messages(
+            "1@s.whatsapp.net".into(),
+            "engine".into(),
+            (None, None),
+            160,
+            7,
+        );
         assert!(
             matches!(events.try_recv(), Ok(Event::Error(_))),
             "the reader is told"
         );
-        assert!(matches!(
-            events.try_recv(),
-            Ok(Event::ChatSearchFailed { chat, query, from: None, until: None, limit: 160 })
-                if chat == "1@s.whatsapp.net" && query == "engine"
-        ));
+        assert!(matches!(events.try_recv(), Ok(Event::ChatSearchFailed(7))));
     }
 
     /// The text of an edit that was not sent comes back, after the bubble got
