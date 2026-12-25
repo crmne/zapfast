@@ -4531,6 +4531,14 @@ impl Worker {
                 line.entry(chat.clone()).or_insert(last);
             }
         }
+        // An HD copy that failed is still not asked for again.
+        self.failed_hd_upgrades = std::mem::take(&mut self.failed_hd_upgrades)
+            .into_iter()
+            .map(|(failed, id)| {
+                let moved = failed == lid_chat;
+                (if moved { chat.clone() } else { failed }, id)
+            })
+            .collect();
         let blocks_changed = self.blocklist.ids.as_mut().is_some_and(|ids| {
             let removed = ids.remove(&lid_chat);
             if removed {
@@ -10977,7 +10985,8 @@ impl Worker {
             }
             Command::HdPhotoFailed { session, chat, id } => {
                 if session == self.account_session {
-                    self.failed_hd_upgrades.insert((chat, id));
+                    self.failed_hd_upgrades
+                        .insert((self.canonical_str(&chat), id));
                 }
             }
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
@@ -12850,7 +12859,7 @@ impl Worker {
         let standard_mime = match self.archive.message(chat, parent).ok().flatten() {
             Some(message) => match message.content {
                 Content::Image { media, .. } => match media.path {
-                    Some(path) if !is_hd_media_path(chat, parent, &path) => media.mime,
+                    Some(path) if !self.is_hd_file(chat, parent, &path) => media.mime,
                     _ => return,
                 },
                 _ => return,
@@ -12921,7 +12930,7 @@ impl Worker {
         };
         for (chat, id, path) in photos {
             let key = (chat, id);
-            if is_hd_media_path(&key.0, &key.1, &path)
+            if self.is_hd_file(&key.0, &key.1, &path)
                 || self.failed_hd_upgrades.contains(&key)
                 || self.hd_upgrades.contains(&key)
                 || !matches!(self.archive.hd_photo_raw(&key.0, &key.1), Ok(Some(_)))
@@ -12978,7 +12987,8 @@ impl Worker {
             Ok(path) => path,
             Err(error) => {
                 log::debug!("HD photo upgrade failed, keeping standard copy: {error}");
-                self.failed_hd_upgrades.insert((chat, id));
+                self.failed_hd_upgrades
+                    .insert((self.canonical_str(&chat), id));
                 self.drain_pending_hd_upgrades();
                 return;
             }
@@ -13121,6 +13131,16 @@ impl Worker {
         });
     }
 
+    /// Whether `path` is the photo's HD copy, also when it was downloaded
+    /// while the chat was still filed under its privacy id.
+    fn is_hd_file(&self, chat: &str, id: &str, path: &Path) -> bool {
+        let phone = chat.strip_suffix("@s.whatsapp.net");
+        is_hd_media_path(chat, id, path)
+            || self.lid_to_pn.iter().any(|(lid, pn)| {
+                phone == Some(pn) && is_hd_media_path(&format!("{lid}@lid"), id, path)
+            })
+    }
+
     /// The photo's HD copy when a background upgrade put it in place while
     /// this standard file was being fetched.
     fn landed_hd_copy(&self, chat: &str, id: &str, standard: &Path) -> Option<PathBuf> {
@@ -13128,8 +13148,8 @@ impl Worker {
             return None;
         };
         media.path.filter(|path| {
-            is_hd_media_path(chat, id, path)
-                && !is_hd_media_path(chat, id, standard)
+            self.is_hd_file(chat, id, path)
+                && !self.is_hd_file(chat, id, standard)
                 && path.is_file()
         })
     }
@@ -21977,6 +21997,69 @@ mod tests {
         worker.auto_download = false;
         worker.queue_stored_hd_upgrades();
         assert!(worker.pending_hd_upgrades.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hd_copies_stay_settled_when_their_chat_moves_to_its_phone_number() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let (lid, pn) = ("167650256810092", "4917663430455");
+        let private = format!("{lid}@lid");
+        let phone = format!("{pn}@s.whatsapp.net");
+        worker.archive.ensure_chat(&private, "Peer").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+        let standard = |id: &str| media_path(&cache, &private, id, "image/jpeg", None);
+        for (id, path) in [
+            ("hd", hd_media_path(&cache, &private, "hd", "image/jpeg")),
+            ("failed", standard("failed")),
+            ("failed-late", standard("failed-late")),
+            ("waiting", standard("waiting")),
+        ] {
+            let mut photo = crate::archive::tests::message(&private, id, 100, false);
+            photo.sender = private.clone();
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: Some(path),
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            worker.archive.insert_message(&photo, None).unwrap();
+            let (_, raw) = hd_photo(&hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                Some(id),
+                None,
+                &format!("https://mmg.whatsapp.net/{id}"),
+            ))
+            .unwrap();
+            worker
+                .archive
+                .save_hd_photo(&private, id, &private, &raw)
+                .unwrap();
+        }
+        let session = worker.account_session;
+        let failed = |id: &str| Command::HdPhotoFailed {
+            session,
+            chat: private.clone(),
+            id: id.to_owned(),
+        };
+        worker.handle_command(failed("failed")).await;
+        worker.learn_lid(lid, pn);
+        // A download that began under the privacy id fails after the move.
+        worker.handle_command(failed("failed-late")).await;
+
+        worker.queue_stored_hd_upgrades();
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([(phone, "waiting".to_owned())])
+        );
     }
 
     #[tokio::test]
