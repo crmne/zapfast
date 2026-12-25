@@ -37,8 +37,17 @@ the folder's access permissions (ACL) before setting `ZAPFAST_STATE_DIR`.
 ZapFast leaves inherited permissions unchanged. Other users with read access
 could read your device keys even if your archive is encrypted.
 
-A new state folder starts a separate profile. To upgrade a single-account
-installation from before 0.19, start once with the default paths first.
+Changing only the state folder keeps the same application settings. To
+avoid mixing accounts, ZapFast uses `accounts-<id>.json` in the default
+config folder and `state-<id>/` under the default cache folder. The ID
+comes from the resolved state path. Moving that folder changes the ID.
+If you supply your own config or cache folder, use a dedicated one per
+state folder. Explicit config and cache roots keep their usual layout.
+If cache and state point to the same location, cached stickers and other
+cache files live in a separate subfolder.
+
+To upgrade a single-account installation from before 0.19, start once with
+the default paths first.
 ZapFast never moves data from FastsApp or FastWhatsApp into an override.
 Only folders still using their defaults are adopted. On macOS, if either
 config or state still uses the shared default, the old folder moves there

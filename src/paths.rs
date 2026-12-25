@@ -16,6 +16,26 @@ pub struct AppDirs {
     pub cache: PathBuf,
     /// Per-user directory for the single-instance lock and control socket.
     pub runtime: PathBuf,
+    // Account IDs start at 1 in each state tree. Keep their files separate
+    // when a custom state tree still uses the standard config or cache root.
+    roster_name: Option<String>,
+    cache_namespace: Option<String>,
+}
+
+// Resolve the existing prefix even before the first launch creates the leaf.
+// An alias of a default must participate in the same legacy migration.
+fn destination(path: &Path) -> PathBuf {
+    for parent in path.ancestors() {
+        if let Ok(real) = parent.canonicalize() {
+            let rest = path.strip_prefix(parent).unwrap();
+            return if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            };
+        }
+    }
+    path.to_owned()
 }
 
 impl AppDirs {
@@ -33,23 +53,54 @@ impl AppDirs {
                     state: fallback.join("zapfast-state"),
                     cache: fallback.join("zapfast-cache"),
                     runtime: fallback.join("zapfast-run"),
+                    roster_name: None,
+                    cache_namespace: None,
                 }
             }
         }
     }
 
     fn with_overrides(mut self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let defaults = self.clone();
         // Apply overrides only to the current app, never to migration sources.
         for (key, dir) in [
             ("ZAPFAST_CONFIG_DIR", &mut self.config),
             ("ZAPFAST_STATE_DIR", &mut self.state),
             ("ZAPFAST_CACHE_DIR", &mut self.cache),
         ] {
-            if let Some(path) = lookup(key).map(PathBuf::from).filter(|p| p.is_absolute()) {
+            if let Some(path) = lookup(key).map(PathBuf::from).filter(|p| p.is_absolute())
+                && destination(&path) != destination(dir)
+            {
                 *dir = path;
             }
         }
+        if self.state != defaults.state {
+            use sha2::{Digest, Sha256};
+            let state = destination(&self.state);
+            let hash = Sha256::digest(state.as_os_str().as_encoded_bytes());
+            let key: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+            if self.config == defaults.config {
+                self.roster_name = Some(format!("accounts-{key}.json"));
+            }
+            if self.cache == defaults.cache {
+                self.cache_namespace = Some(format!("state-{key}"));
+            }
+        }
+        if self.cache_namespace.is_none()
+            && (self.cache != defaults.cache || self.state != defaults.state)
+            && destination(&self.cache) == destination(&self.state)
+        {
+            // Saved stickers and cached phone stickers both use "stickers".
+            self.cache_namespace = Some("zapfast-cache".into());
+        }
         self
+    }
+
+    fn cache_root(&self) -> PathBuf {
+        match &self.cache_namespace {
+            Some(name) => self.cache.join(name),
+            None => self.cache.clone(),
+        }
     }
 
     /// Standard platform directories for the app.
@@ -62,6 +113,8 @@ impl AppDirs {
         Some(Self {
             config: project.config_dir().to_path_buf(),
             runtime: runtime_dir(&project, &state),
+            roster_name: None,
+            cache_namespace: None,
             state,
             cache: project.cache_dir().to_path_buf(),
         })
@@ -115,6 +168,8 @@ impl AppDirs {
             state: root.join("state"),
             cache: root.join("cache"),
             runtime: root.join("run"),
+            roster_name: None,
+            cache_namespace: None,
         }
     }
 
@@ -124,7 +179,8 @@ impl AppDirs {
 
     /// Ordered list of account ids and the active one.
     pub fn accounts_file(&self) -> PathBuf {
-        self.config.join("accounts.json")
+        self.config
+            .join(self.roster_name.as_deref().unwrap_or("accounts.json"))
     }
 
     pub fn account(&self, id: &AccountId) -> AccountDirs {
@@ -135,7 +191,7 @@ impl AppDirs {
         AccountDirs {
             id: id.clone(),
             state: self.state.join("accounts").join(id.as_str()),
-            cache: self.cache.join("accounts").join(id.as_str()),
+            cache: self.cache_root().join("accounts").join(id.as_str()),
         }
     }
 
@@ -145,7 +201,7 @@ impl AppDirs {
         AccountDirs {
             id: AccountId::first(),
             state: self.state.clone(),
-            cache: self.cache.clone(),
+            cache: self.cache_root(),
         }
     }
 
@@ -209,9 +265,12 @@ impl AppDirs {
         }
         // Caches and pictures carry no key; an interrupted move finishes here.
         adopt_directory(&self.state.join("stickers"), &dest.saved_sticker_dir())?;
-        adopt_directory(&self.cache.join("media"), &dest.media_cache_dir())?;
-        adopt_directory(&self.cache.join("avatars"), &dest.avatar_cache_dir())?;
-        adopt_directory(&self.cache.join("stickers"), &dest.sticker_cache_dir())?;
+        adopt_directory(&self.cache_root().join("media"), &dest.media_cache_dir())?;
+        adopt_directory(&self.cache_root().join("avatars"), &dest.avatar_cache_dir())?;
+        adopt_directory(
+            &self.cache_root().join("stickers"),
+            &dest.sticker_cache_dir(),
+        )?;
         for extension in ["jpg", "png", "webp", "gif"] {
             move_file(
                 &self.state.join(format!("wallpaper.{extension}")),
@@ -290,17 +349,17 @@ impl AppDirs {
 
     /// Downloaded attachments keyed by message id.
     pub fn media_cache_dir(&self) -> PathBuf {
-        self.cache.join("media")
+        self.cache_root().join("media")
     }
 
     /// Profile pictures keyed by chat.
     pub fn avatar_cache_dir(&self) -> PathBuf {
-        self.cache.join("avatars")
+        self.cache_root().join("avatars")
     }
 
     /// Recent phone stickers keyed by file hash.
     pub fn sticker_cache_dir(&self) -> PathBuf {
-        self.cache.join("stickers")
+        self.cache_root().join("stickers")
     }
 
     /// Saved stickers keyed by content hash. These are user data, not cache.
@@ -494,6 +553,72 @@ mod tests {
     }
 
     #[test]
+    fn independent_state_trees_do_not_share_rosters_or_default_media() {
+        let root = tempfile::tempdir().unwrap();
+        let defaults = AppDirs::under(root.path());
+        let profile = |name: &str| {
+            defaults.clone().with_overrides(|key| {
+                (key == "ZAPFAST_STATE_DIR").then(|| root.path().join(name).into())
+            })
+        };
+        let one = profile("one");
+        let two = profile("two");
+        let id = AccountId::first();
+        assert_eq!(
+            one.accounts_file().parent(),
+            Some(defaults.config.as_path())
+        );
+        for other in [&defaults, &two] {
+            assert_ne!(one.accounts_file(), other.accounts_file());
+            assert_ne!(
+                one.account(&id).media_cache_dir(),
+                other.account(&id).media_cache_dir()
+            );
+        }
+        one.ensure().unwrap();
+        assert_eq!(one.accounts_file(), profile("one").accounts_file());
+        assert_eq!(one.account(&id).cache, profile("one").account(&id).cache);
+    }
+
+    #[test]
+    fn coincident_cache_and_state_keep_phone_stickers_out_of_favourites() {
+        let root = tempfile::tempdir().unwrap();
+        let defaults = AppDirs::under(root.path());
+        for shared in [
+            &defaults.state,
+            &defaults.cache,
+            &root.path().join("shared"),
+        ] {
+            let dirs = defaults.clone().with_overrides(|key| {
+                matches!(key, "ZAPFAST_STATE_DIR" | "ZAPFAST_CACHE_DIR")
+                    .then(|| shared.clone().into())
+            });
+            let account = dirs.account(&AccountId::first());
+            assert_ne!(dirs.saved_sticker_dir(), dirs.sticker_cache_dir());
+            assert_ne!(account.saved_sticker_dir(), account.sticker_cache_dir());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_of_a_missing_default_still_adopts_the_previous_state() {
+        let root = tempfile::tempdir().unwrap();
+        let defaults = AppDirs::under(&root.path().join("default"));
+        std::fs::create_dir_all(root.path().join("default")).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path().join("default"), &alias).unwrap();
+        let dirs = defaults
+            .clone()
+            .with_overrides(|key| (key == "ZAPFAST_STATE_DIR").then(|| alias.join("state").into()));
+        let old = AppDirs::under(&root.path().join("old"));
+        old.ensure().unwrap();
+        std::fs::write(old.session_db(), b"session").unwrap();
+        dirs.adopt(&old, &defaults).unwrap();
+        assert_eq!(std::fs::read(defaults.session_db()).unwrap(), b"session");
+        assert_eq!(dirs.accounts_file(), defaults.accounts_file());
+    }
+
+    #[test]
     fn empty_and_relative_directory_overrides_keep_platform_defaults() {
         let root = tempfile::tempdir().unwrap();
         let defaults = AppDirs::under(root.path());
@@ -663,12 +788,16 @@ mod tests {
             state: root.join("old/data"),
             cache: root.join("old/cache"),
             runtime: root.join("old/run"),
+            roster_name: None,
+            cache_namespace: None,
         };
         let new = AppDirs {
             config: root.join("new/data"),
             state: root.join("new/data"),
             cache: root.join("new/cache"),
             runtime: root.join("new/run"),
+            roster_name: None,
+            cache_namespace: None,
         };
         old.ensure().unwrap();
         std::fs::write(old.session_db(), b"session").unwrap();
