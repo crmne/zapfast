@@ -4512,6 +4512,16 @@ pub enum Action {
     /// Focuses the chat-list search and leaves the open chat alone.
     FocusChatList,
     FocusSearch,
+    /// Opens or closes the `Cmd/Ctrl+P` quick switcher.
+    ToggleQuickSwitcher,
+    /// Dismisses the Quick-Switcher without changing the open chat.
+    CloseQuickSwitcher,
+    /// Jumps to a chat picked in the quick switcher, closing any open photo
+    /// or sticker viewer and focusing the composer.
+    QuickSwitch {
+        account: AccountId,
+        chat: ChatId,
+    },
     /// Focuses the search field on the Settings page.
     FocusSettingsSearch,
     /// Filters the Settings page to the rows matching this text.

@@ -985,7 +985,11 @@ has every word you type, in any order: `marco boleto` finds "Boleto de março".
 Short words also match inside longer ones, so messages with your words exactly
 as typed come first, then the others, newest first in each group.
 Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
-Click a message result to jump to it, or a contact to start a chat. Use
+Click a message result to jump to it, or a contact to start a chat. While
+ZapFast is unlocked and no modal dialog, call screen, camera, or picture editor
+is open, press `Ctrl+P` (`Command+P` on macOS) to open the quick switcher and
+jump to a chat by name, group member, or phone number. With nothing typed it
+lists the chats you left last first, so `Ctrl+P` then Enter goes back. Use
 `Alt+↑/↓`, or `Ctrl+Shift+[` and `Ctrl+Shift+]` as in WhatsApp, to switch chats
 without leaving the composer (Command instead of Ctrl on macOS), and
 `Ctrl+1` through `Ctrl+9` to open the chat at that position in the list. Within an open

@@ -47,10 +47,16 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
 
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
+    // Track IME preedit composition so shortcuts do not interrupt active CJK/dead-key input.
+    update_ime_composing(app, ctx);
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
     if ctx.input_mut(take_quit) {
         app.actions.push(Action::Quit);
+    }
+    if app.quick_switcher.open {
+        quick_switcher_keys(app, ctx);
+        return;
     }
     if app.camera.is_some() {
         camera_keys(app, ctx);
@@ -216,6 +222,16 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         // the keys GTK's text fields open their emoji chooser with (#822).
         if emoji_keys_allowed && take_emoji_key(input) {
             actions.push(Action::TogglePicker(PickerTab::Emoji));
+        }
+        if !app.ime_composing
+            && app.is_linked()
+            && !app.app_lock.is_locked()
+            && app.dialog.is_none()
+            && !app.show_update
+            && !app.call_surface_open()
+            && take_command_p(input)
+        {
+            actions.push(Action::ToggleQuickSwitcher);
         }
     });
     drop_shortcut_text(ctx);
@@ -875,6 +891,18 @@ fn take_space_or_enter(input: &mut egui::InputState) -> bool {
 fn preview_keys(app: &mut App, ctx: &egui::Context) {
     let mut actions = Vec::new();
     ctx.input_mut(|input| {
+        // Cmd+P (Ctrl+P on Linux/Windows) opens the Quick-Switcher even from
+        // the photo viewer so the user can jump straight to any chat.
+        if !app.ime_composing
+            && app.is_linked()
+            && !app.app_lock.is_locked()
+            && app.dialog.is_none()
+            && !app.show_update
+            && take_command_p(input)
+        {
+            actions.push(Action::ToggleQuickSwitcher);
+            return;
+        }
         if input.consume_key(Modifiers::NONE, Key::Escape) {
             actions.push(Action::CloseImagePreview);
         }
@@ -1195,19 +1223,30 @@ fn video_keys(app: &mut App, ctx: &egui::Context) {
     app.actions.extend(actions);
 }
 
-/// Handles keys while a sticker is shown large: Escape closes it, and no
-/// chat shortcut or typing reaches the chat behind it.
+/// Handles keys while a sticker is shown large: Escape closes it, Cmd/Ctrl+P
+/// opens the Quick-Switcher, and no chat shortcut or typing reaches the chat
+/// behind it.
 fn sticker_view_keys(app: &mut App, ctx: &egui::Context) {
-    let close = ctx.input_mut(|input| {
-        let close = input.consume_key(Modifiers::NONE, Key::Escape);
+    let mut actions = Vec::new();
+    ctx.input_mut(|input| {
+        if !app.ime_composing
+            && app.is_linked()
+            && !app.app_lock.is_locked()
+            && app.dialog.is_none()
+            && !app.show_update
+            && take_command_p(input)
+        {
+            actions.push(Action::ToggleQuickSwitcher);
+            return;
+        }
+        if input.consume_key(Modifiers::NONE, Key::Escape) {
+            actions.push(Action::CloseStickerPreview);
+        }
         input
             .events
             .retain(|event| !crate::image_preview::consumes_key(event));
-        close
     });
-    if close {
-        app.actions.push(Action::CloseStickerPreview);
-    }
+    app.actions.extend(actions);
 }
 
 /// Ctrl+F searches the open chat, as in WhatsApp, the chat list when no
@@ -1304,6 +1343,7 @@ const DELETE_FOR_EVERYONE_KEYS: &str = if cfg!(target_os = "macos") {
 
 /// Shortcuts shown in the help dialog.
 pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+P", "Quick-switch chats"),
     ("Ctrl+K / Ctrl+Shift+F", "Search chats"),
     ("Ctrl+F", "Search the open chat or the settings"),
     (
@@ -1378,6 +1418,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
 pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow<'static, str> {
     use crate::i18n::gettext;
     match what {
+        "Quick-switch chats" => gettext(locale, "Quick-switch chats"),
         "Search chats" => gettext(locale, "Search chats"),
         "Search the open chat or the settings" => {
             gettext(locale, "Search the open chat or the settings")
@@ -1477,6 +1518,153 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
         }
         "Quit" => gettext(locale, "Quit"),
         other => other.into(),
+    }
+}
+
+/// Updates [`App::ime_composing`] from this frame's IME events so keyboard
+/// shortcuts never interrupt an active preedit composition.
+fn update_ime_composing(app: &mut App, ctx: &egui::Context) {
+    ctx.input(|input| {
+        if !input.focused {
+            app.ime_composing = false;
+        }
+        for event in &input.events {
+            if let egui::Event::Ime(ime) = event {
+                match ime {
+                    egui::ImeEvent::Preedit { text, .. } => {
+                        app.ime_composing = !text.is_empty();
+                    }
+                    egui::ImeEvent::Commit(_) => {
+                        app.ime_composing = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+}
+
+/// Takes an exact `Cmd+P` (`Ctrl+P` on Linux/Windows), leaving `Ctrl+P` on
+/// macOS and shifted/alt variants alone.
+fn take_command_p(input: &mut egui::InputState) -> bool {
+    let mut taken = false;
+    input.events.retain(|event| {
+        if taken {
+            return true;
+        }
+        let matched = matches!(
+            event,
+            egui::Event::Key {
+                key: Key::P,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.alt
+                && !modifiers.shift
+                && modifiers.matches_exact(Modifiers::COMMAND)
+        );
+        taken |= matched;
+        !matched
+    });
+    taken
+}
+
+/// Takes `Ctrl+key` alone (Emacs/macOS-style list navigation inside the
+/// Quick-Switcher). On Linux/Windows `Ctrl+P` toggles the palette closed via
+/// [`take_command_p`] before reaching this check.
+fn take_ctrl_letter(input: &mut egui::InputState, key: Key) -> bool {
+    let mut taken = false;
+    input.events.retain(|event| {
+        if taken {
+            return true;
+        }
+        let matched = matches!(
+            event,
+            egui::Event::Key {
+                key: found,
+                pressed: true,
+                modifiers,
+                ..
+            } if *found == key
+                && modifiers.ctrl
+                && !modifiers.mac_cmd
+                && !modifiers.alt
+                && !modifiers.shift
+        );
+        taken |= matched;
+        !matched
+    });
+    taken
+}
+
+/// Handles keys while the floating Quick-Switcher palette is open.
+fn quick_switcher_keys(app: &mut App, ctx: &egui::Context) {
+    let first_pass = ctx.current_pass_index() == 0;
+    if first_pass {
+        app.quick_switcher.pending_confirm = false;
+    }
+    if app.ime_composing {
+        return;
+    }
+    let mut toggle = false;
+    let mut close = false;
+    let mut step: isize = 0;
+    let mut confirm = false;
+    let mut consumed_tab = false;
+    ctx.input_mut(|input| {
+        if take_command_p(input) {
+            toggle = true;
+            return;
+        }
+        if input.consume_key(Modifiers::NONE, Key::Escape) {
+            close = true;
+            return;
+        }
+        if take_plain(input, Key::ArrowDown) || take_ctrl_letter(input, Key::N) {
+            step = 1;
+        } else if take_plain(input, Key::ArrowUp)
+            || (cfg!(target_os = "macos") && take_ctrl_letter(input, Key::P))
+        {
+            step = -1;
+        }
+        if take_plain(input, Key::Enter) {
+            confirm = true;
+        }
+        // Keep Tab / Shift+Tab from moving focus out of the palette's search field.
+        input.events.retain(|event| {
+            let is_tab = matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Tab,
+                    pressed: true,
+                    ..
+                }
+            );
+            consumed_tab |= is_tab;
+            !is_tab
+        });
+    });
+    if consumed_tab {
+        ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    }
+    if !first_pass {
+        return;
+    }
+    if toggle {
+        app.actions.push(Action::ToggleQuickSwitcher);
+        return;
+    }
+    if close {
+        app.actions.push(Action::CloseQuickSwitcher);
+        return;
+    }
+    if step != 0 {
+        app.quick_switcher.step(step);
+    }
+    if confirm {
+        // Resolve after the search field processes this frame's text/paste
+        // events and re-ranks candidates inside `ui::quick_switcher::show`.
+        app.quick_switcher.pending_confirm = true;
     }
 }
 
@@ -3505,5 +3693,447 @@ mod tests {
             assert!(press(&mut app, &ctx, key, Modifiers::NONE));
             assert!(app.actions.is_empty());
         }
+    }
+
+    #[test]
+    fn cmd_p_toggles_quick_switcher_and_keeps_cmd_k_intact() {
+        let (_root, mut app, ids) = app_with_chats(3);
+        app.link = crate::backend::LinkStatus::Connected;
+        app.sidebar_visible = false;
+        app.open_chat = Some(ids[0].clone());
+        let ctx = egui::Context::default();
+
+        // Cmd+K keeps its sidebar search action untouched.
+        press(&mut app, &ctx, Key::K, Modifiers::COMMAND);
+        assert_eq!(app.actions, [Action::FocusSearch]);
+        app.actions.clear();
+
+        // Cmd+P opens even when the sidebar is hidden.
+        press(&mut app, &ctx, Key::P, Modifiers::COMMAND);
+        assert_eq!(app.actions, [Action::ToggleQuickSwitcher]);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply_for_test(action, &ctx);
+        }
+        assert!(app.quick_switcher.open);
+        assert!(!app.sidebar_visible);
+
+        // Cmd+P while already open toggles it closed cleanly.
+        press(&mut app, &ctx, Key::P, Modifiers::COMMAND);
+        assert_eq!(app.actions, [Action::ToggleQuickSwitcher]);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply_for_test(action, &ctx);
+        }
+        assert!(!app.quick_switcher.open);
+    }
+
+    #[test]
+    fn cmd_p_refuses_to_open_when_locked_unlinked_dialog_or_ime_composing() {
+        let (_root, mut app, ids) = app_with_chats(2);
+        app.open_chat = Some(ids[0].clone());
+        let ctx = egui::Context::default();
+
+        // 1. Not linked -> must NOT open.
+        app.link = crate::backend::LinkStatus::LoggedOut;
+        press(&mut app, &ctx, Key::P, Modifiers::COMMAND);
+        assert!(app.actions.is_empty());
+
+        // 2. App lock active -> must NOT open.
+        app.link = crate::backend::LinkStatus::Connected;
+        app.app_lock = crate::app_lock::AppLock::new(true);
+        press(&mut app, &ctx, Key::P, Modifiers::COMMAND);
+        assert!(app.actions.is_empty());
+        app.app_lock.release();
+
+        // 3. Another modal dialog open -> must NOT open.
+        app.dialog = Some(Dialog::Shortcuts);
+        press(&mut app, &ctx, Key::P, Modifiers::COMMAND);
+        assert!(app.actions.is_empty());
+        app.dialog = None;
+
+        // 4. Active IME composition -> must NOT open.
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::Ime(egui::ImeEvent::Preedit {
+                        text: "nihao".into(),
+                        active_range_chars: None,
+                    }),
+                    egui::Event::Key {
+                        key: Key::P,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::COMMAND,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                handle(&mut app, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        assert!(app.ime_composing);
+        assert!(app.actions.is_empty());
+    }
+
+    #[test]
+    fn cmd_p_from_photo_viewer_closes_viewer_switches_chat_and_focuses_composer() {
+        let (_root, mut app, ids) = app_with_chats(3);
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+        // Leave ids[1], then ids[2], for ids[0].
+        for id in [&ids[1], &ids[2], &ids[0]] {
+            app.apply_for_test(Action::OpenChat(id.clone()), &ctx);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("sample.png");
+        std::fs::write(&photo, b"fake").unwrap();
+        app.image_preview = Some(crate::image_preview::PreviewState::new(
+            Some(photo),
+            ids[0].clone(),
+            "m1".into(),
+        ));
+
+        // Cmd+P opens over the photo viewer.
+        press(&mut app, &ctx, Key::P, Modifiers::COMMAND);
+        assert_eq!(app.actions, [Action::ToggleQuickSwitcher]);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply_for_test(action, &ctx);
+        }
+        assert!(app.quick_switcher.open);
+        assert!(app.image_preview.is_some());
+        // Previous chat (ids[2]) is pre-selected at index 0!
+        assert_eq!(
+            app.quick_switcher
+                .selected_candidate()
+                .map(|c| c.chat_id.as_str()),
+            Some(ids[2].as_str())
+        );
+
+        // ArrowDown moves to ids[1], ArrowUp wraps back to ids[2].
+        press(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(app.quick_switcher.selected, 1);
+        press(&mut app, &ctx, Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(app.quick_switcher.selected, 0);
+
+        // Enter jumps to ids[2], closes Quick-Switcher & photo viewer, focuses composer.
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1200.0, 800.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                handle(&mut app, ui.ctx());
+                crate::ui::quick_switcher::show(&mut app, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        for action in std::mem::take(&mut app.actions) {
+            app.apply_for_test(action, &ctx);
+        }
+        assert!(!app.quick_switcher.open);
+        assert!(app.image_preview.is_none());
+        assert_eq!(app.open_chat.as_deref(), Some(ids[2].as_str()));
+        assert!(app.focus_composer);
+    }
+
+    #[test]
+    fn quick_switcher_lists_only_the_account_on_screen() {
+        let (_root, mut app, ids) = app_with_chats(2);
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+
+        // Add a second linked account with its own chat + a locked chat.
+        let (mut second, _rx) = crate::account::Account::detached(
+            &app.dirs,
+            crate::model::AccountId::from("2"),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap();
+        second.link = crate::backend::LinkStatus::Connected;
+        second.me_name = Some("Work".into());
+        second.chats.push(Chat::new(
+            "work@s.whatsapp.net".into(),
+            "Work Design".into(),
+        ));
+        let mut locked_other = Chat::new("secret@s.whatsapp.net".into(), "Secret Work".into());
+        locked_other.locked = true;
+        second.chats.push(locked_other);
+        app.accounts.push(second);
+
+        app.apply_for_test(Action::OpenChat(ids[0].clone()), &ctx);
+        app.apply_for_test(Action::ToggleQuickSwitcher, &ctx);
+        assert!(app.quick_switcher.open);
+
+        // Candidates are strictly scoped to the active account: inactive
+        // accounts' chats (normal or locked) never appear.
+        assert!(
+            app.quick_switcher
+                .candidates
+                .iter()
+                .all(|c| c.account == crate::model::AccountId::first())
+        );
+        app.quick_switcher.set_query("work".into());
+        assert!(app.quick_switcher.results.is_empty());
+
+        app.quick_switcher.set_query("secret".into());
+        assert!(app.quick_switcher.results.is_empty());
+
+        // Switching to account 2 scopes candidates strictly to account 2 and
+        // still never leaks locked chats.
+        app.apply_for_test(
+            Action::SwitchAccount(crate::model::AccountId::from("2")),
+            &ctx,
+        );
+        app.apply_for_test(Action::ToggleQuickSwitcher, &ctx);
+        assert!(app.quick_switcher.open);
+        assert!(
+            app.quick_switcher
+                .candidates
+                .iter()
+                .all(|c| c.account.as_str() == "2")
+        );
+        app.quick_switcher.set_query("work".into());
+        assert_eq!(app.quick_switcher.results.len(), 1);
+        let hit = app.quick_switcher.selected_candidate().unwrap();
+        assert_eq!(hit.account.as_str(), "2");
+        assert_eq!(hit.chat_id, "work@s.whatsapp.net");
+        app.quick_switcher.set_query("secret".into());
+        assert!(app.quick_switcher.results.is_empty());
+
+        // Picking the chat in account 2 opens it and closes the switcher.
+        app.apply_for_test(
+            Action::QuickSwitch {
+                account: crate::model::AccountId::from("2"),
+                chat: "work@s.whatsapp.net".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.account().id.as_str(), "2");
+        assert_eq!(app.open_chat.as_deref(), Some("work@s.whatsapp.net"));
+        assert!(!app.quick_switcher.open);
+    }
+
+    #[test]
+    fn cmd_p_from_sticker_viewer_opens_quick_switcher_and_closes_sticker_on_switch() {
+        let (_root, mut app, ids) = app_with_chats(2);
+        app.link = crate::backend::LinkStatus::Connected;
+        app.open_chat = Some(ids[0].clone());
+        let dir = tempfile::tempdir().unwrap();
+        let sticker = dir.path().join("sticker.webp");
+        std::fs::write(&sticker, b"fake").unwrap();
+        app.sticker_view = Some(crate::image_preview::StickerPreview::new(sticker));
+        let ctx = egui::Context::default();
+
+        press(&mut app, &ctx, Key::P, Modifiers::COMMAND);
+        assert_eq!(app.actions, [Action::ToggleQuickSwitcher]);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply_for_test(action, &ctx);
+        }
+        assert!(app.quick_switcher.open);
+        assert!(app.sticker_view.is_some());
+
+        app.apply_for_test(
+            Action::QuickSwitch {
+                account: crate::model::AccountId::first(),
+                chat: ids[1].clone(),
+            },
+            &ctx,
+        );
+        assert!(!app.quick_switcher.open);
+        assert!(app.sticker_view.is_none());
+        assert_eq!(app.open_chat.as_deref(), Some(ids[1].as_str()));
+    }
+
+    #[test]
+    fn escape_dismisses_quick_switcher_before_lower_picture_editor() {
+        let (_root, mut app, _ids) = app_with_chats(2);
+        app.link = crate::backend::LinkStatus::Connected;
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            1,
+            crate::model::PictureSource::Pasted(std::sync::Arc::new(vec![0; 4])),
+            1,
+            1,
+        ));
+        app.quick_switcher.open();
+        let ctx = egui::Context::default();
+
+        // While quick-switcher floats on top, Escape closes it first, not the cropper.
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert_eq!(app.actions, [Action::CloseQuickSwitcher]);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply_for_test(action, &ctx);
+        }
+        assert!(!app.quick_switcher.open);
+        assert!(app.picture_edit.is_some());
+
+        // Once quick-switcher is closed, Escape reaches the picture editor underneath.
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert_eq!(app.actions, [Action::CancelPictureEdit]);
+    }
+
+    #[test]
+    fn tab_and_shift_tab_keep_focus_in_quick_switcher_search_field() {
+        let (_root, mut app, _ids) = app_with_chats(3);
+        app.link = crate::backend::LinkStatus::Connected;
+        app.quick_switcher.open();
+        app.refresh_quick_switcher();
+        app.quick_switcher.set_query("ch".into());
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1200.0, 800.0),
+        ));
+
+        // Frame 1: draw palette and let the search field take focus.
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| {
+                handle(&mut app, ui.ctx());
+                crate::ui::quick_switcher::show(&mut app, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(crate::ui::quick_switcher::search_id())
+        );
+
+        // Tab and Shift+Tab must cancel egui's pending focus movement so focus
+        // never leaves the search field (even with the Clear button and rows present).
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events: vec![egui::Event::Key {
+                        key: Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    handle(&mut app, ui.ctx());
+                    crate::ui::quick_switcher::show(&mut app, ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(crate::ui::quick_switcher::search_id()),
+                "focus moved off search field for Tab with {modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_frame_text_and_enter_opens_newly_matched_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.link = crate::backend::LinkStatus::Connected;
+        app.page = Page::Chats;
+
+        let mut ada = Chat::new("ada@s.whatsapp.net".into(), "Ada Lovelace".into());
+        ada.last_activity = 500;
+        let mut grace = Chat::new("grace@s.whatsapp.net".into(), "Grace Hopper".into());
+        grace.last_activity = 100;
+        app.chats = vec![ada, grace];
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1200.0, 800.0),
+        ));
+
+        // Open quick-switcher and render one frame so the search field is focused
+        // with Ada initially selected at row 0.
+        app.apply_for_test(Action::ToggleQuickSwitcher, &ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| {
+                handle(&mut app, ui.ctx());
+                crate::ui::quick_switcher::show(&mut app, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(
+            app.quick_switcher
+                .selected_candidate()
+                .map(|c| c.chat_id.as_str()),
+            Some("ada@s.whatsapp.net")
+        );
+
+        // Send Text("Grace") AND Key::Enter in the exact same frame!
+        let mut enter_survived = false;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                events: vec![
+                    egui::Event::Text("Grace".into()),
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                handle(&mut app, ui.ctx());
+                enter_survived = ui.ctx().input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    })
+                });
+                crate::ui::quick_switcher::show(&mut app, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+
+        assert!(!enter_survived, "Enter must be consumed by quick-switcher");
+        assert_eq!(
+            app.actions,
+            [Action::QuickSwitch {
+                account: crate::model::AccountId::first(),
+                chat: "grace@s.whatsapp.net".into(),
+            }]
+        );
+        for action in std::mem::take(&mut app.actions) {
+            app.apply_for_test(action, &ctx);
+        }
+        assert_eq!(app.open_chat.as_deref(), Some("grace@s.whatsapp.net"));
+        assert!(!app.quick_switcher.open);
     }
 }

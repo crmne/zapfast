@@ -964,7 +964,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// Places visited in this window, for the mouse's back and forward
     /// buttons. Cleared when the account on screen changes.
-    nav_history: History,
+    pub(crate) nav_history: History,
     /// Chat filter in the forwarding destination dialog.
     pub forward_search: String,
     /// Recipients chosen in the forwarding dialog, all chats of the account
@@ -1233,6 +1233,10 @@ pub struct App {
     announced_offline: bool,
     /// "Connecting" is spoken once per offline episode, not on every retry.
     announced_connecting: bool,
+    /// The floating `Cmd/Ctrl+P` quick switcher.
+    pub quick_switcher: crate::quick_switcher::QuickSwitcherState,
+    /// Whether an IME composition preedit is active.
+    pub ime_composing: bool,
 }
 
 /// A message that flashes after a jump to it, as WhatsApp does.
@@ -2214,6 +2218,8 @@ impl App {
             announcer: Default::default(),
             announced_offline: false,
             announced_connecting: false,
+            quick_switcher: Default::default(),
+            ime_composing: false,
         };
         // A hand-edited speed snaps to a supported one, so a speed control
         // always shows the speed that plays.
@@ -2442,6 +2448,7 @@ impl App {
             (self.adding_account && !self.is_linked()).then(|| self.account().id.clone());
         self.park_composer();
         self.clear_account_ui();
+        self.quick_switcher.close();
         self.active = index;
         self.adding_account = false;
         if let Some(abandoned) = abandoned {
@@ -2662,6 +2669,7 @@ impl App {
         if removing_active {
             self.park_composer();
             self.clear_account_ui();
+            self.quick_switcher.close();
         }
         self.accounts[index].backend.shutdown();
         // The backend ends its call on the way out; the surface goes with it.
@@ -2714,6 +2722,7 @@ impl App {
     pub fn window_gone(&mut self) {
         self.flush_open_draft();
         self.clear_chat_lock_entry();
+        self.quick_switcher.close();
         if self.dialog == Some(Dialog::UnlockLockedChats) {
             self.dialog = None;
         }
@@ -3588,6 +3597,9 @@ impl App {
         self.forward_titles.borrow_mut().clear();
         self.clear_chat_notifications(id);
         self.chats.retain(|chat| chat.id != id);
+        if !self.events_hidden {
+            self.quick_switcher.dirty = true;
+        }
         self.conversations.remove(id);
         // The recorded places belong to the account on screen, and chat ids
         // repeat across accounts.
@@ -3621,6 +3633,9 @@ impl App {
             self.invalidate_composer_undo();
         }
         self.clear_chat_notifications(id);
+        if !self.events_hidden {
+            self.quick_switcher.dirty = true;
+        }
         self.search_hits.retain(|message| message.chat != id);
         // A locked or deleted chat keeps none of its pinned words on screen.
         self.pins.remove(id);
@@ -4652,6 +4667,97 @@ impl App {
         self.account_mut().avatar(id)
     }
 
+    /// Rebuilds the quick switcher's candidates for the active
+    /// account, strictly respecting chat lock and community parent rules.
+    pub fn refresh_quick_switcher(&mut self) {
+        let locked_open = self.locked_folder_open();
+        if !self.is_linked() {
+            self.quick_switcher.set_candidates(Vec::new(), locked_open);
+            return;
+        }
+        let locale = self.locale;
+        let now = crate::util::now();
+        let account_id = self.account().id.clone();
+        let recent: Vec<ChatId> = self.nav_history.past_chats().cloned().collect();
+        let open_here = self.open_chat.clone();
+        let chats = self.chats.clone();
+        let mut candidates = Vec::new();
+
+        for chat in chats {
+            if self.is_community_parent(&chat) || self.communities.iter().any(|c| c.id == chat.id) {
+                continue;
+            }
+            if chat.locked && !locked_open {
+                continue;
+            }
+            let title = self.chat_title(&chat);
+            let (subtitle, is_draft) = if let Some(draft) = self.draft_preview(&chat.id) {
+                (draft, true)
+            } else if let Some(last) = &chat.last {
+                let text =
+                    crate::markup::plain(&self.resolve_mention_tokens(&last.full_in(locale)), &[]);
+                let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let line = if chat.is_group() && !last.from_me {
+                    let sender = self.display_name_or(&last.sender, last.sender_name.as_deref());
+                    format!("{}: {single}", self.short_name(&last.sender, &sender))
+                } else if last.from_me {
+                    format!("{}: {single}", crate::i18n::gettext(locale, "You"))
+                } else {
+                    single
+                };
+                (line, false)
+            } else if chat.is_group() && !chat.participants.is_empty() {
+                (
+                    crate::i18n::gettext(locale, "{count} members")
+                        .replace("{count}", &chat.participants.len().to_string()),
+                    false,
+                )
+            } else if let Some(digits) = crate::model::phone_of(&chat.id) {
+                (crate::util::phone(digits), false)
+            } else {
+                (String::new(), false)
+            };
+
+            let phone_digits = crate::model::phone_of(&chat.id)
+                .unwrap_or_default()
+                .to_owned();
+            let secondary_search = if chat.is_group() && !chat.participants.is_empty() {
+                let members = self.participant_names(&chat);
+                if subtitle.is_empty() {
+                    members
+                } else {
+                    format!("{members} {subtitle}")
+                }
+            } else {
+                subtitle.clone()
+            };
+            let mru_rank = recent.iter().position(|id| id == &chat.id);
+            let is_current = open_here.as_deref() == Some(chat.id.as_str());
+
+            candidates.push(crate::quick_switcher::Candidate {
+                account: account_id.clone(),
+                title_key: crate::util::search_key(&title),
+                secondary_key: crate::util::search_key(&secondary_search),
+                title,
+                subtitle,
+                is_draft,
+                phone_digits,
+                last_activity: chat.last_activity,
+                unread: chat.unread,
+                marked_unread: chat.marked_unread,
+                muted: chat.muted(now),
+                pinned: chat.pinned,
+                archived: chat.archived,
+                locked: chat.locked,
+                is_current,
+                mru_rank,
+                chat_id: chat.id,
+            });
+        }
+
+        self.quick_switcher.set_candidates(candidates, locked_open);
+    }
+
     /// Returns or requests a full-size profile picture.
     pub fn avatar_full(&mut self, id: &str) -> Option<PathBuf> {
         if let Some(known) = self.avatars_full.get(id) {
@@ -5119,6 +5225,7 @@ impl App {
             Event::Drafts(drafts) => {
                 // Unsent text stored by an earlier session. Text typed in
                 // this session wins over the stored copy.
+                let changed = !drafts.is_empty();
                 for (chat, text) in drafts {
                     if !self.settled_drafts.get_mut().insert(chat.clone()) {
                         continue;
@@ -5139,6 +5246,9 @@ impl App {
                     } else {
                         self.drafts.entry(chat).or_insert(text);
                     }
+                }
+                if changed && !self.events_hidden {
+                    self.quick_switcher.dirty = true;
                 }
             }
             Event::Stars { chat, ids } => {
@@ -5240,6 +5350,9 @@ impl App {
                 }
                 self.drop_locked_rows(&newly_locked);
                 self.forward_titles.borrow_mut().clear();
+                if !self.events_hidden {
+                    self.quick_switcher.dirty = true;
+                }
                 if live {
                     self.info_members = None;
                     self.drop_locked_panel();
@@ -5300,6 +5413,9 @@ impl App {
             }
             Event::ChatUpdated(chat) => {
                 self.handle_chat_updated(*chat, live);
+                if !self.events_hidden {
+                    self.quick_switcher.dirty = true;
+                }
                 if live {
                     self.info_members = None;
                     // A chat unlocked alone opens the way for its waiting panel.
@@ -5684,8 +5800,12 @@ impl App {
                 if live {
                     self.info_members = None;
                 }
+                let changed = !contacts.is_empty();
                 for contact in contacts {
                     self.contacts.insert(contact.id.clone(), contact);
+                }
+                if changed && !self.events_hidden {
+                    self.quick_switcher.dirty = true;
                 }
             }
             Event::Typing {
@@ -6725,6 +6845,7 @@ impl App {
                 // went away, but only when that account is the one on screen.
                 if !self.events_hidden {
                     self.nav_history.clear();
+                    self.quick_switcher.close();
                     // So did the info panel's chat and its listing.
                     self.close_info();
                 }
@@ -6910,6 +7031,7 @@ impl App {
         // A live call in a locked chat goes back behind the bar.
         self.hide_private_call();
         self.drop_locked_panel();
+        self.quick_switcher.dirty = true;
     }
 
     /// Takes a locked chat's info panel away once it may no longer be shown:
@@ -6935,6 +7057,7 @@ impl App {
         self.search_hits.clear();
         self.chat_lock_check.borrow_mut().take();
         self.clear_chat_lock_entry();
+        self.quick_switcher.dirty = true;
         self.dialog = None;
         self.chat_filter = ChatFilter::All;
         self.show_archived = false;
@@ -8191,7 +8314,7 @@ impl App {
             self.mark_settings_dirty();
         }
         if self.account().settings.last_chat.as_deref() != Some(id.as_str()) {
-            self.account_mut().settings.last_chat = Some(id);
+            self.account_mut().settings.last_chat = Some(id.clone());
             self.account_mut().mark_settings_dirty();
         }
     }
@@ -8202,6 +8325,7 @@ impl App {
         let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
         if self.chat_view()
             && self.dialog.is_none()
+            && !self.quick_switcher.open
             && self.picker.is_none()
             && self.reaction_target.is_none()
             && self.recording.is_none()
@@ -9223,6 +9347,13 @@ impl App {
         // A frame with no queued action still fixes the opening place, so the
         // first navigation has somewhere to return to.
         self.record_location();
+    }
+
+    /// Applies one action the way a frame does, for tests of other modules.
+    #[cfg(test)]
+    pub(crate) fn apply_for_test(&mut self, action: Action, ctx: &egui::Context) {
+        self.actions.push(action);
+        self.apply_actions(ctx);
     }
 
     /// Applies one model action after drawing the views, respecting the app lock and account state.
@@ -10826,6 +10957,7 @@ impl App {
                 if let Some(known) = self.chat_mut(&chat) {
                     known.locked = locked;
                 }
+                self.quick_switcher.dirty = true;
                 // Locking the open chat closes it, as the phone does.
                 if locked && self.open_chat.as_deref() == Some(chat.as_str()) {
                     self.hide_locked_chat(&chat);
@@ -11332,6 +11464,7 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                self.quick_switcher.close();
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -11695,6 +11828,44 @@ impl App {
             // Ctrl+K and Ctrl+Shift+F search the chat list everywhere; Ctrl+F
             // searches the open chat when there is one.
             Action::FocusSearch => self.actions.push(Action::FocusChatList),
+            Action::ToggleQuickSwitcher => {
+                if self.quick_switcher.open {
+                    self.quick_switcher.close();
+                } else if self.is_linked()
+                    && !self.app_lock.is_locked()
+                    && self.dialog.is_none()
+                    && !self.show_update
+                    && self.camera.is_none()
+                    && self.picture_edit.is_none()
+                    && !self.call_surface_open()
+                {
+                    self.quick_switcher.open();
+                    self.refresh_quick_switcher();
+                }
+            }
+            Action::CloseQuickSwitcher => {
+                self.quick_switcher.close();
+            }
+            Action::QuickSwitch { account, chat } => {
+                self.quick_switcher.close();
+                // Switching account closes the palette, so a pick for another
+                // account is stale.
+                if self.account().id != account {
+                    return;
+                }
+                if self.image_preview.is_some() {
+                    self.apply(Action::CloseImagePreview, ctx);
+                }
+                if self.sticker_view.is_some() {
+                    self.apply(Action::CloseStickerPreview, ctx);
+                }
+                self.show_starred = false;
+                self.show_all_unread = false;
+                self.page = Page::Chats;
+                self.apply(Action::OpenChat(chat), ctx);
+                self.focus_search = false;
+                self.focus_composer = true;
+            }
             Action::FocusChatList => {
                 // The list search takes over Escape and Enter from the chat's.
                 self.close_chat_search();
@@ -12055,6 +12226,7 @@ impl App {
                     self.enter_locked_folder();
                 } else {
                     self.clear_chat_lock_entry();
+                    self.quick_switcher.close();
                     self.dialog = Some(Dialog::UnlockLockedChats);
                 }
             }
@@ -13263,6 +13435,7 @@ impl App {
         self.dropping = false;
         self.notifications.clear_all();
         self.clear_chat_lock_entry();
+        self.quick_switcher.close();
         if self.dialog == Some(Dialog::UnlockLockedChats) {
             self.dialog = None;
         }
@@ -18582,6 +18755,23 @@ mod tests {
         assert_eq!(app.settings.theme, ThemeChoice::Dark);
         assert!(app.settings_dirty, "the file catches up with the screen");
         assert!(app.palette.dark);
+    }
+
+    #[test]
+    fn a_quick_switch_for_another_account_is_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        app.open_chat = Some("ada@s.whatsapp.net".into());
+        app.apply_for_test(
+            Action::QuickSwitch {
+                account: AccountId::parse("2").unwrap(),
+                chat: "work@s.whatsapp.net".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.active, 0);
+        assert_eq!(app.open_chat.as_deref(), Some("ada@s.whatsapp.net"));
     }
 
     /// A chat for the unread lists, `unread` messages waiting, last active
@@ -33715,6 +33905,66 @@ mod tests {
         app.handle_chat_updated(background_parent, false);
         assert_eq!(app.open_chat, None);
         assert_eq!(app.composer, "active account text");
+    }
+
+    #[test]
+    fn contacts_and_drafts_events_mark_quick_switcher_dirty() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        app.link = LinkStatus::Connected;
+        let chat_id = "15550009999@s.whatsapp.net";
+        app.chats = vec![Chat::new(chat_id.into(), String::new())];
+        app.quick_switcher.open();
+        app.refresh_quick_switcher();
+        assert!(!app.quick_switcher.dirty);
+
+        // Hidden-account contact/draft events do not dirty the active palette.
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(
+            Event::Contacts(vec![crate::model::Contact {
+                id: chat_id.into(),
+                full_name: Some("Hidden Name".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            }]),
+            false,
+        );
+        app.apply_backend_event(
+            Event::Drafts(vec![(chat_id.into(), "Hidden draft".into())]),
+            false,
+        );
+        app.events_hidden = false;
+        app.active = 0;
+        assert!(!app.quick_switcher.dirty);
+
+        // Active-account Event::Contacts marks dirty and updates candidate title.
+        app.apply_backend_event(
+            Event::Contacts(vec![crate::model::Contact {
+                id: chat_id.into(),
+                full_name: Some("Grace Hopper".into()),
+                first_name: Some("Grace".into()),
+                push_name: None,
+                saved: true,
+            }]),
+            true,
+        );
+        assert!(app.quick_switcher.dirty);
+        app.refresh_quick_switcher();
+        assert!(!app.quick_switcher.dirty);
+        assert_eq!(app.quick_switcher.candidates[0].title, "Grace Hopper");
+
+        // Active-account Event::Drafts marks dirty and updates candidate draft preview.
+        app.apply_backend_event(
+            Event::Drafts(vec![(chat_id.into(), "See you at noon".into())]),
+            true,
+        );
+        assert!(app.quick_switcher.dirty);
+        app.refresh_quick_switcher();
+        assert!(!app.quick_switcher.dirty);
+        assert!(app.quick_switcher.candidates[0].is_draft);
+        assert_eq!(app.quick_switcher.candidates[0].subtitle, "See you at noon");
     }
 }
 

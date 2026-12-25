@@ -3645,6 +3645,26 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     .push(crate::model::Action::PickContact(SAMPLES[2].id.to_owned()));
             }
             "shortcuts" => app.dialog = Some(Dialog::Shortcuts),
+            "quick-switcher" | "quick-switcher-empty" => {
+                // Leave a few chats behind, so the list opens on the recent
+                // ones. Locked chats stay hidden.
+                for sample in [2, 1, 0] {
+                    app.nav_history.visit(crate::nav::Location {
+                        page: app.page.clone(),
+                        chat: Some(SAMPLES[sample].id.into()),
+                    });
+                }
+                app.nav_history.visit(crate::nav::Location {
+                    page: app.page.clone(),
+                    chat: app.open_chat.clone(),
+                });
+                app.quick_switcher.open();
+                app.refresh_quick_switcher();
+                if part == "quick-switcher" {
+                    app.quick_switcher.set_query("ber".into());
+                }
+                app.quick_switcher.focus_input = false;
+            }
             "about" => app.dialog = Some(Dialog::About),
             "failed" => {
                 // The newest outgoing message in the open chat failed to send.
@@ -11772,6 +11792,8 @@ mod tests {
             "theme=Rose Pine Dawn.json",
             "theme=Tokyo Night.json",
             "shortcuts",
+            "quick-switcher",
+            "quick-switcher-empty",
             "about",
             "failed",
             "info",
