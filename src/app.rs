@@ -683,9 +683,9 @@ pub struct App {
     pub reply_to: Option<crate::model::ReplyTarget>,
     /// Outgoing message being edited.
     pub editing: Option<String>,
-    /// The unsent text and its mentions, set aside while the composer holds
-    /// the message being edited.
-    edit_draft: Option<(String, Vec<ComposerMention>)>,
+    /// What the composer held, set aside while it holds the message being
+    /// edited.
+    edit_draft: Option<EditDraft>,
     composing: bool,
     last_keystroke: Option<Instant>,
     /// The search pane beside the open chat: its query, day filter and the
@@ -1286,6 +1286,14 @@ pub(crate) struct AttachmentDraft {
     quoting: Option<crate::model::ReplyTarget>,
     /// A voice recording left unsent, paused.
     recording: Option<Recorder>,
+}
+
+/// The unsent message an edit takes the composer from.
+#[derive(Default)]
+struct EditDraft {
+    text: String,
+    mentions: Vec<ComposerMention>,
+    reply: Option<crate::model::ReplyTarget>,
 }
 
 /// Localizes known number-lookup failures while preserving unknown failure details.
@@ -2286,13 +2294,16 @@ impl App {
             .is_some_and(|(prefilled_chat, prefilled)| prefilled_chat == chat && prefilled == text)
     }
 
-    /// Leaves an edit, handing the composer back to the unsent text it
-    /// replaced. Answers whether a message was being edited.
+    /// Leaves an edit, handing the composer back to the unsent text and reply
+    /// it replaced. Answers whether a message was being edited.
     fn end_edit(&mut self) -> bool {
         if self.editing.take().is_none() {
             return false;
         }
-        (self.composer, self.composer_mentions) = self.edit_draft.take().unwrap_or_default();
+        let draft = self.edit_draft.take().unwrap_or_default();
+        self.composer = draft.text;
+        self.composer_mentions = draft.mentions;
+        self.reply_to = draft.reply;
         self.emoji_start = None;
         self.mention_start = None;
         true
@@ -4663,7 +4674,7 @@ impl App {
         if self.editing.is_none() {
             return &self.composer;
         }
-        self.edit_draft.as_ref().map_or("", |(text, _)| text)
+        self.edit_draft.as_ref().map_or("", |draft| &draft.text)
     }
 
     /// Whether a chat holds unsent text or attachments. Editing a sent
@@ -6899,7 +6910,10 @@ impl App {
         // Nothing earlier is left here, and the phone no longer has it either.
         let open = self.open_chat.as_deref() == Some(id);
         let editing = self.editing.clone();
-        let reply = self.reply_to.clone();
+        let reply = self
+            .reply_to
+            .clone()
+            .or_else(|| self.edit_draft.as_ref()?.reply.clone());
         let reaction = self.reaction_target.clone();
         let (editing_gone, reply_gone, reaction_gone) = {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
@@ -6928,6 +6942,9 @@ impl App {
             }
             if reply_gone {
                 self.reply_to = None;
+                if let Some(draft) = &mut self.edit_draft {
+                    draft.reply = None;
+                }
             }
             if reaction_gone {
                 self.reaction_target = None;
@@ -9596,10 +9613,12 @@ impl App {
             } => {
                 let editing = self.editing.is_some();
                 self.send_text(chat, text, quoting);
-                if editing && self.editing.is_none() {
+                if editing {
+                    // The reply on screen is the unsent message's again.
                     self.set_composer_cursor(ctx, self.composer.chars().count());
+                } else {
+                    self.reply_to = None;
                 }
-                self.reply_to = None;
             }
             Action::SendLocation {
                 chat,
@@ -10422,12 +10441,13 @@ impl App {
                             }
                         });
                 if let Some(text) = text {
-                    // From one edit to another, the unsent text stays aside.
+                    // From one edit to another, the unsent message stays aside.
                     if self.editing.is_none() {
-                        self.edit_draft = Some((
-                            std::mem::take(&mut self.composer),
-                            std::mem::take(&mut self.composer_mentions),
-                        ));
+                        self.edit_draft = Some(EditDraft {
+                            text: std::mem::take(&mut self.composer),
+                            mentions: std::mem::take(&mut self.composer_mentions),
+                            reply: self.reply_to.take(),
+                        });
                     }
                     self.editing = Some(id);
                     self.composer_tools_open = false;
@@ -15696,7 +15716,8 @@ mod tests {
     }
 
     /// Text typed before an edit started is still there once the edit ends,
-    /// however it ends, and is what the chat keeps when it is left.
+    /// however it ends, and is what the chat keeps when it is left. While the
+    /// chat stays open, it also still replies to the same message.
     #[test]
     fn an_edit_gives_the_unsent_text_back() {
         let ctx = egui::Context::default();
@@ -15706,8 +15727,8 @@ mod tests {
             for id in [chat, "other@s.whatsapp.net"] {
                 app.chats.push(Chat::new(id.into(), "Source".into()));
             }
-            let sent = ["first", "second"].map(|id| {
-                let mut sent = message(chat, id, crate::util::now());
+            let sent = [("first", 1), ("second", 2)].map(|(id, at)| {
+                let mut sent = message(chat, id, at);
                 sent.from_me = true;
                 sent.content = Content::text(format!("The {id} message"));
                 sent
@@ -15726,9 +15747,11 @@ mod tests {
                 name: "Ada".into(),
                 id: "ada@s.whatsapp.net".into(),
             }];
+            app.reply_to = Some("first".into());
             app.apply(Action::Edit("first".into()), &ctx);
             app.apply(Action::Edit("second".into()), &ctx);
             assert_eq!(app.composer, "The second message");
+            assert!(app.reply_to.is_none(), "an edit is not a reply");
             assert!(app.composer_mentions.is_empty());
             assert!(app.has_draft(chat), "the text aside is still a draft");
             app
@@ -15742,6 +15765,7 @@ mod tests {
         let mut app = editing();
         app.apply(Action::CancelEdit, &ctx);
         back(&app, "cancelling");
+        assert_eq!(app.reply_to.as_deref(), Some("first"));
 
         let mut app = editing();
         app.composer.clear();
@@ -15754,10 +15778,12 @@ mod tests {
             &ctx,
         );
         back(&app, "saving");
+        assert_eq!(app.reply_to.as_deref(), Some("first"));
 
         let mut app = editing();
-        app.apply(Action::Reply("first".into()), &ctx);
+        app.apply(Action::Reply("second".into()), &ctx);
         back(&app, "replying");
+        assert_eq!(app.reply_to.as_deref(), Some("second"), "the newer reply");
 
         let mut app = editing();
         app.apply_backend_event(
@@ -15768,6 +15794,12 @@ mod tests {
             true,
         );
         back(&app, "deleting the message");
+        assert_eq!(app.reply_to.as_deref(), Some("first"));
+
+        let mut app = editing();
+        app.handle_chat_cleared(chat, 1, true);
+        app.apply(Action::CancelEdit, &ctx);
+        assert!(app.reply_to.is_none(), "the message replied to is gone");
 
         let mut app = editing();
         app.open_chat("other@s.whatsapp.net".into());
