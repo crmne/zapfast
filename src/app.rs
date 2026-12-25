@@ -14280,32 +14280,14 @@ impl App {
         start: usize,
         end: usize,
     ) {
-        if self.open_chat.is_none()
-            || self.current_chat().is_some_and(|chat| !chat.can_send())
-            || start >= end
-            || end > self.composer.chars().count()
-        {
+        if self.open_chat.is_none() || self.current_chat().is_some_and(|chat| !chat.can_send()) {
             return;
         }
-        let spans = composer_format_spans(&self.composer, start, end, format);
-        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+        let Some((updated, new_start, new_end)) =
+            toggle_composer_format(&self.composer, start, end, format)
+        else {
             return;
         };
-        let marker = format.marker();
-        let selected = (
-            first.0 + marker.len(),
-            last.1 + marker.len() * (2 * spans.len() - 1),
-        );
-        let byte = |at| {
-            self.composer
-                .char_indices()
-                .nth(at)
-                .map_or(self.composer.len(), |(byte, _)| byte)
-        };
-        let bytes: Vec<(usize, usize)> = spans
-            .iter()
-            .map(|&(from, to)| (byte(from), byte(to)))
-            .collect();
         let id = egui::Id::unique("composer-text");
         let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         let original = egui::text::CCursorRange::two(
@@ -14314,14 +14296,10 @@ impl App {
         );
         let mut undo = state.undoer();
         undo.add_undo(&(original, self.composer.clone()));
-        // From the end, so each insertion leaves the offsets before it valid.
-        for &(from, to) in bytes.iter().rev() {
-            self.composer.insert_str(to, marker);
-            self.composer.insert_str(from, marker);
-        }
+        self.composer = updated;
         let range = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(selected.0),
-            egui::text::CCursor::new(selected.1),
+            egui::text::CCursor::new(new_start),
+            egui::text::CCursor::new(new_end),
         );
         // Feeding the edited state clears redos left by an earlier Undo.
         undo.feed_state(
@@ -15539,6 +15517,110 @@ fn composer_format_spans(
     spans
 }
 
+/// Wraps or unwraps `start..end` (character indices) in `text` with `format`'s
+/// WhatsApp markup delimiters, returning `(updated_text, new_start, new_end)`.
+///
+/// With an empty selection (`start == end`), unwraps an empty delimiter pair
+/// around the caret or inserts a new pair with the caret between them. With a
+/// selection, unwraps when every span is already delimited (whether the
+/// selection includes the delimiters or sits right inside them), otherwise
+/// wraps each span.
+fn toggle_composer_format(
+    text: &str,
+    start: usize,
+    end: usize,
+    format: crate::model::ComposerFormat,
+) -> Option<(String, usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    if start > end || end > chars.len() {
+        return None;
+    }
+    let marker = format.marker();
+    let marker_chars: Vec<char> = marker.chars().collect();
+    let mlen = marker_chars.len();
+    let byte = |at: usize| {
+        text.char_indices()
+            .nth(at)
+            .map_or(text.len(), |(index, _)| index)
+    };
+
+    if start == end {
+        let wrapped = start >= mlen
+            && chars[start - mlen..start] == marker_chars[..]
+            && end + mlen <= chars.len()
+            && chars[end..end + mlen] == marker_chars[..];
+        let mut updated = text.to_owned();
+        if wrapped {
+            updated.replace_range(byte(start - mlen)..byte(end + mlen), "");
+            let caret = start - mlen;
+            return Some((updated, caret, caret));
+        }
+        updated.insert_str(byte(start), &format!("{marker}{marker}"));
+        let caret = start + mlen;
+        return Some((updated, caret, caret));
+    }
+
+    let spans = composer_format_spans(text, start, end, format);
+    if spans.is_empty() {
+        return None;
+    }
+
+    let has_prefix = |s: usize, e: usize| e - s >= mlen && chars[s..s + mlen] == marker_chars[..];
+    let has_suffix = |s: usize, e: usize| e - s >= mlen && chars[e - mlen..e] == marker_chars[..];
+
+    // Expand outer spans to include adjacent markers when the selection sits
+    // right inside them (as it does immediately after wrapping).
+    let mut candidate = spans.clone();
+    if let Some((s, e)) = candidate.first_mut()
+        && !has_prefix(*s, *e)
+        && *s >= mlen
+        && chars[*s - mlen..*s] == marker_chars[..]
+    {
+        *s -= mlen;
+    }
+    if let Some((s, e)) = candidate.last_mut()
+        && !has_suffix(*s, *e)
+        && *e + mlen <= chars.len()
+        && chars[*e..*e + mlen] == marker_chars[..]
+    {
+        *e += mlen;
+    }
+
+    let is_wrapped = |s: usize, e: usize| {
+        e - s >= 2 * mlen
+            && chars[s..s + mlen] == marker_chars[..]
+            && chars[e - mlen..e] == marker_chars[..]
+            && !chars[s + mlen..e - mlen]
+                .windows(mlen)
+                .any(|window| window == marker_chars.as_slice())
+    };
+
+    let mut updated = text.to_owned();
+    if candidate.iter().all(|&(s, e)| is_wrapped(s, e)) {
+        // From the end, so each removal leaves the offsets before it valid.
+        for &(s, e) in candidate.iter().rev() {
+            updated.replace_range(byte(e - mlen)..byte(e), "");
+            updated.replace_range(byte(s)..byte(s + mlen), "");
+        }
+        let first = candidate.first().unwrap();
+        let last = candidate.last().unwrap();
+        let new_start = first.0;
+        let new_end = last.1 - 2 * mlen * candidate.len();
+        return Some((updated, new_start, new_end));
+    }
+
+    // From the end, so each insertion leaves the offsets before it valid.
+    for &(s, e) in spans.iter().rev() {
+        updated.insert_str(byte(e), marker);
+        updated.insert_str(byte(s), marker);
+    }
+    let first = spans.first().unwrap();
+    let last = spans.last().unwrap();
+    let new_start = first.0 + mlen;
+    let new_end = last.1 + mlen * (2 * spans.len() - 1);
+    Some((updated, new_start, new_end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -16407,7 +16489,7 @@ mod tests {
             assert_eq!(before.1, "Hi 👋 café!");
             assert_eq!(undo.redo(&before).unwrap().1, app.composer);
             let unchanged = app.composer.clone();
-            app.format_composer(&ctx, format, 4, 4);
+            app.format_composer(&ctx, format, 5, 3);
             app.format_composer(&ctx, format, 0, 1000);
             assert_eq!(app.composer, unchanged);
             // A different format after Undo starts a new edit, not a redo branch.
@@ -16429,6 +16511,72 @@ mod tests {
                     .has_redo(&(state.cursor.char_range().unwrap(), app.composer.clone()))
             );
         }
+    }
+
+    #[test]
+    fn toggle_composer_format_wraps_unwraps_and_handles_empty_selection() {
+        use crate::model::ComposerFormat::{Bold, Italic, Monospace, Strikethrough};
+
+        // Wrap, unwrap (selection right inside delimiters), and re-wrap.
+        for format in [Bold, Italic, Strikethrough, Monospace] {
+            let m = format.marker();
+            let mlen = m.chars().count();
+            let (wrapped, s, e) = toggle_composer_format("Hi 👋 café!", 3, 9, format).unwrap();
+            assert_eq!(wrapped, format!("Hi {m}👋 café{m}!"));
+            assert_eq!((s, e), (3 + mlen, 9 + mlen));
+
+            // Pressing again with the kept inner selection unwraps it.
+            let (unwrapped, s2, e2) = toggle_composer_format(&wrapped, s, e, format).unwrap();
+            assert_eq!(unwrapped, "Hi 👋 café!");
+            assert_eq!((s2, e2), (3, 9));
+
+            // Unwrap also works when the selection includes the delimiters.
+            let (unwrapped_outer, s3, e3) =
+                toggle_composer_format(&wrapped, 3, 9 + 2 * mlen, format).unwrap();
+            assert_eq!(unwrapped_outer, "Hi 👋 café!");
+            assert_eq!((s3, e3), (3, 9));
+
+            // Empty selection inserts the pair and places the caret in the middle;
+            // pressing again removes the empty pair.
+            let (inserted, cs, ce) = toggle_composer_format("hi ", 3, 3, format).unwrap();
+            assert_eq!(inserted, format!("hi {m}{m}"));
+            assert_eq!((cs, ce), (3 + mlen, 3 + mlen));
+            let (removed, cs2, ce2) = toggle_composer_format(&inserted, cs, ce, format).unwrap();
+            assert_eq!(removed, "hi ");
+            assert_eq!((cs2, ce2), (3, 3));
+        }
+
+        // Multiline wrap and repeated toggle round-trip.
+        let (wrapped, s, e) = toggle_composer_format("one \n\n  two é\n", 0, 14, Italic).unwrap();
+        assert_eq!(wrapped, "_one_ \n\n  _two é_\n");
+        assert_eq!((s, e), (1, 16));
+        let (unwrapped, s2, e2) = toggle_composer_format(&wrapped, s, e, Italic).unwrap();
+        assert_eq!(unwrapped, "one \n\n  two é\n");
+        assert_eq!((s2, e2), (0, 13));
+        // Unwrap multiline when selection includes the outer markers.
+        let (unwrapped_outer, s3, e3) = toggle_composer_format(&wrapped, 0, 17, Italic).unwrap();
+        assert_eq!(unwrapped_outer, "one \n\n  two é\n");
+        assert_eq!((s3, e3), (0, 13));
+
+        // Monospace spans multiple lines as one pair.
+        let (mono, ms, me) = toggle_composer_format("a\nb", 0, 3, Monospace).unwrap();
+        assert_eq!(mono, "```a\nb```");
+        assert_eq!((ms, me), (3, 6));
+        assert_eq!(
+            toggle_composer_format(&mono, ms, me, Monospace),
+            Some(("a\nb".into(), 0, 3))
+        );
+
+        // Two separate bold spans selected together must not strip outer markers
+        // and leave broken inner ones.
+        let (two, ts, te) = toggle_composer_format("*a* *b*", 0, 7, Bold).unwrap();
+        assert_eq!(two, "**a* *b**");
+        assert_eq!((ts, te), (1, 8));
+
+        // Whitespace-only selection and invalid ranges return None.
+        assert_eq!(toggle_composer_format("a  \n b", 1, 5, Bold), None);
+        assert_eq!(toggle_composer_format("abc", 2, 1, Bold), None);
+        assert_eq!(toggle_composer_format("abc", 0, 4, Bold), None);
     }
 
     /// A demo wakes the window the shell attaches its waker to, so background

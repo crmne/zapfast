@@ -119,11 +119,8 @@ fn build_menu(locale: crate::i18n::Locale) -> tray_icon::menu::Result<Menu> {
     ])?;
     let view = Submenu::new(gettext(locale, "View").as_ref(), true);
     view.append_items(&[
-        &item(
-            "sidebar",
-            gettext(locale, "Toggle Sidebar").as_ref(),
-            Some("Super+KeyB"),
-        ),
+        // Cmd+B formats bold in the focused composer, so ui::keys routes it.
+        &item("sidebar", gettext(locale, "Toggle Sidebar").as_ref(), None),
         &Native::separator(),
         &item(
             "zoom-in",

@@ -79,24 +79,27 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     // or with no field focused.
     let jump_allowed =
         jump_keys_reach_chat(editing_text, composer_focused, app.composer.is_empty());
-    // The emoji keys open the picker only where the smiley would: beside the
-    // focused message field, which hides the smiley while editing. A
-    // selection, a block or a read-only chat replaces the field, which can
-    // keep its focus for a frame after.
-    let emoji_keys_allowed = composer_focused
+    let menu_open = egui::Popup::is_any_open(ctx);
+    let composer_can_type = composer_focused
         && app.chat_view()
         && app.current_chat().is_some_and(|chat| {
             chat.can_send() && !app.blocklist.contains(&chat.id) && !app.selecting_in(&chat.id)
         })
-        && app.editing.is_none()
         && app.dialog.is_none()
         && !app.show_update
-        && app.picker != Some(PickerTab::Emoji)
         && app.reaction_target.is_none()
         && app.recording.is_none()
         // The call screen covers the chats.
         && (app.call.is_none() || app.call_surface_hidden);
+    // The emoji keys open the picker only where the smiley would: beside the
+    // focused message field, which hides the smiley while editing. A
+    // selection, a block or a read-only chat replaces the field, which can
+    // keep its focus for a frame after.
+    let emoji_keys_allowed =
+        composer_can_type && app.editing.is_none() && app.picker != Some(PickerTab::Emoji);
+    let format_keys_allowed = composer_can_type && app.picker.is_none() && !menu_open;
     let mut actions = Vec::new();
+    let mut format_key = None;
     ctx.input_mut(|input| {
         // The message list's key counts only with its modifier alone:
         // `consume_key` would also take Alt+Shift+2, and on macOS
@@ -112,6 +115,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
                 } if messages_modifier_alone(*modifiers)
             )
         });
+        // Before ToggleSidebar: Ctrl+B formats bold in the focused composer and
+        // toggles the chat list everywhere else.
+        if format_keys_allowed {
+            format_key = take_format_key(input);
+        }
         let mut key = |modifiers: Modifiers, key: Key, action: Action| {
             if input.consume_key(modifiers, key) {
                 actions.push(action);
@@ -219,8 +227,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         }
     });
     drop_shortcut_text(ctx);
+    if let Some(format) = format_key {
+        let (start, end) = composer_selection(ctx, &app.composer);
+        actions.push(Action::FormatComposer { format, start, end });
+    }
     // Escape cancels the topmost state. Menus handle Escape themselves.
-    let menu_open = egui::Popup::is_any_open(ctx);
     let search_focused = ctx.memory(|memory| memory.has_focus(egui::Id::unique("chat-search")));
     if app.chat_view()
         && app.selection.as_ref().is_some_and(|(chat, selected)| {
@@ -739,6 +750,55 @@ fn take_chat_number(input: &mut egui::InputState) -> Option<usize> {
         true
     });
     number
+}
+
+/// Takes a formatting shortcut for the focused composer: Ctrl+B (bold),
+/// Ctrl+I (italic), Ctrl+Shift+X (strikethrough), Ctrl+Shift+M (monospace).
+/// Uses exact modifiers so AltGr combinations and Ctrl+X (cut) stay untouched.
+fn take_format_key(input: &mut egui::InputState) -> Option<crate::model::ComposerFormat> {
+    use crate::model::ComposerFormat;
+    let cmd = Modifiers::COMMAND;
+    let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let mut matched = None;
+    input.events.retain(|event| {
+        if matched.is_some() {
+            return true;
+        }
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        {
+            matched = match key {
+                Key::B if modifiers.matches_exact(cmd) => Some(ComposerFormat::Bold),
+                Key::I if modifiers.matches_exact(cmd) => Some(ComposerFormat::Italic),
+                Key::X if modifiers.matches_exact(cmd_shift) => Some(ComposerFormat::Strikethrough),
+                Key::M if modifiers.matches_exact(cmd_shift) => Some(ComposerFormat::Monospace),
+                _ => None,
+            };
+            return matched.is_none();
+        }
+        true
+    });
+    matched
+}
+
+/// The composer's current character selection (or caret position when empty).
+fn composer_selection(ctx: &egui::Context, text: &str) -> (usize, usize) {
+    egui::TextEdit::load_state(ctx, egui::Id::unique("composer-text"))
+        .and_then(|state| state.cursor.char_range())
+        .map_or_else(
+            || {
+                let end = text.chars().count();
+                (end, end)
+            },
+            |range| {
+                let sorted = range.as_sorted_char_range();
+                (sorted.start.0, sorted.end.0)
+            },
+        )
 }
 
 /// Takes this frame's first Ctrl+. or Ctrl+;, the emoji picker's keys. On
@@ -1311,6 +1371,11 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Walk the open chat's search results and jump to one",
     ),
     ("Ctrl+L", "Focus the message input"),
+    ("Ctrl+B / Ctrl+I", "Bold / italic (in the message input)"),
+    (
+        "Ctrl+Shift+X / Ctrl+Shift+M",
+        "Strikethrough / monospace (in the message input)",
+    ),
     (EMOJI_KEYS, "Emoji picker (in the message input)"),
     ("Alt+↑ / Alt+↓", "Previous / next chat"),
     ("Ctrl+Shift+[ / ]", "Previous / next chat, as in WhatsApp"),
@@ -1387,6 +1452,12 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
             "Walk the open chat's search results and jump to one",
         ),
         "Focus the message input" => gettext(locale, "Focus the message input"),
+        "Bold / italic (in the message input)" => {
+            gettext(locale, "Bold / italic (in the message input)")
+        }
+        "Strikethrough / monospace (in the message input)" => {
+            gettext(locale, "Strikethrough / monospace (in the message input)")
+        }
         "Emoji picker (in the message input)" => {
             gettext(locale, "Emoji picker (in the message input)")
         }
@@ -3505,5 +3576,80 @@ mod tests {
             assert!(press(&mut app, &ctx, key, Modifiers::NONE));
             assert!(app.actions.is_empty());
         }
+    }
+
+    #[test]
+    fn composer_format_shortcuts_act_in_focused_composer_and_keep_sidebar_outside() {
+        use crate::model::ComposerFormat;
+
+        let (_root, mut app, ids) = app_with_chats(1);
+        app.open_chat = Some(ids[0].clone());
+        app.composer = "hello world".into();
+        let ctx = egui::Context::default();
+        let composer = egui::Id::unique("composer-text");
+
+        // Outside the composer, Ctrl+B still toggles the sidebar.
+        app.actions.clear();
+        assert!(!press(&mut app, &ctx, Key::B, Modifiers::COMMAND));
+        assert_eq!(app.actions, [Action::ToggleSidebar]);
+
+        // Focus the composer with "hello" selected.
+        let mut state = egui::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(5),
+            )));
+        egui::TextEdit::store_state(&ctx, composer, state);
+        let press_focused = |app: &mut App, key: Key, modifiers: Modifiers| {
+            app.actions.clear();
+            ctx.memory_mut(|memory| memory.request_focus(composer));
+            press(app, &ctx, key, modifiers)
+        };
+
+        let cmd = Modifiers::COMMAND;
+        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (key, modifiers, expected) in [
+            (Key::B, cmd, ComposerFormat::Bold),
+            (Key::I, cmd, ComposerFormat::Italic),
+            (Key::X, cmd_shift, ComposerFormat::Strikethrough),
+            (Key::M, cmd_shift, ComposerFormat::Monospace),
+        ] {
+            assert!(
+                !press_focused(&mut app, key, modifiers),
+                "{key:?} was not consumed"
+            );
+            assert_eq!(
+                app.actions,
+                [Action::FormatComposer {
+                    format: expected,
+                    start: 0,
+                    end: 5,
+                }]
+            );
+        }
+
+        // Plain Ctrl+X (Cut) is left alone.
+        assert!(press_focused(&mut app, Key::X, cmd));
+        assert!(app.actions.is_empty());
+
+        // Formatting still works while editing an existing message.
+        app.editing = Some("m1".into());
+        assert!(!press_focused(&mut app, Key::B, cmd));
+        assert_eq!(
+            app.actions,
+            [Action::FormatComposer {
+                format: ComposerFormat::Bold,
+                start: 0,
+                end: 5,
+            }]
+        );
+        app.editing = None;
+
+        // With a dialog open, formatting shortcuts do not fire in the composer.
+        app.dialog = Some(Dialog::Shortcuts);
+        assert!(press_focused(&mut app, Key::I, cmd));
+        assert!(app.actions.is_empty());
     }
 }
