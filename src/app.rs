@@ -3123,7 +3123,8 @@ impl App {
         let Some(chat) = self.chat(chat_id) else {
             return;
         };
-        if !notification_eligible(chat, crate::util::now(), message.timestamp) {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !notification_eligible(chat, crate::util::now(), message.timestamp, for_us) {
             return;
         }
         if self.reading_chat(chat_id, self.window_focused) {
@@ -3208,7 +3209,8 @@ impl App {
             return;
         };
         let now = crate::util::now();
-        if !chat_notifiable(chat, now) || now - message.timestamp > max_age {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !chat_notifiable(chat, now, for_us) || now - message.timestamp > max_age {
             return;
         }
         if self.reading_chat(chat_id, window_focused) {
@@ -3217,7 +3219,6 @@ impl App {
         // A chat notifies once for a burst of messages, and a limited chat
         // once for ten minutes; opening it ends the wait. A mention of us or
         // a reply to us always notifies and leaves the wait alone.
-        let for_us = chat.is_group() && self.addresses_us(message);
         let quiet = if for_us {
             crate::notify::Quiet::Never
         } else if self
@@ -15451,12 +15452,15 @@ impl PendingMaximize {
     }
 }
 
-fn chat_notifiable(chat: &Chat, now: i64) -> bool {
-    !chat.archived && chat.unread > 0 && !chat.muted(now) && !chat.locked
+/// Whether a chat may notify of a message. One `for_us`, a mention of us or a
+/// reply to us in a group, notifies from a muted or archived group too, as on
+/// WhatsApp (#1564); a locked chat never does.
+fn chat_notifiable(chat: &Chat, now: i64, for_us: bool) -> bool {
+    chat.unread > 0 && !chat.locked && (for_us || !chat.archived && !chat.muted(now))
 }
 
-fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
-    chat_notifiable(chat, now) && now - message_at <= NOTIFY_MAX_AGE
+fn notification_eligible(chat: &Chat, now: i64, message_at: i64, for_us: bool) -> bool {
+    chat_notifiable(chat, now, for_us) && now - message_at <= NOTIFY_MAX_AGE
 }
 
 mod calls;
@@ -21620,11 +21624,31 @@ mod tests {
             chat.unread = 1;
 
             chat.archived = true;
-            assert!(!notification_eligible(&chat, now, now), "{id} archived");
+            assert!(
+                !notification_eligible(&chat, now, now, false),
+                "{id} archived"
+            );
 
             chat.archived = false;
-            assert!(notification_eligible(&chat, now, now), "{id} unarchived");
+            assert!(
+                notification_eligible(&chat, now, now, false),
+                "{id} unarchived"
+            );
         }
+    }
+
+    #[test]
+    fn a_message_for_us_notifies_from_a_muted_or_archived_group() {
+        let now = crate::util::now();
+        let mut chat = Chat::new("2@g.us".into(), "Fixture".into());
+        chat.unread = 1;
+        chat.muted_until = Some(i64::MAX);
+        assert!(!notification_eligible(&chat, now, now, false));
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.archived = true;
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.locked = true;
+        assert!(!notification_eligible(&chat, now, now, true));
     }
 
     /// A chat whose album holds `count` pictures.
