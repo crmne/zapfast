@@ -159,7 +159,18 @@ protocol. These notes are for coding agents and new contributors.
   and sender, and only the photo's own sender gives it a clip. `Content::Image`
   carries `motion`; the badge downloads the clip on a click
   (`Command::DownloadMotion`, cache only, same limit) and plays it muted through
-  `animation::frame`; the image preview plays it through `Action::ExpandVideo`. Other wrapped children are not handled.
+  `animation::frame`; the image preview plays it through `Action::ExpandVideo`.
+  An HD dual-upload photo copy (`HD_IMAGE_DUAL_UPLOAD` or `HD_IMAGE_CHILD`)
+  reuses the same pattern: its download-only `ImageMessage` goes to
+  `hd_photos`, keyed by chat, photo id, and sender (matched only against the
+  parent image's own sender), and `download_media` prefers it under its own
+  deadline with a safe image MIME allowlist and falls back to the standard copy
+  on failure; a late-arriving HD copy upgrades an already-downloaded standard
+  photo in the background (the derived `hd` media slot) when `auto_download` is on, without
+  clobbering it on failure. Each connection queues the photos still shown in
+  standard quality (`queue_stored_hd_upgrades`), since the queue itself is only
+  in memory; a copy that failed is not asked again that session.
+  Other wrapped children are not handled.
   An audio sticker (`audioStickerMessage`) reuses the same plumbing:
   `Content::Sticker` carries `audio`, `DownloadMotion` fetches the sticker's
   `AudioMessage` from the raw message into the cache, and the sound plays

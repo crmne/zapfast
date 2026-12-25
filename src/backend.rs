@@ -905,6 +905,9 @@ pub enum Command {
     },
     /// Where new downloads go; `None` is the cache.
     SetDownloadFolder(Option<std::path::PathBuf>),
+    /// Whether automatic media downloads are on for this account, which also
+    /// governs background HD photo upgrades.
+    SetAutoDownload(bool),
     /// The microphone, speaker and camera picked in Settings, for the calls this account makes
     /// and answers from now on. A call already up keeps the devices it has.
     SetPreferredDevices(crate::settings::DevicePreferences),
@@ -1206,6 +1209,19 @@ pub enum Command {
         chat: ChatId,
         id: String,
         result: Result<PathBuf, String>,
+    },
+    /// Internal background HD photo upgrade result.
+    HdPhotoUpgraded {
+        session: u64,
+        chat: ChatId,
+        id: String,
+        result: Result<PathBuf, String>,
+    },
+    /// Internal: a photo's HD copy failed and its standard copy is fetched.
+    HdPhotoFailed {
+        session: u64,
+        chat: ChatId,
+        id: String,
     },
     /// Internal motion-clip download result.
     MotionDownloaded {

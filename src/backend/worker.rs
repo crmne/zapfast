@@ -1239,11 +1239,28 @@ fn newest_device_preferences(
 fn keep_locked_setting(kept: &mut VecDeque<Command>, command: Command) {
     if matches!(
         command,
-        Command::SetDownloadFolder(_) | Command::SetKeepChatsArchived(_)
+        Command::SetDownloadFolder(_)
+            | Command::SetKeepChatsArchived(_)
+            | Command::SetAutoDownload(_)
     ) {
         kept.retain(|older| std::mem::discriminant(older) != std::mem::discriminant(&command));
         kept.push_back(command);
     }
+}
+
+/// Applies and strips the newest `SetAutoDownload` queued before the worker
+/// existed so backfills and early connections observe it without a stale
+/// earlier command toggling it back later.
+fn take_newest_auto_download(queued: &mut VecDeque<Command>) -> Option<bool> {
+    let mut newest = None;
+    queued.retain(|command| match command {
+        Command::SetAutoDownload(on) => {
+            newest = Some(*on);
+            false
+        }
+        _ => true,
+    });
+    newest
 }
 
 /// The next command: those queued before the link started come first, in their order.
@@ -1344,6 +1361,7 @@ pub async fn run(
     // Older than anything still queued, so a later change wins.
     locked_settings.append(&mut early);
     let mut early = locked_settings;
+    let auto_download = take_newest_auto_download(&mut early).unwrap_or(true);
     let (wa_sender, wa_events) = mpsc::unbounded_channel();
     let privacy_confirmed = archive
         .meta("chat_privacy_ready_v1")
@@ -1535,6 +1553,10 @@ pub async fn run(
         wasa_bot_failure_pending: false,
         bot_edit_placeholders: HashMap::new(),
         downloads: HashSet::new(),
+        auto_download,
+        hd_upgrades: HashSet::new(),
+        pending_hd_upgrades: HashSet::new(),
+        failed_hd_upgrades: HashSet::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
@@ -1567,10 +1589,10 @@ pub async fn run(
     worker.backfill_video_notes();
     worker.backfill_view_once();
     worker.backfill_motion_photos();
-    worker.backfill_hd_copies();
     worker.backfill_group_status_mentions();
     worker.backfill_interactive();
     worker.adopt_broadcast_lists();
+    worker.backfill_hd_copies();
     worker.relocate_media();
     discard_attachment_staging(&worker.dirs.media_cache_dir());
     discard_attachment_staging(&worker.dirs.sticker_cache_dir());
@@ -2298,6 +2320,14 @@ struct Worker {
     bot_edit_placeholders: HashMap<(ChatId, String), String>,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
+    /// Whether automatic media downloads are on for this account.
+    auto_download: bool,
+    /// Background HD photo upgrades currently downloading, by chat and message id.
+    hd_upgrades: HashSet<(ChatId, String)>,
+    /// Photos whose HD copy arrived while their standard download was in flight.
+    pending_hd_upgrades: HashSet<(ChatId, String)>,
+    /// Photos whose HD copy could not be fetched, not asked again this session.
+    failed_hd_upgrades: HashSet<(ChatId, String)>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
@@ -2448,12 +2478,22 @@ struct ParsedChat {
     poll_updates: Vec<HistoryPollUpdate>,
     reactions: Vec<HistoryReaction>,
     clips: Vec<HistoryClip>,
+    hd_photos: Vec<HistoryHdPhoto>,
     pins: Vec<HistoryPin>,
 }
 
 /// A motion photo's clip from history, filed for its photo.
 struct HistoryClip {
     parent: String,
+    sender: Option<String>,
+    from_me: bool,
+    raw: Vec<u8>,
+}
+
+/// An HD dual-upload photo copy from history, filed for its standard photo.
+struct HistoryHdPhoto {
+    parent: String,
+    timestamp: i64,
     sender: Option<String>,
     from_me: bool,
     raw: Vec<u8>,
@@ -2854,6 +2894,7 @@ impl Worker {
         self.group_info_retry.retain(|(_, id)| id != chat);
         self.group_info_requested.remove(chat);
         self.group_info_tries.remove(chat);
+        self.pending_hd_upgrades.retain(|(c, _)| c != chat);
         self.cancel_chat_export_for(chat);
         match self.archive.remove_chat_through(chat, through, true) {
             Ok(removed) => {
@@ -3681,8 +3722,32 @@ impl Worker {
                     strangers += 1;
                 }
             }
+            // Remember which pending HD upgrades in this list belong to which
+            // target chat before adoption deletes the list's message rows.
+            let queued_targets: Vec<(String, String)> = self
+                .pending_hd_upgrades
+                .iter()
+                .filter(|(chat, _)| chat == &list)
+                .filter_map(|(_, id)| {
+                    let sender = self.archive.message(&list, id).ok().flatten()?.sender;
+                    let target = moves
+                        .iter()
+                        .find(|(from_sender, _, _)| *from_sender == sender)
+                        .map(|(_, target_chat, _)| target_chat.clone())?;
+                    Some((id.clone(), target))
+                })
+                .collect();
             match self.archive.adopt_broadcast_list(&list, &moves) {
                 Ok(adopted) => {
+                    if adopted.moved > 0 {
+                        for (id, target) in queued_targets {
+                            if matches!(self.archive.message(&list, &id), Ok(None))
+                                && self.pending_hd_upgrades.remove(&(list.clone(), id.clone()))
+                            {
+                                self.pending_hd_upgrades.insert((target, id));
+                            }
+                        }
+                    }
                     chats += usize::from(adopted.moved > 0);
                     moved += adopted.moved;
                     left += adopted.left;
@@ -3925,9 +3990,57 @@ impl Worker {
     }
 
     /// Removes the HD copies of photos and videos, filed as unsupported
-    /// messages before they were recognised. Their standard copies stay.
+    /// messages before they were recognised, keeping photo HD copies in
+    /// `hd_photos` for their standard photos. Their standard copies stay.
     fn backfill_hd_copies(&mut self) {
-        self.remove_archived_unsupported("hd_copies", hd_copy, "HD copies");
+        const KEY: &str = "hd_copies";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+            return;
+        }
+        let rows = match self.archive.unsupported_with_raw() {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("could not read archived unsupported messages: {error}");
+                return;
+            }
+        };
+        let mut removed = 0;
+        let mut failed = false;
+        for (chat, id, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let base = message.base_message();
+            if !hd_copy(base) {
+                continue;
+            }
+            if let Some((parent, hd)) = hd_photo(base) {
+                let filed = self.archive.message(&chat, &id).and_then(|row| match row {
+                    Some(row) => self.archive.save_hd_photo(&chat, &parent, &row.sender, &hd),
+                    None => Ok(()),
+                });
+                if let Err(error) = filed {
+                    log::warn!("could not move an archived HD photo copy: {error}");
+                    failed = true;
+                    continue;
+                }
+                self.maybe_upgrade_hd_photo(&chat, &parent);
+            }
+            match self.archive.delete_message(&chat, &id) {
+                Ok(_) => removed += 1,
+                Err(error) => {
+                    log::warn!("could not remove an archived HD copy: {error}");
+                    failed = true;
+                }
+            }
+        }
+        if !failed {
+            let _ = self.archive.set_meta(KEY, "1");
+        }
+        if removed > 0 {
+            log::info!("removed {removed} archived HD copies");
+            self.emit_chats();
+        }
     }
 
     /// Removes the notices that someone mentioned a group in their status,
@@ -4419,6 +4532,14 @@ impl Worker {
                 line.entry(chat.clone()).or_insert(last);
             }
         }
+        // An HD copy that failed is still not asked for again.
+        self.failed_hd_upgrades = std::mem::take(&mut self.failed_hd_upgrades)
+            .into_iter()
+            .map(|(failed, id)| {
+                let moved = failed == lid_chat;
+                (if moved { chat.clone() } else { failed }, id)
+            })
+            .collect();
         let blocks_changed = self.blocklist.ids.as_mut().is_some_and(|ids| {
             let removed = ids.remove(&lid_chat);
             if removed {
@@ -5165,6 +5286,8 @@ impl Worker {
                 self.wasa_bot_failure_resynced = false;
                 self.recover_wasa_roots();
                 self.recover_link_previews();
+                self.queue_stored_hd_upgrades();
+                self.drain_pending_hd_upgrades();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
                 if let Some(client) = self.client.clone() {
@@ -5857,6 +5980,9 @@ impl Worker {
         self.withheld_pages.clear();
         self.early.clear();
         // Downloads still running belong to the account that went away.
+        self.hd_upgrades.clear();
+        self.pending_hd_upgrades.clear();
+        self.failed_hd_upgrades.clear();
         self.status_downloads.clear();
         self.privacy_reveal_at = None;
         self.privacy_attempts = 0;
@@ -6490,6 +6616,10 @@ impl Worker {
         }
         if let Some((parent, clip)) = motion_clip(base) {
             self.file_motion_clip(&chat, &parent, &sender, &clip);
+            return;
+        }
+        if let Some((parent, raw)) = hd_photo(base) {
+            self.file_hd_photo(&chat, &parent, &sender, &raw);
             return;
         }
         let Some(mut content) = classify(message) else {
@@ -7678,6 +7808,7 @@ impl Worker {
             let existing = self.archive.chat(&id).ok().flatten();
             if let Some(through) = self.archive.removal_point(&id).ok().flatten() {
                 chat.messages.retain(|message| message.timestamp > through);
+                chat.hd_photos.retain(|hd| hd.timestamp > through);
                 // Nothing newer than the deletion: leave the chat deleted.
                 if existing.is_none() && chat.messages.is_empty() {
                     continue;
@@ -8066,6 +8197,17 @@ impl Worker {
                         .unwrap_or_else(|| id.clone())
                 };
                 self.file_motion_clip(&id, &clip.parent, &sender, &clip.raw);
+            }
+            for hd in chat.hd_photos {
+                let sender = if hd.from_me {
+                    self.me()
+                } else {
+                    hd.sender
+                        .as_deref()
+                        .map(|sender| self.canonical_str(sender))
+                        .unwrap_or_else(|| id.clone())
+                };
+                self.file_hd_photo(&id, &hd.parent, &sender, &hd.raw);
             }
             if (metadata || existing.is_none())
                 && let Some(snapshot_unread) = chat.unread
@@ -9190,6 +9332,14 @@ impl Worker {
                     download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
                 }
                 self.download_folder = folder;
+            }
+            Command::SetAutoDownload(on) => {
+                self.auto_download = on;
+                if !on {
+                    self.pending_hd_upgrades.clear();
+                } else {
+                    self.drain_pending_hd_upgrades();
+                }
             }
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
             Command::Resumed => self.resumed(),
@@ -10821,6 +10971,26 @@ impl Worker {
                 id,
                 result,
             } => self.downloaded(chat, id, card, result),
+            Command::HdPhotoUpgraded {
+                session,
+                chat,
+                id,
+                result,
+            } => {
+                if session != self.account_session {
+                    if let Ok(path) = result {
+                        self.drop_cached_media(std::slice::from_ref(&path));
+                    }
+                    return;
+                }
+                self.hd_photo_upgraded(chat, id, result);
+            }
+            Command::HdPhotoFailed { session, chat, id } => {
+                if session == self.account_session {
+                    self.failed_hd_upgrades
+                        .insert((self.canonical_str(&chat), id));
+                }
+            }
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
             Command::MotionDownloaded { chat, id, result } => {
                 // The chat may have moved to its phone number meanwhile.
@@ -12383,6 +12553,24 @@ impl Worker {
                 );
                 return;
             };
+        let hd_image = if card.is_none() && base.image_message.is_set() {
+            match self.archive.hd_photo_raw(&chat, &id) {
+                Ok(Some(raw)) => match select_hd_image(&raw, manual) {
+                    Ok(image) => image,
+                    Err(error) => {
+                        log::warn!("ignoring corrupt archived HD photo copy: {error}");
+                        None
+                    }
+                },
+                Ok(None) => None,
+                Err(error) => {
+                    log::debug!("could not read archived HD photo copy: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         if !manual && attachment_is_too_large(downloadable.file_length()) {
             self.downloaded(chat, id, card, Err(ATTACHMENT_LIMIT_ERROR.to_owned()));
             return;
@@ -12483,6 +12671,7 @@ impl Worker {
         // with (#363); the cache keeps names unique by message.
         let own_folder = dir != self.dirs.media_cache_dir();
         let commands = self.commands.clone();
+        let session = self.account_session;
         // A card's picture is small and has no ring of its own.
         let progress = card.is_none().then(|| {
             let (chat, message) = (chat.clone(), id.clone());
@@ -12515,55 +12704,94 @@ impl Worker {
                 .and_then(|name| named_media_path(&dir, &mime, name));
             let keep_others = named.is_some();
             let path = named.unwrap_or_else(|| unnamed(&dir));
-            let result = with_attachment_deadline(deadline, async {
-                match fetch_attachment(
-                    &client,
-                    &*downloadable,
-                    &dir,
-                    &path,
-                    limit,
-                    keep_others,
-                    Some(&cache_path),
-                    progress.clone(),
+            let hd_result = if let Some(hd) = hd_image.as_ref() {
+                let hd_mime = resolve_hd_image_mime(hd.mimetype.as_deref(), &mime);
+                let hd_cache_path = hd_media_path(&cache, &chat, &id, hd_mime);
+                let hd_path = hd_media_path(&dir, &chat, &id, hd_mime);
+                let hd_deadline = attachment_deadline(hd.file_length);
+                match with_attachment_deadline(
+                    hd_deadline,
+                    fetch_attachment(
+                        &client,
+                        hd,
+                        &dir,
+                        &hd_path,
+                        limit,
+                        false,
+                        Some(&hd_cache_path),
+                        progress.clone(),
+                    ),
                 )
                 .await
                 {
-                    Ok(path) => Ok(path),
+                    Ok(downloaded) => Some(downloaded),
                     Err(error) => {
-                        let text = error.to_string();
-                        let Some(jid) = jid.as_ref().filter(|_| reupload) else {
-                            return Err(text);
-                        };
-                        let direct_path = request_reupload(
-                            &client,
-                            jid,
-                            &id,
-                            participant.as_ref(),
-                            is_from_me,
-                            &media_key,
-                            text.clone(),
-                        )
-                        .await?;
-                        match refreshed(direct_path) {
-                            Some(again) => {
-                                fetch_attachment(
-                                    &client,
-                                    &*again,
-                                    &dir,
-                                    &path,
-                                    limit,
-                                    keep_others,
-                                    Some(&cache_path),
-                                    progress,
-                                )
-                                .await
-                            }
-                            None => Err(text),
-                        }
+                        log::debug!("HD photo download failed, falling back to standard: {error}");
+                        let _ = commands.send(Command::HdPhotoFailed {
+                            session,
+                            chat: chat.clone(),
+                            id: id.clone(),
+                        });
+                        None
                     }
                 }
-            })
-            .await;
+            } else {
+                None
+            };
+            let result = match hd_result {
+                Some(downloaded) => Ok(downloaded),
+                None => {
+                    with_attachment_deadline(deadline, async {
+                        match fetch_attachment(
+                            &client,
+                            &*downloadable,
+                            &dir,
+                            &path,
+                            limit,
+                            keep_others,
+                            Some(&cache_path),
+                            progress.clone(),
+                        )
+                        .await
+                        {
+                            Ok(path) => Ok(path),
+                            Err(error) => {
+                                let text = error.to_string();
+                                let Some(jid) = jid.as_ref().filter(|_| reupload) else {
+                                    return Err(text);
+                                };
+                                let direct_path = request_reupload(
+                                    &client,
+                                    jid,
+                                    &id,
+                                    participant.as_ref(),
+                                    is_from_me,
+                                    &media_key,
+                                    text.clone(),
+                                )
+                                .await?;
+                                match refreshed(direct_path) {
+                                    Some(again) => {
+                                        fetch_attachment(
+                                            &client,
+                                            &*again,
+                                            &dir,
+                                            &path,
+                                            limit,
+                                            keep_others,
+                                            Some(&cache_path),
+                                            progress,
+                                        )
+                                        .await
+                                    }
+                                    None => Err(text),
+                                }
+                            }
+                        }
+                    })
+                    .await
+                }
+            };
             let _ = commands.send(Command::Downloaded {
                 card,
                 chat,
@@ -12580,6 +12808,227 @@ impl Worker {
             Ok(false) => {}
             Err(error) => log::warn!("could not store a motion clip: {error}"),
         }
+    }
+
+    /// Keeps an HD dual-upload copy of a photo for its standard photo, which
+    /// may not be here yet. If the standard photo is already downloaded (or
+    /// downloading), upgrades it in the background when within the automatic
+    /// size limit.
+    fn file_hd_photo(&mut self, chat: &str, parent: &str, sender: &str, raw: &[u8]) {
+        if let Err(error) = self.archive.save_hd_photo(chat, parent, sender, raw) {
+            log::warn!("could not store an HD photo copy: {error}");
+            return;
+        }
+        self.maybe_upgrade_hd_photo(chat, parent);
+    }
+
+    /// Maximum number of concurrent background HD photo upgrades so a large
+    /// startup backfill does not flood the network on connect.
+    const MAX_IN_FLIGHT_HD_UPGRADES: usize = 4;
+
+    /// Starts a background HD upgrade when `parent` is already downloaded in
+    /// standard quality, or queues it in `pending_hd_upgrades` if a standard
+    /// download is in flight, the connection is not up yet, or the concurrency
+    /// cap is reached.
+    fn maybe_upgrade_hd_photo(&mut self, chat: &str, parent: &str) {
+        if !self.auto_download {
+            return;
+        }
+        let hd_raw = match self.archive.hd_photo_raw(chat, parent) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return,
+            Err(error) => {
+                log::debug!("could not read archived HD photo copy: {error}");
+                return;
+            }
+        };
+        let hd = match select_hd_image(&hd_raw, false) {
+            Ok(Some(image)) => image,
+            Ok(None) => return,
+            Err(error) => {
+                log::warn!("ignoring corrupt archived HD photo copy: {error}");
+                return;
+            }
+        };
+        let key = (chat.to_owned(), parent.to_owned());
+        if self
+            .downloads
+            .contains(&(chat.to_owned(), parent.to_owned(), None))
+        {
+            self.pending_hd_upgrades.insert(key);
+            return;
+        }
+        let standard_mime = match self.archive.message(chat, parent).ok().flatten() {
+            Some(message) => match message.content {
+                Content::Image { media, .. } => match media.path {
+                    Some(path) if !self.is_hd_file(chat, parent, &path) => media.mime,
+                    _ => return,
+                },
+                _ => return,
+            },
+            None => return,
+        };
+        if self.hd_upgrades.contains(&key) || self.failed_hd_upgrades.contains(&key) {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            self.pending_hd_upgrades.insert(key);
+            return;
+        };
+        if !matches!(self.status, LinkStatus::Connected)
+            || self.hd_upgrades.len() >= Self::MAX_IN_FLIGHT_HD_UPGRADES
+        {
+            self.pending_hd_upgrades.insert(key);
+            return;
+        }
+        self.hd_upgrades.insert(key);
+        let dir = self.download_dir(chat);
+        let cache = self.dirs.media_cache_dir();
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        let chat = chat.to_owned();
+        let id = parent.to_owned();
+        tokio::spawn(async move {
+            let hd_mime = resolve_hd_image_mime(hd.mimetype.as_deref(), &standard_mime);
+            let hd_cache_path = hd_media_path(&cache, &chat, &id, hd_mime);
+            let hd_path = hd_media_path(&dir, &chat, &id, hd_mime);
+            let deadline = attachment_deadline(hd.file_length);
+            let result = with_attachment_deadline(
+                deadline,
+                fetch_attachment(
+                    &client,
+                    &hd,
+                    &dir,
+                    &hd_path,
+                    ATTACHMENT_DOWNLOAD_LIMIT,
+                    false,
+                    Some(&hd_cache_path),
+                    None,
+                ),
+            )
+            .await;
+            let _ = commands.send(Command::HdPhotoUpgraded {
+                session,
+                chat,
+                id,
+                result,
+            });
+        });
+    }
+
+    /// Queues the photos still shown in standard quality although the archive
+    /// holds their HD copy: those left waiting when the app last closed, and
+    /// those whose sender's privacy id was matched to a number only later.
+    fn queue_stored_hd_upgrades(&mut self) {
+        if !self.auto_download {
+            return;
+        }
+        let photos = match self.archive.downloaded_hd_photos() {
+            Ok(photos) => photos,
+            Err(error) => {
+                log::warn!("could not look for older HD photo copies: {error}");
+                return;
+            }
+        };
+        for (chat, id, path) in photos {
+            let key = (chat, id);
+            if self.is_hd_file(&key.0, &key.1, &path)
+                || self.failed_hd_upgrades.contains(&key)
+                || self.hd_upgrades.contains(&key)
+                || !matches!(self.archive.hd_photo_raw(&key.0, &key.1), Ok(Some(_)))
+            {
+                continue;
+            }
+            self.pending_hd_upgrades.insert(key);
+        }
+    }
+
+    /// Starts any queued HD photo upgrades once connected, up to
+    /// [`Self::MAX_IN_FLIGHT_HD_UPGRADES`] in flight at once.
+    fn drain_pending_hd_upgrades(&mut self) {
+        if !self.auto_download
+            || self.client.is_none()
+            || !matches!(self.status, LinkStatus::Connected)
+            || self.pending_hd_upgrades.is_empty()
+        {
+            return;
+        }
+        while self.hd_upgrades.len() < Self::MAX_IN_FLIGHT_HD_UPGRADES {
+            let Some(key) = self
+                .pending_hd_upgrades
+                .iter()
+                .find(|(chat, id)| {
+                    !self.downloads.contains(&(chat.clone(), id.clone(), None))
+                        && !self
+                            .downloads
+                            .contains(&(self.canonical_str(chat), id.clone(), None))
+                })
+                .cloned()
+            else {
+                break;
+            };
+            self.pending_hd_upgrades.remove(&key);
+            let adopted = if key.0.ends_with("@broadcast") {
+                self.archive
+                    .broadcast_list_chat(&key.0, &key.1)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let chat = self.canonical_str(adopted.as_deref().unwrap_or(&key.0));
+            self.maybe_upgrade_hd_photo(&chat, &key.1);
+        }
+    }
+
+    /// Replaces an already-downloaded standard photo with its newly arrived HD
+    /// copy. Any failure leaves the working standard copy untouched.
+    fn hd_photo_upgraded(&mut self, chat: ChatId, id: String, result: Result<PathBuf, String>) {
+        self.hd_upgrades.remove(&(chat.clone(), id.clone()));
+        let new_path = match result {
+            Ok(path) => path,
+            Err(error) => {
+                log::debug!("HD photo upgrade failed, keeping standard copy: {error}");
+                self.failed_hd_upgrades
+                    .insert((self.canonical_str(&chat), id));
+                self.drain_pending_hd_upgrades();
+                return;
+            }
+        };
+        let chat = self.canonical_str(&chat);
+        let old_path = self
+            .archive
+            .message(&chat, &id)
+            .ok()
+            .flatten()
+            .and_then(|message| match message.content {
+                Content::Image { media, .. } => media.path,
+                _ => None,
+            });
+        let saved = self
+            .archive
+            .put_media_path_at(&chat, &id, None, Some(&new_path))
+            .map(|message| message.is_some());
+        match self.record_download(new_path, saved) {
+            Ok(path) => {
+                if let Some(old_path) = old_path
+                    && old_path != path
+                    && matches!(self.archive.file_in_use(&old_path), Ok(false))
+                {
+                    self.drop_cached_media(std::slice::from_ref(&old_path));
+                }
+                self.emit(Event::Media {
+                    card: None,
+                    chat,
+                    message: id,
+                    result: Ok(path),
+                });
+            }
+            Err(error) => {
+                log::warn!("could not record upgraded HD photo: {error}");
+            }
+        }
+        self.drain_pending_hd_upgrades();
     }
 
     /// Downloads a motion photo's clip or an audio sticker's sound into the
@@ -12684,6 +13133,29 @@ impl Worker {
         });
     }
 
+    /// Whether `path` is the photo's HD copy, also when it was downloaded
+    /// while the chat was still filed under its privacy id.
+    fn is_hd_file(&self, chat: &str, id: &str, path: &Path) -> bool {
+        let phone = chat.strip_suffix("@s.whatsapp.net");
+        is_hd_media_path(chat, id, path)
+            || self.lid_to_pn.iter().any(|(lid, pn)| {
+                phone == Some(pn) && is_hd_media_path(&format!("{lid}@lid"), id, path)
+            })
+    }
+
+    /// The photo's HD copy when a background upgrade put it in place while
+    /// this standard file was being fetched.
+    fn landed_hd_copy(&self, chat: &str, id: &str, standard: &Path) -> Option<PathBuf> {
+        let Content::Image { media, .. } = self.archive.message(chat, id).ok()??.content else {
+            return None;
+        };
+        media.path.filter(|path| {
+            self.is_hd_file(chat, id, path)
+                && !self.is_hd_file(chat, id, standard)
+                && path.is_file()
+        })
+    }
+
     /// Files the result and releases any picker request that started it.
     fn downloaded(
         &mut self,
@@ -12722,6 +13194,14 @@ impl Worker {
         }
         let transferred = result.is_ok();
         let result = result.and_then(|path| {
+            if card.is_none()
+                && let Some(hd) = self.landed_hd_copy(&chat, &id, &path)
+            {
+                if matches!(self.archive.file_in_use(&path), Ok(false)) {
+                    self.drop_cached_media(std::slice::from_ref(&path));
+                }
+                return Ok(hd);
+            }
             let saved = self
                 .archive
                 .put_media_path_at(&chat, &id, card, Some(&path))
@@ -12736,12 +13216,21 @@ impl Worker {
         }
         let result = result.map_err(|error| failure_text(self.locale, &error));
         let result_ok = result.is_ok();
+        let upgrade_hd = card.is_none()
+            && self.pending_hd_upgrades.remove(&(chat.clone(), id.clone()))
+            && result_ok;
+        let upgrade_chat = upgrade_hd.then(|| chat.clone());
+        let upgrade_id = upgrade_hd.then(|| id.clone());
         self.emit(Event::Media {
             card,
             chat,
             message: id,
             result,
         });
+        if let (Some(chat), Some(id)) = (upgrade_chat, upgrade_id) {
+            let chat = self.canonical_str(&chat);
+            self.maybe_upgrade_hd_photo(&chat, &id);
+        }
         if retried && !for_picker && result_ok {
             self.emit_stickers();
         }
@@ -16206,24 +16695,33 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
     unsupported("message")
 }
 
+/// The inner message wrapped by an `associated_child_message` envelope, if any.
+fn associated_child(base: &wa::Message) -> Option<&wa::Message> {
+    base.associated_child_message
+        .as_option()?
+        .message
+        .as_option()
+}
+
+/// The `MessageAssociation` on `message`, if any.
+fn message_association(message: &wa::Message) -> Option<&wa::MessageAssociation> {
+    message
+        .message_context_info
+        .as_option()?
+        .message_association
+        .as_option()
+}
+
 /// Whether `base` carries the video half of a motion photo. The photo is a
 /// message of its own, so the clip beside it is not a second message.
 fn motion_photo_child(base: &wa::Message) -> bool {
     use wa::context_info::PairedMediaType;
     use wa::message_association::AssociationType;
-    let Some(child) = base
-        .associated_child_message
-        .as_option()
-        .and_then(|wrapper| wrapper.message.as_option())
-    else {
+    let Some(child) = associated_child(base) else {
         return false;
     };
     let associated = |message: &wa::Message| {
-        message
-            .message_context_info
-            .as_option()
-            .and_then(|context| context.message_association.as_option())
-            .and_then(|association| association.association_type)
+        message_association(message).and_then(|association| association.association_type)
             == Some(AssociationType::MOTION_PHOTO)
     };
     associated(base)
@@ -16249,20 +16747,12 @@ fn group_status_mention(base: &wa::Message) -> bool {
 fn hd_copy(base: &wa::Message) -> bool {
     use wa::context_info::PairedMediaType;
     use wa::message_association::AssociationType;
-    let Some(child) = base
-        .associated_child_message
-        .as_option()
-        .and_then(|wrapper| wrapper.message.as_option())
-    else {
+    let Some(child) = associated_child(base) else {
         return false;
     };
     let dual_upload = |message: &wa::Message| {
         matches!(
-            message
-                .message_context_info
-                .as_option()
-                .and_then(|context| context.message_association.as_option())
-                .and_then(|association| association.association_type),
+            message_association(message).and_then(|association| association.association_type),
             Some(
                 AssociationType::HD_IMAGE_DUAL_UPLOAD
                     | AssociationType::HD_VIDEO_DUAL_UPLOAD
@@ -16299,18 +16789,10 @@ fn motion_clip(base: &wa::Message) -> Option<(String, Vec<u8>)> {
     if !motion_photo_child(base) {
         return None;
     }
-    let child = base
-        .associated_child_message
-        .as_option()?
-        .message
-        .as_option()?;
+    let child = associated_child(base)?;
     let video = child.video_message.as_option()?;
     let parent = [base, child].into_iter().find_map(|message| {
-        message
-            .message_context_info
-            .as_option()?
-            .message_association
-            .as_option()?
+        message_association(message)?
             .parent_message_key
             .as_option()?
             .id
@@ -16323,6 +16805,143 @@ fn motion_clip(base: &wa::Message) -> Option<(String, Vec<u8>)> {
         proto
     };
     Some((parent, clip.encode_to_vec()))
+}
+
+/// Image MIME types allowed for HD dual-upload downloads, stripped of any
+/// parameters and normalized. Anything else is rejected so untrusted metadata
+/// cannot map an HD photo to a non-image file extension.
+fn safe_image_mime(mime: &str) -> Option<&'static str> {
+    let essence = mime.split(';').next().unwrap_or(mime).trim();
+    if essence.eq_ignore_ascii_case("image/jpeg") {
+        Some("image/jpeg")
+    } else if essence.eq_ignore_ascii_case("image/png") {
+        Some("image/png")
+    } else if essence.eq_ignore_ascii_case("image/webp") {
+        Some("image/webp")
+    } else if essence.eq_ignore_ascii_case("image/gif") {
+        Some("image/gif")
+    } else if essence.eq_ignore_ascii_case("image/heic") {
+        Some("image/heic")
+    } else if essence.eq_ignore_ascii_case("image/heif") {
+        Some("image/heif")
+    } else {
+        None
+    }
+}
+
+/// Resolves the safe image MIME type for an HD photo download, preferring
+/// `hd_mime` when it is in the allowlist, else `standard_mime`, else JPEG.
+fn resolve_hd_image_mime(hd_mime: Option<&str>, standard_mime: &str) -> &'static str {
+    hd_mime
+        .and_then(safe_image_mime)
+        .or_else(|| safe_image_mime(standard_mime))
+        .unwrap_or("image/jpeg")
+}
+
+/// Whether `image` carries the cryptographic keys and location needed to
+/// download and verify it.
+fn has_valid_image_download_fields(image: &wa::message::ImageMessage) -> bool {
+    let non_empty_bytes = |field: Option<&[u8]>| field.is_some_and(|bytes| !bytes.is_empty());
+    let non_empty_str = |field: Option<&str>| field.is_some_and(|value| !value.is_empty());
+    non_empty_bytes(image.media_key.as_deref())
+        && non_empty_bytes(image.file_sha256.as_deref())
+        && non_empty_bytes(image.file_enc_sha256.as_deref())
+        && (non_empty_str(image.direct_path.as_deref()) || non_empty_str(image.url.as_deref()))
+}
+
+/// Decodes an archived HD photo copy and checks whether it is eligible for
+/// this download (`manual` ignores the automatic size limit).
+fn select_hd_image(raw: &[u8], manual: bool) -> Result<Option<wa::message::ImageMessage>, String> {
+    let message = wa::Message::decode_from_slice(raw).map_err(|error| error.to_string())?;
+    let Some(image) = message.image_message.into_option() else {
+        return Ok(None);
+    };
+    if !has_valid_image_download_fields(&image) {
+        return Ok(None);
+    }
+    if !manual && attachment_is_too_large(image.file_length) {
+        return Ok(None);
+    }
+    Ok(Some(image))
+}
+
+/// Where the HD copy of photo `id` lives in `dir`, kept apart from the
+/// standard photo and every other message's file.
+fn hd_media_path(dir: &Path, chat: &str, id: &str, mime: &str) -> PathBuf {
+    derived_media_path(dir, chat, id, "hd", mime)
+}
+
+/// Whether `path` was already written by an HD download for `(chat, id)`.
+fn is_hd_media_path(chat: &str, id: &str, path: &Path) -> bool {
+    let expected = hd_media_path(Path::new(""), chat, id, "image/jpeg");
+    path.file_stem() == expected.file_stem()
+}
+
+/// The id of the photo an HD dual-upload copy belongs to, and the HD copy as a
+/// minimal download-only image message: what a later download needs and nothing else.
+fn hd_photo(base: &wa::Message) -> Option<(String, Vec<u8>)> {
+    use wa::context_info::PairedMediaType;
+    use wa::message_association::AssociationType;
+    let child = associated_child(base)?;
+    if child.view_once_message.is_set()
+        || child.view_once_message_v2.is_set()
+        || child.view_once_message_v2_extension.is_set()
+    {
+        return None;
+    }
+    let image = child.image_message.as_option()?;
+    if image.view_once == Some(true) || !has_valid_image_download_fields(image) {
+        return None;
+    }
+    let is_hd_assoc = |message: &wa::Message| {
+        message_association(message).and_then(|association| association.association_type)
+            == Some(AssociationType::HD_IMAGE_DUAL_UPLOAD)
+    };
+    let is_hd_paired = image
+        .context_info
+        .as_option()
+        .and_then(|context| context.paired_media_type)
+        == Some(PairedMediaType::HD_IMAGE_CHILD);
+    if !(is_hd_assoc(base) || is_hd_assoc(child) || is_hd_paired) {
+        return None;
+    }
+    // Never read `parent_message_key.id` from a `MEDIA_ALBUM` association: its
+    // parent key is the album container, not the standard photo message.
+    let parent = [base, child].into_iter().find_map(|message| {
+        let association = message_association(message)?;
+        if !matches!(
+            association.association_type,
+            None | Some(AssociationType::HD_IMAGE_DUAL_UPLOAD)
+        ) {
+            return None;
+        }
+        association
+            .parent_message_key
+            .as_option()?
+            .id
+            .clone()
+            .filter(|id| !id.is_empty())
+    })?;
+    let hd = {
+        let mut stripped = wa::message::ImageMessage::default();
+        stripped.url = image.url.clone();
+        stripped.direct_path = image.direct_path.clone();
+        stripped.media_key = image.media_key.clone();
+        stripped.file_enc_sha256 = image.file_enc_sha256.clone();
+        stripped.file_sha256 = image.file_sha256.clone();
+        stripped.file_length = image.file_length;
+        stripped.mimetype = image
+            .mimetype
+            .as_deref()
+            .and_then(safe_image_mime)
+            .map(str::to_owned);
+        stripped.width = image.width;
+        stripped.height = image.height;
+        let mut proto = wa::Message::default();
+        proto.image_message = MessageField::some(stripped);
+        proto
+    };
+    Some((parent, hd.encode_to_vec()))
 }
 
 /// Builds synthetic album attachments with explicit protocol parent ids.
@@ -17463,6 +18082,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
     let mut poll_updates = Vec::new();
     let mut reactions = Vec::new();
     let mut clips = Vec::new();
+    let mut hd_photos = Vec::new();
     let mut pins = Vec::new();
     let mut newest = 0;
     for entry in &conversation.messages {
@@ -17692,6 +18312,16 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             });
             continue;
         }
+        if let Some((parent, raw)) = hd_photo(base) {
+            hd_photos.push(HistoryHdPhoto {
+                parent,
+                timestamp,
+                sender,
+                from_me,
+                raw,
+            });
+            continue;
+        }
         let content = match classify(message) {
             Some(content) => Some(content),
             // A placeholder the opened edit replaces.
@@ -17864,6 +18494,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
         messages,
         revoked,
         clips,
+        hd_photos,
         poll_updates,
         reactions,
         pins,
@@ -18182,10 +18813,12 @@ mod tests {
             Command::SetKeepChatsArchived(false),
             Command::SearchMessages { query: "a".into() },
             Command::SetDownloadFolder(Some("new".into())),
+            Command::SetAutoDownload(false),
         ] {
             keep_locked_setting(&mut kept, command);
         }
-        assert_eq!(kept.len(), 2, "only the newest of each setting is kept");
+        assert_eq!(kept.len(), 3, "only the newest of each setting is kept");
+        assert_eq!(take_newest_auto_download(&mut kept), Some(false));
         assert!(matches!(kept[0], Command::SetKeepChatsArchived(false)));
         assert!(matches!(
             &kept[1],
@@ -20647,6 +21280,1353 @@ mod tests {
             classify(&copy(None, false)),
             Some(Content::Unsupported { .. })
         ));
+    }
+
+    fn hd_photo_child_fixture(
+        association_type: Option<wa::message_association::AssociationType>,
+        parent_id: Option<&str>,
+        paired_type: Option<wa::context_info::PairedMediaType>,
+        url: &str,
+    ) -> wa::Message {
+        let mut proto = wa::Message::default();
+        proto.associated_child_message = MessageField::some({
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some({
+                let mut child = wa::Message::default();
+                child.image_message = MessageField::some({
+                    let mut img = wa::message::ImageMessage::default();
+                    img.mimetype = Some("image/jpeg".into());
+                    img.url = Some(url.into());
+                    img.direct_path = Some("/v/t62.7118-24/hd".into());
+                    img.media_key = Some(vec![1; 32]);
+                    img.file_sha256 = Some(vec![2; 32]);
+                    img.file_enc_sha256 = Some(vec![3; 32]);
+                    img.file_length = Some(4_096);
+                    img.width = Some(4032);
+                    img.height = Some(3024);
+                    img.jpeg_thumbnail = Some(vec![9; 16]);
+                    img.caption = Some("strip me".into());
+                    if let Some(paired) = paired_type {
+                        img.context_info = MessageField::some({
+                            let mut ctx = wa::ContextInfo::default();
+                            ctx.paired_media_type = Some(paired);
+                            ctx
+                        });
+                    }
+                    img
+                });
+                child
+            });
+            wrapper
+        });
+        if association_type.is_some() || parent_id.is_some() {
+            proto.message_context_info = MessageField::some({
+                let mut ctx = wa::MessageContextInfo::default();
+                ctx.message_association = MessageField::some({
+                    let mut assoc = wa::MessageAssociation::default();
+                    assoc.association_type = association_type;
+                    if let Some(id) = parent_id {
+                        assoc.parent_message_key = MessageField::some({
+                            let mut key = wa::MessageKey::default();
+                            key.id = Some(id.to_owned());
+                            key
+                        });
+                    }
+                    assoc
+                });
+                ctx
+            });
+        }
+        proto
+    }
+
+    #[test]
+    fn hd_photo_extracts_dual_upload_and_rejects_hostile_or_incomplete_children() {
+        use wa::context_info::PairedMediaType;
+        use wa::message_association::AssociationType;
+
+        // HD_IMAGE_DUAL_UPLOAD extracts a stripped download-only ImageMessage.
+        let mut dual = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("photo-1"),
+            Some(PairedMediaType::HD_IMAGE_CHILD),
+            "https://mmg.whatsapp.net/hd-1",
+        );
+        dual.associated_child_message
+            .as_option_mut()
+            .and_then(|w| w.message.as_option_mut())
+            .and_then(|c| c.image_message.as_option_mut())
+            .unwrap()
+            .mimetype = Some("IMAGE/JPEG; charset=utf-8".into());
+        assert_eq!(classify(&dual), None);
+        let (parent, raw) = hd_photo(&dual).expect("HD_IMAGE_DUAL_UPLOAD extracted");
+        assert_eq!(parent, "photo-1");
+        let decoded = wa::Message::decode_from_slice(&raw).expect("decodes bare image");
+        let img = decoded.image_message.as_option().expect("image_message");
+        assert_eq!(img.url.as_deref(), Some("https://mmg.whatsapp.net/hd-1"));
+        assert_eq!(img.direct_path.as_deref(), Some("/v/t62.7118-24/hd"));
+        assert_eq!(img.mimetype.as_deref(), Some("image/jpeg"));
+        assert_eq!(img.width, Some(4032));
+        assert_eq!(img.height, Some(3024));
+        assert_eq!(img.jpeg_thumbnail, None);
+        assert_eq!(img.caption, None);
+        assert!(!img.context_info.is_set());
+
+        // HD_IMAGE_CHILD with association_type = None extracts parent id.
+        let paired = hd_photo_child_fixture(
+            None,
+            Some("photo-2"),
+            Some(PairedMediaType::HD_IMAGE_CHILD),
+            "https://mmg.whatsapp.net/hd-2",
+        );
+        assert_eq!(classify(&paired), None);
+        let (parent, _) = hd_photo(&paired).expect("HD_IMAGE_CHILD extracted");
+        assert_eq!(parent, "photo-2");
+
+        // MEDIA_ALBUM parent key is the album container, never the photo: rejected.
+        let album_wrapped = hd_photo_child_fixture(
+            Some(AssociationType::MEDIA_ALBUM),
+            Some("album-1"),
+            Some(PairedMediaType::HD_IMAGE_CHILD),
+            "https://mmg.whatsapp.net/hd-album",
+        );
+        assert_eq!(classify(&album_wrapped), None);
+        assert_eq!(hd_photo(&album_wrapped), None);
+
+        // Hostile MIME is stripped to None on extraction.
+        let mut hostile_mime = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("photo-hostile"),
+            None,
+            "https://mmg.whatsapp.net/hd-hostile",
+        );
+        hostile_mime
+            .associated_child_message
+            .as_option_mut()
+            .and_then(|w| w.message.as_option_mut())
+            .and_then(|c| c.image_message.as_option_mut())
+            .unwrap()
+            .mimetype = Some("application/bat".into());
+        let (_, raw) = hd_photo(&hostile_mime).expect("extracted with stripped mime");
+        let decoded = wa::Message::decode_from_slice(&raw).unwrap();
+        assert_eq!(
+            decoded
+                .image_message
+                .as_option()
+                .and_then(|img| img.mimetype.as_deref()),
+            None
+        );
+
+        // View-once HD child is rejected.
+        let mut view_once = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("photo-vo"),
+            None,
+            "https://mmg.whatsapp.net/hd-vo",
+        );
+        view_once
+            .associated_child_message
+            .as_option_mut()
+            .and_then(|w| w.message.as_option_mut())
+            .and_then(|c| c.image_message.as_option_mut())
+            .unwrap()
+            .view_once = Some(true);
+        assert_eq!(hd_photo(&view_once), None);
+
+        // Missing cryptographic keys or location is rejected so a malformed
+        // child cannot overwrite a valid row via INSERT OR REPLACE.
+        for strip in 0..4 {
+            let mut incomplete = hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                Some("photo-incomplete"),
+                None,
+                "https://mmg.whatsapp.net/hd",
+            );
+            let img = incomplete
+                .associated_child_message
+                .as_option_mut()
+                .and_then(|w| w.message.as_option_mut())
+                .and_then(|c| c.image_message.as_option_mut())
+                .unwrap();
+            match strip {
+                0 => img.media_key = None,
+                1 => img.file_sha256 = Some(Vec::new()),
+                2 => img.file_enc_sha256 = None,
+                3 => {
+                    img.direct_path = None;
+                    img.url = Some(String::new());
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(hd_photo(&incomplete), None, "strip case {strip}");
+        }
+
+        // Missing parent id or video dual-upload is ignored by hd_photo.
+        assert_eq!(
+            hd_photo(&hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                None,
+                None,
+                "https://mmg.whatsapp.net/hd",
+            )),
+            None
+        );
+        let mut video_dual = wa::Message::default();
+        video_dual.associated_child_message = MessageField::some({
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some({
+                let mut child = wa::Message::default();
+                child.video_message = MessageField::some({
+                    let mut vid = wa::message::VideoMessage::default();
+                    vid.mimetype = Some("video/mp4".into());
+                    vid
+                });
+                child
+            });
+            wrapper
+        });
+        video_dual.message_context_info = MessageField::some({
+            let mut ctx = wa::MessageContextInfo::default();
+            ctx.message_association = MessageField::some({
+                let mut assoc = wa::MessageAssociation::default();
+                assoc.association_type = Some(AssociationType::HD_VIDEO_DUAL_UPLOAD);
+                assoc.parent_message_key = MessageField::some({
+                    let mut key = wa::MessageKey::default();
+                    key.id = Some("video-1".into());
+                    key
+                });
+                assoc
+            });
+            ctx
+        });
+        assert_eq!(hd_photo(&video_dual), None);
+    }
+
+    #[test]
+    fn safe_image_mime_and_hd_selection_reject_hostile_metadata_and_enforce_limit() {
+        // Explicit image MIME allowlist strips parameters and normalizes case.
+        assert_eq!(
+            safe_image_mime("image/jpeg; charset=utf-8"),
+            Some("image/jpeg")
+        );
+        assert_eq!(safe_image_mime("IMAGE/PNG"), Some("image/png"));
+        assert_eq!(safe_image_mime("image/webp"), Some("image/webp"));
+        assert_eq!(safe_image_mime("image/gif"), Some("image/gif"));
+        assert_eq!(safe_image_mime("image/heic"), Some("image/heic"));
+        assert_eq!(safe_image_mime("image/heif"), Some("image/heif"));
+
+        // Hostile or non-image MIMEs are rejected and fall back safely.
+        for hostile in [
+            "application/bat",
+            "application/exe",
+            "application/x-msdownload",
+            "text/html",
+            "image/svg+xml",
+            "video/mp4",
+            "",
+        ] {
+            assert_eq!(safe_image_mime(hostile), None, "rejected {hostile}");
+            assert_eq!(
+                resolve_hd_image_mime(Some(hostile), "image/png"),
+                "image/png"
+            );
+            assert_eq!(
+                resolve_hd_image_mime(Some(hostile), "application/bat"),
+                "image/jpeg"
+            );
+            let dir = Path::new("/cache");
+            let mime = resolve_hd_image_mime(Some(hostile), "application/exe");
+            let path = media_path(dir, "peer@s.whatsapp.net", "photo-1-hd", mime, None);
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some("jpg"));
+        }
+
+        // select_hd_image enforces ATTACHMENT_DOWNLOAD_LIMIT on automatic
+        // downloads and allows oversized HD images on manual clicks.
+        let mut big = wa::Message::default();
+        big.image_message = MessageField::some({
+            let mut img = wa::message::ImageMessage::default();
+            img.direct_path = Some("/v/t62.7118-24/big-hd".into());
+            img.media_key = Some(vec![1; 32]);
+            img.file_sha256 = Some(vec![2; 32]);
+            img.file_enc_sha256 = Some(vec![3; 32]);
+            img.file_length = Some(ATTACHMENT_DOWNLOAD_LIMIT + 1);
+            img
+        });
+        let raw = big.encode_to_vec();
+        assert!(select_hd_image(&raw, false).unwrap().is_none());
+        assert!(select_hd_image(&raw, true).unwrap().is_some());
+
+        // Corrupt protobuf returns Err rather than silently panicking.
+        assert!(select_hd_image(&[0xff, 0xff, 0xff], true).is_err());
+
+        // is_hd_media_path distinguishes HD paths even if the message id ends in "-hd".
+        let chat = "peer@s.whatsapp.net";
+        let std_path = media_path(Path::new("/cache"), chat, "photo-hd", "image/jpeg", None);
+        let hd_path = hd_media_path(Path::new("/cache"), chat, "photo-hd", "image/jpeg");
+        assert!(!is_hd_media_path(chat, "photo-hd", &std_path));
+        assert!(is_hd_media_path(chat, "photo-hd", &hd_path));
+    }
+
+    #[test]
+    fn worker_ingest_and_history_file_hd_photos_with_sender_scoping() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let group = "group@g.us";
+        let alice = "15550000001@s.whatsapp.net";
+        let mallory = "15550000002@s.whatsapp.net";
+        let me = worker.me();
+
+        let std_photo = |url: &str| {
+            let mut proto = wa::Message::default();
+            proto.image_message = MessageField::some({
+                let mut img = wa::message::ImageMessage::default();
+                img.mimetype = Some("image/jpeg".into());
+                img.url = Some(url.into());
+                img
+            });
+            proto
+        };
+        let info_for = |id: &str, chat: &str, sender: &str, from_me: bool| MessageInfo {
+            id: id.into(),
+            source: MessageSource {
+                chat: chat.parse().unwrap(),
+                sender: sender.parse().unwrap(),
+                is_from_me: from_me,
+                is_group: chat.ends_with("@g.us"),
+                ..Default::default()
+            },
+            timestamp: whatsapp_rust::wacore::time::from_secs(1_700_000_100).unwrap(),
+            ..Default::default()
+        };
+
+        // Live: Alice sends a standard photo, Mallory spoofs an HD child, then
+        // Alice sends her real HD child.
+        worker.ingest(
+            &Arc::new(std_photo("https://mmg.whatsapp.net/std-1")),
+            &info_for("p1", group, alice, false),
+        );
+        let spoof = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("p1"),
+            None,
+            "https://mmg.whatsapp.net/spoof",
+        );
+        worker.ingest(
+            &Arc::new(spoof),
+            &info_for("p1-spoof", group, mallory, false),
+        );
+        assert_eq!(worker.archive.hd_photo_raw(group, "p1").unwrap(), None);
+
+        let real = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("p1"),
+            None,
+            "https://mmg.whatsapp.net/hd-alice",
+        );
+        worker.ingest(&Arc::new(real), &info_for("p1-hd", group, alice, false));
+        let stored = worker
+            .archive
+            .hd_photo_raw(group, "p1")
+            .unwrap()
+            .expect("Alice's HD photo stored");
+        let decoded = wa::Message::decode_from_slice(&stored).unwrap();
+        assert_eq!(
+            decoded
+                .image_message
+                .as_option()
+                .and_then(|img| img.url.as_deref()),
+            Some("https://mmg.whatsapp.net/hd-alice")
+        );
+        // The HD child itself is never inserted as a chat message.
+        assert!(worker.archive.message(group, "p1-hd").unwrap().is_none());
+
+        // Live: early arrival + from_me photo.
+        let own_hd = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("p-me"),
+            None,
+            "https://mmg.whatsapp.net/hd-me",
+        );
+        worker.ingest(&Arc::new(own_hd), &info_for("p-me-hd", group, &me, true));
+        assert_eq!(worker.archive.hd_photo_raw(group, "p-me").unwrap(), None);
+        worker.ingest(
+            &Arc::new(std_photo("https://mmg.whatsapp.net/std-me")),
+            &info_for("p-me", group, &me, true),
+        );
+        assert!(
+            worker
+                .archive
+                .hd_photo_raw(group, "p-me")
+                .unwrap()
+                .is_some()
+        );
+
+        // History sync: parse_conversation + apply_history files HD photos too.
+        let peer = receipt_tests::PEER;
+        let history_msg = |id: &str, from_me: bool, body: wa::Message| {
+            let mut entry = wa::HistorySyncMsg::default();
+            entry.message = MessageField::some({
+                let mut info = wa::WebMessageInfo::default();
+                info.key = MessageField::some({
+                    let mut key = wa::MessageKey::default();
+                    key.id = Some(id.into());
+                    key.from_me = Some(from_me);
+                    key.remote_jid = Some(peer.into());
+                    key
+                });
+                info.message = MessageField::some(body);
+                info.message_timestamp = Some(1_700_000_200);
+                info
+            });
+            entry
+        };
+        let mut conversation = wa::Conversation::default();
+        conversation.id = peer.into();
+        conversation.messages = vec![
+            history_msg(
+                "hist-p",
+                false,
+                std_photo("https://mmg.whatsapp.net/hist-std"),
+            ),
+            history_msg(
+                "hist-p-hd",
+                false,
+                hd_photo_child_fixture(
+                    Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                    Some("hist-p"),
+                    None,
+                    "https://mmg.whatsapp.net/hist-hd",
+                ),
+            ),
+        ];
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parse_conversation(conversation.clone())],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            false,
+        );
+        let hist_stored = worker
+            .archive
+            .hd_photo_raw(peer, "hist-p")
+            .unwrap()
+            .expect("history HD photo stored");
+        let hist_decoded = wa::Message::decode_from_slice(&hist_stored).unwrap();
+        assert_eq!(
+            hist_decoded
+                .image_message
+                .as_option()
+                .and_then(|img| img.url.as_deref()),
+            Some("https://mmg.whatsapp.net/hist-hd")
+        );
+        assert!(worker.archive.message(peer, "hist-p-hd").unwrap().is_none());
+
+        // The same history after the chat was cleared files neither again.
+        worker
+            .archive
+            .remove_chat_through(peer, 1_700_000_200, false)
+            .unwrap();
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parse_conversation(conversation)],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            false,
+        );
+        assert!(worker.archive.message(peer, "hist-p").unwrap().is_none());
+        let mut photo = crate::archive::tests::message(peer, "hist-p", 1_700_000_300, false);
+        photo.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/jpeg".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+        };
+        worker.archive.insert_message(&photo, None).unwrap();
+        assert_eq!(worker.archive.hd_photo_raw(peer, "hist-p").unwrap(), None);
+    }
+
+    #[test]
+    fn backfill_hd_copies_migrates_photo_hd_copies_before_deleting() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        worker.archive.ensure_chat(chat, "Peer").unwrap();
+
+        let mut photo = crate::archive::tests::message(chat, "parent-photo", 100, false);
+        photo.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/jpeg".into(),
+                size: 100,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+        };
+        worker.archive.insert_message(&photo, None).unwrap();
+
+        // Simulate an older archive where the HD photo child was stored as Unsupported.
+        let hd_child = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("parent-photo"),
+            None,
+            "https://mmg.whatsapp.net/backfilled-hd",
+        );
+        let mut legacy = crate::archive::tests::message(chat, "legacy-hd", 101, false);
+        legacy.content = Content::Unsupported {
+            what: "message".into(),
+        };
+        worker
+            .archive
+            .insert_message(&legacy, Some(&hd_child.encode_to_vec()))
+            .unwrap();
+
+        worker.backfill_hd_copies();
+
+        assert!(worker.archive.message(chat, "legacy-hd").unwrap().is_none());
+        let migrated = worker
+            .archive
+            .hd_photo_raw(chat, "parent-photo")
+            .unwrap()
+            .expect("backfill migrated HD photo");
+        let decoded = wa::Message::decode_from_slice(&migrated).unwrap();
+        assert_eq!(
+            decoded
+                .image_message
+                .as_option()
+                .and_then(|img| img.url.as_deref()),
+            Some("https://mmg.whatsapp.net/backfilled-hd")
+        );
+        assert_eq!(
+            worker.archive.meta("hd_copies").unwrap().as_deref(),
+            Some("1")
+        );
+        // Parent had no downloaded file yet, so no background upgrade is queued.
+        assert!(worker.pending_hd_upgrades.is_empty());
+    }
+
+    #[test]
+    fn backfill_hd_copies_queues_downloaded_standard_parents_for_upgrade() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        worker.archive.ensure_chat(chat, "Peer").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+
+        let make_photo = |id: &str, path: Option<PathBuf>| {
+            let mut photo = crate::archive::tests::message(chat, id, 100, false);
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            photo
+        };
+
+        let std_path = media_path(&cache, chat, "downloaded-std", "image/jpeg", None);
+        let hd_path = hd_media_path(&cache, chat, "already-hd", "image/jpeg");
+        worker
+            .archive
+            .insert_message(&make_photo("downloaded-std", Some(std_path)), None)
+            .unwrap();
+        worker
+            .archive
+            .insert_message(&make_photo("not-downloaded", None), None)
+            .unwrap();
+        worker
+            .archive
+            .insert_message(&make_photo("already-hd", Some(hd_path)), None)
+            .unwrap();
+
+        for (legacy_id, parent_id) in [
+            ("legacy-std", "downloaded-std"),
+            ("legacy-none", "not-downloaded"),
+            ("legacy-hd", "already-hd"),
+        ] {
+            let hd_child = hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                Some(parent_id),
+                None,
+                &format!("https://mmg.whatsapp.net/{parent_id}"),
+            );
+            let mut legacy = crate::archive::tests::message(chat, legacy_id, 101, false);
+            legacy.content = Content::Unsupported {
+                what: "message".into(),
+            };
+            worker
+                .archive
+                .insert_message(&legacy, Some(&hd_child.encode_to_vec()))
+                .unwrap();
+        }
+
+        worker.backfill_hd_copies();
+
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([(chat.to_owned(), "downloaded-std".to_owned())]),
+            "only the already-downloaded standard parent should be queued for HD upgrade"
+        );
+    }
+
+    #[tokio::test]
+    async fn older_photos_get_their_stored_hd_copy_after_a_restart() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        let group = "group@g.us";
+        let phone = "4917663430455@s.whatsapp.net";
+        let private = "167650256810092@lid";
+        worker.archive.ensure_chat(chat, "Peer").unwrap();
+        worker.archive.ensure_chat(group, "Group").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+        let file = |worker: &Worker, chat: &str, id: &str, sender: &str, path: Option<PathBuf>| {
+            let mut photo = crate::archive::tests::message(chat, id, 100, false);
+            photo.sender = sender.to_owned();
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            worker.archive.insert_message(&photo, None).unwrap();
+        };
+        let standard =
+            |chat: &str, id: &str| Some(media_path(&cache, chat, id, "image/jpeg", None));
+        file(&worker, chat, "waiting", chat, standard(chat, "waiting"));
+        file(&worker, chat, "failed", chat, standard(chat, "failed"));
+        file(&worker, chat, "not-downloaded", chat, None);
+        file(
+            &worker,
+            chat,
+            "already-hd",
+            chat,
+            Some(hd_media_path(&cache, chat, "already-hd", "image/jpeg")),
+        );
+        file(&worker, group, "aliased", phone, standard(group, "aliased"));
+        for (chat, id, sender) in [
+            (chat, "waiting", chat),
+            (chat, "failed", chat),
+            (chat, "not-downloaded", chat),
+            (chat, "already-hd", chat),
+            (group, "aliased", private),
+        ] {
+            let (_, raw) = hd_photo(&hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                Some(id),
+                None,
+                &format!("https://mmg.whatsapp.net/{id}"),
+            ))
+            .unwrap();
+            worker
+                .archive
+                .save_hd_photo(chat, id, sender, &raw)
+                .unwrap();
+        }
+        worker.hd_photo_upgraded(chat.to_owned(), "failed".to_owned(), Err("gone".to_owned()));
+
+        // Nothing is queued in memory, as after a restart.
+        assert!(worker.pending_hd_upgrades.is_empty());
+        worker.queue_stored_hd_upgrades();
+        let waiting = (chat.to_owned(), "waiting".to_owned());
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([waiting.clone()]),
+            "a copy from an unknown privacy id has no photo yet, and a failed one is not asked again"
+        );
+
+        // History naming the failed copy again does not ask for it either.
+        worker.pending_hd_upgrades.clear();
+        let (_, again) = hd_photo(&hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("failed"),
+            None,
+            "https://mmg.whatsapp.net/failed",
+        ))
+        .unwrap();
+        worker.file_hd_photo(chat, "failed", chat, &again);
+        assert!(worker.pending_hd_upgrades.is_empty());
+
+        // Nor does a copy that failed while its photo was being downloaded,
+        // unless the failure is another account's.
+        let session = worker.account_session;
+        for (session, left) in [(session.wrapping_add(1), 1), (session, 0)] {
+            worker
+                .handle_command(Command::HdPhotoFailed {
+                    session,
+                    chat: chat.to_owned(),
+                    id: "waiting".to_owned(),
+                })
+                .await;
+            worker.pending_hd_upgrades.clear();
+            worker.queue_stored_hd_upgrades();
+            assert_eq!(worker.pending_hd_upgrades.len(), left);
+        }
+        worker.failed_hd_upgrades.remove(&waiting);
+
+        // The privacy id turns out to be the sender's phone number.
+        worker
+            .archive
+            .put_lid("167650256810092", "4917663430455")
+            .unwrap();
+        worker.queue_stored_hd_upgrades();
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([waiting, (group.to_owned(), "aliased".to_owned())])
+        );
+
+        // Automatic downloads off: nothing is fetched on its own.
+        worker.pending_hd_upgrades.clear();
+        worker.auto_download = false;
+        worker.queue_stored_hd_upgrades();
+        assert!(worker.pending_hd_upgrades.is_empty());
+    }
+
+    #[tokio::test]
+    async fn hd_copies_stay_settled_when_their_chat_moves_to_its_phone_number() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let (lid, pn) = ("167650256810092", "4917663430455");
+        let private = format!("{lid}@lid");
+        let phone = format!("{pn}@s.whatsapp.net");
+        worker.archive.ensure_chat(&private, "Peer").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+        let standard = |id: &str| media_path(&cache, &private, id, "image/jpeg", None);
+        for (id, path) in [
+            ("hd", hd_media_path(&cache, &private, "hd", "image/jpeg")),
+            ("failed", standard("failed")),
+            ("failed-late", standard("failed-late")),
+            ("waiting", standard("waiting")),
+        ] {
+            let mut photo = crate::archive::tests::message(&private, id, 100, false);
+            photo.sender = private.clone();
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: Some(path),
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            worker.archive.insert_message(&photo, None).unwrap();
+            let (_, raw) = hd_photo(&hd_photo_child_fixture(
+                Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+                Some(id),
+                None,
+                &format!("https://mmg.whatsapp.net/{id}"),
+            ))
+            .unwrap();
+            worker
+                .archive
+                .save_hd_photo(&private, id, &private, &raw)
+                .unwrap();
+        }
+        let session = worker.account_session;
+        let failed = |id: &str| Command::HdPhotoFailed {
+            session,
+            chat: private.clone(),
+            id: id.to_owned(),
+        };
+        worker.handle_command(failed("failed")).await;
+        worker.learn_lid(lid, pn);
+        // A download that began under the privacy id fails after the move.
+        worker.handle_command(failed("failed-late")).await;
+
+        worker.queue_stored_hd_upgrades();
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([(phone, "waiting".to_owned())])
+        );
+    }
+
+    #[tokio::test]
+    async fn hd_photo_upgrade_replaces_standard_cache_file_and_preserves_it_on_failure() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        worker.archive.ensure_chat(chat, "Peer").unwrap();
+
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).unwrap();
+        let std_path = media_path(&cache, chat, "p1", "image/jpeg", None);
+        let hd_path = hd_media_path(&cache, chat, "p1", "image/jpeg");
+        std::fs::write(&std_path, b"standard-bytes").unwrap();
+        std::fs::write(&hd_path, b"hd-bytes").unwrap();
+
+        let mut photo = crate::archive::tests::message(chat, "p1", 100, false);
+        photo.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/jpeg".into(),
+                size: 14,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(std_path.clone()),
+                state: crate::model::MediaState::Idle,
+            },
+        };
+        worker.archive.insert_message(&photo, None).unwrap();
+
+        // If an HD child arrives while the standard download is in flight, it
+        // is queued in pending_hd_upgrades. When downloaded() finishes while
+        // offline, it stays queued so E::Connected drains it; a failed standard
+        // download drops it from the queue.
+        worker.downloads.insert((chat.into(), "p1".into(), None));
+        let (_, hd_raw) = hd_photo(&hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("p1"),
+            None,
+            "https://mmg.whatsapp.net/hd",
+        ))
+        .unwrap();
+        worker.file_hd_photo(chat, "p1", chat, &hd_raw);
+        assert!(
+            worker
+                .pending_hd_upgrades
+                .contains(&(chat.into(), "p1".into()))
+        );
+        worker.downloaded(chat.into(), "p1".into(), None, Ok(std_path.clone()));
+        assert!(worker.downloads.is_empty());
+        assert!(
+            worker
+                .pending_hd_upgrades
+                .contains(&(chat.into(), "p1".into()))
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Media { result: Ok(_), .. })
+        ));
+        worker.downloads.insert((chat.into(), "p1".into(), None));
+        worker.downloaded(chat.into(), "p1".into(), None, Err("failed".into()));
+        assert!(worker.pending_hd_upgrades.is_empty());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Media { result: Err(_), .. })
+        ));
+
+        // A failed upgrade never clobbers the working standard copy or emits an error event.
+        worker.hd_upgrades.insert((chat.into(), "p1".into()));
+        worker
+            .handle_command(Command::HdPhotoUpgraded {
+                session: worker.account_session,
+                chat: chat.into(),
+                id: "p1".into(),
+                result: Err("network timeout".into()),
+            })
+            .await;
+        assert!(worker.hd_upgrades.is_empty());
+        assert!(std_path.exists());
+        assert!(events.try_recv().is_err());
+
+        // A stale session completion is ignored and drops its cached file.
+        let stale_path = media_path(&cache, chat, "stale-hd", "image/jpeg", None);
+        std::fs::write(&stale_path, b"stale").unwrap();
+        worker
+            .handle_command(Command::HdPhotoUpgraded {
+                session: worker.account_session.wrapping_add(1),
+                chat: chat.into(),
+                id: "p1".into(),
+                result: Ok(stale_path.clone()),
+            })
+            .await;
+        assert!(!stale_path.exists());
+        assert!(events.try_recv().is_err());
+
+        // A successful upgrade updates the archive path, removes the old cached
+        // standard file, and emits Event::Media with the new HD path.
+        worker.hd_upgrades.insert((chat.into(), "p1".into()));
+        worker
+            .handle_command(Command::HdPhotoUpgraded {
+                session: worker.account_session,
+                chat: chat.into(),
+                id: "p1".into(),
+                result: Ok(hd_path.clone()),
+            })
+            .await;
+        assert!(worker.hd_upgrades.is_empty());
+        assert!(!std_path.exists(), "old standard cache file removed");
+        assert!(hd_path.exists(), "new HD cache file kept");
+        let updated = worker.archive.message(chat, "p1").unwrap().unwrap();
+        match updated.content {
+            Content::Image { media, .. } => assert_eq!(media.path, Some(hd_path.clone())),
+            other => panic!("unexpected {other:?}"),
+        }
+        match events.try_recv().expect("Event::Media emitted") {
+            Event::Media {
+                card: None,
+                chat: ev_chat,
+                message,
+                result,
+            } => {
+                assert_eq!(ev_chat, chat);
+                assert_eq!(message, "p1");
+                assert_eq!(result, Ok(hd_path));
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+
+        // A click on the missing standard file that settles for standard after
+        // the background upgrade landed does not take the HD copy back.
+        std::fs::write(&std_path, b"standard-bytes").unwrap();
+        worker.downloads.insert((chat.into(), "p1".into(), None));
+        worker.downloaded(chat.into(), "p1".into(), None, Ok(std_path.clone()));
+        let hd_path = hd_media_path(&cache, chat, "p1", "image/jpeg");
+        match events.try_recv().expect("Event::Media emitted") {
+            Event::Media { result, .. } => assert_eq!(result, Ok(hd_path.clone())),
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(hd_path.exists());
+        assert!(!std_path.exists(), "the spare standard file is removed");
+
+        // When another message (e.g. a forward) shares old_path, upgrading must
+        // keep old_path on disk because it is still referenced.
+        let shared_std = media_path(&cache, chat, "shared", "image/jpeg", None);
+        let shared_hd = media_path(&cache, chat, "shared-hd", "image/jpeg", None);
+        std::fs::write(&shared_std, b"shared-std").unwrap();
+        std::fs::write(&shared_hd, b"shared-hd").unwrap();
+        for (id, ts) in [("shared", 110), ("forward", 111)] {
+            let mut msg = crate::archive::tests::message(chat, id, ts, false);
+            msg.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 10,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: Some(shared_std.clone()),
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            worker.archive.insert_message(&msg, None).unwrap();
+        }
+        worker.hd_upgrades.insert((chat.into(), "shared".into()));
+        worker
+            .handle_command(Command::HdPhotoUpgraded {
+                session: worker.account_session,
+                chat: chat.into(),
+                id: "shared".into(),
+                result: Ok(shared_hd.clone()),
+            })
+            .await;
+        assert!(shared_std.exists(), "shared standard file preserved");
+        assert!(shared_hd.exists(), "new HD file kept");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Media { result: Ok(_), .. })
+        ));
+
+        // If the parent photo was revoked mid-upgrade, the orphaned HD file is
+        // removed from the cache and no Event::Media is emitted.
+        let revoked_hd = media_path(&cache, chat, "revoked-hd", "image/jpeg", None);
+        std::fs::write(&revoked_hd, b"revoked-hd").unwrap();
+        let mut revoked = crate::archive::tests::message(chat, "revoked", 120, false);
+        revoked.content = Content::Revoked;
+        worker.archive.insert_message(&revoked, None).unwrap();
+        worker.hd_upgrades.insert((chat.into(), "revoked".into()));
+        worker
+            .handle_command(Command::HdPhotoUpgraded {
+                session: worker.account_session,
+                chat: chat.into(),
+                id: "revoked".into(),
+                result: Ok(revoked_hd.clone()),
+            })
+            .await;
+        assert!(!revoked_hd.exists(), "orphan HD file removed on revoke");
+        assert!(events.try_recv().is_err());
+
+        // If learn_lid reconciles a @lid chat while an HD upgrade is in flight,
+        // hd_photo_upgraded canonicalizes the chat and still records the HD file.
+        let lid_chat = "99999@lid";
+        let pn_chat = "15559999999@s.whatsapp.net";
+        worker.archive.ensure_chat(lid_chat, "Mapped").unwrap();
+        let lid_std = media_path(&cache, lid_chat, "lid-p", "image/jpeg", None);
+        let lid_hd = media_path(&cache, lid_chat, "lid-p-hd", "image/jpeg", None);
+        std::fs::write(&lid_std, b"lid-std").unwrap();
+        std::fs::write(&lid_hd, b"lid-hd").unwrap();
+        let mut lid_photo = crate::archive::tests::message(lid_chat, "lid-p", 130, false);
+        lid_photo.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: crate::model::Media {
+                mime: "image/jpeg".into(),
+                size: 7,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(lid_std.clone()),
+                state: crate::model::MediaState::Idle,
+            },
+        };
+        worker.archive.insert_message(&lid_photo, None).unwrap();
+        worker.hd_upgrades.insert((lid_chat.into(), "lid-p".into()));
+        worker.learn_lid("99999", "15559999999");
+        while events.try_recv().is_ok() {}
+        worker
+            .handle_command(Command::HdPhotoUpgraded {
+                session: worker.account_session,
+                chat: lid_chat.into(),
+                id: "lid-p".into(),
+                result: Ok(lid_hd.clone()),
+            })
+            .await;
+        assert!(worker.hd_upgrades.is_empty());
+        assert!(!lid_std.exists(), "old LID standard file removed");
+        assert!(lid_hd.exists(), "HD file kept after LID reconciliation");
+        let canonical = worker.archive.message(pn_chat, "lid-p").unwrap().unwrap();
+        match canonical.content {
+            Content::Image { media, .. } => assert_eq!(media.path, Some(lid_hd.clone())),
+            other => panic!("unexpected {other:?}"),
+        }
+        match events.try_recv().expect("Event::Media on canonical chat") {
+            Event::Media {
+                card: None,
+                chat: ev_chat,
+                message,
+                result,
+            } => {
+                assert_eq!(ev_chat, pn_chat);
+                assert_eq!(message, "lid-p");
+                assert_eq!(result, Ok(lid_hd));
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn hd_photo_background_upgrades_respect_auto_download_setting() {
+        use wa::message_association::AssociationType;
+
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        worker.archive.ensure_chat(chat, "Peer").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+
+        let make_photo = |id: &str, path: Option<PathBuf>| {
+            let mut photo = crate::archive::tests::message(chat, id, 100, false);
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            photo
+        };
+
+        let std_backfill = media_path(&cache, chat, "bf-photo", "image/jpeg", None);
+        let std_late = media_path(&cache, chat, "late-photo", "image/jpeg", None);
+        worker
+            .archive
+            .insert_message(&make_photo("bf-photo", Some(std_backfill)), None)
+            .unwrap();
+        worker
+            .archive
+            .insert_message(&make_photo("late-photo", Some(std_late)), None)
+            .unwrap();
+        worker
+            .archive
+            .insert_message(&make_photo("manual-photo", None), None)
+            .unwrap();
+
+        let hd_child = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("bf-photo"),
+            None,
+            "https://mmg.whatsapp.net/bf-hd",
+        );
+        let mut legacy = crate::archive::tests::message(chat, "legacy-bf-hd", 101, false);
+        legacy.content = Content::Unsupported {
+            what: "message".into(),
+        };
+        worker
+            .archive
+            .insert_message(&legacy, Some(&hd_child.encode_to_vec()))
+            .unwrap();
+
+        // Turn automatic downloads off before startup backfill.
+        worker.handle_command(Command::SetAutoDownload(false)).await;
+        worker.backfill_hd_copies();
+        assert!(
+            worker
+                .archive
+                .hd_photo_raw(chat, "bf-photo")
+                .unwrap()
+                .is_some(),
+            "HD copy is still archived for future manual downloads"
+        );
+        assert!(
+            worker.pending_hd_upgrades.is_empty(),
+            "backfill must not queue background upgrades when auto_download is off"
+        );
+
+        // Late-arriving HD child for an already-downloaded standard photo must
+        // archive the HD copy without queueing a background upgrade.
+        let (_, late_hd_raw) = hd_photo(&hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("late-photo"),
+            None,
+            "https://mmg.whatsapp.net/late-hd",
+        ))
+        .unwrap();
+        worker.file_hd_photo(chat, "late-photo", chat, &late_hd_raw);
+        assert!(
+            worker
+                .archive
+                .hd_photo_raw(chat, "late-photo")
+                .unwrap()
+                .is_some()
+        );
+        assert!(worker.pending_hd_upgrades.is_empty());
+
+        // Large HD copy for an undownloaded photo is still selectable for a
+        // manual download (`manual == true`) even when `auto_download` is off.
+        let mut oversized_child = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("manual-photo"),
+            None,
+            "https://mmg.whatsapp.net/manual-hd",
+        );
+        oversized_child
+            .associated_child_message
+            .as_option_mut()
+            .unwrap()
+            .message
+            .as_option_mut()
+            .unwrap()
+            .image_message
+            .as_option_mut()
+            .unwrap()
+            .file_length = Some(ATTACHMENT_DOWNLOAD_LIMIT + 1);
+        let (_, oversized_raw) = hd_photo(&oversized_child).unwrap();
+        worker.file_hd_photo(chat, "manual-photo", chat, &oversized_raw);
+        let stored = worker
+            .archive
+            .hd_photo_raw(chat, "manual-photo")
+            .unwrap()
+            .expect("oversized HD copy stored");
+        assert!(
+            select_hd_image(&stored, false).unwrap().is_none(),
+            "automatic path respects size limit"
+        );
+        assert!(
+            select_hd_image(&stored, true).unwrap().is_some(),
+            "manual download still selects HD copy when auto_download is off"
+        );
+
+        // Turning auto_download off also clears any previously queued upgrades.
+        worker.handle_command(Command::SetAutoDownload(true)).await;
+        worker.maybe_upgrade_hd_photo(chat, "late-photo");
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([(chat.to_owned(), "late-photo".to_owned())])
+        );
+        worker.handle_command(Command::SetAutoDownload(false)).await;
+        assert!(worker.pending_hd_upgrades.is_empty());
+
+        // Early startup commands: newest SetAutoDownload wins and strips older ones.
+        let mut early = VecDeque::from([
+            Command::SetAutoDownload(true),
+            Command::Reconnect,
+            Command::SetAutoDownload(false),
+        ]);
+        assert_eq!(take_newest_auto_download(&mut early), Some(false));
+        assert_eq!(early.len(), 1);
+        assert!(matches!(early.front(), Some(Command::Reconnect)));
+    }
+
+    #[test]
+    fn broadcast_list_adoption_preserves_hd_photo_upgrades() {
+        use wa::message_association::AssociationType;
+
+        const LIST: &str = "1234567890@broadcast";
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let peer = receipt_tests::PEER;
+        worker.archive.ensure_chat(LIST, "Broadcast").unwrap();
+        let cache = worker.dirs.media_cache_dir();
+
+        let make_photo = |chat: &str, id: &str, sender: &str, path: Option<PathBuf>| {
+            let mut photo = crate::archive::tests::message(chat, id, 100, false);
+            photo.sender = sender.into();
+            photo.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            photo
+        };
+
+        // 1. Startup order: broadcast-list adoption runs BEFORE backfill_hd_copies,
+        // so both the photo and legacy HD child move into the sender's chat first
+        // and the upgrade is queued under the adopted chat id.
+        let std_startup = media_path(&cache, LIST, "bc-startup", "image/jpeg", None);
+        worker
+            .archive
+            .insert_message(
+                &make_photo(LIST, "bc-startup", peer, Some(std_startup)),
+                None,
+            )
+            .unwrap();
+        let startup_child = hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("bc-startup"),
+            None,
+            "https://mmg.whatsapp.net/bc-startup-hd",
+        );
+        let mut legacy = crate::archive::tests::message(LIST, "bc-startup-legacy", 101, false);
+        legacy.sender = peer.into();
+        legacy.content = Content::Unsupported {
+            what: "message".into(),
+        };
+        worker
+            .archive
+            .insert_message(&legacy, Some(&startup_child.encode_to_vec()))
+            .unwrap();
+
+        worker.adopt_broadcast_lists();
+        worker.backfill_hd_copies();
+
+        assert!(
+            worker
+                .archive
+                .hd_photo_raw(peer, "bc-startup")
+                .unwrap()
+                .is_some(),
+            "HD copy migrated under adopted peer chat"
+        );
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([(peer.to_owned(), "bc-startup".to_owned())]),
+            "startup backfill queues upgrade under adopted chat id"
+        );
+
+        // 2. Late adoption while upgrades are already queued in pending_hd_upgrades:
+        // moved messages are rekeyed to the adopted chat id, while unmoved messages
+        // (such as one from an unadoptable sender) keep their list key.
+        worker.pending_hd_upgrades.clear();
+        const LIST2: &str = "9876543210@broadcast";
+        worker.archive.ensure_chat(LIST2, "Broadcast 2").unwrap();
+        let std_moved = media_path(&cache, LIST2, "bc-moved", "image/jpeg", None);
+        let std_stayed = media_path(&cache, LIST2, "bc-stayed", "image/jpeg", None);
+        worker
+            .archive
+            .insert_message(&make_photo(LIST2, "bc-moved", peer, Some(std_moved)), None)
+            .unwrap();
+        worker
+            .archive
+            .insert_message(
+                &make_photo(
+                    LIST2,
+                    "bc-stayed",
+                    "not-a-person@newsletter",
+                    Some(std_stayed),
+                ),
+                None,
+            )
+            .unwrap();
+        let (_, moved_hd_raw) = hd_photo(&hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("bc-moved"),
+            None,
+            "https://mmg.whatsapp.net/bc-moved-hd",
+        ))
+        .unwrap();
+        let (_, stayed_hd_raw) = hd_photo(&hd_photo_child_fixture(
+            Some(AssociationType::HD_IMAGE_DUAL_UPLOAD),
+            Some("bc-stayed"),
+            None,
+            "https://mmg.whatsapp.net/bc-stayed-hd",
+        ))
+        .unwrap();
+        worker.file_hd_photo(LIST2, "bc-moved", peer, &moved_hd_raw);
+        worker.file_hd_photo(
+            LIST2,
+            "bc-stayed",
+            "not-a-person@newsletter",
+            &stayed_hd_raw,
+        );
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([
+                (LIST2.to_owned(), "bc-moved".to_owned()),
+                (LIST2.to_owned(), "bc-stayed".to_owned()),
+            ])
+        );
+
+        worker.adopt_broadcast_lists();
+
+        assert_eq!(
+            worker.pending_hd_upgrades,
+            HashSet::from([
+                (peer.to_owned(), "bc-moved".to_owned()),
+                (LIST2.to_owned(), "bc-stayed".to_owned()),
+            ]),
+            "adopted upgrade is rekeyed to peer while unmoved entry keeps list chat"
+        );
+        assert!(
+            worker
+                .archive
+                .hd_photo_raw(peer, "bc-moved")
+                .unwrap()
+                .is_some(),
+            "HD copy moved into adopted peer chat"
+        );
     }
 
     #[tokio::test]
@@ -24990,6 +26970,10 @@ mod receipt_tests {
             wasa_bot_failure_pending: false,
             bot_edit_placeholders: HashMap::new(),
             downloads: HashSet::new(),
+            auto_download: true,
+            hd_upgrades: HashSet::new(),
+            pending_hd_upgrades: HashSet::new(),
+            failed_hd_upgrades: HashSet::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
@@ -32247,6 +34231,7 @@ mod chat_removal_tests {
                     .collect(),
                 revoked: Vec::new(),
                 clips: Vec::new(),
+                hd_photos: Vec::new(),
                 poll_updates: Vec::new(),
                 reactions: Vec::new(),
                 pins: Vec::new(),
