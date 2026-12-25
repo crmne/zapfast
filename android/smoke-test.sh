@@ -34,6 +34,8 @@ trap save_logs EXIT
 
 adb install -r "$apk"
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS || true
+# A slow emulator says its own launcher hangs, over whatever is tested.
+adb shell settings put global hide_error_dialogs 1
 adb logcat -c
 adb shell am start -W -n "$app/.MainActivity"
 sleep 25
@@ -54,22 +56,44 @@ swipe() {
     sleep 3
 }
 
+type_text() {
+    adb shell input text "$1"
+    sleep 3
+}
+back() {
+    adb shell input keyevent KEYCODE_BACK
+    sleep 3
+}
+
 if [ "${3:-}" = android-demo ]; then
-    tap 600 300
+    tap 600 180
     shot 2-chat
-    swipe 400 750
+    swipe 400 700
     shot 3-scrolled
-    tap 450 935
-    shot 4-keyboard
-    adb shell input text "Hello%sfrom%sAndroid"
-    sleep 2
-    shot 5-typed
-    adb shell input keyevent KEYCODE_BACK
-    sleep 2
-    shot 6-back
-    adb shell input keyevent KEYCODE_BACK
-    sleep 2
-    shot 7-back-again
+    adb shell input swipe $((width * 3 / 10)) $((height / 2)) $((width * 3 / 10)) $((height / 2)) 1200
+    sleep 3
+    shot 4-held
+    back
+    tap 450 930
+    shot 5-keyboard
+    type_text "Hello%sfrom%sAndroid"
+    shot 6-typed
+    back
+    shot 7-back
+    back
+    shot 8-list
+    tap 62 910
+    shot 9-settings
+    back
+else
+    # Only as far as the number: asking for a code would reach WhatsApp.
+    tap 500 376
+    shot 2-dialog
+    type_text 1234567
+    shot 3-typed
+    back
+    back
+    shot 4-back
 fi
 
 adb shell input keyevent KEYCODE_HOME
@@ -77,7 +101,7 @@ sleep 8
 [ "$(running)" = "$first" ] || { echo "ZapFast ended in the background"; exit 1; }
 adb shell am start -W -n "$app/.MainActivity"
 sleep 6
-shot 8-again
+shot z-again
 [ "$(running)" = "$first" ] || { echo "ZapFast restarted instead of coming back"; exit 1; }
 if adb logcat -d | grep -E "FATAL EXCEPTION|Fatal signal|ANR in $app"; then
     echo "ZapFast crashed"
