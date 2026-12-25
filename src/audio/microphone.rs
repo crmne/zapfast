@@ -56,7 +56,8 @@ impl Capture for Tap {
 }
 
 /// An open microphone. Its samples come interleaved in the channel count it says, which is not
-/// the device's when that has more than two, and at the rate it opened with; an iterator that answers `None` while nothing new has arrived.
+/// the device's when that has more than two, and at the rate it opened with; an iterator that
+/// answers `None` while nothing new has arrived.
 pub struct Microphone {
     input: Input<Tap>,
     ring: rtrb::Consumer<f32>,
