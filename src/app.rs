@@ -3711,6 +3711,20 @@ impl App {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether the active account has admin rights to manage `community_id`.
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chat(community_id)
+            .is_some_and(crate::model::Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.community(community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chat(&announce.id))
+            .is_some_and(crate::model::Chat::can_manage_group)
+    }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -5034,6 +5048,195 @@ impl App {
                             crate::i18n::gettext(self.locale, "Joined community group.").as_ref(),
                         );
                         self.actions.push(Action::OpenChat(subgroup));
+                    }
+                }
+            }
+            Event::CommunityMembersLoaded {
+                request,
+                community,
+                members,
+            } => {
+                if request == self.community_members.load_request
+                    && self.community_members.chat.as_deref() == Some(community.as_str())
+                {
+                    self.community_members.loading = false;
+                    match members {
+                        Ok(list) => {
+                            self.community_members.list = list;
+                            self.community_members.load_error = None;
+                        }
+                        Err(error) => {
+                            self.community_members.load_error = Some(error);
+                        }
+                    }
+                }
+            }
+            Event::CommunityMembersAdded {
+                request,
+                community,
+                added,
+                refused,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .community_members
+                    .finish_request(request, current_dialog.as_ref());
+                if added > 0 {
+                    if owns_dialog && refused.is_empty() && error.is_none() && live {
+                        self.dialog = Some(Dialog::CommunityMembers(community.clone()));
+                        self.community_members.reset_form();
+                    }
+                    let showing_members = matches!(
+                        &self.dialog,
+                        Some(Dialog::CommunityMembers(open) | Dialog::AddCommunityMembers(open))
+                            if open == &community
+                    );
+                    if showing_members {
+                        let members_request = self.community_members.next_load_request();
+                        self.community_members.chat = Some(community.clone());
+                        self.community_members.loading = true;
+                        self.community_members.load_error = None;
+                        self.backend.send(Command::LoadCommunityMembers {
+                            request: members_request,
+                            community: community.clone(),
+                        });
+                    } else if self.community_members.chat.as_deref() == Some(community.as_str()) {
+                        self.community_members.next_load_request();
+                        self.community_members.list.clear();
+                        self.community_members.loading = false;
+                    }
+                }
+                if added > 0 && !refused.is_empty() {
+                    let refused_names = refused
+                        .iter()
+                        .map(|id| self.display_name(id))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let msg = crate::a11y::fill(
+                        crate::i18n::ngettext(
+                            self.locale,
+                            "Added {added} member; could not add: {refused}.",
+                            "Added {added} members; could not add: {refused}.",
+                            u32::try_from(added).unwrap_or(u32::MAX),
+                        )
+                        .as_ref(),
+                        &[("added", &added.to_string()), ("refused", &refused_names)],
+                    );
+                    if owns_dialog {
+                        self.community_members.add_selected = refused.into_iter().collect();
+                        self.community_members.error = Some(msg);
+                    } else if live {
+                        self.toast_error(msg);
+                    }
+                } else if let Some(error) = error {
+                    if owns_dialog {
+                        if !refused.is_empty() {
+                            self.community_members.add_selected = refused.into_iter().collect();
+                        }
+                        self.community_members.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
+                    }
+                } else if live {
+                    let msg = if added == 1 {
+                        crate::i18n::gettext(self.locale, "Added 1 member to community.")
+                            .into_owned()
+                    } else {
+                        crate::i18n::gettext(self.locale, "Added {count} members to community.")
+                            .replace("{count}", &added.to_string())
+                    };
+                    self.toast(msg);
+                }
+            }
+            Event::CommunityMemberChanged {
+                request,
+                community,
+                member,
+                change,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .community_members
+                    .finish_request(request, current_dialog.as_ref());
+                if let Some(error) = error {
+                    if owns_dialog {
+                        self.community_members.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
+                    }
+                } else {
+                    if self.community_members.chat.as_deref() == Some(community.as_str()) {
+                        match change {
+                            crate::model::CommunityMemberChange::Promote => {
+                                if let Some(entry) = self
+                                    .community_members
+                                    .list
+                                    .iter_mut()
+                                    .find(|m| m.id == member)
+                                {
+                                    entry.is_admin = true;
+                                }
+                            }
+                            crate::model::CommunityMemberChange::Demote => {
+                                if let Some(entry) = self
+                                    .community_members
+                                    .list
+                                    .iter_mut()
+                                    .find(|m| m.id == member)
+                                {
+                                    entry.is_admin = false;
+                                }
+                            }
+                            crate::model::CommunityMemberChange::Remove => {
+                                self.community_members.list.retain(|m| m.id != member);
+                            }
+                        }
+                        self.community_members.list.sort_by(|a, b| {
+                            b.is_owner
+                                .cmp(&a.is_owner)
+                                .then_with(|| b.is_admin.cmp(&a.is_admin))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
+                    }
+                    if live {
+                        if owns_dialog
+                            && matches!(
+                                self.dialog,
+                                Some(Dialog::ConfirmRemoveCommunityMember { .. })
+                            )
+                        {
+                            self.dialog = Some(Dialog::CommunityMembers(community.clone()));
+                            self.community_members.reset_form();
+                        }
+                        let note = match change {
+                            crate::model::CommunityMemberChange::Promote => {
+                                crate::i18n::gettext(self.locale, "Assigned as community admin.")
+                            }
+                            crate::model::CommunityMemberChange::Demote => {
+                                crate::i18n::gettext(self.locale, "Dismissed as community admin.")
+                            }
+                            crate::model::CommunityMemberChange::Remove => {
+                                crate::i18n::gettext(self.locale, "Removed from community.")
+                            }
+                        };
+                        self.toast(note.as_ref());
+                        if self.is_connected()
+                            && matches!(
+                                &self.dialog,
+                                Some(Dialog::CommunityMembers(open)) if open == &community
+                            )
+                        {
+                            let members_request = self.community_members.next_load_request();
+                            self.community_members.chat = Some(community.clone());
+                            self.community_members.loading = true;
+                            self.community_members.load_error = None;
+                            self.backend.send(Command::LoadCommunityMembers {
+                                request: members_request,
+                                community,
+                            });
+                        }
                     }
                 }
             }
@@ -6629,6 +6832,7 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.community_members.clear_all();
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -11239,6 +11443,18 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(
+                    self.dialog,
+                    Some(
+                        Dialog::AddCommunityMembers(_)
+                            | Dialog::ConfirmRemoveCommunityMember { .. }
+                    )
+                ) {
+                    self.community_members.reset_form();
+                } else if matches!(self.dialog, Some(Dialog::CommunityMembers(_))) {
+                    self.community_members.pending_dialog = None;
+                    self.community_members.error = None;
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -11260,6 +11476,39 @@ impl App {
                     };
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
+                }
+                match &dialog {
+                    Dialog::AddCommunityMembers(_)
+                    | Dialog::ConfirmRemoveCommunityMember { .. } => {
+                        self.community_members.reset_form();
+                    }
+                    Dialog::CommunityMembers(community) => {
+                        let same =
+                            self.community_members.chat.as_deref() == Some(community.as_str());
+                        self.community_members.pending_dialog = None;
+                        self.community_members.error = None;
+                        self.community_members.search.clear();
+                        self.community_members.load_error = None;
+                        if !same {
+                            self.community_members.list.clear();
+                            self.community_members.chat = Some(community.clone());
+                        }
+                        let request = self.community_members.next_load_request();
+                        if self.is_connected() {
+                            self.community_members.loading = true;
+                            self.backend.send(Command::LoadCommunityMembers {
+                                request,
+                                community: community.clone(),
+                            });
+                        } else {
+                            self.community_members.loading = false;
+                            self.community_members.load_error = Some(
+                                crate::i18n::gettext(self.locale, "Not connected to WhatsApp")
+                                    .into_owned(),
+                            );
+                        }
+                    }
+                    _ => {}
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11305,6 +11554,18 @@ impl App {
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(
+                    self.dialog,
+                    Some(
+                        Dialog::AddCommunityMembers(_)
+                            | Dialog::ConfirmRemoveCommunityMember { .. }
+                    )
+                ) {
+                    self.community_members.reset_form();
+                } else if matches!(self.dialog, Some(Dialog::CommunityMembers(_))) {
+                    self.community_members.pending_dialog = None;
+                    self.community_members.error = None;
+                }
                 self.dialog = if matches!(
                     self.dialog,
                     Some(Dialog::ConfirmBlock {
@@ -11539,6 +11800,77 @@ impl App {
                     self.backend.send(Command::JoinCommunitySubgroup {
                         community,
                         subgroup,
+                    });
+                }
+            }
+            Action::LoadCommunityMembers(community) => {
+                self.community_members.chat = Some(community.clone());
+                self.community_members.load_error = None;
+                let request = self.community_members.next_load_request();
+                if self.is_connected() {
+                    self.community_members.loading = true;
+                    self.backend
+                        .send(Command::LoadCommunityMembers { request, community });
+                } else {
+                    self.community_members.loading = false;
+                    self.community_members.load_error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                }
+            }
+            Action::AddCommunityMembers { community, members } => {
+                let ours = self.our_ids();
+                let existing: HashSet<&str> =
+                    if self.community_members.chat.as_deref() == Some(community.as_str()) {
+                        self.community_members
+                            .list
+                            .iter()
+                            .map(|m| m.id.as_str())
+                            .collect()
+                    } else {
+                        HashSet::new()
+                    };
+                let members: Vec<ChatId> = members
+                    .into_iter()
+                    .filter(|id| !ours.iter().any(|me| me == id) && !existing.contains(id.as_str()))
+                    .collect();
+                if members.is_empty() {
+                    self.community_members.error = Some(
+                        crate::i18n::gettext(self.locale, "Select at least one contact.")
+                            .into_owned(),
+                    );
+                } else if !self.is_connected() {
+                    self.community_members.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if !self.community_members.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.community_members.start_request(dialog);
+                    self.backend.send(Command::AddCommunityMembers {
+                        request,
+                        community,
+                        members,
+                    });
+                }
+            }
+            Action::ChangeCommunityMember {
+                community,
+                member,
+                change,
+            } => {
+                if !self.is_connected() {
+                    let msg =
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned();
+                    self.community_members.error = Some(msg.clone());
+                    self.toast_error(msg);
+                } else if !self.community_members.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.community_members.start_request(dialog);
+                    self.backend.send(Command::ChangeCommunityMember {
+                        request,
+                        community,
+                        member,
+                        change,
                     });
                 }
             }

@@ -207,6 +207,75 @@ pub struct Account {
     pub communities_search: String,
     /// Subgroups whose join request is currently in flight.
     pub joining_subgroups: HashSet<ChatId>,
+    /// Transient modal state for inspecting and managing community members.
+    pub community_members: CommunityMembersState,
+}
+
+/// Modal state for browsing, adding, promoting, demoting, and removing community members.
+#[derive(Debug, Default)]
+pub struct CommunityMembersState {
+    pub add_search: String,
+    pub add_selected: HashSet<ChatId>,
+    pub busy: bool,
+    pub request_seq: u64,
+    pub pending_request: Option<u64>,
+    pub pending_dialog: Option<crate::model::Dialog>,
+    pub error: Option<String>,
+    pub chat: Option<ChatId>,
+    pub loading: bool,
+    pub load_error: Option<String>,
+    pub search: String,
+    pub list: Vec<crate::model::CommunityMember>,
+    pub load_request: u64,
+}
+
+impl CommunityMembersState {
+    pub fn next_load_request(&mut self) -> u64 {
+        self.load_request = self.load_request.wrapping_add(1).max(1);
+        self.load_request
+    }
+
+    pub fn start_request(&mut self, dialog: Option<crate::model::Dialog>) -> u64 {
+        self.request_seq = self.request_seq.wrapping_add(1).max(1);
+        self.busy = true;
+        self.pending_request = Some(self.request_seq);
+        self.pending_dialog = dialog;
+        self.error = None;
+        self.request_seq
+    }
+
+    pub fn finish_request(
+        &mut self,
+        request: u64,
+        current_dialog: Option<&crate::model::Dialog>,
+    ) -> bool {
+        if self.pending_request != Some(request) {
+            return false;
+        }
+        self.busy = false;
+        self.pending_request = None;
+        let expected = self.pending_dialog.take();
+        expected.is_some() && expected.as_ref() == current_dialog
+    }
+
+    pub fn reset_form(&mut self) {
+        self.add_search.clear();
+        self.add_selected.clear();
+        self.pending_dialog = None;
+        self.error = None;
+    }
+
+    pub fn clear_all(&mut self) {
+        self.reset_form();
+        self.busy = false;
+        self.pending_request = None;
+        self.chat = None;
+        self.loading = false;
+        self.load_error = None;
+        self.search.clear();
+        self.list.clear();
+        self.load_request = 0;
+    }
 }
 
 /// A status draft as the composer holds it.
@@ -369,6 +438,7 @@ impl Account {
             selected_community: None,
             communities_search: String::new(),
             joining_subgroups: HashSet::new(),
+            community_members: CommunityMembersState::default(),
         }
     }
 
