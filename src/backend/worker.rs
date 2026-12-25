@@ -5936,12 +5936,20 @@ impl Worker {
             ReceiptType::Inactive => Delivery::Delivered,
             ReceiptType::Read => Delivery::Read,
             ReceiptType::Played => Delivery::Played,
+            // A status watched on another of our devices: statuses are filed
+            // apart from messages.
+            ReceiptType::ReadSelf | ReceiptType::PlayedSelf
+                if receipt.source.chat.is_status_broadcast() =>
+            {
+                self.statuses_seen_elsewhere(&receipt.message_ids);
+                return;
+            }
             ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
                 let played = receipt.r#type == ReceiptType::PlayedSelf;
                 // The receipt time is when the phone read, not the position
                 // it read through. A delayed receipt must leave newer messages.
                 let mut read = vec![chat.clone()];
-                let live_elsewhere = !receipt.offline && !receipt.source.chat.is_status_broadcast();
+                let live_elsewhere = !receipt.offline;
                 let mut elsewhere: Vec<(ChatId, Vec<String>, Option<i64>)> = Vec::new();
                 for id in &receipt.message_ids {
                     // A contact's broadcast-list message is filed in the chat
@@ -5985,7 +5993,7 @@ impl Worker {
                         }
                         // Offline, messages are filed in batches after their
                         // receipts: the read applies once the message is.
-                        Ok(None) if !receipt.source.chat.is_status_broadcast() => {
+                        Ok(None) => {
                             self.early.wait_read(&chat, &target, played);
                         }
                         _ => {}
@@ -25078,7 +25086,7 @@ mod receipt_tests {
         }
     }
 
-    fn receipt(chat: &str, ids: &[&str], kind: ReceiptType) -> wa_events::Receipt {
+    pub(super) fn receipt(chat: &str, ids: &[&str], kind: ReceiptType) -> wa_events::Receipt {
         let chat: Jid = chat.parse().expect("jid");
         wa_events::Receipt::builder()
             .message_ids(ids.iter().map(|id| (*id).into()).collect())

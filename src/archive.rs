@@ -381,7 +381,7 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
 
 /// The chat WhatsApp sends status updates in, under which the archive keeps
 /// the deletion barriers of those taken back.
-const STATUS_CHAT: &str = "status@broadcast";
+pub(crate) const STATUS_CHAT: &str = "status@broadcast";
 
 /// One copy of a message that a merge meets twice, as stored.
 struct MessageCopy {

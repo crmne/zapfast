@@ -856,7 +856,8 @@ list and the viewer use the name saved in your contacts, if there is one.
 Click a row to open their posts and step through them with the arrows on the
 post or the left and right arrow keys. A post you see on screen is marked seen
 here, and the read receipt goes to the poster when read receipts are on for the
-number and its privacy setting allows them, as for chat messages. A status you
+number and its privacy setting allows them, as for chat messages. One you watch
+on your phone is marked seen here too. A status you
 posted from any of your devices appears under **My status**. A post's picture
 downloads in the background. A video downloads once you open its post and
 then plays there, with the controls a video in a chat has (pause, seek, sound
