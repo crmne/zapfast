@@ -26686,6 +26686,101 @@ mod tests {
         output.textures_delta.clear();
     }
 
+    /// Nothing opens behind what covers the list, nor while something in the
+    /// open chat is unfinished: hovering is not a decision to leave it.
+    #[test]
+    fn dragged_files_leave_a_covered_or_busy_chat_open() {
+        type Stage = fn(&mut App);
+        let busy: [(&str, Stage); 6] = [
+            ("an edit", |app| app.editing = Some("an-edit".into())),
+            ("a recording", |app| apply_flags(app, Some("recording"))),
+            ("a selection", |app| {
+                let chat = app.open_chat.clone().unwrap();
+                app.selection = Some((chat, Vec::new()));
+            }),
+            ("a contact's name", |app| {
+                app.contact_edit = Some(Default::default());
+            }),
+            ("a group's name", |app| {
+                app.group_name_edit = Some("Rust".into());
+            }),
+            ("a group's description", |app| {
+                app.group_description_edit = Some("About".into());
+            }),
+        ];
+        let covered: [(&str, Stage); 7] = [
+            ("a dialog", |app| app.dialog = Some(Dialog::NewContact)),
+            ("the call screen", |app| apply_flags(app, Some("call"))),
+            ("the camera", |app| apply_flags(app, Some("camera"))),
+            ("the picture editor", |app| apply_flags(app, Some("crop"))),
+            ("a photo", |app| apply_flags(app, Some("preview"))),
+            ("a sticker", |app| {
+                app.sticker_view = Some(crate::image_preview::StickerPreview::new("x.webp".into()));
+            }),
+            ("the app lock", |app| apply_flags(app, Some("app-lock"))),
+        ];
+        let nothing: [(&str, Stage); 1] = [("nothing", |_| {})];
+        for (what, stage) in nothing.into_iter().chain(busy).chain(covered) {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            for time in [1.0, 1.1] {
+                file_drag_frame(&mut app, &ctx, time, None);
+            }
+            stage(&mut app);
+            let open = app.open_chat.clone();
+            let chat = sample_ids()
+                .into_iter()
+                .rfind(|chat| {
+                    Some(*chat) != open.as_deref()
+                        && ctx.data(|data| {
+                            data.get_temp::<egui::Rect>(crate::ui::chats::chat_row_id(chat))
+                                .is_some_and(|row| row.bottom() < 700.0)
+                        })
+                })
+                .expect("another chat's row on screen");
+            let row = crate::ui::chats::chat_row_id(chat);
+            let at = ctx.data(|data| data.get_temp::<egui::Rect>(row)).unwrap();
+            for time in [1.2, 1.3] {
+                file_drag_frame(&mut app, &ctx, time, None);
+            }
+            for step in 0..15 {
+                let time = 2.0 + f64::from(step) * 0.1;
+                file_drag_frame(&mut app, &ctx, time, Some(at.center()));
+            }
+            if what == "nothing" {
+                assert_eq!(app.open_chat.as_deref(), Some(chat));
+            } else {
+                assert_eq!(app.open_chat, open, "{what}");
+            }
+        }
+    }
+
+    /// The locked folder's rows answer as the list's do, while it is open.
+    #[test]
+    fn dragged_files_open_a_chat_in_the_locked_folder() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("locked-open"));
+        let locked = app.chats[0].id.clone();
+        for time in [1.0, 1.1] {
+            file_drag_frame(&mut app, &ctx, time, None);
+        }
+        assert!(app.locked_folder_open());
+        app.open_chat = None;
+        // Down the list until its first row has the files long enough.
+        for step in 0..60 {
+            if app.open_chat.is_none() {
+                let time = 2.0 + f64::from(step) * 0.2;
+                let at = egui::pos2(200.0, 80.0 + (step / 6) as f32 * 40.0);
+                file_drag_frame(&mut app, &ctx, time, Some(at));
+            }
+        }
+        assert_eq!(app.open_chat.as_ref(), Some(&locked));
+        assert!(app.locked_folder_open());
+    }
+
     /// Opening an unread chat takes it off the Unread list, and any chat may
     /// move when a message comes: the row that ends up under files still
     /// resting there is not one they were taken to.

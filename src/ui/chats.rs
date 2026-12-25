@@ -2033,10 +2033,10 @@ fn person_row_ltr(
 /// Rings a chat's row while dragged files rest over it, and opens the chat
 /// once they have rested there long enough, ready for the drop.
 fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, rect: Rect) {
-    // Not the part of a row scrolled out of view, nor one under a dialog. An
-    // unfinished edit would be lost with its chat, so that one stays open.
+    // Not the part of a row scrolled out of view, nor one under a dialog.
+    // What is unfinished in the open chat would end with it, so it stays open.
     let reachable = ui.is_enabled()
-        && app.editing.is_none()
+        && !app.chat_in_progress()
         && app
             .drop_pointer
             .and_then(|pointer| ui.ctx().layer_id_at(pointer))

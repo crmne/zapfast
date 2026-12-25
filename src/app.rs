@@ -14700,6 +14700,18 @@ impl App {
         });
     }
 
+    /// Whether the open chat holds something unfinished that opening another
+    /// one would end: an edit, a recording, selected messages, or a name or
+    /// description being written in its panel.
+    pub fn chat_in_progress(&self) -> bool {
+        self.editing.is_some()
+            || self.recording.is_some()
+            || self.selection.is_some()
+            || self.contact_edit.is_some()
+            || self.group_name_edit.is_some()
+            || self.group_description_edit.is_some()
+    }
+
     /// Whether files dragged over the window are over `row`, a chat's row in
     /// the list; resting there for [`SPRING_LOAD`] opens the chat, so the
     /// files can be dropped into it.
