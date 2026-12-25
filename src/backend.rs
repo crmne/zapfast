@@ -1687,6 +1687,7 @@ pub enum Event {
     ChatCleared {
         chat: ChatId,
         through: i64,
+        delete_starred: bool,
     },
     /// GIF search results or failure.
     Gifs {
