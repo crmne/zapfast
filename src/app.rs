@@ -2243,12 +2243,13 @@ impl App {
     /// Unread chats across every account, for the taskbar and the tray. A
     /// muted account is left out beside one that notifies, as a muted chat
     /// is. With notifications off everywhere the count is all that tells of a
-    /// message, so every account counts (#865).
+    /// message, so every account counts (#865). An account still being added
+    /// has nothing to notify of, so it does not decide.
     pub fn unread_chat_count_everywhere(&self) -> u32 {
         let any_notifies = self
             .accounts
             .iter()
-            .any(|account| account.settings.notifications);
+            .any(|account| account.is_linked() && account.settings.notifications);
         self.accounts
             .iter()
             .filter(|account| account.settings.notifications || !any_notifies)
@@ -19061,6 +19062,21 @@ mod tests {
         app.accounts[0].settings.notifications = false;
         assert_eq!(app.unread_chat_count_everywhere(), 3);
         assert_eq!(app.unread_chat_count_elsewhere(), 0);
+
+        // An account being added starts with notifications on, but notifies
+        // of nothing until it is linked.
+        let adding = Account::detached(
+            &AppDirs::under(directory.path()),
+            AccountId::parse("3").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap()
+        .0;
+        assert!(adding.settings.notifications && !adding.is_linked());
+        app.accounts.push(adding);
+        assert_eq!(app.unread_chat_count_everywhere(), 3);
+        app.accounts[2].link = LinkStatus::Connected;
+        assert_eq!(app.unread_chat_count_everywhere(), 0, "it notifies now");
     }
 
     /// The switcher's bell mutes one account without showing it: that
