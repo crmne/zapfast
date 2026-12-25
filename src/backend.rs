@@ -196,6 +196,16 @@ pub struct StickerPick {
     pub previous: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
+/// Uncanonicalized community participant row returned from WhatsApp before LID/PN pairing.
+#[derive(Clone, Debug)]
+pub struct RawCommunityMember {
+    pub jid: String,
+    pub phone_number: Option<String>,
+    pub lid: Option<String>,
+    pub is_admin: bool,
+    pub is_owner: bool,
+}
+
 #[derive(Debug)]
 pub enum Command {
     FetchBlocklist,
@@ -1394,6 +1404,49 @@ pub enum Command {
         subgroup: ChatId,
         result: Result<(), String>,
     },
+    /// Loads participants across a community.
+    LoadCommunityMembers {
+        request: u64,
+        community: ChatId,
+    },
+    /// Internal result of loading community members.
+    CommunityMembersResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        result: Result<Vec<RawCommunityMember>, String>,
+    },
+    /// Adds contacts to a community via its Announcements subgroup.
+    AddCommunityMembers {
+        request: u64,
+        community: ChatId,
+        members: Vec<ChatId>,
+    },
+    /// Internal result of adding members to a community.
+    AddCommunityMembersResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        added: usize,
+        refused: Vec<(ChatId, Option<ChatId>)>,
+        error: Option<String>,
+    },
+    /// Promotes, demotes, or removes a community member.
+    ChangeCommunityMember {
+        request: u64,
+        community: ChatId,
+        member: ChatId,
+        change: crate::model::CommunityMemberChange,
+    },
+    /// Internal result of changing a community member's role or membership.
+    ChangeCommunityMemberResult {
+        session: u64,
+        request: u64,
+        community: ChatId,
+        member: ChatId,
+        change: crate::model::CommunityMemberChange,
+        error: Option<String>,
+    },
     /// Internal pairing-code result.
     PairCode {
         result: Result<String, String>,
@@ -1520,6 +1573,28 @@ pub enum Event {
     SubgroupJoined {
         community: ChatId,
         subgroup: ChatId,
+        error: Option<String>,
+    },
+    /// Outcome of loading a community's member list.
+    CommunityMembersLoaded {
+        request: u64,
+        community: ChatId,
+        members: Result<Vec<crate::model::CommunityMember>, String>,
+    },
+    /// Outcome of adding members to a community.
+    CommunityMembersAdded {
+        request: u64,
+        community: ChatId,
+        added: usize,
+        refused: Vec<ChatId>,
+        error: Option<String>,
+    },
+    /// Outcome of promoting, demoting, or removing a community member.
+    CommunityMemberChanged {
+        request: u64,
+        community: ChatId,
+        member: ChatId,
+        change: crate::model::CommunityMemberChange,
         error: Option<String>,
     },
     /// Unsent text stored for each chat, sent once at startup.

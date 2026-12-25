@@ -157,6 +157,22 @@ impl CommunityInfo {
     }
 }
 
+/// A member of a WhatsApp Community with role flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommunityMember {
+    pub id: ChatId,
+    pub is_admin: bool,
+    pub is_owner: bool,
+}
+
+/// Administrative role/membership change for a community member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommunityMemberChange {
+    Promote,
+    Demote,
+    Remove,
+}
+
 /// Chat-list filter chosen from the chips under the search field.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChatFilter {
@@ -3656,6 +3672,15 @@ pub enum Dialog {
         video: bool,
         proxy: Option<crate::proxy::CallProxyKey>,
     },
+    /// Shows searchable community members and admin actions.
+    CommunityMembers(ChatId),
+    /// Adds contacts to a community via its Announcements subgroup.
+    AddCommunityMembers(ChatId),
+    /// Confirms removing a member from a community and all of its groups.
+    ConfirmRemoveCommunityMember {
+        community: ChatId,
+        member: ChatId,
+    },
 }
 
 /// One recipient's receipts for one of our group messages.
@@ -4433,6 +4458,19 @@ pub enum Action {
     JoinCommunitySubgroup {
         community: ChatId,
         subgroup: ChatId,
+    },
+    /// Loads the member list for a community.
+    LoadCommunityMembers(ChatId),
+    /// Adds contacts to a community.
+    AddCommunityMembers {
+        community: ChatId,
+        members: Vec<ChatId>,
+    },
+    /// Promotes, demotes, or removes a community member.
+    ChangeCommunityMember {
+        community: ChatId,
+        member: ChatId,
+        change: CommunityMemberChange,
     },
     /// Replaces the labels worn by one chat.
     SetChatLabels {
