@@ -1105,6 +1105,12 @@ impl Worker {
             log::debug!("[CALL] not filing a call under our own chat");
             return;
         }
+        // The call log also lists calls from before a chat was deleted, on the
+        // phone or here: filing one would bring the chat back (#896).
+        if self.predates_removal(&entry.chat, entry.timestamp) {
+            log::debug!("[CALL] not filing a call from before its chat was deleted");
+            return;
+        }
         let id = format!("{}{}", crate::model::CALL_ENTRY_PREFIX, entry.call_id);
         if self.settle_group_call_entry(&entry, &id) {
             return;
