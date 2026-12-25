@@ -9779,16 +9779,21 @@ impl Worker {
                     }
                 });
             }
+            Command::InspectPicture { target, path }
+                if crate::app::Pending::is_heic_file(&path) =>
+            {
+                let commands = self.commands.clone();
+                tokio::spawn(async move {
+                    let result = super::heic::inspect(path).await;
+                    let _ = commands.send(Command::PictureInspected { target, result });
+                });
+            }
             Command::InspectPicture { target, path } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
-                    // The editor works on a HEIC photo as it would be sent.
-                    let bytes = if crate::app::Pending::is_heic_file(&path) {
-                        super::heic::converted(&path).map(|photo| photo.bytes)
-                    } else {
-                        std::fs::read(&path).map_err(|error| error.to_string())
-                    };
-                    let result = bytes.and_then(super::picture_edit::inspect);
+                    let result = std::fs::read(&path)
+                        .map_err(|error| error.to_string())
+                        .and_then(super::picture_edit::inspect);
                     let _ = commands.send(Command::PictureInspected { target, result });
                 });
             }
