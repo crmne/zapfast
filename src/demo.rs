@@ -13565,6 +13565,15 @@ mod tests {
             "only the group row shows it"
         );
 
+        app.drop_pointer = Some(egui::Pos2::ZERO);
+        let texts = rest_on(&mut app, group);
+        assert_eq!(
+            count(&texts, "tail marker"),
+            1,
+            "dragged files keep the next row in sight"
+        );
+        app.drop_pointer = None;
+
         app.open_chat_menu = Some(group.into());
         let texts = rest_on(&mut app, group);
         assert_eq!(

@@ -2532,7 +2532,11 @@ fn full_preview_tooltip(
     full: &str,
 ) {
     let hover = ui.interact(area, preview_id(chat), Sense::hover());
-    if egui::Popup::is_any_open(ui.ctx()) || ui.ctx().dragged_id().is_some() {
+    // Under dragged files it would cover the next chat they may be taken to.
+    if egui::Popup::is_any_open(ui.ctx())
+        || ui.ctx().dragged_id().is_some()
+        || app.drop_pointer.is_some()
+    {
         return;
     }
     egui::Tooltip::for_enabled(&hover)
