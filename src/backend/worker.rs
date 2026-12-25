@@ -29123,6 +29123,8 @@ mod receipt_tests {
 
         let (mut worker, events, _commands, _wa) = worker();
         worker.start_bot().await;
+        // Its last save must come before the number is written below.
+        let _ = worker.handle.take().expect("a client").shutdown().await;
         let store = device_store::open(worker.locale, &worker.dirs.session_db())
             .await
             .unwrap();
