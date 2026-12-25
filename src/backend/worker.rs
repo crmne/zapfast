@@ -23618,6 +23618,49 @@ mod receipt_tests {
         );
     }
 
+    /// A call from before its chat was deleted does not bring the chat back;
+    /// a later one does (#896).
+    #[test]
+    fn a_call_from_before_a_chats_deletion_is_not_filed() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let now = crate::util::now();
+        worker.store_message(own_message("old", now - 200), None, None);
+        worker
+            .archive
+            .remove_chat_through(PEER, now - 100, true)
+            .unwrap();
+        let call = |id: &str, timestamp: i64| super::calls::CallEntry {
+            chat: PEER.into(),
+            caller: None,
+            call_id: id.into(),
+            from_me: false,
+            timestamp,
+            video: false,
+            status: crate::calls::CallOutcome::NoAnswer,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry(call("before", now - 150));
+        assert!(worker.archive.chat(PEER).unwrap().is_none());
+        worker.file_call_entry(call("after", now - 50));
+        let id = |call: &str| format!("{}{call}", crate::model::CALL_ENTRY_PREFIX);
+        assert!(
+            worker
+                .archive
+                .message(PEER, &id("before"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            worker
+                .archive
+                .message(PEER, &id("after"))
+                .unwrap()
+                .is_some()
+        );
+    }
+
     #[test]
     fn cached_empty_subjects_are_recovered_and_permanent_failures_stop() {
         let (mut worker, _events, _inbox, _wa) = worker();
