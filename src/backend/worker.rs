@@ -10752,22 +10752,20 @@ impl Worker {
                 );
                 let mut refused = !waiting || paired(&self.client);
                 if !refused {
-                    let old_client = self.client.clone();
                     let old_history = std::mem::replace(&mut self.link_history, history);
+                    // What the old client already queued must not count.
+                    self.account_session = self.account_session.wrapping_add(1);
                     self.qr = None;
                     let status = self.unlinked();
                     self.set_status(status);
                     self.stop_bot().await;
-                    // A phone can still take the old code until the client stops.
-                    refused = paired(&old_client);
-                    drop(old_client);
+                    self.start_bot().await;
+                    // A phone could still take the old code until the client
+                    // stopped; the saved device then holds its number.
+                    refused = paired(&self.client);
                     if refused {
                         self.link_history = old_history;
-                    } else {
-                        // What the old client already queued must not count.
-                        self.account_session = self.account_session.wrapping_add(1);
                     }
-                    self.start_bot().await;
                 }
                 if refused {
                     self.emit(Event::Error(
@@ -29109,6 +29107,37 @@ mod receipt_tests {
             worker.account_session, session,
             "a refused choice keeps the session"
         );
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_)))
+        );
+        worker.stop_bot().await;
+    }
+
+    /// A phone can take the old code while its client stops: the link stands
+    /// with the amount that code carried, and the reader hears so.
+    #[tokio::test]
+    async fn a_phone_linking_while_the_code_is_replaced_keeps_the_old_history() {
+        use whatsapp_rust::wacore::store::traits::DeviceStore as _;
+
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.start_bot().await;
+        let store = device_store::open(worker.locale, &worker.dirs.session_db())
+            .await
+            .unwrap();
+        let mut device = store.load().await.unwrap().unwrap_or_default();
+        device.pn = Some("15550001111@s.whatsapp.net".parse().unwrap());
+        store.save(&device).await.unwrap();
+        drop(store);
+        assert!(worker.client.as_ref().unwrap().pn().is_none());
+        while events.try_recv().is_ok() {}
+
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
+            .await;
+        assert_eq!(worker.status, LinkStatus::Connecting);
+        assert_eq!(worker.link_history, LinkHistory::ThreeYears);
         assert!(
             events
                 .try_iter()
