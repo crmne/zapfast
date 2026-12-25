@@ -47,11 +47,12 @@ pub fn sample_thumbnail(seed: u32) -> Vec<u8> {
     stock::thumbnail_for(seed)
 }
 
-/// A small street-map picture standing in for a location's map preview.
+/// A small street-map picture standing in for a location's map preview, square
+/// and 100 pixels wide as phones send them.
 fn sample_map() -> Vec<u8> {
-    let (width, height) = (208u32, 120u32);
+    let (width, height) = (100u32, 100u32);
     let image = image::RgbImage::from_fn(width, height, |x, y| {
-        let (x, y) = (x as i32, y as i32);
+        let (x, y) = (x as i32 + 40, y as i32 + 10);
         let river = (y - (60 + (x - 104) * (x - 104) / 180)).abs() < 5;
         let park = (130..185).contains(&x) && (12..44).contains(&y);
         let road = (x - 70).abs() < 3 || (y - 88).abs() < 3 || (x + y - 190).abs() < 3;
@@ -1379,6 +1380,202 @@ fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
         });
     }
     app.conversations.get_mut(chat).unwrap().messages = rows;
+    app.open_chat = Some(chat.into());
+    app.typing.clear();
+    app.scroll_to_bottom = true;
+}
+
+/// Replies to a photo, a GIF and a sticker, with one of them being answered.
+fn quoted_media_sample(app: &mut App, answering: &str) {
+    let chat = SAMPLES[0].id;
+    let now = crate::util::now();
+    let (photo, sticker) = sample_files(app);
+    let mut rows = Vec::new();
+    for (index, (kind, own, content, answer)) in [
+        (
+            "photo",
+            true,
+            Content::Image {
+                caption: Some("The view from up here".into()),
+                media: Media {
+                    path: Some(photo),
+                    ..media("image/jpeg", 240_000, Some(900), Some(1200))
+                },
+                motion: None,
+            },
+            "I want to go too!",
+        ),
+        (
+            "sticker",
+            false,
+            Content::Sticker {
+                media: Media {
+                    path: Some(sticker),
+                    ..media(
+                        "image/webp",
+                        stock::ANIMATED_STICKER.len() as u64,
+                        Some(256),
+                        Some(256),
+                    )
+                },
+                animated: true,
+                audio: None,
+            },
+            "This is so you",
+        ),
+        (
+            "gif",
+            false,
+            Content::Video {
+                caption: None,
+                media: media("video/mp4", 820_000, Some(320), Some(180)),
+                seconds: Some(5),
+                gif: true,
+                note: false,
+            },
+            "Three, two, one!",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = now - 600 + 60 * index as i64;
+        let id = format!("quoted-{kind}");
+        let mut original = message(chat, &id, own, at, content);
+        if kind == "gif" {
+            original.thumbnail = Some(stock::thumbnail(stock::LAUNCH));
+        }
+        let mut reply = message(
+            chat,
+            &format!("answer-{kind}"),
+            !own,
+            at + 30,
+            Content::text(answer),
+        );
+        reply.quoted = Some(Quoted {
+            labelled: Some(true),
+            chat: None,
+            id,
+            sender: original.sender.clone(),
+            sender_name: original.sender_name.clone(),
+            summary: original.summary(),
+            mentions: Vec::new(),
+        });
+        rows.extend([original, reply]);
+    }
+    app.conversations.get_mut(chat).unwrap().messages = rows;
+    app.open_chat = Some(chat.into());
+    app.reply_to = Some(answering.into());
+    app.typing.clear();
+    app.scroll_to_bottom = true;
+    app.focus_composer = true;
+}
+
+/// Every card a message can be, one under the other, theirs and ours.
+fn cards_sample(app: &mut App, second: bool) {
+    let chat = SAMPLES[0].id;
+    let now = crate::util::now();
+    let spot = |name: Option<&str>, address: Option<&str>| Content::Location {
+        latitude: 51.5237,
+        longitude: -0.1585,
+        name: name.map(str::to_owned),
+        address: address.map(str::to_owned),
+    };
+    let live = |ended| Content::LiveLocation {
+        latitude: 51.5226,
+        longitude: -0.1571,
+        accuracy_m: Some(12),
+        speed_mps: Some(1.4),
+        heading_deg: Some(90),
+        sequence: 14,
+        ended,
+        updated: now - 60,
+        newer_on_phone: !ended,
+    };
+    let invitation = |name: &str, expires| Content::GroupInvitation {
+        name: Some(name.into()),
+        caption: None,
+        expires: Some(expires),
+        missing_join_fields: false,
+    };
+    let contact = Content::Contact {
+        display_name: "Contact from sender".into(),
+        vcard: "BEGIN:VCARD\nVERSION:3.0\nFN:Hedy Lamarr\nTEL;TYPE=CELL;waid=15550107788:+15550107788\nEND:VCARD".into(),
+    };
+    let pack = Content::StickerPack {
+        name: "Ducks".into(),
+        publisher: "Ada Lovelace".into(),
+        count: 6,
+        caption: None,
+    };
+    let rows = if second {
+        vec![
+            (false, live(false)),
+            (true, live(true)),
+            (false, pack.clone()),
+            (true, pack),
+            (false, invitation("Weekend walkers", now + 86400)),
+            (true, invitation("Book club", now - 10)),
+        ]
+    } else {
+        vec![
+            (false, contact),
+            (
+                false,
+                spot(Some("Ada's place"), Some("12 St James's Square, London")),
+            ),
+            (true, spot(None, None)),
+            (
+                false,
+                Content::Document {
+                    media: media("application/pdf", 482_113, None, None),
+                    file_name: "Notes on the Engine.pdf".into(),
+                    caption: None,
+                    pages: Some(12),
+                },
+            ),
+            (
+                true,
+                Content::Document {
+                    media: Media {
+                        path: Some(sample_files(app).0),
+                        ..media("application/pdf", 2_318_004, None, None)
+                    },
+                    file_name: "Drawings of the Engine, second and larger set.pdf".into(),
+                    caption: None,
+                    pages: Some(48),
+                },
+            ),
+            (
+                true,
+                Content::Poll {
+                    question: "Lunch on Friday?".into(),
+                    options: vec!["Ramen".into(), "Falafel".into()],
+                    state: crate::model::PollState {
+                        selectable: 1,
+                        can_vote: true,
+                        history_complete: true,
+                        voters: 2,
+                        counts: vec![2, 0],
+                        selected: vec![0],
+                        ..Default::default()
+                    },
+                },
+            ),
+        ]
+    };
+    let count = rows.len() as i64;
+    let rows = rows.into_iter().enumerate().map(|(index, (own, content))| {
+        let mapped = matches!(
+            content,
+            Content::Location { name: Some(_), .. } | Content::LiveLocation { .. }
+        );
+        let at = now - 60 * (count - index as i64);
+        let mut row = message(chat, &format!("card-{index}"), own, at, content);
+        row.thumbnail = mapped.then(sample_map);
+        row
+    });
+    app.conversations.get_mut(chat).unwrap().messages = rows.collect();
     app.open_chat = Some(chat.into());
     app.typing.clear();
     app.scroll_to_bottom = true;
@@ -2763,6 +2960,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 }
             }
             "media-album-before" => media_album_sample(app, false),
+            "reply-photo" | "reply-gif" | "reply-sticker" => {
+                quoted_media_sample(app, &part.replace("reply-", "quoted-"));
+            }
+            "reply-text" => quoted_media_sample(app, "answer-photo"),
+            "cards" | "cards-more" => cards_sample(app, part == "cards-more"),
             // One sent to us from someone not saved yet, and one we sent of a
             // person with a chat and a picture.
             "shared-contact" => {
@@ -11887,6 +12089,15 @@ mod tests {
             "composer-markup-rtl",
             "composer-markup,light",
             "reply",
+            "reply-text",
+            "reply-photo",
+            "reply-gif",
+            "reply-gif,light",
+            "reply-sticker",
+            "cards",
+            "cards,light",
+            "cards-more",
+            "cards-more,light",
             "private-reply",
             "private-reply,light",
             "private-reply-menu",
