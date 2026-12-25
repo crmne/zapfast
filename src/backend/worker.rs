@@ -10735,23 +10735,30 @@ impl Worker {
             }
             Command::SetLinkHistory(history) => {
                 // The code on screen was made for the old choice, and only a
-                // link still waiting to be made can take another.
-                let waiting = matches!(
-                    self.status,
-                    LinkStatus::Unlinked {
-                        pairing_phone: None,
-                        ..
-                    }
-                );
+                // link still waiting to be made can take another. The client
+                // knows its number before `PairSuccess` reaches this worker.
+                let paired = self
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| client.pn().is_some());
+                let waiting = !paired
+                    && matches!(
+                        self.status,
+                        LinkStatus::Unlinked {
+                            pairing_phone: None,
+                            ..
+                        }
+                    );
                 if self.link_history == history {
                     return;
                 }
                 if !waiting {
-                    // The phone took the code while the choice was on its way.
+                    // Most likely the phone took the code while the choice was
+                    // on its way; a restart may also have failed.
                     self.emit(Event::Error(
                         crate::i18n::gettext(
                             self.locale,
-                            "Linking had already started, so the amount of chat history did not change. To change it, link again.",
+                            "The amount of chat history did not change. To change it, link again.",
                         )
                         .into_owned(),
                     ));
@@ -29012,13 +29019,13 @@ mod receipt_tests {
         worker
             .handle_command(Command::SetLinkHistory(LinkHistory::OneYear))
             .await;
-        let late = wa_events::PairingQrCode::builder()
-            .code("old,noise,identity,adv,0".into())
-            .timeout(std::time::Duration::from_secs(20))
-            .build();
-        worker
-            .whatsapp_event(old_session, Arc::new(wa_events::Event::PairingQrCode(late)))
-            .await;
+        let code = Arc::new(wa_events::Event::PairingQrCode(
+            wa_events::PairingQrCode::builder()
+                .code("ref,noise,identity,adv,0".into())
+                .timeout(std::time::Duration::from_secs(20))
+                .build(),
+        ));
+        worker.whatsapp_event(old_session, code.clone()).await;
         assert!(worker.qr.is_none(), "the old choice's code is gone");
         assert!(worker.client.is_some(), "a new client asks for a code");
         assert!(matches!(
@@ -29028,6 +29035,9 @@ mod receipt_tests {
                 ..
             }
         ));
+
+        worker.whatsapp_event(worker.account_session, code).await;
+        assert!(worker.qr.is_some(), "the new client's code is shown");
 
         worker.set_status(LinkStatus::Connecting);
         while events.try_recv().is_ok() {}
@@ -29052,7 +29062,7 @@ mod receipt_tests {
     async fn registered_session_start_bot_enters_connecting() {
         use whatsapp_rust::wacore::store::traits::DeviceStore as _;
 
-        let (mut worker, _events, _commands, _wa) = worker();
+        let (mut worker, events, _commands, _wa) = worker();
         let path = worker.dirs.session_db();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let store = device_store::open(worker.locale, &path).await.unwrap();
@@ -29066,6 +29076,22 @@ mod receipt_tests {
             matches!(worker.status, LinkStatus::Connecting),
             "registered session must enter Connecting, got {:?}",
             worker.status
+        );
+
+        // The phone took the code, and `PairSuccess` is still on its way: a
+        // new amount of history cannot reach the phone any more.
+        let session = worker.account_session;
+        worker.status = worker.unlinked();
+        while events.try_recv().is_ok() {}
+        worker
+            .handle_command(Command::SetLinkHistory(LinkHistory::Recent))
+            .await;
+        assert_eq!(worker.link_history, LinkHistory::ThreeYears);
+        assert_eq!(worker.account_session, session, "PairSuccess still counts");
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_)))
         );
         worker.stop_bot().await;
     }
