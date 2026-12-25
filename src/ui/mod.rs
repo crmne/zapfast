@@ -571,7 +571,9 @@ fn drop_target(app: &mut App, ctx: &egui::Context) {
         .current_chat()
         .map(|chat| app.chat_title(chat))
         .unwrap_or_default();
-    egui::Area::new(egui::Id::unique("drop-target"))
+    // egui keeps an area as wide as it was first, which would cut the longer
+    // name of a chat that the files open meanwhile. Each chat has its own.
+    egui::Area::new(egui::Id::unique("drop-target").with(&app.open_chat))
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .order(egui::Order::Foreground)
         .interactable(false)

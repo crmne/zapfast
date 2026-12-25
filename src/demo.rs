@@ -26856,6 +26856,37 @@ mod tests {
         assert_eq!(app.open_chat.as_ref(), Some(&waiting[1]));
     }
 
+    /// The drop target fits the name of a chat that the files opened after
+    /// it came up over another one.
+    #[test]
+    fn the_drop_target_names_each_chat_in_full() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let mut time = 1.0;
+        for name in ["Al", "A chat with a much longer name"] {
+            let id = sample_ids()[if name == "Al" { 0 } else { 1 }];
+            app.open_chat = Some(id.to_owned());
+            let chat = app.chats.iter_mut().find(|chat| chat.id == id).unwrap();
+            chat.name = name.to_owned();
+            app.contacts.remove(id);
+            let mut shapes = Vec::new();
+            for _ in 0..4 {
+                time += 0.1;
+                shapes = file_drag_frame(&mut app, &ctx, time, Some(egui::Pos2::ZERO));
+            }
+            let target = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("Drop to send to") => {
+                    Some(&text.galley)
+                }
+                _ => None,
+            });
+            let target = target.expect("the drop target is shown");
+            assert!(target.text().ends_with(name), "{}", target.text());
+            assert!(!target.elided, "{} is cut", target.text());
+        }
+    }
+
     /// The list collapsed to avatars, and one read from the right.
     #[test]
     fn files_open_a_chat_from_every_form_of_the_list() {
