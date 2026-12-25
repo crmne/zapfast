@@ -44,24 +44,36 @@ fn reordered_index(bytes: &[u8]) -> Option<(Range<usize>, Vec<u8>)> {
     let mut index = bytes[moov.span.clone()].to_vec();
     let body = moov.body.start - moov.span.start..index.len();
     let shifted = first.span.end as u64..moov.span.start as u64;
-    let tables = shift_offsets(&mut index, body, &shifted)?;
+    let tables = shift_offsets(&mut index, body, &TO_TABLES, &shifted)?;
     // An index without a table it knows, such as a compressed one, still
     // points at where the media was.
     (tables > 0).then_some((first.span.end..moov.span.end, index))
 }
 
+/// The boxes from an index down to its offset tables, each inside the one
+/// before. Followed only in this order, so a file that nests them without end
+/// cannot exhaust the stack.
+const TO_TABLES: [&[u8; 4]; 4] = [b"trak", b"mdia", b"minf", b"stbl"];
+
 /// Moves the chunk offsets under `within` that point into `shifted` on by the
-/// length of `index`. Returns how many tables it went through, or `None` when
-/// an offset cannot be moved.
-fn shift_offsets(index: &mut [u8], within: Range<usize>, shifted: &Range<u64>) -> Option<usize> {
+/// length of `index`, going down through the boxes of `path`. Returns how many
+/// tables it went through, or `None` when an offset cannot be moved.
+fn shift_offsets(
+    index: &mut [u8],
+    within: Range<usize>,
+    path: &[&[u8; 4]],
+    shifted: &Range<u64>,
+) -> Option<usize> {
     let by = index.len() as u64;
     let mut tables = 0;
     for part in boxes(index, within)? {
+        if let Some((next, deeper)) = path.split_first()
+            && &part.kind == *next
+        {
+            tables += shift_offsets(index, part.body, deeper, shifted)?;
+            continue;
+        }
         let width = match &part.kind {
-            b"trak" | b"mdia" | b"minf" | b"stbl" => {
-                tables += shift_offsets(index, part.body, shifted)?;
-                continue;
-            }
             b"stco" => 4,
             b"co64" => 8,
             // Offsets of encryption data, which no video sent here has.
@@ -259,6 +271,15 @@ mod tests {
         };
         let mut cut = [start.clone(), media.clone(), whole.clone()].concat();
         cut.pop();
+        // Tracks inside tracks, more than a thread's stack could follow.
+        let nested = {
+            let depth = 400_000;
+            let sizes = (1..=depth).rev().map(|left: u32| left * 8);
+            let tracks: Vec<u8> = sizes
+                .flat_map(|size| [size.to_be_bytes(), *b"trak"].concat())
+                .collect();
+            [start.clone(), media.clone(), boxed(b"moov", &tracks)].concat()
+        };
         // More entries than the table has room for.
         let mut overfull = [start.clone(), media.clone(), whole].concat();
         let count = overfull.len() - 8;
@@ -267,7 +288,7 @@ mod tests {
         // there, so ask about the offsets alone.
         let mut full = short_table(&[u32::MAX]);
         let within = 0..full.len();
-        assert!(shift_offsets(&mut full, within, &(0..u64::MAX)).is_none());
+        assert!(shift_offsets(&mut full, within, &[], &(0..u64::MAX)).is_none());
 
         for (name, file) in [
             ("already first", first),
@@ -278,6 +299,7 @@ mod tests {
             ("compressed index", compressed),
             ("encrypted", encrypted),
             ("cut short", cut),
+            ("nested without end", nested),
             ("overfull table", overfull),
             ("not an MP4", b"not an mp4 at all".to_vec()),
             ("empty", Vec::new()),
