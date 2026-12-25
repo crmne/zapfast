@@ -1122,6 +1122,36 @@ impl Archive {
             .unwrap_or(false))
     }
 
+    /// Updates a community's cached name and/or description in place so edits
+    /// show immediately before the next full refresh settles.
+    pub fn update_community_info(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<()> {
+        let batch = Batch::begin(&self.connection)?;
+        if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+            self.connection.execute(
+                "UPDATE communities SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            )?;
+            self.connection.execute(
+                "UPDATE chats SET name = ?2, group_subject_known = 1 WHERE id = ?1",
+                params![id, name],
+            )?;
+        }
+        if let Some(description) = description {
+            let stored = (!description.trim().is_empty()).then_some(description);
+            self.connection.execute(
+                "UPDATE communities SET description = ?2 WHERE id = ?1",
+                params![id, stored],
+            )?;
+        }
+        batch.commit()?;
+        Ok(())
+    }
+
     pub fn rename_chat(&self, id: &str, name: &str) -> Result<()> {
         self.connection.execute(
             "UPDATE chats SET name = ?2, group_subject_known = 1 WHERE id = ?1",

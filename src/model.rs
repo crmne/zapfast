@@ -3656,6 +3656,10 @@ pub enum Dialog {
         video: bool,
         proxy: Option<crate::proxy::CallProxyKey>,
     },
+    /// Creates a new WhatsApp Community.
+    CreateCommunity,
+    /// Edits a community's name and description.
+    EditCommunityInfo(ChatId),
 }
 
 /// One recipient's receipts for one of our group messages.
@@ -4433,6 +4437,18 @@ pub enum Action {
     JoinCommunitySubgroup {
         community: ChatId,
         subgroup: ChatId,
+    },
+    /// Creates a new WhatsApp Community.
+    CreateCommunity {
+        name: String,
+        description: String,
+        create_general_chat: bool,
+    },
+    /// Updates a community's name and/or description.
+    UpdateCommunityInfo {
+        community: ChatId,
+        name: Option<String>,
+        description: Option<String>,
     },
     /// Replaces the labels worn by one chat.
     SetChatLabels {

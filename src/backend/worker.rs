@@ -3136,6 +3136,177 @@ impl Worker {
         });
     }
 
+    fn create_community(
+        &mut self,
+        request: u64,
+        name: String,
+        description: String,
+        create_general_chat: bool,
+    ) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::CommunityCreated {
+                request,
+                community: None,
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
+            });
+            return;
+        };
+        let mut options = match whatsapp_rust::CreateCommunityOptions::new(name) {
+            Ok(options) => options,
+            Err(error) => {
+                self.emit(Event::CommunityCreated {
+                    request,
+                    community: None,
+                    error: Some(error.to_string()),
+                });
+                return;
+            }
+        };
+        options.create_general_chat = create_general_chat;
+        if !description.is_empty() {
+            match whatsapp_rust::GroupDescription::new(description) {
+                Ok(desc) => options = options.with_description(desc),
+                Err(error) => {
+                    self.emit(Event::CommunityCreated {
+                        request,
+                        community: None,
+                        error: Some(error.to_string()),
+                    });
+                    return;
+                }
+            }
+        }
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        let locale = self.locale;
+        tokio::spawn(async move {
+            let (community, error) = match client.community().create(options).await {
+                Ok(created) => (Some(created.metadata.id.to_string()), None),
+                Err(whatsapp_rust::CommunityError::ConfigurationFailed {
+                    created_jid,
+                    source,
+                    ..
+                }) => (
+                    Some(created_jid.to_string()),
+                    Some(
+                        crate::i18n::gettext(
+                            locale,
+                            "Community created, but description could not be saved: {error}",
+                        )
+                        .replace("{error}", &source.to_string()),
+                    ),
+                ),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let _ = commands.send(Command::CreateCommunityResult {
+                session,
+                request,
+                community,
+                error,
+            });
+        });
+    }
+
+    fn update_community_info(
+        &mut self,
+        request: u64,
+        community: ChatId,
+        name: Option<String>,
+        description: Option<String>,
+    ) {
+        let name = name
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let description = description.map(|value| value.trim().to_owned());
+        if name.is_none() && description.is_none() {
+            self.emit(Event::CommunityInfoUpdated {
+                request,
+                community,
+                accepted_name: None,
+                accepted_description: None,
+                error: None,
+            });
+            return;
+        }
+        let (Some(client), Some(community_jid)) = (self.client.clone(), Self::jid_of(&community))
+        else {
+            self.emit(Event::CommunityInfoUpdated {
+                request,
+                community,
+                accepted_name: None,
+                accepted_description: None,
+                error: Some(
+                    crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                ),
+            });
+            return;
+        };
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        let locale = self.locale;
+        tokio::spawn(async move {
+            let mut accepted_name = None;
+            let mut accepted_description = None;
+            let outcome: Result<(), String> = async {
+                let subject = name
+                    .as_deref()
+                    .map(whatsapp_rust::GroupSubject::new)
+                    .transpose()
+                    .map_err(|error| error.to_string())?;
+                let desc = match description.as_deref() {
+                    None => None,
+                    Some("") => Some(None),
+                    Some(text) => Some(Some(
+                        whatsapp_rust::GroupDescription::new(text)
+                            .map_err(|error| error.to_string())?,
+                    )),
+                };
+                if let Some(subject) = subject {
+                    client
+                        .groups()
+                        .set_subject(&community_jid, subject)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    accepted_name = name.clone();
+                }
+                if let Some(desc) = desc {
+                    client
+                        .groups()
+                        .set_description(
+                            &community_jid,
+                            desc,
+                            whatsapp_rust::PreviousDescription::Resolve,
+                        )
+                        .await
+                        .map_err(|error| {
+                            if accepted_name.is_some() {
+                                crate::i18n::gettext(
+                                    locale,
+                                    "Name updated, but description could not be saved: {error}",
+                                )
+                                .replace("{error}", &error.to_string())
+                            } else {
+                                error.to_string()
+                            }
+                        })?;
+                    accepted_description = description.clone();
+                }
+                Ok(())
+            }
+            .await;
+            let _ = commands.send(Command::UpdateCommunityInfoResult {
+                session,
+                request,
+                community,
+                accepted_name,
+                accepted_description,
+                error: outcome.err(),
+            });
+        });
+    }
+
     /// Every label in creation order, so the UI can draw tabs and menus.
     fn emit_labels(&self) {
         match self.archive.labels() {
@@ -10929,6 +11100,65 @@ impl Worker {
                 community,
                 subgroup,
             } => self.join_community_subgroup(community, subgroup),
+            Command::CreateCommunity {
+                request,
+                name,
+                description,
+                create_general_chat,
+            } => self.create_community(request, name, description, create_general_chat),
+            Command::CreateCommunityResult {
+                session,
+                request,
+                community,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if community.is_some() {
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunityCreated {
+                    request,
+                    community,
+                    error,
+                });
+            }
+            Command::UpdateCommunityInfo {
+                request,
+                community,
+                name,
+                description,
+            } => self.update_community_info(request, community, name, description),
+            Command::UpdateCommunityInfoResult {
+                session,
+                request,
+                community,
+                accepted_name,
+                accepted_description,
+                error,
+            } => {
+                if session != self.account_session {
+                    return;
+                }
+                if accepted_name.is_some() || accepted_description.is_some() {
+                    let _ = self.archive.update_community_info(
+                        &community,
+                        accepted_name.as_deref(),
+                        accepted_description.as_deref(),
+                    );
+                    self.emit_chat(&community);
+                    self.emit_communities();
+                    self.refresh_communities();
+                }
+                self.emit(Event::CommunityInfoUpdated {
+                    request,
+                    community,
+                    accepted_name,
+                    accepted_description,
+                    error,
+                });
+            }
             Command::JoinSubgroupResult {
                 session,
                 community,

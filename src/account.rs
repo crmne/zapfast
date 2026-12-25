@@ -207,6 +207,90 @@ pub struct Account {
     pub communities_search: String,
     /// Subgroups whose join request is currently in flight.
     pub joining_subgroups: HashSet<ChatId>,
+    /// Transient modal state for creating communities and editing community info.
+    pub community_info_edit: CommunityInfoEditState,
+}
+
+/// Form and request state for creating a community or editing its name/description.
+#[derive(Debug)]
+pub struct CommunityInfoEditState {
+    pub create_name: String,
+    pub create_description: String,
+    pub create_general: bool,
+    pub edit_name: String,
+    pub edit_description: String,
+    pub edit_orig_name: String,
+    pub edit_orig_description: String,
+    pub pending_created_community: Option<ChatId>,
+    pub busy: bool,
+    pub request_seq: u64,
+    pub pending_request: Option<u64>,
+    pub pending_dialog: Option<crate::model::Dialog>,
+    pub error: Option<String>,
+}
+
+impl Default for CommunityInfoEditState {
+    fn default() -> Self {
+        Self {
+            create_name: String::new(),
+            create_description: String::new(),
+            create_general: true,
+            edit_name: String::new(),
+            edit_description: String::new(),
+            edit_orig_name: String::new(),
+            edit_orig_description: String::new(),
+            pending_created_community: None,
+            busy: false,
+            request_seq: 0,
+            pending_request: None,
+            pending_dialog: None,
+            error: None,
+        }
+    }
+}
+
+impl CommunityInfoEditState {
+    pub fn start_request(&mut self, dialog: Option<crate::model::Dialog>) -> u64 {
+        self.request_seq = self.request_seq.wrapping_add(1).max(1);
+        self.busy = true;
+        self.pending_request = Some(self.request_seq);
+        self.pending_dialog = dialog;
+        self.error = None;
+        self.request_seq
+    }
+
+    pub fn finish_request(
+        &mut self,
+        request: u64,
+        current_dialog: Option<&crate::model::Dialog>,
+    ) -> bool {
+        if self.pending_request != Some(request) {
+            return false;
+        }
+        self.busy = false;
+        self.pending_request = None;
+        let expected = self.pending_dialog.take();
+        expected.is_some() && expected.as_ref() == current_dialog
+    }
+
+    pub fn reset_form(&mut self) {
+        self.create_name.clear();
+        self.create_description.clear();
+        self.create_general = true;
+        self.edit_name.clear();
+        self.edit_description.clear();
+        self.edit_orig_name.clear();
+        self.edit_orig_description.clear();
+        self.pending_dialog = None;
+        self.error = None;
+    }
+
+    pub fn clear_all(&mut self) {
+        self.reset_form();
+        self.pending_created_community = None;
+        self.busy = false;
+        self.pending_request = None;
+    }
 }
 
 /// A status draft as the composer holds it.
@@ -369,6 +453,7 @@ impl Account {
             selected_community: None,
             communities_search: String::new(),
             joining_subgroups: HashSet::new(),
+            community_info_edit: CommunityInfoEditState::default(),
         }
     }
 

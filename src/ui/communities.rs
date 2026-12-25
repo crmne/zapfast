@@ -5,7 +5,7 @@ use egui::{
 };
 
 use crate::app::App;
-use crate::bidi::{PainterExt as _, ResponseExt as _};
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup};
 use crate::theme::{self, Icon, Palette};
@@ -794,6 +794,25 @@ fn overview(app: &mut App, ui: &mut egui::Ui) {
                         if refresh_btn.clicked() {
                             app.actions.push(Action::RefreshCommunities);
                         }
+                        if app.can_manage_community(&community.id) {
+                            let connected = app.is_connected();
+                            let edit_btn = ui
+                                .add_enabled_ui(connected, |ui| {
+                                    theme::pill_button(
+                                        ui,
+                                        &palette,
+                                        gettext(locale, "Edit info").as_ref(),
+                                        false,
+                                    )
+                                })
+                                .inner
+                                .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            if connected && edit_btn.clicked() {
+                                app.actions.push(Action::ShowDialog(
+                                    crate::model::Dialog::EditCommunityInfo(community.id.clone()),
+                                ));
+                            }
+                        }
                     });
 
                     if let Some(description) = community.description.as_deref() {
@@ -1301,6 +1320,232 @@ pub fn info_section(
         });
 }
 
+fn modal_header(app: &mut App, ui: &mut egui::Ui, heading: &str) {
+    let palette = app.palette;
+    ui.horizontal(|ui| {
+        theme::text(ui, heading, theme::bold(18.0), palette.text);
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                16.0,
+                palette.secondary,
+                palette.text,
+                gettext(app.locale, "Close").as_ref(),
+            )
+            .clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+    ui.add_space(2.0);
+}
+
+/// Modal dialog for creating a new WhatsApp Community.
+pub fn create_dialog(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    modal_header(app, ui, gettext(locale, "New community").as_ref());
+    theme::paragraph(
+        ui,
+        gettext(
+            locale,
+            "Bring related groups together and send announcements to everyone at once.",
+        )
+        .as_ref(),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+
+    let busy = app.community_info_edit.busy;
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Community name").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let mut name = std::mem::take(&mut app.community_info_edit.create_name);
+    let name_hint = gettext(locale, "Community name");
+    let edit = ui
+        .add_enabled(
+            !busy,
+            egui::TextEdit::singleline(&mut name)
+                .id(egui::Id::unique("create-community-name"))
+                .char_limit(100)
+                .bidi_hint_text(ui, &*name_hint, egui::FontSelection::Default)
+                .desired_width(f32::INFINITY),
+        )
+        .bidi_hint(&name_hint);
+    if edit.changed() {
+        app.community_info_edit.error = None;
+    }
+    app.community_info_edit.create_name = name;
+
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Description (optional)").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let mut description = std::mem::take(&mut app.community_info_edit.create_description);
+    let desc_hint = gettext(locale, "What is this community about?");
+    ui.add_enabled(
+        !busy,
+        egui::TextEdit::multiline(&mut description)
+            .id(egui::Id::unique("create-community-description"))
+            .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
+            .desired_rows(3)
+            .bidi_hint_text(ui, &*desc_hint, egui::FontSelection::Default)
+            .desired_width(f32::INFINITY),
+    )
+    .bidi_hint(&desc_hint);
+    app.community_info_edit.create_description = description;
+
+    ui.add_enabled_ui(!busy, |ui| {
+        ui.checkbox(
+            &mut app.community_info_edit.create_general,
+            egui::RichText::new(gettext(locale, "Create a General group").as_ref())
+                .font(theme::regular(13.0))
+                .color(palette.text),
+        );
+    });
+
+    if let Some(message) = app.community_info_edit.error.as_deref() {
+        theme::paragraph(ui, message, theme::regular(12.5), palette.danger);
+    }
+
+    let can_submit = !busy && !app.community_info_edit.create_name.trim().is_empty();
+    ui.add_space(6.0);
+    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+        let submit_label = if busy {
+            gettext(locale, "Creating…")
+        } else {
+            gettext(locale, "Create community")
+        };
+        if ui
+            .add_enabled_ui(can_submit, |ui| {
+                theme::pill_button(ui, &palette, submit_label.as_ref(), true)
+            })
+            .inner
+            .clicked()
+            && can_submit
+        {
+            app.actions.push(Action::CreateCommunity {
+                name: app.community_info_edit.create_name.clone(),
+                description: app.community_info_edit.create_description.clone(),
+                create_general_chat: app.community_info_edit.create_general,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
+/// Modal dialog for editing a community's name and description (patch-only).
+pub fn edit_info_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    modal_header(app, ui, gettext(locale, "Edit community info").as_ref());
+
+    let busy = app.community_info_edit.busy;
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Community name").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let mut name = std::mem::take(&mut app.community_info_edit.edit_name);
+    let name_hint = gettext(locale, "Community name");
+    let edit = ui
+        .add_enabled(
+            !busy,
+            egui::TextEdit::singleline(&mut name)
+                .id(egui::Id::unique(("edit-community-name", community_id)))
+                .char_limit(100)
+                .bidi_hint_text(ui, &*name_hint, egui::FontSelection::Default)
+                .desired_width(f32::INFINITY),
+        )
+        .bidi_hint(&name_hint);
+    if edit.changed() {
+        app.community_info_edit.error = None;
+    }
+    app.community_info_edit.edit_name = name;
+
+    ui.add_space(4.0);
+    theme::text(
+        ui,
+        gettext(locale, "Description").as_ref(),
+        theme::medium(12.5),
+        palette.secondary,
+    );
+    let max_modal = (ui.ctx().content_rect().height() - 56.0).max(160.0);
+    let desc_max = (max_modal - 166.0).clamp(52.0, 96.0);
+    let mut description = std::mem::take(&mut app.community_info_edit.edit_description);
+    let desc_hint = gettext(locale, "What is this community about?");
+    egui::ScrollArea::vertical()
+        .id_salt(("edit-community-description-scroll", community_id))
+        .max_height(desc_max)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::multiline(&mut description)
+                    .id(egui::Id::unique((
+                        "edit-community-description",
+                        community_id,
+                    )))
+                    .char_limit(crate::model::GROUP_DESCRIPTION_LIMIT)
+                    .desired_rows(3)
+                    .bidi_hint_text(ui, &*desc_hint, egui::FontSelection::Default)
+                    .desired_width(f32::INFINITY),
+            )
+            .bidi_hint(&desc_hint);
+        });
+    app.community_info_edit.edit_description = description;
+
+    if let Some(message) = app.community_info_edit.error.as_deref() {
+        theme::paragraph(ui, message, theme::regular(12.5), palette.danger);
+    }
+
+    let can_submit = !busy && !app.community_info_edit.edit_name.trim().is_empty();
+    ui.add_space(6.0);
+    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+        let submit_label = if busy {
+            gettext(locale, "Saving…")
+        } else {
+            gettext(locale, "Save")
+        };
+        if ui
+            .add_enabled_ui(can_submit, |ui| {
+                theme::pill_button(ui, &palette, submit_label.as_ref(), true)
+            })
+            .inner
+            .clicked()
+            && can_submit
+        {
+            let trimmed_name = app.community_info_edit.edit_name.trim();
+            let trimmed_desc = app.community_info_edit.edit_description.trim();
+            let name_patch = (trimmed_name != app.community_info_edit.edit_orig_name.trim())
+                .then(|| trimmed_name.to_owned());
+            let desc_patch = (trimmed_desc != app.community_info_edit.edit_orig_description.trim())
+                .then(|| trimmed_desc.to_owned());
+            app.actions.push(Action::UpdateCommunityInfo {
+                community: community_id.to_owned(),
+                name: name_patch,
+                description: desc_patch,
+            });
+        }
+        if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1594,5 +1839,106 @@ mod tests {
                 "unexpected hover registration for {name:?}"
             );
         }
+    }
+
+    #[test]
+    fn edit_info_dialog_prefills_fields_and_sends_patch_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.link = crate::backend::LinkStatus::Connected;
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: Some("Original desc".into()),
+            participant_count: Some(5),
+            subgroups: Vec::new(),
+        }];
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        app.actions
+            .push(Action::ShowDialog(crate::model::Dialog::EditCommunityInfo(
+                "comm@g.us".into(),
+            )));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        out.textures_delta.clear();
+        assert_eq!(app.community_info_edit.edit_name, "Builders");
+        assert_eq!(app.community_info_edit.edit_description, "Original desc");
+
+        // Saving with no changes closes the dialog without starting a request.
+        app.actions.push(Action::UpdateCommunityInfo {
+            community: "comm@g.us".into(),
+            name: None,
+            description: None,
+        });
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        out.textures_delta.clear();
+        assert!(app.dialog.is_none());
+        assert!(!app.community_info_edit.busy);
+    }
+
+    #[test]
+    fn pending_created_community_survives_stale_snapshot_and_clears_on_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let dialog = Some(crate::model::Dialog::CreateCommunity);
+        let req = app.community_info_edit.start_request(dialog.clone());
+        app.dialog = dialog;
+        events
+            .send(crate::backend::Event::CommunityCreated {
+                request: req,
+                community: Some("new-comm@g.us".into()),
+                error: None,
+            })
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(app.selected_community.as_deref(), Some("new-comm@g.us"));
+        assert_eq!(
+            app.community_info_edit.pending_created_community.as_deref(),
+            Some("new-comm@g.us")
+        );
+
+        // A stale snapshot without the new community keeps selection intact.
+        events
+            .send(crate::backend::Event::Communities(Vec::new()))
+            .unwrap();
+        app.background_frame(&ctx);
+        assert_eq!(app.selected_community.as_deref(), Some("new-comm@g.us"));
+
+        // Once the new community arrives in a snapshot, pending marker clears.
+        events
+            .send(crate::backend::Event::Communities(vec![CommunityInfo {
+                id: "new-comm@g.us".into(),
+                name: "New".into(),
+                description: None,
+                participant_count: Some(1),
+                subgroups: Vec::new(),
+            }]))
+            .unwrap();
+        app.background_frame(&ctx);
+        assert!(app.community_info_edit.pending_created_community.is_none());
+        assert_eq!(app.selected_community.as_deref(), Some("new-comm@g.us"));
     }
 }
