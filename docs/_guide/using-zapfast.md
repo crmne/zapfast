@@ -129,7 +129,9 @@ ringed, and clicking it takes your reaction back), or click **You** in the
 list to remove your reaction. Members can react in groups where only
 admins can post, too. A reaction shows at once; if WhatsApp does not get it,
 the one you had before comes back and ZapFast says so.
-Editing uses the composer. Press Escape to cancel. What you were writing
+Editing uses the composer, for your own text messages and the captions of
+photos, videos, and documents within 15 minutes of sending (media sent without
+a caption cannot gain one). Press Escape to cancel. What you were writing
 before, and the message it replies to, come back when the edit ends. If an edit
 can't be sent, the message keeps its earlier text and the edit opens again with
 your new one. If you are in another chat or have started writing something else
