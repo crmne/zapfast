@@ -2928,6 +2928,15 @@ impl Worker {
             .is_some_and(|through| timestamp <= through)
     }
 
+    /// Whether a chat was deleted and has not returned. The phone's settings
+    /// for it (archived, pinned, muted, read, unlocked) may arrive after its
+    /// deletion, and must not file it again as an empty chat (#896). A chat
+    /// that does return brings them with its history.
+    fn removed_outright(&self, chat: &str) -> bool {
+        matches!(self.archive.chat(chat), Ok(None))
+            && matches!(self.archive.removal_point(chat), Ok(Some(_)))
+    }
+
     /// Blocks a deleted message's replay, failing closed if the barrier cannot be read.
     fn message_was_removed(&self, chat: &str, id: &str) -> bool {
         match self.archive.message_removed(chat, id) {
@@ -5477,6 +5486,9 @@ impl Worker {
             }
             E::ArchiveUpdate(update) => {
                 let chat = self.canonical(&update.jid);
+                if self.removed_outright(&chat) {
+                    return;
+                }
                 // The update can arrive before history creates the chat.
                 self.ensure_chat(&chat, None);
                 let _ = self.archive.set_archived_at(
@@ -5488,6 +5500,9 @@ impl Worker {
             }
             E::PinUpdate(update) => {
                 let chat = self.canonical(&update.jid);
+                if self.removed_outright(&chat) {
+                    return;
+                }
                 self.ensure_chat(&chat, None);
                 let _ = self.archive.set_pinned_at(
                     &chat,
@@ -5504,12 +5519,20 @@ impl Worker {
                 if chat.ends_with("@newsletter") && matches!(self.archive.chat(&chat), Ok(None)) {
                     return;
                 }
-                self.ensure_chat(&chat, None);
                 let until = if update.action.muted.unwrap_or(false) {
                     Some(seconds(update.action.mute_end_timestamp.unwrap_or(0)))
                 } else {
                     None
                 };
+                if self.removed_outright(&chat) {
+                    let _ = self.archive.set_removed_muted_at(
+                        &chat,
+                        until,
+                        update.timestamp.as_millis(),
+                    );
+                    return;
+                }
+                self.ensure_chat(&chat, None);
                 let _ = self
                     .archive
                     .set_muted_at(&chat, until, update.timestamp.as_millis());
@@ -5521,8 +5544,11 @@ impl Worker {
             E::StarUpdate(update) => self.star_update(update),
             E::LockChatUpdate(update) => {
                 let chat = self.canonical(&update.jid);
-                self.ensure_chat(&chat, None);
                 let locked = update.action.locked.unwrap_or(false);
+                if !locked && self.removed_outright(&chat) {
+                    return;
+                }
+                self.ensure_chat(&chat, None);
                 let _ = self
                     .archive
                     .set_locked_at(&chat, locked, update.timestamp.as_millis());
@@ -5569,6 +5595,9 @@ impl Worker {
             }
             E::MarkChatAsReadUpdate(update) => {
                 let chat = self.canonical(&update.jid);
+                if self.removed_outright(&chat) {
+                    return;
+                }
                 self.ensure_chat(&chat, None);
                 if update.action.read.unwrap_or(true) {
                     let through = update
