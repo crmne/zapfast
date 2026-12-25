@@ -4796,29 +4796,32 @@ impl Worker {
 
     /// Replaces a fallback chat name when a better one is known.
     fn refresh_chat_name(&mut self, id: &str) {
-        let Ok(Some(chat)) = self.archive.chat(id) else {
+        let Ok(Some((stored, kind))) = self.archive.chat_name_kind(id) else {
             return;
         };
-        if keeps_its_name(&chat) {
+        if keeps_its_name_parts(id, &stored, kind) {
             return;
         }
         let name = self.chat_name(id, None);
-        if name != chat.name {
+        if name != stored {
             let _ = self.archive.rename_chat(id, &name);
             self.emit_chat(id);
         }
     }
 
     fn ensure_chat(&mut self, id: &str, push_name: Option<&str>) {
-        match self.archive.chat(id) {
-            Ok(Some(chat)) => {
-                if !keeps_its_name(&chat) {
-                    let name = self.chat_name(id, push_name);
-                    if name != chat.name {
-                        let _ = self.archive.rename_chat(id, &name);
-                    }
-                }
-            }
+        let _ = self.ensure_chat_state(id, push_name);
+    }
+
+    /// Ensures the chat exists with the best known name and returns the row
+    /// fields a message filing needs, so the caller reads them only once.
+    fn ensure_chat_state(
+        &mut self,
+        id: &str,
+        push_name: Option<&str>,
+    ) -> Option<crate::archive::ChatIngestState> {
+        let mut state = match self.archive.chat_ingest_state(id) {
+            Ok(Some(state)) => Some(state),
             Ok(None) => {
                 let name = self.chat_name(id, push_name);
                 if self.archive.ensure_chat(id, &name).is_err() {
@@ -4827,12 +4830,26 @@ impl Worker {
                 if crate::model::is_bot(id) {
                     self.ask_bot_names_for(vec![id.to_owned()]);
                 }
+                self.archive.chat_ingest_state(id).ok().flatten()
             }
-            Err(_error) => log::warn!("could not read a chat"),
+            Err(_error) => {
+                log::warn!("could not read a chat");
+                None
+            }
+        };
+        if let Some(state) = state.as_mut()
+            && !keeps_its_name_parts(id, &state.name, state.kind)
+        {
+            let new_name = self.chat_name(id, push_name);
+            if new_name != state.name {
+                let _ = self.archive.rename_chat(id, &new_name);
+                state.name = new_name;
+            }
         }
         if ChatKind::from_id(id) == ChatKind::Group {
             self.request_group_info(id, false);
         }
+        state
     }
 
     /// Queues a group metadata request, at the front when `force` is true.
@@ -4845,22 +4862,18 @@ impl Worker {
             self.group_info_queue.retain(|chat| chat != id);
             self.group_info_tries.remove(id);
         } else {
+            if self.group_info_requested.contains(id) {
+                return;
+            }
             if self.group_info_retry.iter().any(|(_, chat)| chat == id) {
                 return;
             }
-            let known = self.archive.chat(id).ok().flatten().is_some_and(|chat| {
-                // Older archives used "Group" as an unknown placeholder.
-                // Fetch it once to distinguish that from a real subject.
-                !chat.name.trim().is_empty()
-                    && (chat.group_subject_known || chat.name != "Group")
-                    && !chat.participants.is_empty()
-                    // Archives from before group editing do not know who may
-                    // edit a group's info; a group we left has nothing to ask.
-                    && (chat.info_locked.is_some() || chat.left)
-                    && (chat.group_description.is_some() || chat.left)
-                    // Nor its permissions and admins, before group management.
-                    && (chat.group_settings.is_some() || chat.left)
-            });
+            let known = self
+                .archive
+                .group_info_complete(id)
+                .ok()
+                .flatten()
+                .unwrap_or(false);
             if known {
                 return;
             }
@@ -6536,17 +6549,17 @@ impl Worker {
         // A new, normally delivered creation has no earlier votes to recover.
         // Offline delivery, PDO recovery and replay of an archived poll do not
         // establish that baseline: they may already have votes on the phone.
-        let poll_baseline = is_poll
-            && !info.is_offline
-            && info.unavailable_request_id.is_none()
-            && matches!(self.archive.message(&chat, &row.id), Ok(None));
+        let needs_poll_baseline =
+            is_poll && !info.is_offline && info.unavailable_request_id.is_none();
+        let stored = (needs_poll_baseline || from_me).then(|| self.archive.message(&chat, &row.id));
+        let poll_baseline = needs_poll_baseline && matches!(stored.as_ref(), Some(Ok(None)));
         // A placeholder stored while the message could not be opened does
         // not count: this is the first time its content arrives.
         let sent_elsewhere = from_me
-            && match self.archive.message(&chat, &row.id) {
-                Ok(None) => true,
-                Ok(Some(stored)) => stored.content.is_placeholder(),
-                Err(_) => false,
+            && match stored.as_ref() {
+                Some(Ok(None)) => true,
+                Some(Ok(Some(stored))) => stored.content.is_placeholder(),
+                _ => false,
             };
         let id = row.id.clone();
         self.archive_list_message(
@@ -6836,10 +6849,13 @@ impl Worker {
     /// Applies the phone's read and the reactions that arrived before this
     /// message was filed. Returns whether the phone had read it.
     fn settle_early_events(&mut self, chat: &str, id: &str) -> bool {
-        let Ok(Some(message)) = self.archive.message(chat, id) else {
+        if !self.early.has_pending(chat, id) {
+            return false;
+        }
+        let Ok(Some(from_me)) = self.archive.message_from_me(chat, id) else {
             return false;
         };
-        let read = self.early.take_read(chat, id).filter(|_| !message.from_me);
+        let read = self.early.take_read(chat, id).filter(|_| !from_me);
         if read.is_some() {
             let _ = self.archive.mark_read_to(chat, id);
         }
@@ -7236,7 +7252,7 @@ impl Worker {
             return false;
         }
         let chat = message.chat.clone();
-        self.ensure_chat(&chat, if message.from_me { None } else { push_name });
+        let state = self.ensure_chat_state(&chat, if message.from_me { None } else { push_name });
         if let Some(push_name) = push_name
             && !message.from_me
         {
@@ -7301,7 +7317,9 @@ impl Worker {
         // History is filed elsewhere, so this is a live message, ours or
         // theirs. A duplicate delivery or one older than the archiving does
         // not bring the chat back.
+        let archived = state.as_ref().is_none_or(|state| state.archived);
         if is_new
+            && archived
             && !self.keeps_chats_archived()
             && let Err(error) = self
                 .archive
@@ -7310,18 +7328,18 @@ impl Worker {
             log::warn!("could not unarchive a chat: {error}");
         }
         // The phone may have read it, and reacted, before it reached us.
+        let had_early_events = self.early.has_pending(&chat, &message.id);
         let read_on_phone = self.settle_early_events(&chat, &message.id);
+        let read_through = match &state {
+            Some(state) => state.read_through,
+            None => self.archive.read_through(&chat).ok().flatten(),
+        };
         let unread = is_new
             && !message.from_me
             && !read_on_phone
-            && self
-                .archive
-                .read_through(&chat)
-                .ok()
-                .flatten()
-                // A new live message may share the read message's second. Its
-                // distinct id already passed the duplicate check above.
-                .is_none_or(|through| message.timestamp >= through);
+            // A new live message may share the read message's second. Its
+            // distinct id already passed the duplicate check above.
+            && read_through.is_none_or(|through| message.timestamp >= through);
         if unread {
             let _ = self.archive.bump_unread(&chat);
         } else if message.from_me
@@ -7334,12 +7352,17 @@ impl Worker {
             // conversation there. Replayed replies cannot clear newer arrivals.
             let _ = self.archive.mark_read_to(&chat, &message.id);
         }
-        let mut stored = self
-            .archive
-            .message(&chat, &message.id)
-            .ok()
-            .flatten()
-            .unwrap_or(message);
+        let mut stored = if is_new
+            && !had_early_events
+            && !matches!(message.content, Content::Image { motion: None, .. })
+        {
+            message
+        } else {
+            match self.archive.message(&chat, &message.id).ok().flatten() {
+                Some(stored) => stored,
+                None => message,
+            }
+        };
         self.polish(&mut stored);
         // Every live incoming message reaches the interface, read or not, so
         // its sender's typing state ends; only an unread one outside the
@@ -15077,10 +15100,14 @@ fn fallback_name(id: &str) -> String {
 /// subject, or a channel's name from the server. A channel still showing its
 /// bare id may be renamed.
 fn keeps_its_name(chat: &Chat) -> bool {
-    chat.kind == ChatKind::Group
-        || (chat.is_channel() && chat.name != fallback_name(&chat.id))
+    keeps_its_name_parts(&chat.id, &chat.name, chat.kind)
+}
+
+fn keeps_its_name_parts(id: &str, name: &str, kind: ChatKind) -> bool {
+    kind == ChatKind::Group
+        || (id.ends_with("@newsletter") && name != fallback_name(id))
         // A bot's name from its profile (`bot_names`).
-        || (crate::model::is_bot(&chat.id) && !bot_names::needs_bot_name(chat))
+        || (crate::model::is_bot(id) && !bot_names::needs_bot_name_parts(id, name))
 }
 
 /// Normalizes WhatsApp timestamps to seconds.
