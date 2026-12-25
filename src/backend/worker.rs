@@ -9005,8 +9005,9 @@ impl Worker {
                 chat,
                 id,
                 generation,
+                text,
                 accepted,
-            } => self.edit_settled(chat, id, generation, accepted),
+            } => self.edit_settled(chat, id, generation, text, accepted),
             Command::Revoke { chat, id } => self.revoke(chat, id),
             // The answers name the chat as it was filed when the deletion was
             // sent; it may have moved to its phone number meanwhile.
@@ -13431,18 +13432,18 @@ impl Worker {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
             ));
-            self.emit_message(&chat, &id);
+            self.edit_refused(chat, id, text);
             return;
         };
         let (message, content, mention_rows) =
-            match self.prepare_text_edit(&chat, &id, text, mentions) {
+            match self.prepare_text_edit(&chat, &id, text.clone(), mentions) {
                 Ok(prepared) => prepared,
                 Err(_) => {
                     self.emit(Event::Error(
                         crate::i18n::gettext(self.locale, "Could not prepare the message edit")
                             .into_owned(),
                     ));
-                    self.emit_message(&chat, &id);
+                    self.edit_refused(chat, id, text);
                     return;
                 }
             };
@@ -13477,9 +13478,17 @@ impl Worker {
                 chat,
                 id,
                 generation,
+                text,
                 accepted,
             });
         });
+    }
+
+    /// Puts the archived text, which is what WhatsApp has, back in the bubble
+    /// and hands the reader the one that was not sent.
+    fn edit_refused(&self, chat: ChatId, id: String, text: String) {
+        self.emit_message(&chat, &id);
+        self.emit(Event::EditRefused { chat, id, text });
     }
 
     /// Numbers an edit about to be sent, the newest for its message.
@@ -13520,13 +13529,14 @@ impl Worker {
     }
 
     /// Applies an accepted edit unless a newer one was applied already or the
-    /// phone changed the message since. A refusal of the newest edit puts the
-    /// archived text, which is what WhatsApp has, back in the bubble.
+    /// phone changed the message since. A refusal of the newest edit is undone
+    /// in the bubble.
     fn edit_settled(
         &mut self,
         chat: ChatId,
         id: String,
         generation: u64,
+        text: String,
         accepted: Result<(Content, Vec<MentionRef>), String>,
     ) {
         let key = (chat, id.clone());
@@ -13553,7 +13563,7 @@ impl Worker {
                 let newest = edits.is_some_and(|edits| edits.sent == generation);
                 self.emit(Event::Error(error));
                 if newest {
-                    self.emit_message(&chat, &id);
+                    self.edit_refused(chat, id, text);
                 }
             }
         }
@@ -22722,6 +22732,7 @@ mod tests {
                 chat.clone(),
                 original.id.clone(),
                 generation,
+                String::new(),
                 Ok((content, mentions)),
             );
             let stored = worker
@@ -22745,6 +22756,7 @@ mod tests {
                 chat.clone(),
                 original.id.clone(),
                 generation,
+                String::new(),
                 Ok((content, mentions)),
             );
             let stored = worker
@@ -22754,6 +22766,44 @@ mod tests {
                 .unwrap();
             assert!(stored.mentions.is_empty());
         }
+    }
+
+    /// The text of an edit that was not sent comes back, after the bubble got
+    /// the archived one, unless a newer edit is still on its way.
+    #[test]
+    fn a_refused_edit_hands_its_text_back() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let original = receipt_tests::own_message("edit-target", 1);
+        let chat = original.chat.clone();
+        let id = original.id.clone();
+        worker.archive.insert_message(&original, None).unwrap();
+        let handed_back = |events: &std::sync::mpsc::Receiver<Event>, typed: &str| {
+            let events: Vec<_> = events.try_iter().collect();
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Error(_),
+                    Event::MessageUpdated(message),
+                    Event::EditRefused { chat: from, id: edited, text },
+                ] if message.content == original.content
+                    && *from == chat
+                    && *edited == id
+                    && text == typed
+            )
+        };
+
+        assert!(worker.client.is_none(), "offline");
+        worker.edit_text(chat.clone(), id.clone(), "Offline".into(), Vec::new());
+        assert!(handed_back(&events, "Offline"));
+
+        let older = worker.begin_edit(&chat, &id);
+        let newer = worker.begin_edit(&chat, &id);
+        let refused = || Err("refused".into());
+        worker.edit_settled(chat.clone(), id.clone(), older, "Older".into(), refused());
+        let events_now: Vec<_> = events.try_iter().collect();
+        assert!(matches!(events_now.as_slice(), [Event::Error(_)]));
+        worker.edit_settled(chat.clone(), id.clone(), newer, "Newer".into(), refused());
+        assert!(handed_back(&events, "Newer"));
     }
 
     /// A refused edit leaves the archive alone and puts the original back in
@@ -22768,6 +22818,7 @@ mod tests {
         worker.archive.insert_message(&original, None).unwrap();
         let stored = |worker: &Worker| worker.archive.message(&chat, &id).unwrap().unwrap();
         let text = |body: &str| (Content::text(body), Vec::new());
+        let typed = || String::from("Typed");
         let updates = |events: &std::sync::mpsc::Receiver<Event>| {
             std::iter::from_fn(|| events.try_recv().ok())
                 .filter_map(|event| match event {
@@ -22778,7 +22829,13 @@ mod tests {
         };
 
         let refused = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), refused, Err("refused".into()));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            refused,
+            typed(),
+            Err("refused".into()),
+        );
         assert_eq!(stored(&worker).content, original.content);
         assert!(!stored(&worker).edited);
         assert_eq!(
@@ -22789,22 +22846,40 @@ mod tests {
 
         let older = worker.begin_edit(&chat, &id);
         let newer = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), older, Err("refused".into()));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            older,
+            typed(),
+            Err("refused".into()),
+        );
         assert!(
             updates(&events).is_empty(),
             "a newer edit is still on its way"
         );
-        worker.edit_settled(chat.clone(), id.clone(), newer, Ok(text("Newer")));
+        worker.edit_settled(chat.clone(), id.clone(), newer, typed(), Ok(text("Newer")));
         let older = worker.begin_edit(&chat, &id);
         let newest = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), newest, Ok(text("Newest")));
-        worker.edit_settled(chat.clone(), id.clone(), older, Ok(text("Late")));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            newest,
+            typed(),
+            Ok(text("Newest")),
+        );
+        worker.edit_settled(chat.clone(), id.clone(), older, typed(), Ok(text("Late")));
         assert_eq!(stored(&worker).content, Content::text("Newest"));
         assert!(stored(&worker).edited);
 
         let pending = worker.begin_edit(&chat, &id);
         worker.edits.remove(&(chat.clone(), id.clone()));
-        worker.edit_settled(chat.clone(), id.clone(), pending, Ok(text("Stale")));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            pending,
+            typed(),
+            Ok(text("Stale")),
+        );
         assert_eq!(
             stored(&worker).content,
             Content::text("Newest"),
@@ -28056,6 +28131,7 @@ mod receipt_tests {
                 chat: PEER_LID.into(),
                 id: "edited".into(),
                 generation,
+                text: "changed".into(),
                 accepted: Ok((Content::text("changed"), Vec::new())),
             },
             Command::Starred {

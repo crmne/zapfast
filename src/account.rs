@@ -70,6 +70,10 @@ pub struct Account {
     pub(crate) chat_export_sequence: u64,
     pub(crate) chat_export_allowed_sent: Option<bool>,
     pub(crate) attachment_drafts: HashMap<ChatId, AttachmentDraft>,
+    /// New texts of edits that could not be sent, by chat and message. Each
+    /// waits for its message to be edited again: it is never a draft, which
+    /// would go out as a new message.
+    pub(crate) unsent_edits: HashMap<(ChatId, String), String>,
     pub(crate) draft_mentions: HashMap<ChatId, Vec<ComposerMention>>,
     /// A voice message the worker refused, kept with its chat so it can be
     /// sent again from that chat or discarded.
@@ -286,6 +290,7 @@ impl Account {
             chat_export_allowed_sent: None,
             draft_mentions: HashMap::new(),
             attachment_drafts: HashMap::new(),
+            unsent_edits: HashMap::new(),
             unsent_voice: None,
             search: String::new(),
             search_selected: None,

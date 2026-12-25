@@ -494,6 +494,8 @@ pub enum Command {
         /// Orders edits sent from here, so a late answer to an older one
         /// cannot replace a newer one.
         generation: u64,
+        /// The new text as it was typed, to hand back if it is refused.
+        text: String,
         accepted: Result<(crate::model::Content, Vec<crate::model::MentionRef>), String>,
     },
     Revoke {
@@ -1934,6 +1936,13 @@ pub enum Event {
         quoting: Option<crate::model::ReplyTarget>,
         unsent: Unsent,
         reason: Refusal,
+    },
+    /// An edit was not sent. It returns the new text in wire form, so the
+    /// reader does not type it again; [`Event::Error`] says why.
+    EditRefused {
+        chat: ChatId,
+        id: String,
+        text: String,
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,

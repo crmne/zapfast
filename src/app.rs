@@ -2294,6 +2294,46 @@ impl App {
             .is_some_and(|(prefilled_chat, prefilled)| prefilled_chat == chat && prefilled == text)
     }
 
+    /// Puts a sent message's text in the composer to be edited.
+    fn begin_edit(&mut self, id: String, text: String) {
+        // From one edit to another, the unsent message stays aside.
+        if self.editing.is_none() {
+            self.edit_draft = Some(EditDraft {
+                text: std::mem::take(&mut self.composer),
+                mentions: std::mem::take(&mut self.composer_mentions),
+                reply: self.reply_to.take(),
+            });
+        }
+        self.editing = Some(id);
+        self.composer_tools_open = false;
+        self.reply_to = None;
+        self.composer = text;
+        self.composer_mentions.clear();
+        self.emoji_start = None;
+        self.mention_start = None;
+        self.focus_composer = true;
+    }
+
+    /// Takes back an edit that was not sent: it opens again while nothing
+    /// else is in its chat's composer, and otherwise waits for the reader to
+    /// edit that message again.
+    fn edit_refused(&mut self, chat: ChatId, id: String, text: String) {
+        let free = !self.events_hidden
+            && self.open_chat.as_deref() == Some(chat.as_str())
+            && self.editing.is_none()
+            && self.composer.trim().is_empty()
+            && self.recording.is_none()
+            && self
+                .conversations
+                .get(&chat)
+                .is_some_and(|conversation| conversation.message(&id).is_some());
+        if free {
+            self.begin_edit(id, text);
+        } else {
+            self.unsent_edits.insert((chat, id), text);
+        }
+    }
+
     /// Leaves an edit, handing the composer back to the unsent text and reply
     /// it replaced. Answers whether a message was being edited.
     fn end_edit(&mut self) -> bool {
@@ -3557,6 +3597,7 @@ impl App {
         self.drafts.remove(id);
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
+        self.unsent_edits.retain(|(chat, _), _| chat != id);
         self.typing.remove(id);
         self.unread_kept.remove(id);
         if self.scroll_chat_into_view.as_deref() == Some(id) {
@@ -5547,6 +5588,17 @@ impl App {
             Event::MessageUpdated(message) => {
                 let message = *message;
                 self.update_pending_notification(&message);
+                // Changed since, by the phone say: a new text for the old one
+                // is out of date.
+                if self
+                    .conversations
+                    .get(&message.chat)
+                    .and_then(|conversation| conversation.message(&message.id))
+                    .is_some_and(|known| known.content != message.content)
+                {
+                    self.unsent_edits
+                        .remove(&(message.chat.clone(), message.id.clone()));
+                }
                 // The starred panel holds its own copy. An edit has to
                 // replace that row, or the open list keeps the old text.
                 let in_starred = self.starred.iter().any(|entry| {
@@ -5768,6 +5820,7 @@ impl App {
             }
             Event::MessageDeleted { chat, id } => {
                 self.cancel_pending_message(&chat, &id);
+                self.unsent_edits.remove(&(chat.clone(), id.clone()));
                 // The current message deleted, the list's cursor goes to the
                 // one after it, or before it when it was the newest, so the
                 // reader stays where they were rather than at the newest.
@@ -6379,6 +6432,7 @@ impl App {
                 unsent,
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
+            Event::EditRefused { chat, id, text } => self.edit_refused(chat, id, text),
             Event::GroupSaving { chat, saving } => {
                 if saving {
                     self.group_saving.insert(chat);
@@ -6678,6 +6732,7 @@ impl App {
                 self.drafts.clear();
                 self.draft_mentions.clear();
                 self.attachment_drafts.clear();
+                self.unsent_edits.clear();
                 // A confirmation only applies to the phone link that supplied its Calls list.
                 self.call_log.clear();
                 self.call_log_loaded = false;
@@ -6703,6 +6758,8 @@ impl App {
                     self.pending.clear();
                     self.pending_view_once = false;
                     self.reply_to = None;
+                    self.editing = None;
+                    self.edit_draft = None;
                     self.composer.clear();
                     self.composer_mentions.clear();
                     // The camera was for one of its chats: it stops too.
@@ -6901,6 +6958,7 @@ impl App {
         self.drafts.remove(id);
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
+        self.unsent_edits.retain(|(chat, _), _| chat != id);
         // A cleared chat has no history left to ask the phone for.
         let origin = self.account().id.clone();
         self.link_history
@@ -10440,25 +10498,13 @@ impl App {
                                 _ => None,
                             }
                         });
-                if let Some(text) = text {
-                    // From one edit to another, the unsent message stays aside.
-                    if self.editing.is_none() {
-                        self.edit_draft = Some(EditDraft {
-                            text: std::mem::take(&mut self.composer),
-                            mentions: std::mem::take(&mut self.composer_mentions),
-                            reply: self.reply_to.take(),
-                        });
-                    }
-                    self.editing = Some(id);
-                    self.composer_tools_open = false;
-                    self.reply_to = None;
-                    let cursor = text.chars().count();
-                    self.composer = text;
-                    self.composer_mentions.clear();
-                    self.emoji_start = None;
-                    self.mention_start = None;
-                    self.set_composer_cursor(ctx, cursor);
-                    self.focus_composer = true;
+                if let Some((chat, text)) = open.zip(text) {
+                    let text = self
+                        .unsent_edits
+                        .remove(&(chat, id.clone()))
+                        .unwrap_or(text);
+                    self.set_composer_cursor(ctx, text.chars().count());
+                    self.begin_edit(id, text);
                 }
             }
             Action::CancelEdit => {
@@ -15811,6 +15857,99 @@ mod tests {
         app.close_open_chat();
         app.open_chat(chat.into());
         back(&app, "closing the chat");
+    }
+
+    /// An edit that was not sent opens again with its new text. While its
+    /// chat's composer holds something else it waits for that message to be
+    /// edited again, and it is never a draft, which would go out as a new
+    /// message.
+    #[test]
+    fn a_refused_edit_is_not_typed_again() {
+        let ctx = egui::Context::default();
+        let chat = "source@s.whatsapp.net";
+        let other = "other@s.whatsapp.net";
+        let original = || {
+            let mut sent = message(chat, "sent", 1);
+            sent.from_me = true;
+            sent.content = Content::text("Teh message");
+            sent
+        };
+        let saved = |draft: &str| {
+            let mut app = app();
+            for id in [chat, other] {
+                app.chats.push(Chat::new(id.into(), "Source".into()));
+            }
+            app.conversations.insert(
+                chat.into(),
+                Conversation {
+                    messages: vec![original()],
+                    requested: true,
+                    ..Default::default()
+                },
+            );
+            app.open_chat(chat.into());
+            app.composer = draft.into();
+            app.apply(Action::Edit("sent".into()), &ctx);
+            app.composer.clear();
+            app.apply(
+                Action::SendText {
+                    chat: chat.into(),
+                    text: "The message".into(),
+                    quoting: None,
+                },
+                &ctx,
+            );
+            assert!(app.editing.is_none());
+            app
+        };
+        let refuse = |app: &mut App| {
+            for event in [
+                Event::MessageUpdated(Box::new(original())),
+                Event::EditRefused {
+                    chat: chat.into(),
+                    id: "sent".into(),
+                    text: "The message".into(),
+                },
+            ] {
+                app.apply_backend_event(event, true);
+            }
+        };
+
+        let mut app = saved("");
+        refuse(&mut app);
+        assert_eq!(app.editing.as_deref(), Some("sent"));
+        assert_eq!(app.composer, "The message");
+        assert!(!app.has_draft(chat));
+        app.apply(Action::CancelEdit, &ctx);
+        assert!(app.composer.is_empty());
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "Teh message", "cancelling gave it up");
+
+        let mut app = saved("half-written");
+        refuse(&mut app);
+        assert!(app.editing.is_none());
+        assert_eq!(app.composer, "half-written", "the unsent text stays");
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "The message");
+        app.apply(Action::CancelEdit, &ctx);
+        assert_eq!(app.composer, "half-written");
+
+        let mut app = saved("");
+        app.open_chat(other.into());
+        refuse(&mut app);
+        assert!(app.composer.is_empty() && app.editing.is_none());
+        app.open_chat(chat.into());
+        assert!(app.composer.is_empty(), "not a draft");
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "The message");
+
+        let mut app = saved("half-written");
+        refuse(&mut app);
+        let mut newer = original();
+        newer.content = Content::text("Changed on the phone");
+        app.apply_backend_event(Event::MessageUpdated(Box::new(newer)), true);
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "Changed on the phone");
     }
 
     /// Editing owns a distinct history from another message and the draft.
