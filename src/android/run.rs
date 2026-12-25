@@ -20,7 +20,9 @@ use winit::platform::android::EventLoopBuilderExtAndroid as _;
 use winit::platform::android::activity::{AndroidApp, AndroidAppWaker};
 
 use super::keyboard::Keyboard;
-use crate::app::{App, AppOptions};
+use crate::app::App;
+#[cfg(not(feature = "demo"))]
+use crate::app::AppOptions;
 use crate::backend::Waker;
 
 /// How long Java waits for everything to be saved before it ends the process.
@@ -73,7 +75,15 @@ fn run(android: AndroidApp) -> anyhow::Result<()> {
 
     let waker = Waker::default();
     let _ = super::WAKER.set(waker.clone());
+    #[cfg(not(feature = "demo"))]
     let app = App::new(&waker, dirs, settings, AppOptions { tray: false })?;
+    // A demo build shows the sample chats and never connects.
+    #[cfg(feature = "demo")]
+    let app = {
+        let mut app = App::demo(&waker, dirs, settings);
+        crate::demo::populate(&mut app);
+        app
+    };
     let app = Rc::new(RefCell::new(app));
 
     let event_loop = EventLoop::<eframe::UserEvent>::with_user_event()
@@ -94,6 +104,7 @@ fn run(android: AndroidApp) -> anyhow::Result<()> {
                 keyboard: Keyboard::default(),
                 dark_bars: None,
                 resident: None,
+                asked: false,
                 calling: false,
             }) as Box<dyn eframe::App>)
         }
@@ -165,20 +176,22 @@ impl Background {
         let _ = app.headless_frame(&self.ctx);
         let mut output = self.ctx.end_pass();
         output.textures_delta.clear();
-        // What the tick itself asked for at once comes with the next tick,
-        // not in a circle.
-        self.woken
-            .store(false, std::sync::atomic::Ordering::Release);
-        let wait = output
+        // Another thread may have asked for a tick while this one ran. The
+        // tick's own requests look the same, so both get one soon, not now:
+        // at once, a tick that always asks for another would never rest.
+        let again = self.woken.swap(false, std::sync::atomic::Ordering::AcqRel);
+        let asked = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
-            .map_or(fastframe_shell::HEADLESS_SLEEP, |viewport| {
-                viewport.repaint_delay
-            })
-            .clamp(
+            .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
+        let wait = if again {
+            fastframe_shell::HEADLESS_TICK
+        } else {
+            asked.clamp(
                 fastframe_shell::HEADLESS_TICK,
                 fastframe_shell::HEADLESS_SLEEP,
-            );
+            )
+        };
         self.due = now + wait;
     }
 }
@@ -327,6 +340,9 @@ struct Window {
     dark_bars: Option<bool>,
     /// Whether the service that keeps ZapFast running is on.
     resident: Option<bool>,
+    /// Whether this start already offered to exempt ZapFast from battery
+    /// saving; Java offers it once ever.
+    asked: bool,
     /// Whether the screen is kept on and the microphone open for a call.
     calling: bool,
 }
@@ -339,9 +355,20 @@ impl Window {
         if self.dark_bars.replace(dark) != Some(dark) {
             super::tell_whether("suitBars", dark);
         }
-        let resident = app.settings.keep_running_in_background && app.is_linked();
+        // Linking waits for a code to be typed into WhatsApp, which puts
+        // ZapFast in the background while it must stay connected.
+        let linking = matches!(
+            &app.link,
+            crate::backend::LinkStatus::Unlinked { pair_code, pairing_phone, .. }
+                if pair_code.is_some() || pairing_phone.is_some()
+        );
+        let linked = app.is_linked();
+        let resident = linking || (linked && app.settings.keep_running_in_background);
         if self.resident.replace(resident) != Some(resident) {
             super::tell_whether("keepRunning", resident);
+        }
+        if linked && resident && !std::mem::replace(&mut self.asked, true) {
+            super::tell("askUnrestricted");
         }
         let calling = app.call.as_ref().is_some_and(|call| call.phase.is_live());
         if std::mem::replace(&mut self.calling, calling) != calling {
@@ -403,6 +430,8 @@ impl eframe::App for Window {
                 let _ = startup.send(());
             }
         }
+        #[cfg(feature = "demo")]
+        crate::demo::tour::respond(&mut app);
         self.keyboard.follow(ui.ctx(), &app.composer);
     }
 }

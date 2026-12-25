@@ -1053,6 +1053,11 @@ fn country_code_len(digits: &str) -> usize {
 
 /// The machine's hostname, or an empty string if it cannot be read.
 pub fn hostname() -> String {
+    // Every Android phone is called "localhost"; the activity names its model.
+    #[cfg(target_os = "android")]
+    if let Ok(model) = std::env::var("ZAPFAST_PHONE") {
+        return model;
+    }
     gethostname::gethostname().to_string_lossy().into_owned()
 }
 

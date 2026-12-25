@@ -133,6 +133,7 @@ public final class MainActivity extends NativeActivity {
         set("XDG_RUNTIME_DIR", new File(cache, "run").getPath());
         set("TMPDIR", cache.getPath());
         Locale locale = Locale.getDefault();
+        set("ZAPFAST_PHONE", Build.MODEL);
         set("LANG", locale.getLanguage() + "_" + locale.getCountry() + ".UTF-8");
         if (!DateFormat.is24HourFormat(this)) {
             set("ZAPFAST_TWELVE_HOUR", "1");
@@ -265,9 +266,6 @@ public final class MainActivity extends NativeActivity {
         runOnUiThread(() -> {
             resident = on;
             updateService();
-            if (on) {
-                askUnrestricted();
-            }
         });
     }
 
@@ -293,7 +291,7 @@ public final class MainActivity extends NativeActivity {
 
     /** Asks once to be left running while the phone sleeps. */
     @SuppressLint("BatteryLife")
-    private void askUnrestricted() {
+    public void askUnrestricted() {
         SharedPreferences asked = getSharedPreferences("asked", MODE_PRIVATE);
         PowerManager power = getSystemService(PowerManager.class);
         if (asked.getBoolean("battery", false)

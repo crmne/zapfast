@@ -212,7 +212,32 @@ fn qr_view(app: &mut App, ui: &mut egui::Ui, code: &str) {
         theme::semibold(16.0),
         palette.text,
     );
-    let side = 260.0;
+    // A phone cannot scan its own screen, so here the code to type comes
+    // first; the picture is for WhatsApp on another phone.
+    if cfg!(target_os = "android") {
+        if theme::pill_button(
+            ui,
+            &palette,
+            &crate::i18n::gettext(locale, "Link with phone number"),
+            true,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::ShowDialog(Dialog::PairWithPhone));
+        }
+        ui.add_space(6.0);
+        theme::paragraph(
+            ui,
+            crate::i18n::gettext(locale, "Or scan this with WhatsApp on another phone:"),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+    }
+    let side = if cfg!(target_os = "android") {
+        200.0
+    } else {
+        260.0
+    };
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
     match Qr::encode(code) {
         Some(qr) => qr.paint(ui, rect, egui::Color32::BLACK, egui::Color32::WHITE),
@@ -239,6 +264,9 @@ fn qr_view(app: &mut App, ui: &mut egui::Ui, code: &str) {
         });
     }
     ui.add_space(10.0);
+    if cfg!(target_os = "android") {
+        return;
+    }
     if theme::link(
         ui,
         crate::i18n::gettext(locale, "Link with phone number instead"),

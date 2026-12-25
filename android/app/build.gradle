@@ -49,6 +49,13 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    packaging {
+        jniLibs {
+            // A third of the size to download; Android unpacks it once.
+            useLegacyPackaging true
+        }
+    }
+
     lint {
         checkReleaseBuilds false
     }

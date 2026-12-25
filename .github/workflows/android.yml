@@ -2,7 +2,8 @@ name: Android
 
 on:
   push:
-    branches: [android]
+    # The second builds the sample chats, which need no account.
+    branches: [android, android-demo]
     paths-ignore:
       - docs/**
       - '**.md'
@@ -18,6 +19,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   NDK: 28.2.13676358
+  FEATURES: ${{ github.ref_name == 'android-demo' && '--features demo' || '' }}
 
 jobs:
   apk:
@@ -68,11 +70,15 @@ jobs:
         run: |
           cargo ndk --target arm64-v8a --platform 30 \
             --output-dir android/app/src/main/jniLibs \
-            build --release --lib --locked
+            build --release --lib --locked $FEATURES
           lib=android/app/src/main/jniLibs/arm64-v8a
-          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib/"
+          tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          # A dependency's own library, which is linked into ours.
+          rm -f "$lib/libandroid_native_keyring_store.so"
+          "$tools/bin/llvm-strip" --strip-unneeded -o "$lib/libc++_shared.so" \
+            "$tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
           ls -l "$lib"
-          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          readelf="$tools/bin/llvm-readelf"
           "$readelf" --dynamic "$lib/libzapfast.so" | grep NEEDED
           "$readelf" --dyn-syms "$lib/libzapfast.so" | grep -E 'ANativeActivity_onCreate|MainActivity_native'
 
@@ -118,3 +124,57 @@ jobs:
         with:
           name: zapfast-android
           path: dist/zapfast-android.apk
+
+  smoke:
+    name: Starts on an emulator
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: zapfast-android
+          path: dist
+
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # Google's x86_64 images also run arm64 code, which is what the APK has.
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash android/smoke-test.sh dist/zapfast-android.apk smoke ${{ github.ref_name }}
+
+      # Small copies, for whoever can read the log but not the artifact.
+      - name: Pictures and errors in the log
+        if: always()
+        run: |
+          pip install --quiet --break-system-packages pillow
+          python3 - <<'PY'
+          import base64, glob, io
+          from PIL import Image
+          for path in sorted(glob.glob("smoke/*.png")):
+              picture = Image.open(path).convert("RGB")
+              picture.thumbnail((460, 1000))
+              small = io.BytesIO()
+              picture.save(small, "JPEG", quality=70)
+              print("PICTURE", path, base64.b64encode(small.getvalue()).decode())
+          PY
+          grep -aiE "zapfast|RustStdoutStderr|AndroidRuntime|DEBUG  *:|libc  *:" smoke/logcat.txt \
+            | grep -v "ActivityTaskManager\|PackageManager" | tail -150 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: smoke

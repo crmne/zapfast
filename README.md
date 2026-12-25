@@ -1,3 +1,7 @@
+> **This branch is a port of ZapFast to Android.** See
+> [android/README.md](android/README.md) for installing it, what differs and how
+> it is built. Everything below is the desktop app's own README.
+
 <p align="center">
   <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
 </p>
