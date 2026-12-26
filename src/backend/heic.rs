@@ -9,9 +9,9 @@ use tokio::sync::Semaphore;
 
 use super::picture_edit::{self, Edited};
 
-/// How many photos convert at once, over all accounts. Each is held in memory
-/// at full size, so a large batch waits its turn.
-static TURNS: Semaphore = Semaphore::const_new(2);
+/// One photo converts at a time, over all accounts. Each is held in memory at
+/// full size, so a batch waits its turn.
+static TURNS: Semaphore = Semaphore::const_new(1);
 
 /// The largest file read. A phone's photo takes a fraction of it.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
