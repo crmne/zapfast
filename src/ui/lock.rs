@@ -137,10 +137,16 @@ fn confirm_unlink(app: &mut App, ui: &mut egui::Ui) {
         theme::regular(13.5),
         palette.text,
     );
+    let action = if let Some(error) = app.app_lock_unlink_error() {
+        theme::paragraph(ui, error, theme::regular(13.0), palette.danger);
+        gettext(locale, "Try again")
+    } else {
+        gettext(locale, "Unlink")
+    };
     ui.add_space(10.0);
     super::mirror::horizontal(ui, locale.rtl(), |ui| {
         ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
-            if super::dialogs::danger_button(ui, app, &gettext(locale, "Unlink")).clicked() {
+            if super::dialogs::danger_button(ui, app, &action).clicked() {
                 app.actions.push(Action::UnlinkLockedApp);
             }
             if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {

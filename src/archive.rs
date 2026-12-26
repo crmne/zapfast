@@ -3784,13 +3784,62 @@ impl Archive {
         Ok(())
     }
 
+    // Unlinking is off the sync hot path. NORMAL mode is fine for rebuilt chat
+    // state, but a power loss must not roll back a completed unlink decision.
+    fn durable_unlink<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
+        let previous: i64 = self
+            .connection
+            .pragma_query_value(None, "synchronous", |r| r.get(0))?;
+        self.connection.pragma_update(None, "synchronous", "FULL")?;
+        let result = change();
+        let restored = self.connection.pragma_update(None, "synchronous", previous);
+        match result {
+            Ok(value) => restored.map(|()| value),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn unlink_state(&self) -> Result<Option<String>> {
+        self.meta("unlink_cleanup_v1")
+    }
+
+    pub(crate) fn record_unlink(&self, generation: &str) -> Result<()> {
+        self.durable_unlink(|| self.set_meta("unlink_cleanup_v1", generation))
+    }
+
+    /// Clear the archive and persist the cleanup decision in the same commit.
+    pub(crate) fn clear_for_unlink(&self, generation: &str) -> Result<()> {
+        self.durable_unlink(|| {
+            let batch = Batch::begin(&self.connection)?;
+            Self::clear_rows(&batch)?;
+            batch.execute(
+                "INSERT INTO meta (key, value) VALUES ('unlink_cleanup_v1', ?1)",
+                [generation],
+            )?;
+            batch.commit()
+        })
+    }
+
+    pub(crate) fn complete_unlink(&self) -> Result<()> {
+        self.durable_unlink(|| {
+            self.connection
+                .execute("DELETE FROM meta WHERE key = 'unlink_cleanup_v1'", [])?;
+            Ok(())
+        })
+    }
+
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         let batch = Batch::begin(&self.connection)?;
+        Self::clear_rows(&batch)?;
+        batch.commit()
+    }
+
+    fn clear_rows(batch: &Connection) -> Result<()> {
         batch.execute_batch(
             "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM hidden_call_entries; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )?;
-        batch.commit()
+        Ok(())
     }
 }
 
@@ -7043,7 +7092,9 @@ pub(crate) mod tests {
                 .unwrap()
         };
 
-        assert!(archive.clear().is_err());
+        archive.record_unlink("original").unwrap();
+        assert!(archive.clear_for_unlink("original").is_err());
+        assert_eq!(archive.unlink_state().unwrap().as_deref(), Some("original"));
         assert_eq!(count("SELECT COUNT(*) FROM cleared_calls"), 1);
         assert_eq!(count("SELECT COUNT(*) FROM hidden_call_entries"), 1);
         assert!(archive.message(chat, "kept").unwrap().is_some());
@@ -7056,7 +7107,8 @@ pub(crate) mod tests {
             .connection
             .execute_batch("DROP TRIGGER refuse_unlink;")
             .unwrap();
-        archive.clear().unwrap();
+        archive.clear_for_unlink("original").unwrap();
+        assert_eq!(archive.unlink_state().unwrap().as_deref(), Some("original"));
         assert_eq!(count("SELECT COUNT(*) FROM cleared_calls"), 0);
         assert_eq!(count("SELECT COUNT(*) FROM hidden_call_entries"), 0);
         assert!(archive.message(chat, "kept").unwrap().is_none());

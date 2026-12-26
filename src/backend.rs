@@ -1506,6 +1506,11 @@ pub enum Event {
         error: Option<String>,
     },
     Link(LinkStatus),
+    /// An unlink was not completed; the app lock must stay in place.
+    UnlinkFailed {
+        message: String,
+        cleanup_started: bool,
+    },
     /// Linked account identity.
     Me {
         id: String,

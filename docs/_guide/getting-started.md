@@ -72,8 +72,14 @@ The link survives restarts. Your phone does not need to stay on the same
 network or be online to read messages already stored in ZapFast.
 
 If desktop cleanup fails during unlinking, ZapFast won't open a new link
-until it finishes removing the previous link's local data. Choose **Try again**
-on the connection screen to retry. This does not delete history from your phone.
+until it removes the previous link's archive, session, and account caches.
+Saved stickers stay on this computer. Choose **Try again** on the connection
+screen or the app-lock recovery screen to finish cleanup. Use the same or a
+newer ZapFast build while a cleanup is pending.
+
+Unlinking doesn't delete history from your phone. After an interrupted or
+offline unlink, check **Linked devices** on your phone and remove the desktop
+there if it is still listed.
 
 Several numbers can stay linked in one window. Click your own picture at the
 bottom of the rail beside the chat list to switch between them or to add

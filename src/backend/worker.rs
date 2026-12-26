@@ -69,6 +69,7 @@ mod star_recovery;
 mod statuses;
 mod sticker_pace;
 mod stickers;
+mod unlink_cleanup;
 mod wasa_recovery;
 #[cfg(test)]
 mod write_batching;
@@ -1238,7 +1239,11 @@ fn newest_device_preferences(
 fn keep_locked_setting(kept: &mut VecDeque<Command>, command: Command) {
     if matches!(
         command,
-        Command::SetDownloadFolder(_) | Command::SetKeepChatsArchived(_)
+        Command::SetDownloadFolder(_)
+            | Command::SetKeepChatsArchived(_)
+            | Command::SetOnline(_)
+            | Command::SetHistoryPrefetch { .. }
+            | Command::SetChatExportAllowed(_)
     ) {
         kept.retain(|older| std::mem::discriminant(older) != std::mem::discriminant(&command));
         kept.push_back(command);
@@ -1280,22 +1285,43 @@ pub async fn run(
             let archive = Archive::open(&account.archive_db())?;
             // Do not read or emit the old account's archive after a restart
             // interrupted its unlink.
-            finish_pending_unlink(&account, &archive)?;
-            Ok(archive)
+            let cleanup = unlink_cleanup::finish(&account, &archive, false);
+            Ok((archive, cleanup))
         })
         .await;
         match opened {
-            Ok(Ok(archive)) => break archive,
+            Ok(Ok((archive, Ok(finished)))) => {
+                if finished {
+                    let _ = events.send(Event::Link(LinkStatus::LoggedOut));
+                    waker.wake();
+                }
+                break archive;
+            }
             result => {
-                let status = match result {
-                    Ok(Err(error)) => archive_status(locale, &error),
-                    Err(_) => LinkStatus::Failed(
-                        crate::i18n::gettext(locale, "Archive unlock worker failed").into_owned(),
+                let (status, cleanup_pending) = match result {
+                    Ok(Ok((_, Err(error)))) => {
+                        log::warn!("could not finish pending unlink: {error:#}");
+                        (LinkStatus::Failed(unlink_retry_message(locale)), true)
+                    }
+                    Ok(Err(error)) => (archive_status(locale, &error), false),
+                    Err(_) => (
+                        LinkStatus::Failed(
+                            crate::i18n::gettext(locale, "Archive unlock worker failed")
+                                .into_owned(),
+                        ),
+                        false,
                     ),
-                    Ok(Ok(_)) => unreachable!(),
+                    Ok(Ok((_, Ok(_)))) => unreachable!(),
                 };
+                let key_lost = matches!(status, LinkStatus::KeyLost(_));
                 if let LinkStatus::Failed(error) | LinkStatus::KeyLost(error) = &status {
                     log::error!("could not unlock the message archive: {error}");
+                }
+                if let (true, LinkStatus::Failed(message)) = (cleanup_pending, &status) {
+                    let _ = events.send(Event::UnlinkFailed {
+                        message: message.clone(),
+                        cleanup_started: true,
+                    });
                 }
                 let _ = events.send(Event::Link(status));
                 waker.wake();
@@ -1304,7 +1330,16 @@ pub async fn run(
                 loop {
                     match inbox.recv().await {
                         Some(Command::Reconnect) => break,
-                        Some(Command::StartOverArchive) => {
+                        Some(Command::Unlink) if cleanup_pending => break,
+                        Some(Command::Unlink) => {
+                            let _ = events.send(Event::UnlinkFailed {
+                                message: unlink_retry_message(locale),
+                                cleanup_started: false,
+                            });
+                            waker.wake();
+                            break;
+                        }
+                        Some(Command::StartOverArchive) if key_lost => {
                             match set_aside_unreadable_archive(&dirs) {
                                 Ok(kept) => log::warn!(
                                     "set aside an unreadable archive as {}",
@@ -1431,6 +1466,7 @@ pub async fn run(
         cache_drops_after_commit: Default::default(),
         call_log_refresh_pending: false,
         unlink_cleanup_pending: false,
+        unlink_download_folder: None,
         locale,
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
@@ -1833,63 +1869,12 @@ async fn presence_target(client: &Client, jid: Jid) -> Jid {
     }
 }
 
-fn unlink_marker(dirs: &AccountDirs) -> PathBuf {
-    dirs.state.join("unlink.pending")
-}
-
-fn mark_pending_unlink(dirs: &AccountDirs) -> io::Result<()> {
-    let marker = unlink_marker(dirs);
-    if marker.is_file() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(&dirs.state)?;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(marker)?
-        .sync_all()
-}
-
-fn finish_pending_unlink(dirs: &AccountDirs, archive: &Archive) -> anyhow::Result<bool> {
-    use anyhow::Context as _;
-
-    fn absent_ok(result: io::Result<()>) -> io::Result<()> {
-        match result {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        }
-    }
-
-    let marker = unlink_marker(dirs);
-    if !marker
-        .try_exists()
-        .context("Could not check pending unlink")?
-    {
-        return Ok(false);
-    }
-    archive
-        .clear()
-        .context("Could not clear the unlinked archive")?;
-    let session = dirs.session_db();
-    // Remove SQLite side files before the database so a failed attempt can
-    // retry all of them before any new device store is opened.
-    for suffix in ["-wal", "-shm", "-journal", ""] {
-        let mut path = session.clone().into_os_string();
-        path.push(suffix);
-        absent_ok(std::fs::remove_file(path))
-            .context("Could not remove the unlinked device store")?;
-    }
-    for path in [
-        dirs.avatar_cache_dir(),
-        dirs.media_cache_dir(),
-        dirs.sticker_cache_dir(),
-    ] {
-        absent_ok(std::fs::remove_dir_all(path))
-            .context("Could not clear the unlinked account cache")?;
-    }
-    std::fs::remove_file(marker).context("Could not finish the pending unlink")?;
-    Ok(true)
+fn unlink_retry_message(locale: crate::i18n::Locale) -> String {
+    crate::i18n::gettext(
+        locale,
+        "Couldn't finish unlinking. Retry to clear this desktop's data.",
+    )
+    .into_owned()
 }
 
 /// Renames an archive whose key is gone, with its SQLite side files, and
@@ -2102,6 +2087,8 @@ struct Worker {
     call_log_refresh_pending: bool,
     /// Remembers a logout even if its durable marker could not yet be written.
     unlink_cleanup_pending: bool,
+    /// Apply the newest folder only after the old account state is gone.
+    unlink_download_folder: Option<Option<PathBuf>>,
     /// The language of the words the worker itself shows the person: file
     /// dialog titles and failure texts. The interface's, sent at start and
     /// whenever the setting changes.
@@ -4196,6 +4183,17 @@ impl Worker {
         self.dirs.media_cache_dir()
     }
 
+    fn apply_download_folder(&mut self, folder: Option<PathBuf>) {
+        // Interrupted downloads leave hidden staging files behind.
+        if let Some(folder) = &folder
+            && self.cleaned_download_folders.insert(folder.clone())
+        {
+            discard_attachment_staging(folder);
+            download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
+        }
+        self.download_folder = folder;
+    }
+
     fn set_online(&mut self, online: bool) {
         if self.online_wanted != online {
             self.online_wanted = online;
@@ -5829,32 +5827,35 @@ impl Worker {
 
     fn report_unlink_failure(&mut self, error: &anyhow::Error) {
         log::warn!("could not finish unlinking: {error:#}");
-        self.set_status(LinkStatus::Failed(
-            crate::i18n::gettext(
-                self.locale,
-                "Couldn't finish unlinking. Retry to clear this desktop's data.",
-            )
-            .into_owned(),
-        ));
+        let message = unlink_retry_message(self.locale);
+        self.emit(Event::UnlinkFailed {
+            message: message.clone(),
+            cleanup_started: true,
+        });
+        self.set_status(LinkStatus::Failed(message));
     }
 
     fn finish_unlink_cleanup(&mut self) -> anyhow::Result<()> {
-        if self.unlink_cleanup_pending {
-            mark_pending_unlink(&self.dirs)?;
-        }
-        if finish_pending_unlink(&self.dirs, &self.archive)? {
+        if unlink_cleanup::finish(&self.dirs, &self.archive, self.unlink_cleanup_pending)? {
             let _ = self
                 .archive
                 .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
+            self.unlink_cleanup_pending = false;
+            if let Some(folder) = self.unlink_download_folder.take() {
+                self.apply_download_folder(folder);
+            }
+            self.set_status(LinkStatus::LoggedOut);
+            self.emit_stickers();
         }
-        self.unlink_cleanup_pending = false;
         Ok(())
     }
 
     async fn on_logged_out(&mut self) {
         self.unlink_cleanup_pending = true;
-        if let Err(error) = mark_pending_unlink(&self.dirs) {
-            log::warn!("could not record pending unlink: {error}");
+        if !unlink_cleanup::has_intent(&self.dirs, &self.archive).unwrap_or(false)
+            && let Err(error) = unlink_cleanup::record(&self.dirs, &self.archive)
+        {
+            log::warn!("could not record pending unlink: {error:#}");
         }
         self.stop_chat_export().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
@@ -5954,12 +5955,10 @@ impl Worker {
         self.privacy_warned = false;
         self.privacy_recovering = false;
         self.privacy_retry = Instant::now();
-        self.set_status(LinkStatus::LoggedOut);
         if let Err(error) = self.finish_unlink_cleanup() {
             self.report_unlink_failure(&error);
             return;
         }
-        self.emit_stickers();
         // Recreate the store only after the previous link's data is gone.
         self.start_bot().await;
     }
@@ -8670,8 +8669,12 @@ impl Worker {
     async fn handle_command(&mut self, command: Command) {
         // A failed unlink can leave the previous archive intact. Until
         // cleanup succeeds, queued view requests must not reopen its data.
-        if self.unlink_cleanup_pending
-            && !matches!(
+        if self.unlink_cleanup_pending {
+            if let Command::SetDownloadFolder(folder) = command {
+                self.unlink_download_folder = Some(folder);
+                return;
+            }
+            if !matches!(
                 &command,
                 Command::Reconnect
                     | Command::Relink
@@ -8679,10 +8682,15 @@ impl Worker {
                     | Command::RemoveAccount
                     | Command::SetLocale(_)
                     | Command::SetPreferredDevices(_)
+                    | Command::SetKeepChatsArchived(_)
+                    | Command::SetOnline(_)
+                    | Command::SetHistoryPrefetch { .. }
+                    | Command::SetChatExportAllowed(_)
+                    | Command::SetProxy(_)
                     | Command::Shutdown
-            )
-        {
-            return;
+            ) {
+                return;
+            }
         }
         let destination = match &command {
             Command::SendText { chat, .. }
@@ -9306,16 +9314,7 @@ impl Worker {
                 }
             }
             Command::SetPreferredDevices(devices) => self.preferred_devices = devices,
-            Command::SetDownloadFolder(folder) => {
-                // Interrupted downloads leave hidden staging files behind.
-                if let Some(folder) = &folder
-                    && self.cleaned_download_folders.insert(folder.clone())
-                {
-                    discard_attachment_staging(folder);
-                    download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
-                }
-                self.download_folder = folder;
-            }
+            Command::SetDownloadFolder(folder) => self.apply_download_folder(folder),
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
@@ -10821,15 +10820,20 @@ impl Worker {
                 }
             },
             Command::Unlink => {
-                if let Err(error) = mark_pending_unlink(&self.dirs) {
-                    log::warn!("could not record pending unlink: {error}");
-                    self.emit(Event::Error(
-                        crate::i18n::gettext(
+                if self.unlink_cleanup_pending {
+                    self.start_bot().await;
+                    return;
+                }
+                if let Err(error) = unlink_cleanup::record(&self.dirs, &self.archive) {
+                    log::warn!("could not record pending unlink: {error:#}");
+                    self.emit(Event::UnlinkFailed {
+                        message: crate::i18n::gettext(
                             self.locale,
                             "Couldn't start unlinking. Please try again.",
                         )
                         .into_owned(),
-                    ));
+                        cleanup_started: false,
+                    });
                     return;
                 }
                 let answered = if let Some(client) = self.client.clone() {
@@ -24938,6 +24942,7 @@ mod receipt_tests {
             cache_drops_after_commit: Default::default(),
             call_log_refresh_pending: false,
             unlink_cleanup_pending: false,
+            unlink_download_folder: None,
             locale: crate::i18n::Locale::default(),
             privacy_ready: true,
             privacy_confirmed: true,
@@ -28930,19 +28935,43 @@ mod receipt_tests {
     fn a_persisted_unlink_marker_resumes_cleanup_before_startup() {
         let (worker, _events, _commands, _wa) = worker();
         let session = worker.dirs.session_db();
-        mark_pending_unlink(&worker.dirs).unwrap();
+        std::fs::create_dir_all(&worker.dirs.state).unwrap();
         std::fs::write(&session, b"old session").unwrap();
-        worker.archive.set_meta("me_pn", "old-account").unwrap();
-
-        assert!(finish_pending_unlink(&worker.dirs, &worker.archive).unwrap());
+        let key = [53; 32];
+        {
+            let archive =
+                Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key).unwrap();
+            archive.set_meta("me_pn", "old-account").unwrap();
+            unlink_cleanup::record(&worker.dirs, &archive).unwrap();
+        }
+        let archive = Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key).unwrap();
+        assert!(unlink_cleanup::finish(&worker.dirs, &archive, false).unwrap());
         assert!(!session.exists());
-        assert!(worker.archive.meta("me_pn").unwrap().is_none());
-        assert!(!finish_pending_unlink(&worker.dirs, &worker.archive).unwrap());
+        assert!(archive.meta("me_pn").unwrap().is_none());
+        assert!(!unlink_cleanup::finish(&worker.dirs, &archive, false).unwrap());
+    }
+
+    #[test]
+    fn unlink_does_not_erase_a_replacement_session() {
+        let (worker, _events, _commands, _wa) = worker();
+        let session = worker.dirs.session_db();
+        std::fs::create_dir_all(&worker.dirs.state).unwrap();
+        std::fs::write(&session, b"old session").unwrap();
+        unlink_cleanup::record(&worker.dirs, &worker.archive).unwrap();
+        std::fs::rename(&session, session.with_extension("old")).unwrap();
+        std::fs::write(&session, b"replacement session").unwrap();
+        worker.archive.set_meta("me_pn", "replacement").unwrap();
+        assert!(unlink_cleanup::finish(&worker.dirs, &worker.archive, false).is_err());
+        assert_eq!(std::fs::read(&session).unwrap(), b"replacement session");
+        assert_eq!(
+            worker.archive.meta("me_pn").unwrap().as_deref(),
+            Some("replacement")
+        );
     }
 
     #[tokio::test]
     async fn unlink_cleanup_failure_blocks_relink_until_retry() {
-        let (mut worker, _events, _commands, _wa) = worker();
+        let (mut worker, events, _commands, _wa) = worker();
         let session = worker.dirs.session_db();
         // An unexpected directory at the session path makes file removal
         // fail consistently, without relying on platform permission defaults.
@@ -28952,16 +28981,32 @@ mod receipt_tests {
         assert!(matches!(worker.status, LinkStatus::Failed(_)));
         assert!(worker.client.is_none());
         assert!(worker.unlink_cleanup_pending);
-        assert!(unlink_marker(&worker.dirs).is_file());
+        assert!(worker.archive.unlink_state().unwrap().is_some());
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::LoggedOut)))
+        );
+        let downloads = worker.dirs.cache.join("download fixture");
+        worker
+            .handle_command(Command::SetDownloadFolder(Some(downloads.clone())))
+            .await;
+        assert_ne!(worker.download_folder.as_ref(), Some(&downloads));
         worker.handle_command(Command::Reconnect).await;
         assert!(matches!(worker.status, LinkStatus::Failed(_)));
         assert!(worker.client.is_none());
 
         std::fs::remove_dir(&session).unwrap();
-        worker.handle_command(Command::Reconnect).await;
+        worker.handle_command(Command::Unlink).await;
         assert!(matches!(worker.status, LinkStatus::Unlinked { .. }));
         assert!(!worker.unlink_cleanup_pending);
-        assert!(!unlink_marker(&worker.dirs).exists());
+        assert!(worker.archive.unlink_state().unwrap().is_none());
+        assert_eq!(worker.download_folder.as_ref(), Some(&downloads));
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::LoggedOut)))
+        );
         worker.stop_bot().await;
     }
 
