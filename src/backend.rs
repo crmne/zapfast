@@ -734,6 +734,8 @@ pub enum Command {
         sender: ChatId,
         /// True fills the heart, false takes it back.
         liking: bool,
+        /// The emoji to send, or empty for WhatsApp's own like.
+        emoji: String,
     },
     /// Internal: the like on status `id` went out, or `error` says why not.
     StatusLiked {

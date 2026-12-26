@@ -437,6 +437,10 @@ pub struct Settings {
     /// [`SETTINGS_VERSION`] when written; missing, and so 0, in older files.
     #[serde(default)]
     pub version: u32,
+    /// The emoji a status like sends. Empty sends WhatsApp's own like, the
+    /// heart its apps draw green.
+    #[serde(default)]
+    pub status_like: String,
     /// Whether a like that lands plays its short pop. On by default.
     #[serde(default = "sound_by_default")]
     pub like_sound: bool,
@@ -724,6 +728,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            status_like: String::new(),
             like_sound: true,
             theme: ThemeChoice::System,
             messages_theme: false,

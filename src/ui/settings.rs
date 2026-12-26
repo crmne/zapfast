@@ -813,6 +813,35 @@ fn sections(app: &App) -> Vec<Section> {
         like_note,
         |settings| &mut settings.like_sound,
     );
+    // WhatsApp's own like is drawn green by its apps; any other emoji arrives
+    // as itself, so the green heart is offered for anyone who wants that look.
+    let like_choices: [(&str, &str); 7] = [
+        ("WhatsApp's own", ""),
+        ("❤️", "❤️"),
+        ("💚", "💚"),
+        ("😂", "😂"),
+        ("👍", "👍"),
+        ("🔥", "🔥"),
+        ("🎉", "🎉"),
+    ];
+    privacy.row(
+        translated(locale, "Status like"),
+        translated(
+            locale,
+            "The emoji tapping like on a status sends. WhatsApp's own is what its apps draw as a green heart.",
+        ),
+        move |ui, app| {
+            let palette = app.palette;
+            ui.horizontal(|ui| {
+                for (label, value) in like_choices {
+                    let chosen = app.settings.status_like == value;
+                    if theme::soft_button(ui, &palette, None, label, chosen).clicked() {
+                        app.actions.push(Action::SetStatusLike(value.to_owned()));
+                    }
+                }
+            });
+        },
+    );
     privacy.account_toggle(
         translated(locale, "Show when you are typing"),
         "",

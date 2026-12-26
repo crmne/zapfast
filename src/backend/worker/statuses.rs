@@ -506,7 +506,7 @@ impl Worker {
     ///
     /// Nothing here likes a post on its own, and nothing likes a run of them:
     /// one call is one tap.
-    pub(super) fn like_status(&mut self, id: String, sender: ChatId, liking: bool) {
+    pub(super) fn like_status(&mut self, id: String, sender: ChatId, liking: bool, emoji: String) {
         let Some(client) = self.connected_client() else {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
@@ -553,8 +553,13 @@ impl Worker {
                 proto.participant = Some(participant);
                 proto
             };
-            // An empty reaction is how WhatsApp takes a like back.
-            let reaction = if liking { STATUS_LIKE } else { "" };
+            // An empty reaction is how WhatsApp takes a like back. A like he
+            // has not changed sends WhatsApp's own, which its apps draw green.
+            let reaction = if liking {
+                if emoji.is_empty() { STATUS_LIKE } else { &emoji }
+            } else {
+                ""
+            };
             let sent = match client
                 .send_reaction_raw(Jid::status_broadcast(), key, reaction)
                 .await

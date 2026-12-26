@@ -10237,12 +10237,18 @@ impl App {
                 id,
                 sender,
                 liking,
+                emoji,
             } => {
                 self.backend.send(Command::LikeStatus {
                     id,
                     sender,
                     liking,
+                    emoji,
                 });
+            }
+            Action::SetStatusLike(emoji) => {
+                self.settings.status_like = emoji;
+                self.actions.push(Action::SettingsChanged);
             }
             Action::ShareToStatus { chat, message } => self.share_to_status(chat, message),
             Action::RepostStatus { id, sender } => self.repost_status(id, sender),

@@ -9008,7 +9008,8 @@ impl Worker {
                 id,
                 sender,
                 liking,
-            } => self.like_status(id, sender, liking),
+                emoji,
+            } => self.like_status(id, sender, liking, emoji),
             Command::StatusLikeSent {
                 session,
                 id,

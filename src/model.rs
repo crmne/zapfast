@@ -4064,6 +4064,8 @@ pub enum Action {
         sender: ChatId,
         /// True fills the heart, false takes the like back.
         liking: bool,
+        /// The emoji to send, or empty for WhatsApp's own like.
+        emoji: String,
     },
     /// Places a call the reader agreed may skip the proxy.
     CallWithoutProxy {
@@ -4071,6 +4073,8 @@ pub enum Action {
         video: bool,
         proxy: crate::proxy::CallProxyKey,
     },
+    /// Changes the emoji a status like sends. Empty means WhatsApp's own.
+    SetStatusLike(String),
     /// Opens the status composer with a message from a chat already in it,
     /// for the person to post as their own status. Nothing is posted here.
     ShareToStatus {
