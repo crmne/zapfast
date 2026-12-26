@@ -33573,6 +33573,26 @@ mod call_surface_tests {
     }
 
     #[test]
+    fn history_recovery_cancel_is_below_the_messages_header() {
+        use crate::ui::focus::{self, Stop};
+        let mut app = app();
+        crate::demo::apply_flags(&mut app, Some("messages-light,history-recovery"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        labels(&mut app, &ctx);
+        assert!(app.palette.vibrant());
+        let rect = |stop| {
+            let id = focus::stops(&ctx)
+                .into_iter()
+                .find_map(|(known, id)| (known == stop).then_some(id))
+                .unwrap();
+            ctx.read_response(id).unwrap().rect
+        };
+        assert!(rect(Stop::CancelHistoryRecovery).top() >= rect(Stop::ChatSearch).bottom());
+    }
+
+    #[test]
     fn history_recovery_keeps_progress_and_cancel_visible_beside_the_transcript() {
         let mut app = app();
         let ctx = egui::Context::default();

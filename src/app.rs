@@ -6170,6 +6170,12 @@ impl App {
                     conversation.phone_answered = None;
                     conversation.fetching_phone = true;
                     conversation.phone_explicit = true;
+                    // Keep an undrawn page's anchor until the view has
+                    // compensated for the rows inserted above it.
+                    if conversation.keep_place.is_none() {
+                        conversation.keep_place =
+                            conversation.messages.first().map(|m| m.id.clone());
+                    }
                     self.backend.send(Command::RecoverHistory(chat));
                 } else if live && connected && outcome == OlderOutcome::TimedOut {
                     self.toast(crate::i18n::gettext(
@@ -20994,6 +21000,7 @@ mod tests {
         app.handle_events();
         assert!(app.conversations[chat].recovering_history);
         assert_eq!(app.conversations[chat].recovered_pages, 1);
+        assert_eq!(app.conversations[chat].keep_place.as_deref(), Some("older"));
         assert!(
             std::iter::from_fn(|| commands.try_recv().ok())
                 .any(|command| matches!(command, Command::RecoverHistory(id) if id == chat))

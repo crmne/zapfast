@@ -3552,10 +3552,18 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         download_progress: app.download_progress.get(&chat.id),
     };
     let mut actions = Vec::new();
+    // A fixed progress row cannot scroll out from behind the glass header.
+    let under = if conversation.recovering_history && under > 0.0 {
+        ui.add_space(under);
+        0.0
+    } else {
+        under
+    };
     if conversation.recovering_history {
         super::mirror::horizontal(ui, view.locale.rtl(), |ui| {
             theme::spinner(ui, 16.0, palette.accent);
-            ui.label(
+            crate::bidi::label(
+                ui,
                 crate::i18n::ngettext(
                     view.locale,
                     "Loading older history… {count} batch received (attempt {attempt})",
@@ -4878,7 +4886,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 grew_above = now - was;
             }
             held_place = grew_above.abs() >= 0.5;
-            conversation.keep_place = None;
+            // The next page may already be in flight by the time this one
+            // is drawn. Only now can its first row replace the old anchor.
+            conversation.keep_place = if conversation.recovering_history {
+                conversation.messages.first().map(|m| m.id.clone())
+            } else {
+                None
+            };
         } else if complete && !awaiting_older {
             // At the very start of the history there is nothing left to hold.
             conversation.keep_place = None;
@@ -5247,7 +5261,8 @@ fn phone_history_link(
         return;
     }
     if conversation.recovered_pages > 0 {
-        ui.label(
+        crate::bidi::label(
+            ui,
             crate::i18n::ngettext(
                 view.locale,
                 "{} history batch received",

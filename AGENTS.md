@@ -748,8 +748,10 @@ protocol. These notes are for coding agents and new contributors.
   remains on the phone sets `chats.history_start`, which stops scrolling and
   automatic requests. Only the reader's history link starts `RecoverHistory`
   past that marker. Each advancing page requests another, with up to five
-  attempts per page on silence. Late replies refresh the archive without
-  completing a newer request. Clearing the chat ends recovery on both sides.
+  attempts per page on silence. A reply identified as late cannot complete a
+  newer request. Without a usable request id, a nonempty reply matched by
+  chat can satisfy a newer foreground request. Clearing the chat ends
+  recovery on both sides.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps
   edited snapshots under the protocol target id, even when the outer envelope

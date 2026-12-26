@@ -2447,6 +2447,8 @@ struct OlderRequest {
     /// An untagged empty page may belong to this request or a previous one.
     /// Give a matching page the rest of the wait before settling as empty.
     ambiguous_empty: bool,
+    /// A possible prefetch reply, used only if no clearer answer arrives.
+    prefetch_fallback: Option<bool>,
     /// The oldest archived message when it was asked.
     before: super::PageKey,
     purpose: HistoryPurpose,
@@ -2467,6 +2469,7 @@ impl OlderRequest {
 /// A request that timed out, kept in case its answer still arrives.
 struct LateOlder {
     chat: ChatId,
+    before: super::PageKey,
     serial: u64,
     purpose: HistoryPurpose,
     request: Option<String>,
@@ -8242,6 +8245,42 @@ impl Worker {
         }
     }
 
+    /// Read from the original request anchor, even if a newer request has
+    /// since moved the start of the archive.
+    fn show_older_page(
+        &mut self,
+        chat: &str,
+        before: super::PageKey,
+        count: usize,
+    ) -> OlderOutcome {
+        let (before_time, before_id) = before;
+        let mut outcome = OlderOutcome::Failed;
+        match self
+            .archive
+            .messages(chat, Some((before_time, &before_id)), 500)
+        {
+            Ok(mut messages) => {
+                outcome = if count > 0 && !messages.is_empty() {
+                    OlderOutcome::Delivered
+                } else {
+                    OlderOutcome::Empty
+                };
+                log::info!("history reload: displaying rows={}", messages.len());
+                for message in &mut messages {
+                    self.polish(message);
+                }
+                self.emit(Event::Messages {
+                    chat: chat.to_owned(),
+                    messages,
+                    older: true,
+                    complete: false,
+                })
+            }
+            Err(error) => log::warn!("could not read older messages: {error}"),
+        }
+        outcome
+    }
+
     /// Completes the requests an on-demand history chunk answers. `session`
     /// is the id of the request the phone says it is answering.
     fn answer_older(&mut self, filed: Vec<(ChatId, usize, Option<bool>)>, session: Option<&str>) {
@@ -8255,7 +8294,7 @@ impl Worker {
                 self.older_warned.remove(&chat);
                 self.older_timeouts.remove(&chat);
             }
-            match self.owner_of_answer(&chat, session, count) {
+            match self.owner_of_answer(&chat, session, count, more) {
                 AnswerOwner::Pending => {
                     let Some(request) = self.pending_older.remove(&chat) else {
                         continue;
@@ -8275,31 +8314,7 @@ impl Worker {
                         });
                         continue;
                     }
-                    let (before_time, before_id) = request.before;
-                    let mut outcome = OlderOutcome::Failed;
-                    match self
-                        .archive
-                        .messages(&chat, Some((before_time, &before_id)), 500)
-                    {
-                        Ok(mut messages) => {
-                            outcome = if count > 0 && !messages.is_empty() {
-                                OlderOutcome::Delivered
-                            } else {
-                                OlderOutcome::Empty
-                            };
-                            log::info!("history reload: displaying rows={}", messages.len());
-                            for message in &mut messages {
-                                self.polish(message);
-                            }
-                            self.emit(Event::Messages {
-                                chat: chat.clone(),
-                                messages,
-                                older: true,
-                                complete: false,
-                            })
-                        }
-                        Err(error) => log::warn!("could not read older messages: {error}"),
-                    }
+                    let outcome = self.show_older_page(&chat, request.before, count);
                     self.emit(Event::OlderFetched {
                         chat,
                         more,
@@ -8307,14 +8322,15 @@ impl Worker {
                     });
                 }
                 AnswerOwner::Late(index) => {
-                    // Even an empty pending slot can have a retry queued by
-                    // the app. A late answer only invalidates archive paging.
-                    if self
-                        .late_older
-                        .remove(index)
-                        .is_some_and(|late| late.purpose == HistoryPurpose::Prefetch)
-                    {
-                        self.prefetch.answered_late(&chat);
+                    if let Some(late) = self.late_older.remove(index) {
+                        if late.purpose == HistoryPurpose::Prefetch {
+                            self.prefetch.answered_late(&chat);
+                        } else if late.purpose == HistoryPurpose::Recovery && count > 0 {
+                            // A queued retry will start before the new archive
+                            // minimum. Fill the intervening rows without
+                            // completing that retry.
+                            self.show_older_page(&chat, late.before, count);
+                        }
                     }
                     self.emit(Event::OlderFetched {
                         chat,
@@ -8343,7 +8359,13 @@ impl Worker {
     /// of the same chat. Until an answer has been seen to carry a known id,
     /// an answer is matched by its chat, which is what the phone's ordering
     /// allows and what this worker did before ids were kept.
-    fn owner_of_answer(&mut self, chat: &str, session: Option<&str>, count: usize) -> AnswerOwner {
+    fn owner_of_answer(
+        &mut self,
+        chat: &str,
+        session: Option<&str>,
+        count: usize,
+        more: bool,
+    ) -> AnswerOwner {
         let pending = self.pending_older.get(chat);
         if let Some(id) = session {
             if pending.is_some_and(|request| request.request.as_deref() == Some(id)) {
@@ -8378,6 +8400,10 @@ impl Worker {
                     .iter()
                     .position(|late| late.chat == chat && late.purpose != HistoryPurpose::Prefetch)
             {
+                // If the foreground request never answers this may be the
+                // prefetch's only reply. Give a matching id precedence until
+                // the deadline, then settle the turn without a timeout.
+                pending.prefetch_fallback = Some(count > 0 && more);
                 return AnswerOwner::Late(index);
             }
             // A nonempty page can still advance the reader's view. An empty
@@ -8404,6 +8430,7 @@ impl Worker {
         }
         self.late_older.push_back(LateOlder {
             chat,
+            before: request.before,
             serial: request.serial,
             purpose: request.purpose,
             request: request.request,
@@ -8428,6 +8455,13 @@ impl Worker {
             let Some(request) = self.pending_older.remove(&chat) else {
                 continue;
             };
+            if request.purpose == HistoryPurpose::Prefetch
+                && let Some(more) = request.prefetch_fallback
+            {
+                self.prefetch.finish_history(&chat, more, now);
+                self.remember_late(chat, request);
+                continue;
+            }
             if request.ambiguous_empty {
                 // An answer did arrive. Do not charge an unanswered attempt
                 // or ask again if no more specific answer followed it.
@@ -8578,6 +8612,7 @@ impl Worker {
             OlderRequest {
                 asked: Instant::now(),
                 ambiguous_empty: false,
+                prefetch_fallback: None,
                 patience: if purpose == HistoryPurpose::Recovery {
                     self.history_patience(&chat)
                 } else {
@@ -34164,6 +34199,7 @@ mod older_history_tests {
             OlderRequest {
                 asked: Instant::now(),
                 ambiguous_empty: false,
+                prefetch_fallback: None,
                 patience: worker.history_patience(CHAT),
                 before: (100, "m100".into()),
                 purpose: if background {
@@ -34378,6 +34414,51 @@ mod older_history_tests {
         worker.older_sent(CHAT.into(), 2, "sent".into());
         worker.expire_older_requests();
         assert!(worker.pending_older.contains_key(CHAT));
+    }
+
+    #[test]
+    fn late_recovery_rows_reach_the_view_without_settling_the_retry() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        waiting(&mut worker, true);
+        worker.expire_older_requests();
+        drain(&events);
+        asked(&mut worker, true, false, 2, Some("retry"));
+        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        worker.answer_older(filed, Some("sent"));
+        let late = drain(&events);
+        assert!(late.iter().any(|event| matches!(event,
+            Event::Messages { messages, older: true, .. }
+                if messages.iter().any(|m| m.id == "m50")
+        )));
+        assert_eq!(silences(&late), [true]);
+        assert_eq!(worker.pending_older[CHAT].serial, 2);
+    }
+
+    #[test]
+    fn an_untagged_prefetch_reply_after_recovery_is_credited_at_the_deadline() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        waiting(&mut worker, true);
+        worker.expire_older_requests();
+        drain(&events);
+        prefetching(&mut worker);
+        worker
+            .prefetch
+            .set_chats(&[Chat::new(CHAT.into(), "Peer".into())]);
+        asked(&mut worker, false, true, 2, Some("background"));
+        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        worker.answer_older(filed, None);
+        assert_eq!(silences(&drain(&events)), [true]);
+        worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+        worker.expire_older_requests();
+        assert!(worker.pending_older.is_empty());
+        assert!(drain(&events).is_empty(), "no second event for a timeout");
+        assert_eq!(
+            worker
+                .prefetch
+                .next_history(Instant::now() + prefetch::HISTORY_GAP, false)
+                .as_deref(),
+            Some(CHAT)
+        );
     }
 
     #[test]
