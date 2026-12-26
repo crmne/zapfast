@@ -4722,6 +4722,18 @@ impl App {
         None
     }
 
+    /// A chat's large picture and its small one, each if known. The small one
+    /// is asked for only while there is no large one.
+    pub fn avatar_sizes(&mut self, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+        let full = self.avatar_full(id);
+        let small = if full.is_some() {
+            self.avatars.get(id).cloned().flatten()
+        } else {
+            self.avatar(id)
+        };
+        (full, small)
+    }
+
     /// Whether an outgoing message is still editable.
     pub fn can_edit(&self, message: &Message) -> bool {
         message.from_me

@@ -1,6 +1,6 @@
 //! Shared avatars, fields, menus, and badges.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::{
     Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
@@ -391,6 +391,42 @@ pub fn scaled_image(ui: &Ui, path: &Path, size: Vec2) -> egui::Image<'static> {
     egui::Image::new(uri)
 }
 
+/// The largest copy of `picture` already decoded at another size.
+fn standin(ui: &Ui, picture: &Path, size: Vec2) -> Option<egui::Image<'static>> {
+    let uri = crate::image_cache::resident_scaled(ui.ctx(), &crate::util::image_uri(picture))?;
+    let image = egui::Image::new(uri.clone()).fit_to_exact_size(size);
+    let ready = matches!(
+        image.load_for_size(ui.ctx(), size),
+        Ok(egui::load::TexturePoll::Ready { .. })
+    );
+    ready.then(|| {
+        crate::image_cache::touch(ui.ctx(), &uri);
+        image
+    })
+}
+
+/// Which of a chat's two pictures to draw at `size` points: the large one, or
+/// the small one while the large one is still being decoded. They are separate
+/// files, so without this the initials flash between the two.
+pub fn ready_picture(
+    ui: &Ui,
+    size: f32,
+    full: Option<PathBuf>,
+    small: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let (Some(large), Some(_)) = (&full, &small) else {
+        return full.or(small);
+    };
+    let size = Vec2::splat(size);
+    let pending = matches!(
+        scaled_image(ui, large, size)
+            .fit_to_exact_size(size)
+            .load_for_size(ui.ctx(), size),
+        Ok(egui::load::TexturePoll::Pending { .. })
+    ) && standin(ui, large, size).is_none();
+    if pending { small } else { full }
+}
+
 /// Round profile picture, or id-colored initials when no picture is available.
 pub fn avatar(
     ui: &mut Ui,
@@ -451,7 +487,13 @@ pub fn paint_avatar(
                 image.paint_at(ui, rect);
                 painted = true;
             }
-            Ok(egui::load::TexturePoll::Pending { .. }) => {}
+            // Keep a copy decoded at another size on screen until then.
+            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                if let Some(image) = standin(ui, picture, Vec2::splat(size)) {
+                    image.corner_radius(size / 2.0).paint_at(ui, rect);
+                    painted = true;
+                }
+            }
             // The file may be gone from the cache folder: wake once the app
             // next checks pictures against the disk, so it fetches it again.
             // A file that is there but unreadable has nothing to wait for.
@@ -2219,6 +2261,77 @@ mod tests {
             .expect("an allocated texture")
             .resolution;
         assert_eq!(pixels, [64, 64], "decoded at the drawn size, rounded up");
+    }
+
+    /// A square picture of `side` pixels on disk.
+    fn picture_file(folder: &Path, name: &str, side: u32) -> PathBuf {
+        let path = folder.join(name);
+        image::RgbImage::from_pixel(side, side, image::Rgb([90, 120, 200]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    /// Draws one frame of an avatar `size` points wide, and says which file
+    /// it drew and whether the initials showed.
+    fn avatar_frame(
+        ctx: &egui::Context,
+        size: f32,
+        large: Option<&PathBuf>,
+        small: &Path,
+    ) -> (Option<PathBuf>, bool) {
+        let mut drawn = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(size));
+            drawn = ready_picture(ui, size, large.cloned(), Some(small.to_path_buf()));
+            let palette = Palette::dark();
+            paint_avatar(ui, &palette, rect, "Ada", "ada@example", drawn.as_deref());
+        });
+        output.textures_delta.clear();
+        let initials = output
+            .shapes
+            .iter()
+            .any(|shape| matches!(shape.shape, egui::Shape::Text(_)));
+        (drawn, initials)
+    }
+
+    /// Repeats `frame` until it answers true, for the decoding thread.
+    fn frames_until(mut frame: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !frame() {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A picture already on screen stays there while the same file decodes
+    /// at another size.
+    #[test]
+    fn a_loaded_picture_stays_while_another_size_decodes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = picture_file(folder.path(), "ada.jpg", 640);
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        frames_until(|| !avatar_frame(&ctx, 48.0, None, &path).1);
+        let (_, initials) = avatar_frame(&ctx, 96.0, None, &path);
+        assert!(!initials, "the initials flashed");
+    }
+
+    /// The large picture replaces the small one without the initials showing
+    /// in between, as when a person's details first open.
+    #[test]
+    fn a_large_picture_replaces_the_small_one_without_initials() {
+        let folder = tempfile::tempdir().unwrap();
+        let small = picture_file(folder.path(), "ada.jpg", 96);
+        let full = picture_file(folder.path(), "ada-full.jpg", 640);
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        frames_until(|| !avatar_frame(&ctx, 160.0, None, &small).1);
+        frames_until(|| {
+            let (drawn, initials) = avatar_frame(&ctx, 160.0, Some(&full), &small);
+            assert!(!initials, "the initials flashed");
+            drawn.as_ref() == Some(&full)
+        });
     }
 
     /// A menu open over a button, with a row for each of `labels` (one
