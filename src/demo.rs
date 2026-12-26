@@ -2794,6 +2794,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "phone-menu" => phone_menu_sample(app),
             "short-chat" => short_chat_sample(app),
+            "history-recovery" => {
+                if let Some(chat) = app.open_chat.clone() {
+                    let conversation = app.conversations.entry(chat).or_default();
+                    conversation.recovering_history = true;
+                    conversation.recovered_pages = 3;
+                }
+            }
             "chat-menu" => app.open_chat_menu = Some(app.chats[0].id.clone()),
             "archive-failed" => {
                 let (backend, events) = crate::backend::Backend::detached();
@@ -12046,6 +12053,7 @@ mod tests {
             "motion-preview",
             "motion-viewer",
             "voice-presence",
+            "history-recovery",
             "video",
             "video-playing",
             "video-expanded",
@@ -23195,6 +23203,40 @@ mod tests {
     }
 
     #[test]
+    fn history_recovery_in_the_demo_can_be_cancelled_and_retried() {
+        use crate::model::Action;
+        use crate::ui::focus::{Stop, stops};
+        let mut app = app();
+        apply_flags(&mut app, Some("history-link,history-recovery"));
+        let chat = app.open_chat.clone().unwrap();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        assert!(
+            stops(&ctx)
+                .iter()
+                .any(|(stop, _)| *stop == Stop::CancelHistoryRecovery)
+        );
+        app.actions
+            .push(Action::CancelHistoryRecovery(chat.clone()));
+        render(&mut app, &ctx);
+        assert!(
+            stops(&ctx)
+                .iter()
+                .any(|(stop, _)| *stop == Stop::HistoryLink)
+        );
+        app.actions.push(Action::RecoverHistory(chat.clone()));
+        render(&mut app, &ctx);
+        assert!(app.conversations[&chat].fetching_phone);
+        for _ in 0..2 {
+            crate::demo::tour::respond(&mut app);
+            render(&mut app, &ctx);
+        }
+        assert!(!app.conversations[&chat].fetching_phone);
+        assert!(app.conversations[&chat].can_recover_history());
+    }
+
+    #[test]
     fn history_fidelity_message_menu_requests_before_the_chosen_message() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -26477,6 +26519,37 @@ mod tests {
             later.iter().all(|&offset| offset >= turned - 0.5),
             "Home kept stepping after the wheel: {later:?}"
         );
+    }
+
+    #[test]
+    fn history_recovery_can_be_started_and_cancelled_from_the_keyboard() {
+        use crate::ui::focus::{self, Stop};
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        conversation.complete = true;
+        conversation.phone_exhausted = true;
+        conversation.messages.clear();
+        for (stop, recovering) in [
+            (Stop::HistoryLink, true),
+            (Stop::CancelHistoryRecovery, false),
+        ] {
+            render(&mut app, &ctx);
+            let id = focus::stops(&ctx)
+                .into_iter()
+                .find_map(|(known, id)| (known == stop).then_some(id))
+                .expect("history control is reachable with Tab");
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.conversations[&chat].recovering_history, recovering);
+        }
     }
 
     /// A link focused with Tab can still be followed with Home: the key
@@ -33497,6 +33570,44 @@ mod call_surface_tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         (app, ctx)
+    }
+
+    #[test]
+    fn history_recovery_keeps_progress_and_cancel_visible_beside_the_transcript() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        let chat = app.open_chat.clone().unwrap();
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        conversation.recovering_history = true;
+        conversation.recovered_pages = 3;
+        let screen = labels(&mut app, &ctx);
+        assert!(screen.contains(&"Cancel".to_owned()));
+        fn has_progress(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text().contains("3 batches received"),
+                egui::Shape::Vec(shapes) => shapes.iter().any(has_progress),
+                _ => false,
+            }
+        }
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|clipped| has_progress(&clipped.shape))
+        );
     }
 
     /// The labels one frame publishes to a screen reader, after the surface has settled.
