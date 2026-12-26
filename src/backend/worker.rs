@@ -2470,16 +2470,17 @@ impl OlderRequest {
     }
 }
 
-/// A request that timed out, kept in case its answer still arrives.
+/// A retired request kept in case its answer still arrives.
 struct LateOlder {
     chat: ChatId,
+    cleared: bool,
     before: super::PageKey,
     serial: u64,
     purpose: HistoryPurpose,
     request: Option<String>,
 }
 
-/// How many timed-out requests are remembered for a late answer.
+/// How many retired requests are remembered for a late answer.
 const LATE_OLDER_LIMIT: usize = 32;
 
 /// The request an on-demand history answer belongs to.
@@ -2487,7 +2488,7 @@ const LATE_OLDER_LIMIT: usize = 32;
 enum AnswerOwner {
     /// The chat's request still waiting.
     Pending,
-    /// A request that timed out, by its place in `late_older`.
+    /// A retired request, by its place in `late_older`.
     Late(usize),
     /// No request here asked for it.
     Unclaimed,
@@ -2928,10 +2929,7 @@ impl Worker {
         self.cancel_chat_export_for(chat);
         match self.archive.remove_chat_through(chat, through, true) {
             Ok(removed) => {
-                self.pending_older.remove(chat);
-                self.older_timeouts.remove(chat);
-                self.late_older.retain(|late| late.chat != chat);
-                self.prefetch.forget_chat(chat);
+                self.retire_chat_history(chat);
                 if delete_media {
                     self.drop_cached_media(&removed.media);
                 }
@@ -2979,10 +2977,7 @@ impl Worker {
             .clear_chat_through(chat, through, delete_starred)
         {
             Ok(removed) => {
-                self.pending_older.remove(chat);
-                self.older_timeouts.remove(chat);
-                self.late_older.retain(|late| late.chat != chat);
-                self.prefetch.forget_chat(chat);
+                self.retire_chat_history(chat);
                 if delete_media {
                     self.drop_cached_media(&removed.media);
                 }
@@ -4886,6 +4881,7 @@ impl Worker {
                 .is_ok_and(|removed| removed.existed)
             {
                 self.cancel_archive(&chat.id);
+                self.retire_chat_history(&chat.id);
                 *self.history_generations.entry(chat.id.clone()).or_default() += 1;
                 self.emit(Event::ChatRemoved { chat: chat.id });
             }
@@ -8330,6 +8326,10 @@ impl Worker {
                 }
                 AnswerOwner::Late(index) => {
                     if let Some(late) = self.late_older.remove(index) {
+                        // Even a silent end marker would stop a fresh recovery.
+                        if late.cleared {
+                            continue;
+                        }
                         if late.purpose == HistoryPurpose::Prefetch {
                             self.prefetch.answered_late(&chat);
                         } else if count > 0 {
@@ -8397,6 +8397,15 @@ impl Worker {
                 };
             }
         }
+        // A pre-clear batch may have been filtered down to zero rows.
+        // Never count it as an answer, even at a new request's deadline.
+        if let Some(index) = self
+            .late_older
+            .iter()
+            .position(|late| late.chat == chat && late.cleared)
+        {
+            return AnswerOwner::Late(index);
+        }
         if let Some(pending) = self.pending_older.get_mut(chat) {
             // Without a matching id, give an earlier foreground request the
             // first ambiguous reply. A prefetch must not spend a page or
@@ -8444,13 +8453,29 @@ impl Worker {
         }
     }
 
-    /// Remembers a request that timed out, in case its answer still comes.
+    /// A clear cancels the request, but cannot recall it from the phone.
+    /// Keep its place in the bounded reply queue without retaining an
+    /// anchor into the cleared transcript.
+    fn retire_chat_history(&mut self, chat: &str) {
+        if let Some(request) = self.pending_older.remove(chat) {
+            self.remember_late(chat.to_owned(), request);
+        }
+        for late in self.late_older.iter_mut().filter(|late| late.chat == chat) {
+            late.cleared = true;
+            late.before = Default::default();
+        }
+        self.older_timeouts.remove(chat);
+        self.prefetch.forget_chat(chat);
+    }
+
+    /// Remembers a retired request in case its answer still comes.
     fn remember_late(&mut self, chat: ChatId, request: OlderRequest) {
         if self.late_older.len() >= LATE_OLDER_LIMIT {
             self.late_older.pop_front();
         }
         self.late_older.push_back(LateOlder {
             chat,
+            cleared: false,
             before: request.before,
             serial: request.serial,
             purpose: request.purpose,
@@ -34510,6 +34535,26 @@ mod older_history_tests {
         worker.older_sent(CHAT.into(), 2, "sent".into());
         worker.expire_older_requests();
         assert!(worker.pending_older.contains_key(CHAT));
+    }
+
+    #[test]
+    fn a_pre_clear_reply_cannot_end_a_fresh_recovery() {
+        for session in [None, Some("old")] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            worker.apply_history(chat_removal_tests::history(CHAT, &[50, 100]), false);
+            asked(&mut worker, true, false, 1, Some("old"));
+            assert!(worker.empty_chat(CHAT, 50, false, true));
+            drain(&events);
+            asked(&mut worker, true, false, 2, Some("fresh"));
+            worker.answer_older(vec![(CHAT.into(), 0, Some(false))], session);
+            assert!(drain(&events).is_empty());
+            let pending = &worker.pending_older[CHAT];
+            assert_eq!(pending.serial, 2);
+            assert!(!pending.ambiguous_empty);
+            assert_eq!(pending.fallback_more, None);
+            worker.answer_older(vec![(CHAT.into(), 1, Some(true))], session.map(|_| "fresh"));
+            assert_eq!(silences(&drain(&events)), [false]);
+        }
     }
 
     #[test]
