@@ -83,6 +83,8 @@ page keeps the earlier results and offers **Retry**; pressing Enter with the
 same search also retries that page. GIF search results play when they come into
 view and pause when they scroll away. A GIF or sticker that stopped more than
 five seconds ago may show its first frame for a moment when it plays again.
+In a conversation, holding the pointer over a GIF or animated sticker plays it,
+also while another window is in front.
 
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through

@@ -3026,6 +3026,9 @@ struct View<'a> {
     now: i64,
     /// Animate media only while this window is active.
     animate: bool,
+    /// Play a GIF or sticker under the pointer, in an inactive window too: the
+    /// pointer reaches it there as well (#1352).
+    hover_plays: bool,
     /// The motion photo of this chat whose clip plays.
     motion_playing: Option<&'a str>,
     player: &'a crate::audio::Player,
@@ -3533,6 +3536,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         contacts: &app.contacts,
         now: crate::util::now(),
         animate: app.window_focused,
+        hover_plays: true,
         motion_playing: app
             .motion_playing
             .as_ref()
@@ -8496,6 +8500,7 @@ pub(crate) fn list_menu(
         now: crate::util::now(),
         // A row drawn outside the conversation holds still.
         animate: false,
+        hover_plays: false,
         player: &app.player,
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
@@ -12356,7 +12361,7 @@ fn picture(
                         path,
                         view.player.status(&message.id).state,
                     );
-                let moving = view.animate && (sounding || response.hovered());
+                let moving = view.animate && sounding || view.hover_plays && response.hovered();
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
                         ui.painter().image(
@@ -12850,7 +12855,7 @@ fn video(
             ui,
             path,
             rect,
-            view.animate && response.hovered(),
+            view.hover_plays && response.hovered(),
         )),
         _ => None,
     };
@@ -16390,6 +16395,7 @@ END:VCARD"
             contacts: &app.contacts,
             now: 0,
             animate: false,
+            hover_plays: false,
             player: &app.player,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
@@ -17406,6 +17412,7 @@ mod reaction_tests {
             contacts: &app.contacts,
             now: 0,
             animate: false,
+            hover_plays: false,
             player: &app.player,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
