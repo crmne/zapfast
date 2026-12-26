@@ -5,7 +5,7 @@ use egui::{
 };
 
 use crate::app::App;
-use crate::bidi::{PainterExt as _, ResponseExt as _};
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup};
 use crate::theme::{self, Icon, Palette};
@@ -794,6 +794,27 @@ fn overview(app: &mut App, ui: &mut egui::Ui) {
                         if refresh_btn.clicked() {
                             app.actions.push(Action::RefreshCommunities);
                         }
+                        if app.can_manage_community(&community.id) {
+                            let connected = app.is_connected();
+                            let new_group_btn = ui
+                                .add_enabled_ui(connected, |ui| {
+                                    theme::pill_button(
+                                        ui,
+                                        &palette,
+                                        gettext(locale, "New group").as_ref(),
+                                        false,
+                                    )
+                                })
+                                .inner
+                                .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            if connected && new_group_btn.clicked() {
+                                app.actions.push(Action::ShowDialog(
+                                    crate::model::Dialog::CreateCommunitySubgroup(
+                                        community.id.clone(),
+                                    ),
+                                ));
+                            }
+                        }
                     });
 
                     if let Some(description) = community.description.as_deref() {
@@ -1301,6 +1322,290 @@ pub fn info_section(
         });
 }
 
+/// Modal dialog for creating a new group inside a community.
+pub fn create_subgroup_dialog(app: &mut App, ui: &mut egui::Ui, community_id: &str) {
+    let palette = app.palette;
+    let locale = app.locale;
+    ui.horizontal(|ui| {
+        theme::text(
+            ui,
+            gettext(locale, "New group in community").as_ref(),
+            theme::bold(18.0),
+            palette.text,
+        );
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+            if theme::icon_button(
+                ui,
+                Icon::X,
+                16.0,
+                palette.secondary,
+                palette.text,
+                gettext(locale, "Close").as_ref(),
+            )
+            .clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+    ui.add_space(2.0);
+
+    let max_modal = (ui.ctx().content_rect().height() - 56.0).max(120.0);
+    let footer_reserve = if app.subgroup_create.error.is_some() {
+        92.0
+    } else {
+        52.0
+    };
+    let body_max = (max_modal - 36.0 - footer_reserve).max(48.0);
+    let list_max = 210.0_f32.min((body_max - 120.0).max(68.0));
+
+    let busy = app.subgroup_create.busy;
+    egui::ScrollArea::vertical()
+        .id_salt(("create-subgroup-body", community_id))
+        .max_height(body_max)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            theme::text(
+                ui,
+                gettext(locale, "Group name").as_ref(),
+                theme::medium(12.5),
+                palette.secondary,
+            );
+            let mut name = std::mem::take(&mut app.subgroup_create.name);
+            let name_hint = gettext(locale, "e.g. Design Team");
+            let edit = ui
+                .add_enabled(
+                    !busy,
+                    egui::TextEdit::singleline(&mut name)
+                        .id(egui::Id::unique(("create-subgroup-name", community_id)))
+                        .bidi_hint_text(ui, &*name_hint, egui::FontSelection::Default)
+                        .desired_width(f32::INFINITY),
+                )
+                .bidi_hint(&name_hint);
+            if edit.changed() {
+                app.subgroup_create.error = None;
+            }
+            app.subgroup_create.name = name;
+
+            ui.add_space(4.0);
+            theme::text(
+                ui,
+                gettext(locale, "Members (optional)").as_ref(),
+                theme::medium(12.5),
+                palette.secondary,
+            );
+            let mut search = std::mem::take(&mut app.subgroup_create.search);
+            widgets::search_field(
+                ui,
+                locale,
+                &palette,
+                egui::Id::unique(("create-subgroup-search", community_id)),
+                &mut search,
+                gettext(locale, "Search contacts").as_ref(),
+                ui.available_width(),
+            );
+            app.subgroup_create.search = search;
+
+            let needle = crate::util::search_key(app.subgroup_create.search.trim());
+            let ours = app.our_ids();
+            let mut contacts: Vec<(String, String)> = super::dialogs::contact_choices(app, &needle)
+                .into_iter()
+                .filter(|id| !ours.iter().any(|me| me == id))
+                .map(|id| {
+                    let display = app.display_name(&id);
+                    (id, display)
+                })
+                .collect();
+            contacts.sort_by(|a, b| {
+                let a_sel = app.subgroup_create.selected.contains(&a.0);
+                let b_sel = app.subgroup_create.selected.contains(&b.0);
+                b_sel
+                    .cmp(&a_sel)
+                    .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+
+            if !contacts.is_empty() {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt(("create-subgroup-contacts", community_id))
+                        .max_height(list_max)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            // Keep a list's height of neighboring rows around the viewport so
+                            // Tab can always advance to the next contact, while skipping far-off
+                            // rows to stay fast on large address books.
+                            let near = ui.clip_rect().expand2(vec2(0.0, list_max));
+                            for (id, display) in &contacts {
+                                let selected = app.subgroup_create.selected.contains(id);
+                                let row_id = create_subgroup_contact_id(community_id, id);
+                                let focused = ui.memory(|m| m.has_focus(row_id));
+                                let row_rect = Rect::from_min_size(
+                                    ui.cursor().min,
+                                    vec2(ui.available_width(), 34.0),
+                                );
+                                if !focused && !near.intersects(row_rect) {
+                                    ui.allocate_space(row_rect.size());
+                                    continue;
+                                }
+                                let resp = super::mirror::row(ui, |ui| {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 34.0),
+                                        Sense::hover(),
+                                    );
+                                    let sense = if busy { Sense::hover() } else { Sense::click() };
+                                    let resp = ui.interact(rect, row_id, sense);
+                                    let resp = if busy {
+                                        resp
+                                    } else {
+                                        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    };
+                                    theme::reveal_focus(&resp);
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::Button,
+                                            !busy,
+                                            selected,
+                                            display,
+                                        )
+                                    });
+                                    if ui.is_rect_visible(rect) {
+                                        if selected {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                6.0,
+                                                palette.surface_active,
+                                            );
+                                        } else if !busy && resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                6.0,
+                                                palette.surface_hover,
+                                            );
+                                        }
+                                        let picture = app.avatar(id);
+                                        let avatar_rect = Rect::from_center_size(
+                                            pos2(rect.left() + 18.0, rect.center().y),
+                                            Vec2::splat(24.0),
+                                        );
+                                        widgets::paint_avatar(
+                                            ui,
+                                            &palette,
+                                            avatar_rect,
+                                            display.trim_start_matches('~'),
+                                            id,
+                                            picture.as_deref(),
+                                        );
+                                        let check_rect = Rect::from_center_size(
+                                            pos2(rect.right() - 16.0, rect.center().y),
+                                            Vec2::splat(16.0),
+                                        );
+                                        if selected {
+                                            ui.painter().circle_filled(
+                                                check_rect.center(),
+                                                8.0,
+                                                palette.accent,
+                                            );
+                                            theme::paint_icon(
+                                                ui,
+                                                Icon::Check,
+                                                check_rect,
+                                                11.0,
+                                                palette.on_accent,
+                                            );
+                                        } else {
+                                            ui.painter().circle_stroke(
+                                                check_rect.center(),
+                                                7.5,
+                                                Stroke::new(1.2, palette.outline),
+                                            );
+                                        }
+                                        let line = widgets::line(
+                                            ui,
+                                            display,
+                                            theme::regular(13.0),
+                                            palette.text,
+                                            (check_rect.left() - rect.left() - 42.0).max(20.0),
+                                            1,
+                                        );
+                                        line.paint(
+                                            ui,
+                                            pos2(
+                                                rect.left() + 36.0,
+                                                rect.center().y - line.size().y / 2.0,
+                                            ),
+                                            palette.text,
+                                        );
+                                    }
+                                    resp
+                                });
+                                if !busy && resp.clicked() {
+                                    if selected {
+                                        app.subgroup_create.selected.remove(id);
+                                    } else {
+                                        app.subgroup_create.selected.insert(id.clone());
+                                    }
+                                }
+                            }
+                        });
+                });
+            }
+        });
+
+    if let Some(message) = app.subgroup_create.error.as_deref() {
+        theme::paragraph(ui, message, theme::regular(12.5), palette.danger);
+    }
+
+    let can_submit = !busy && !app.subgroup_create.name.trim().is_empty();
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+            let submit_label = if busy {
+                gettext(locale, "Creating…")
+            } else {
+                gettext(locale, "Create group")
+            };
+            if ui
+                .add_enabled_ui(can_submit, |ui| {
+                    theme::pill_button(ui, &palette, submit_label.as_ref(), true)
+                })
+                .inner
+                .clicked()
+                && can_submit
+            {
+                // Revalidate against all eligible contacts regardless of the active
+                // search filter so contacts locked after selection are not submitted.
+                let ours = app.our_ids();
+                let eligible: std::collections::HashSet<String> =
+                    super::dialogs::contact_choices(app, "")
+                        .into_iter()
+                        .filter(|id| !ours.iter().any(|me| me == id))
+                        .collect();
+                app.subgroup_create
+                    .selected
+                    .retain(|id| eligible.contains(id));
+                let mut participants: Vec<String> =
+                    app.subgroup_create.selected.iter().cloned().collect();
+                participants.sort();
+                app.actions.push(Action::CreateCommunitySubgroup {
+                    community: community_id.to_owned(),
+                    name: app.subgroup_create.name.clone(),
+                    participants,
+                });
+            }
+            if theme::pill_button(ui, &palette, gettext(locale, "Cancel").as_ref(), false).clicked()
+            {
+                app.actions.push(Action::CloseDialog);
+            }
+        });
+    });
+}
+
+fn create_subgroup_contact_id(community_id: &str, contact_id: &str) -> egui::Id {
+    egui::Id::unique(("create-subgroup-contact", community_id, contact_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1594,5 +1899,477 @@ mod tests {
                 "unexpected hover registration for {name:?}"
             );
         }
+    }
+
+    #[test]
+    fn created_community_subgroup_skips_phone_history_sync_and_modal_error_avoids_duplicate_toast()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let step = |app: &mut App| {
+            app.background_frame(&ctx);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+
+        // Failure while the dialog still owns the request shows inline error without a toast.
+        app.actions.push(Action::ShowDialog(
+            crate::model::Dialog::CreateCommunitySubgroup("comm@g.us".into()),
+        ));
+        step(&mut app);
+        app.actions.push(Action::CreateCommunitySubgroup {
+            community: "comm@g.us".into(),
+            name: "Logs".into(),
+            participants: vec![],
+        });
+        step(&mut app);
+        let req = app
+            .subgroup_create
+            .pending_request
+            .expect("pending request");
+        let _ = events.send(crate::backend::Event::CommunitySubgroupCreated {
+            request: req,
+            community: "comm@g.us".into(),
+            subgroup: None,
+            error: Some("rate limit".into()),
+        });
+        step(&mut app);
+        assert_eq!(app.subgroup_create.error.as_deref(), Some("rate limit"));
+        assert!(
+            app.toasts.is_empty(),
+            "inline modal error must not also raise a duplicate toast"
+        );
+
+        // Success marks the new subgroup phone_exhausted so it does not fetch older history.
+        app.actions.push(Action::CreateCommunitySubgroup {
+            community: "comm@g.us".into(),
+            name: "Logs".into(),
+            participants: vec![],
+        });
+        step(&mut app);
+        let req = app
+            .subgroup_create
+            .pending_request
+            .expect("pending request");
+        let _ = events.send(crate::backend::Event::CommunitySubgroupCreated {
+            request: req,
+            community: "comm@g.us".into(),
+            subgroup: Some("logs@g.us".into()),
+            error: None,
+        });
+        step(&mut app);
+        assert!(
+            app.conversations
+                .get("logs@g.us")
+                .is_some_and(|c| c.phone_exhausted),
+            "newly created community subgroup must start with phone_exhausted = true"
+        );
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn closed_subgroup_create_dialog_does_not_steal_open_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.link = crate::backend::LinkStatus::Connected;
+        app.chats
+            .push(Chat::new("alice@s.whatsapp.net".into(), "Alice".into()));
+        app.open_chat = Some("alice@s.whatsapp.net".into());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let step = |app: &mut App| {
+            app.background_frame(&ctx);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+
+        app.actions.push(Action::ShowDialog(
+            crate::model::Dialog::CreateCommunitySubgroup("comm@g.us".into()),
+        ));
+        step(&mut app);
+        app.actions.push(Action::CreateCommunitySubgroup {
+            community: "comm@g.us".into(),
+            name: "Logs".into(),
+            participants: vec![],
+        });
+        step(&mut app);
+        let req = app
+            .subgroup_create
+            .pending_request
+            .expect("pending request");
+
+        // User closes the dialog before the server responds.
+        app.actions.push(Action::CloseDialog);
+        step(&mut app);
+        assert!(app.dialog.is_none());
+
+        let _ = events.send(crate::backend::Event::CommunitySubgroupCreated {
+            request: req,
+            community: "comm@g.us".into(),
+            subgroup: Some("logs@g.us".into()),
+            error: None,
+        });
+        step(&mut app);
+        assert_eq!(
+            app.open_chat.as_deref(),
+            Some("alice@s.whatsapp.net"),
+            "closing the modal before completion must not steal the user's open chat"
+        );
+    }
+
+    #[test]
+    fn subgroup_picker_sorts_selected_contacts_to_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.contacts.insert(
+            "111@s.whatsapp.net".into(),
+            crate::model::Contact {
+                id: "111@s.whatsapp.net".into(),
+                full_name: Some("Alice".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        app.contacts.insert(
+            "222@s.whatsapp.net".into(),
+            crate::model::Contact {
+                id: "222@s.whatsapp.net".into(),
+                full_name: Some("Zara".into()),
+                first_name: None,
+                push_name: None,
+                saved: true,
+            },
+        );
+        app.subgroup_create
+            .selected
+            .insert("222@s.whatsapp.net".into());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 520.0))),
+                ..Default::default()
+            },
+            |ui| {
+                create_subgroup_dialog(&mut app, ui, "comm@g.us");
+            },
+        );
+        output.textures_delta.clear();
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+            .nodes;
+        let y_of = |name: &str| {
+            nodes
+                .iter()
+                .find_map(|(_, n)| {
+                    n.label()
+                        .filter(|l| *l == name)
+                        .and_then(|_| n.bounds())
+                        .map(|b| b.y0)
+                })
+                .unwrap_or_else(|| panic!("missing contact row {name:?}"))
+        };
+        assert!(
+            y_of("Zara") < y_of("Alice"),
+            "selected contact Zara must sort above unselected Alice"
+        );
+    }
+
+    #[test]
+    fn subgroup_picker_excludes_locked_contacts_and_newsletters_and_keeps_focus_on_reorder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        for (id, name) in [
+            ("111@s.whatsapp.net", "Alice"),
+            ("222@s.whatsapp.net", "Bob"),
+            ("333@s.whatsapp.net", "Secret"),
+            ("news@newsletter", "Daily News"),
+        ] {
+            app.contacts.insert(
+                id.into(),
+                crate::model::Contact {
+                    id: id.into(),
+                    full_name: Some(name.into()),
+                    first_name: None,
+                    push_name: None,
+                    saved: true,
+                },
+            );
+        }
+        let mut locked_chat = Chat::new("333@s.whatsapp.net".into(), "Secret".into());
+        locked_chat.locked = true;
+        app.chats.push(locked_chat);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+
+        let run = |app: &mut App, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(440.0, 520.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    create_subgroup_dialog(app, ui, "comm@g.us");
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+                .nodes
+        };
+
+        let nodes = run(&mut app, vec![]);
+        let has_label = |name: &str| nodes.iter().any(|(_, n)| n.label() == Some(name));
+        assert!(has_label("Alice"));
+        assert!(has_label("Bob"));
+        assert!(
+            !has_label("Secret"),
+            "locked contacts must not appear in the subgroup member picker"
+        );
+        assert!(
+            !has_label("Daily News"),
+            "newsletters must not appear in the subgroup member picker"
+        );
+
+        // Focus Bob, press Space to select (reorders Bob above Alice): focus
+        // must stay on Bob's stable widget id so pressing Space again deselects
+        // Bob rather than selecting Alice.
+        let bob_id = create_subgroup_contact_id("comm@g.us", "222@s.whatsapp.net");
+        ctx.memory_mut(|m| m.request_focus(bob_id));
+        let _ = run(&mut app, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(bob_id));
+
+        let space = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let _ = run(&mut app, space());
+        assert!(app.subgroup_create.selected.contains("222@s.whatsapp.net"));
+        assert!(!app.subgroup_create.selected.contains("111@s.whatsapp.net"));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(bob_id));
+
+        let _ = run(&mut app, space());
+        assert!(
+            !app.subgroup_create.selected.contains("222@s.whatsapp.net"),
+            "second Space must deselect Bob after reorder"
+        );
+        assert!(
+            !app.subgroup_create.selected.contains("111@s.whatsapp.net"),
+            "second Space must not select Alice"
+        );
+
+        // Select Alice and Bob, lock Alice, filter search so Bob is hidden,
+        // and submit: Bob must remain while newly-locked Alice is dropped.
+        app.subgroup_create.name = "Team".into();
+        app.subgroup_create
+            .selected
+            .insert("111@s.whatsapp.net".into());
+        app.subgroup_create
+            .selected
+            .insert("222@s.whatsapp.net".into());
+        let mut locked_alice = Chat::new("111@s.whatsapp.net".into(), "Alice".into());
+        locked_alice.locked = true;
+        app.chats.push(locked_alice);
+        app.subgroup_create.search = "zzzz-no-match".into();
+
+        let nodes = run(&mut app, vec![]);
+        let submit_pos = nodes
+            .iter()
+            .find_map(|(_, n)| {
+                n.label()
+                    .filter(|l| *l == "Create group")
+                    .and_then(|_| n.bounds())
+                    .map(|b| pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32))
+            })
+            .expect("Create group button");
+        let _ = run(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(submit_pos),
+                egui::Event::PointerButton {
+                    pos: submit_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: submit_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(
+            app.actions,
+            vec![Action::CreateCommunitySubgroup {
+                community: "comm@g.us".into(),
+                name: "Team".into(),
+                participants: vec!["222@s.whatsapp.net".into()],
+            }],
+            "submit must drop newly-locked contacts while preserving eligible selections hidden by search"
+        );
+    }
+
+    #[test]
+    fn subgroup_creation_completion_while_locked_opens_chat_after_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.link = crate::backend::LinkStatus::Connected;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let step = |app: &mut App| {
+            app.background_frame(&ctx);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+
+        app.actions.push(Action::ShowDialog(
+            crate::model::Dialog::CreateCommunitySubgroup("comm@g.us".into()),
+        ));
+        step(&mut app);
+        app.actions.push(Action::CreateCommunitySubgroup {
+            community: "comm@g.us".into(),
+            name: "Locked Sub".into(),
+            participants: vec![],
+        });
+        step(&mut app);
+        let req = app
+            .subgroup_create
+            .pending_request
+            .expect("pending request");
+
+        // Lock the app before the server confirms creation.
+        app.settings.app_lock_hash = Some("pbkdf2-sha256$1$00$00".into());
+        app.lock_app();
+        assert!(app.app_lock.is_locked());
+        let _ = events.send(crate::backend::Event::CommunitySubgroupCreated {
+            request: req,
+            community: "comm@g.us".into(),
+            subgroup: Some("locked-sub@g.us".into()),
+            error: None,
+        });
+        step(&mut app);
+
+        assert!(app.dialog.is_none());
+        assert!(
+            app.open_chat.is_none(),
+            "subgroup must not open while app lock is active"
+        );
+        assert_eq!(
+            app.app_lock.deferred,
+            vec![crate::app_lock::Deferred::OpenChat {
+                account: app.account().id.clone(),
+                chat: "locked-sub@g.us".into(),
+            }]
+        );
+
+        // Unlock replays the deferred navigation and opens the new subgroup.
+        app.chats
+            .push(Chat::new("locked-sub@g.us".into(), "Locked Sub".into()));
+        app.unlock_for_test();
+        step(&mut app);
+        assert_eq!(app.open_chat.as_deref(), Some("locked-sub@g.us"));
+
+        // A deferred OpenChat for a removed account must be ignored on unlock.
+        app.open_chat = None;
+        app.lock_app();
+        app.app_lock.defer(crate::app_lock::Deferred::OpenChat {
+            account: crate::model::AccountId("removed-account".into()),
+            chat: "orphan@g.us".into(),
+        });
+        app.unlock_for_test();
+        step(&mut app);
+        assert!(
+            app.open_chat.is_none(),
+            "deferred OpenChat for a missing account must not open in the active account"
+        );
+
+        // An already-queued OpenAccountChat for a removed or logged-out account
+        // must also be ignored at execution time without touching the active account.
+        app.actions.push(Action::OpenAccountChat {
+            account: crate::model::AccountId("removed-account".into()),
+            chat: "stale@g.us".into(),
+        });
+        step(&mut app);
+        assert!(
+            app.open_chat.is_none(),
+            "queued OpenAccountChat for a missing account must be a no-op"
+        );
+
+        // Logging out drops any pending deferred OpenChat for that account.
+        let active_id = app.account().id.clone();
+        app.lock_app();
+        app.app_lock.defer(crate::app_lock::Deferred::OpenChat {
+            account: active_id.clone(),
+            chat: "logged-out-sub@g.us".into(),
+        });
+        let _ = events.send(crate::backend::Event::Link(
+            crate::backend::LinkStatus::LoggedOut,
+        ));
+        step(&mut app);
+        assert!(
+            app.app_lock.deferred.is_empty(),
+            "logout must drop deferred OpenChat requests for that account"
+        );
+        app.unlock_for_test();
+        step(&mut app);
+        assert!(
+            app.open_chat.is_none(),
+            "unlinked account must not open a previously deferred subgroup"
+        );
     }
 }

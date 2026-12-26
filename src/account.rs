@@ -211,6 +211,64 @@ pub struct Account {
     pub communities_search: String,
     /// Subgroups whose join request is currently in flight.
     pub joining_subgroups: HashSet<ChatId>,
+    /// Transient modal state for creating a group inside a community.
+    pub subgroup_create: SubgroupCreateState,
+}
+
+/// Form and request state for the "New group in community" modal.
+#[derive(Debug, Default)]
+pub struct SubgroupCreateState {
+    pub name: String,
+    pub search: String,
+    pub selected: HashSet<ChatId>,
+    pub busy: bool,
+    pub request_seq: u64,
+    pub pending_request: Option<u64>,
+    pub pending_dialog: Option<crate::model::Dialog>,
+    pub error: Option<String>,
+}
+
+impl SubgroupCreateState {
+    /// Starts a new create-subgroup request and records the dialog that owns it.
+    pub fn start_request(&mut self, dialog: Option<crate::model::Dialog>) -> u64 {
+        self.request_seq = self.request_seq.wrapping_add(1).max(1);
+        self.busy = true;
+        self.pending_request = Some(self.request_seq);
+        self.pending_dialog = dialog;
+        self.error = None;
+        self.request_seq
+    }
+
+    /// Completes `request`, returning `true` if `current_dialog` still owns it.
+    pub fn finish_request(
+        &mut self,
+        request: u64,
+        current_dialog: Option<&crate::model::Dialog>,
+    ) -> bool {
+        if self.pending_request != Some(request) {
+            return false;
+        }
+        self.busy = false;
+        self.pending_request = None;
+        let expected = self.pending_dialog.take();
+        expected.is_some() && expected.as_ref() == current_dialog
+    }
+
+    /// Clears form fields and dialog ownership without dropping in-flight `busy` state.
+    pub fn reset_form(&mut self) {
+        self.name.clear();
+        self.search.clear();
+        self.selected.clear();
+        self.pending_dialog = None;
+        self.error = None;
+    }
+
+    /// Clears all state on account logout.
+    pub fn clear_all(&mut self) {
+        self.reset_form();
+        self.busy = false;
+        self.pending_request = None;
+    }
 }
 
 /// A status draft as the composer holds it.
@@ -374,6 +432,7 @@ impl Account {
             selected_community: None,
             communities_search: String::new(),
             joining_subgroups: HashSet::new(),
+            subgroup_create: SubgroupCreateState::default(),
         }
     }
 

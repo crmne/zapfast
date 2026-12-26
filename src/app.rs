@@ -2707,6 +2707,12 @@ impl App {
         let removed = self.accounts[index].id.clone();
         self.forget_call_of(&removed);
         self.clear_account_notifications(&removed);
+        self.app_lock.deferred.retain(|held| {
+            !matches!(
+                held,
+                crate::app_lock::Deferred::OpenChat { account, .. } if account == &removed
+            )
+        });
         let dirs = self.accounts[index].dirs.clone();
         // The key outlives the archive only by mistake: forget it once the
         // archive is gone, never before.
@@ -3815,6 +3821,19 @@ impl App {
         })
     }
 
+    /// Whether the active account has admin rights to manage `community_id`.
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chat(community_id)
+            .is_some_and(crate::model::Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.community(community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chat(&announce.id))
+            .is_some_and(crate::model::Chat::can_manage_group)
+    }
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -5150,6 +5169,47 @@ impl App {
                             crate::i18n::gettext(self.locale, "Joined community group.").as_ref(),
                         );
                         self.actions.push(Action::OpenChat(subgroup));
+                    }
+                }
+            }
+            Event::CommunitySubgroupCreated {
+                request,
+                community: _,
+                subgroup,
+                error,
+            } => {
+                let current_dialog = self.dialog.clone();
+                let owns_dialog = self
+                    .subgroup_create
+                    .finish_request(request, current_dialog.as_ref());
+                if let Some(subgroup_id) = subgroup {
+                    // A brand-new group has no older phone history to fetch.
+                    self.conversations
+                        .entry(subgroup_id.clone())
+                        .or_default()
+                        .phone_exhausted = true;
+                    if live {
+                        if owns_dialog {
+                            self.dialog = None;
+                            self.subgroup_create.reset_form();
+                            if self.app_lock.is_locked() {
+                                self.app_lock.defer(crate::app_lock::Deferred::OpenChat {
+                                    account: self.account().id.clone(),
+                                    chat: subgroup_id,
+                                });
+                            } else {
+                                self.actions.push(Action::OpenChat(subgroup_id));
+                            }
+                        }
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "Created community group.").as_ref(),
+                        );
+                    }
+                } else if let Some(error) = error {
+                    if owns_dialog {
+                        self.subgroup_create.error = Some(error);
+                    } else if live {
+                        self.toast_error(error);
                     }
                 }
             }
@@ -6778,6 +6838,13 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.subgroup_create.clear_all();
+                self.app_lock.deferred.retain(|held| {
+                    !matches!(
+                        held,
+                        crate::app_lock::Deferred::OpenChat { account: id, .. } if id == &account
+                    )
+                });
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -9497,6 +9564,16 @@ impl App {
                 };
                 self.apply(Action::Open(page), ctx);
             }
+            Action::OpenAccountChat { account, chat } => {
+                if self.accounts.iter().any(|entry| {
+                    entry.id == account && !matches!(entry.link, LinkStatus::LoggedOut)
+                }) {
+                    self.switch_account(&account);
+                    if self.account().id == account {
+                        self.apply(Action::OpenChat(chat), ctx);
+                    }
+                }
+            }
             Action::OpenChat(id) => {
                 // A chat where someone mentioned us opens at the mention, as
                 // on WhatsApp, rather than at the first unread message.
@@ -11411,6 +11488,9 @@ impl App {
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(self.dialog, Some(Dialog::CreateCommunitySubgroup(_))) {
+                    self.subgroup_create.reset_form();
+                }
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
@@ -11432,6 +11512,9 @@ impl App {
                     };
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
+                }
+                if matches!(dialog, Dialog::CreateCommunitySubgroup(_)) {
+                    self.subgroup_create.reset_form();
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11477,6 +11560,9 @@ impl App {
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
+                if matches!(self.dialog, Some(Dialog::CreateCommunitySubgroup(_))) {
+                    self.subgroup_create.reset_form();
+                }
                 self.dialog = if matches!(
                     self.dialog,
                     Some(Dialog::ConfirmBlock {
@@ -11711,6 +11797,30 @@ impl App {
                     self.backend.send(Command::JoinCommunitySubgroup {
                         community,
                         subgroup,
+                    });
+                }
+            }
+            Action::CreateCommunitySubgroup {
+                community,
+                name,
+                participants,
+            } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    self.subgroup_create.error =
+                        Some(crate::i18n::gettext(self.locale, "Enter a group name.").into_owned());
+                } else if !self.is_connected() {
+                    self.subgroup_create.error = Some(
+                        crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+                    );
+                } else if !self.subgroup_create.busy {
+                    let dialog = self.dialog.clone();
+                    let request = self.subgroup_create.start_request(dialog);
+                    self.backend.send(Command::CreateCommunitySubgroup {
+                        request,
+                        community,
+                        name,
+                        participants,
                     });
                 }
             }
@@ -13362,8 +13472,19 @@ impl App {
     /// too, so each request lands in its account after the ones before it.
     fn replay_deferred(&mut self, request: crate::app_lock::Deferred, here: &AccountId) {
         use crate::app_lock::Deferred;
+        if let Deferred::OpenChat { account, chat } = request {
+            if self
+                .accounts
+                .iter()
+                .any(|entry| entry.id == account && !matches!(entry.link, LinkStatus::LoggedOut))
+            {
+                self.actions.push(Action::OpenAccountChat { account, chat });
+            }
+            return;
+        }
         let account = match &request {
             Deferred::Message(target) => target.account.clone(),
+            Deferred::OpenChat { .. } => unreachable!(),
             Deferred::Chat(_) | Deferred::Invite(_) => here.clone(),
         };
         self.actions.push(Action::SwitchAccount(account));
@@ -13378,6 +13499,7 @@ impl App {
                     });
                 }
             }
+            Deferred::OpenChat { .. } => unreachable!(),
             Deferred::Chat(request) => {
                 self.actions.push(Action::ShowWindow);
                 // The intent replays beside its chat, in the account that
@@ -13401,6 +13523,11 @@ impl App {
                     .push(Action::OpenUrl(format!("https://chat.whatsapp.com/{code}")));
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unlock_for_test(&mut self) {
+        self.app_lock_outcome(crate::app_lock::Outcome::Unlock(true));
     }
 
     /// Applies what the password thread worked out.

@@ -227,6 +227,11 @@ pub enum Deferred {
     Message(crate::notify::NotificationTarget),
     /// A chat a link named, with the text it carried.
     Chat(crate::target::Request),
+    /// A chat to open after an in-flight action finishes while locked.
+    OpenChat {
+        account: crate::model::AccountId,
+        chat: String,
+    },
     /// The code of a group invite a link named.
     Invite(String),
 }

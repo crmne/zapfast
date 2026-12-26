@@ -3660,6 +3660,8 @@ pub enum Dialog {
         video: bool,
         proxy: Option<crate::proxy::CallProxyKey>,
     },
+    /// Creates a new subgroup inside a community.
+    CreateCommunitySubgroup(ChatId),
 }
 
 /// One recipient's receipts for one of our group messages.
@@ -3847,6 +3849,11 @@ pub enum Action {
     /// Steps forward again after a back step.
     NavigateForward,
     OpenChat(ChatId),
+    /// Opens a chat only inside `account` if that account is still present and linked.
+    OpenAccountChat {
+        account: AccountId,
+        chat: ChatId,
+    },
     /// Starts a voice call with the chat: the person, or everyone in a group.
     StartCall(ChatId),
     /// Starts a video call with the chat: the person, or everyone in a group.
@@ -4439,6 +4446,12 @@ pub enum Action {
     JoinCommunitySubgroup {
         community: ChatId,
         subgroup: ChatId,
+    },
+    /// Creates a new subgroup inside a community.
+    CreateCommunitySubgroup {
+        community: ChatId,
+        name: String,
+        participants: Vec<ChatId>,
     },
     /// Replaces the labels worn by one chat.
     SetChatLabels {
