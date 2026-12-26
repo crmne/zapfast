@@ -23,6 +23,8 @@ pub use encryption::{archive_key_identity, copy_archive_key, forget_archive_key}
 mod favorites;
 pub use favorites::Favorite;
 mod labels;
+#[cfg(test)]
+mod open_bench;
 pub use labels::{DEFAULT_COLOR, LABEL_LIMIT, NAME_LIMIT};
 mod pins;
 pub use pins::{Pinned, Pinner};
@@ -758,7 +760,12 @@ impl Archive {
     }
 
     fn prepare(connection: Connection) -> Result<Self> {
-        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -32768;
+             PRAGMA journal_size_limit = 67108864;",
+        )?;
         register_holds_words(&connection)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
@@ -8145,6 +8152,30 @@ pub(crate) mod tests {
         archive.put_lid("42", "15550000001").expect("mapped");
         let sender = archive.statuses().expect("read")[0].sender.clone();
         assert_eq!(sender, "15550000001@s.whatsapp.net");
+    }
+
+    #[test]
+    fn prepare_sets_connection_pragmas() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tuned.db");
+        let key = [42; 32];
+
+        let archive = Archive::open_with_key(&path, &key).unwrap();
+        let cache_size: i64 = archive
+            .connection
+            .query_row("PRAGMA cache_size", [], |row| row.get(0))
+            .unwrap();
+        let journal_size_limit: i64 = archive
+            .connection
+            .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+            .unwrap();
+        let busy_timeout: i64 = archive
+            .connection
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -32_768);
+        assert_eq!(journal_size_limit, 67_108_864);
+        assert_eq!(busy_timeout, 5_000);
     }
 }
 
