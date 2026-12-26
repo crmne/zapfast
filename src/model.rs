@@ -4553,6 +4553,8 @@ pub enum Action {
     GoToReplied(String),
     /// Updates chat-list search text.
     Search(String),
+    /// Asks GitHub for a newer release now, whatever the setting says.
+    CheckForUpdates,
     ShowUpdate,
     CloseUpdate,
     DownloadUpdate,
