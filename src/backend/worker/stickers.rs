@@ -1906,16 +1906,20 @@ mod tests {
             .expect("filed")
     }
 
-    /// A one-pixel sticker read and cached as a click does.
-    fn prepared_sticker(worker: &Worker) -> PreparedSticker {
+    fn one_pixel_webp() -> Vec<u8> {
         let mut bytes = Vec::new();
         image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
             .encode(&[0; 4], 1, 1, image::ExtendedColorType::Rgba8)
             .expect("webp");
+        bytes
+    }
+
+    /// A one-pixel sticker read and cached as a click does.
+    fn prepared_sticker(worker: &Worker) -> PreparedSticker {
         let dir = worker.dirs.media_cache_dir();
         std::fs::create_dir_all(&dir).expect("cache");
         let source = dir.join("source.webp");
-        std::fs::write(&source, bytes).expect("sticker");
+        std::fs::write(&source, one_pixel_webp()).expect("sticker");
         prepare_sticker(
             &source,
             &dir.join("cached.webp"),
@@ -3296,6 +3300,41 @@ mod tests {
         assert_eq!(saved.bytes, sound, "the favorite keeps the sound");
         assert_eq!(saved.mime, "audio/ogg; codecs=opus");
         assert_eq!(saved.seconds, Some(2));
+    }
+
+    #[test]
+    fn sending_a_favorite_takes_its_sound_along() {
+        use crate::backend::sticker_store;
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        worker.archive.ensure_chat(CHAT, "A").expect("chat");
+        let pack = root.path().join("pack.webp");
+        std::fs::write(&pack, one_pixel_webp()).expect("sticker");
+        let saved = worker.dirs.saved_sticker_dir();
+        let hash = sticker_store::save(&saved, &pack).expect("saves");
+        let sound = sticker_store::SavedSound {
+            bytes: b"its sound".to_vec(),
+            mime: "audio/ogg; codecs=opus".into(),
+            seconds: Some(2),
+        };
+        sticker_store::save_sound(&saved, &hash, &sound).expect("saves");
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).expect("cache");
+        let mut send = |id: &str, source: &Path| {
+            let sticker = prepare_sticker(source, &cache.join(format!("{id}.webp")), &saved)
+                .expect("prepared");
+            let (row, _) = worker
+                .file_sticker(CHAT, id, crate::util::now(), None, &sticker)
+                .expect("filed");
+            let Content::Sticker { audio, .. } = row.content else {
+                panic!("a sticker is filed as one");
+            };
+            (sticker.sound, audio.is_some())
+        };
+
+        let favorite = saved.join(format!("{hash}.webp"));
+        assert_eq!(send("favorite", &favorite), (Some(sound), true));
+        // The same picture sent from its pack stays silent.
+        assert_eq!(send("pack", &pack), (None, false));
     }
 
     #[test]
