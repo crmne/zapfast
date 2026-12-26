@@ -362,9 +362,14 @@ sent as a photo like any other. It shows as a file for a moment, until its
 preview is ready, and is converted on this computer when you send it: to a
 JPEG, or a PNG when any part is see-through, turned upright, in sRGB colours
 and without the photo's metadata. A photo that is damaged, whose colours cannot
-be converted, or that is larger than 64 MiB, about 134 megapixels or 30,000
-pixels on a side goes as a document instead, or is not sent at all if **View
-once** is on. **Send as document** always sends the original file.
+be converted, that takes too much memory or more than 5 seconds to read, or that
+is larger than 64 MiB, 64 megapixels or 30,000 pixels on a side goes as a
+document instead, or is not sent at all if **View once** is on. **Send as
+document** always sends the original file.
+
+Some apps save a JPEG, PNG or WebP picture with a name that ends in `.heic`.
+ZapFast sends such a file as a photo, but as it is, with any metadata in it,
+such as the place where it was taken.
 
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
