@@ -2904,6 +2904,8 @@ impl Worker {
                         self.emit(Event::ChatCleared {
                             chat: chat.to_owned(),
                             through,
+                            delete_starred: true,
+                            kept_starred: false,
                         });
                         self.emit_chat(chat);
                         // The older pictures, documents and links went with
@@ -2919,11 +2921,19 @@ impl Worker {
         }
     }
 
-    /// Empties a chat while keeping it listed.
     /// Empties a chat through `through`; false when the archive could not.
-    fn empty_chat(&mut self, chat: &str, through: i64, delete_media: bool) -> bool {
+    fn empty_chat(
+        &mut self,
+        chat: &str,
+        through: i64,
+        delete_media: bool,
+        delete_starred: bool,
+    ) -> bool {
         self.cancel_chat_export_for(chat);
-        match self.archive.remove_chat_through(chat, through, false) {
+        match self
+            .archive
+            .clear_chat_through(chat, through, delete_starred)
+        {
             Ok(removed) => {
                 self.pending_older.remove(chat);
                 self.late_older.retain(|late| late.chat != chat);
@@ -2935,6 +2945,8 @@ impl Worker {
                     self.emit(Event::ChatCleared {
                         chat: chat.to_owned(),
                         through,
+                        delete_starred,
+                        kept_starred: removed.kept_starred,
                     });
                     self.emit_chat(chat);
                     self.emit(Event::ChatSharedChanged(chat.to_owned()));
@@ -5607,7 +5619,7 @@ impl Worker {
                         .and_then(|range| range.last_message_timestamp),
                     update.timestamp.as_secs(),
                 );
-                let _ = self.empty_chat(&chat, through, update.delete_media);
+                let _ = self.empty_chat(&chat, through, update.delete_media, update.delete_starred);
             }
             E::DeleteMessageForMeUpdate(update) => {
                 self.canonical_sync_chat(&update.chat_jid).await;
@@ -10532,7 +10544,7 @@ impl Worker {
                         .clear_chat_with_options(
                             &jid,
                             whatsapp_rust::ClearChatOptions::default()
-                                .with_starred_messages(whatsapp_rust::StarredMessages::Delete)
+                                .with_starred_messages(whatsapp_rust::StarredMessages::Keep)
                                 .with_media(whatsapp_rust::MediaDeletion::Delete),
                             Some(whatsapp_rust::message_range(through, None, Vec::new())),
                         )
@@ -10551,7 +10563,7 @@ impl Worker {
                 through,
             } => {
                 if cleared {
-                    if !self.empty_chat(&chat, through, true) {
+                    if !self.empty_chat(&chat, through, true, false) {
                         // The phone has cleared it; say so rather than leave
                         // the messages here looking as if nothing happened.
                         self.emit(Event::Error(
@@ -27306,7 +27318,7 @@ mod receipt_tests {
         assert_eq!(changes(&events), [PEER], "a deleted document");
         worker.delete_message_here(PEER, "plain");
         assert!(changes(&events).is_empty(), "a deleted plain text");
-        assert!(worker.empty_chat(PEER, i64::MAX, false));
+        assert!(worker.empty_chat(PEER, i64::MAX, false, false));
         assert_eq!(changes(&events), [PEER], "a cleared chat");
     }
 
@@ -32687,7 +32699,7 @@ mod chat_removal_tests {
         let (mut worker, _events, _, _) = receipt_tests::worker();
         worker.apply_history(history(CHAT, &[100, 200]), true);
 
-        assert!(worker.empty_chat(CHAT, 200, false));
+        assert!(worker.empty_chat(CHAT, 200, false, false));
         worker.apply_history(history(CHAT, &[150]), false);
         assert!(worker.archive.chat(CHAT).expect("chat").is_some());
         assert!(stored(&worker, CHAT).is_empty());
@@ -33152,6 +33164,52 @@ mod chat_removal_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::ChatCleared { chat, .. } if chat == CHAT))
         );
+    }
+
+    #[tokio::test]
+    async fn clearing_a_chat_preserves_starred_messages_and_honors_delete_starred() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100, 200, 300]), true);
+        worker.archive.star(CHAT, "m200", 250).expect("star");
+
+        worker
+            .handle_command(Command::ChatCleared {
+                chat: CHAT.into(),
+                cleared: true,
+                through: 300,
+            })
+            .await;
+        assert_eq!(stored(&worker, CHAT), ["m200"]);
+        assert!(
+            worker
+                .archive
+                .starred_ids(CHAT)
+                .expect("stars")
+                .contains("m200")
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::ChatCleared {
+                chat,
+                delete_starred: false,
+                kept_starred: true,
+                ..
+            } if chat == CHAT
+        )));
+
+        // A phone clear that explicitly asks to delete starred messages removes them too.
+        assert!(worker.empty_chat(CHAT, 300, false, true));
+        assert!(stored(&worker, CHAT).is_empty());
+        assert!(worker.archive.starred_ids(CHAT).expect("stars").is_empty());
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::ChatCleared {
+                chat,
+                delete_starred: true,
+                kept_starred: false,
+                ..
+            } if chat == CHAT
+        )));
     }
 
     /// A boundary that cannot be read is not `now`: clearing the phone through

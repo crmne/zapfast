@@ -48,6 +48,8 @@ pub struct Removed {
     pub existed: bool,
     /// Attachment paths the removed messages pointed at.
     pub media: Vec<PathBuf>,
+    /// Whether starred messages survived the clear in the archive.
+    pub kept_starred: bool,
 }
 
 /// Recent phone sticker metadata, last-used time, and optional local file.
@@ -1815,8 +1817,11 @@ impl Archive {
         transaction.execute(
             "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
              SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list
-             FROM messages WHERE chat = ?1 AND timestamp > COALESCE(
-                (SELECT through FROM chat_removals WHERE chat = ?2), -1)
+             FROM messages WHERE chat = ?1 AND (
+                timestamp > COALESCE((SELECT through FROM chat_removals WHERE chat = ?2), -1)
+                OR EXISTS (SELECT 1 FROM stars s
+                    WHERE s.chat = messages.chat AND s.id = messages.id AND s.starred = 1)
+             )
              ON CONFLICT(chat, id) DO UPDATE SET
                 content = CASE WHEN excluded.edited > messages.edited THEN excluded.content ELSE messages.content END,
                 sender_name = COALESCE(messages.sender_name, excluded.sender_name),
@@ -2771,48 +2776,106 @@ impl Archive {
     /// Atomically removes only the range the linked device knew about, keeping
     /// newer messages and a durable barrier against replay after restart.
     pub fn remove_chat_through(&self, chat: &str, through: i64, delete: bool) -> Result<Removed> {
+        self.remove_chat_range(chat, through, delete, delete)
+    }
+
+    /// Clears messages through `through` while keeping the chat listed and
+    /// preserving starred messages unless `delete_starred` is set.
+    pub fn clear_chat_through(
+        &self,
+        chat: &str,
+        through: i64,
+        delete_starred: bool,
+    ) -> Result<Removed> {
+        self.remove_chat_range(chat, through, false, delete_starred)
+    }
+
+    fn remove_chat_range(
+        &self,
+        chat: &str,
+        through: i64,
+        delete: bool,
+        delete_starred: bool,
+    ) -> Result<Removed> {
         let transaction = Batch::begin(&self.connection)?;
-        let through = self
+        let barrier = self
             .removal_point(chat)?
             .map_or(through, |old| old.max(through));
         self.connection.execute(
             "INSERT INTO chat_removals (chat, through) VALUES (?1, ?2)
              ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through)",
-            params![chat, through],
+            params![chat, barrier],
         )?;
+        let keep_starred = !delete && !delete_starred;
         let newer: bool = self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE chat = ?1 AND timestamp > ?2)",
             params![chat, through],
             |row| row.get(0),
         )?;
-        let removed = if newer {
-            let media =
-                self.cached_media("m.chat = ?1 AND m.timestamp <= ?2", params![chat, through])?;
+        let kept_starred = keep_starred
+            && self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages m
+                 JOIN stars s ON s.chat = m.chat AND s.id = m.id AND s.starred = 1
+                 WHERE m.chat = ?1 AND m.timestamp <= ?2)",
+                params![chat, through],
+                |row| row.get(0),
+            )?;
+        let removed = if newer || kept_starred {
+            let filter = if keep_starred {
+                "m.chat = ?1 AND m.timestamp <= ?2
+                 AND NOT EXISTS (SELECT 1 FROM stars s
+                     WHERE s.chat = m.chat AND s.id = m.id AND s.starred = 1)"
+            } else {
+                "m.chat = ?1 AND m.timestamp <= ?2"
+            };
+            let mut media = self.cached_media(filter, params![chat, through])?;
             self.connection.execute(
-                "DELETE FROM message_pins WHERE chat = ?1 AND id IN
-                 (SELECT id FROM messages WHERE chat = ?1 AND timestamp <= ?2)",
+                &format!(
+                    "DELETE FROM message_pins WHERE chat = ?1 AND id IN
+                     (SELECT m.id FROM messages m WHERE {filter})"
+                ),
                 params![chat, through],
             )?;
+            if !keep_starred {
+                self.connection.execute(
+                    "DELETE FROM stars WHERE chat = ?1 AND id IN
+                     (SELECT id FROM messages WHERE chat = ?1 AND timestamp <= ?2)",
+                    params![chat, through],
+                )?;
+            }
             self.connection.execute(
-                "DELETE FROM messages WHERE chat = ?1 AND timestamp <= ?2",
+                &format!("DELETE FROM messages AS m WHERE {filter}"),
                 params![chat, through],
             )?;
-            self.connection.execute(
-                "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages
-                    WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
-                    AND timestamp > COALESCE(read_through, 0))),
-                    pending_read = CASE WHEN pending_read <= ?2 THEN NULL ELSE pending_read END
-                 WHERE id = ?1",
-                params![chat, through],
-            )?;
+            self.drop_referenced_media(&mut media)?;
+            let existed = if newer {
+                self.connection.execute(
+                    "UPDATE chats SET unread = MIN(unread, (SELECT COUNT(*) FROM messages
+                        WHERE chat = ?1 AND from_me = 0 AND id NOT LIKE 'zapfast-timer-%'
+                        AND timestamp > MAX(COALESCE(read_through, 0), ?2))),
+                        pending_read = CASE WHEN pending_read <= ?2 THEN NULL ELSE pending_read END
+                     WHERE id = ?1",
+                    params![chat, through],
+                )? > 0
+            } else {
+                self.connection
+                    .execute("DELETE FROM drafts WHERE chat = ?1", params![chat])?;
+                self.connection.execute(
+                    "UPDATE chats SET unread = 0, read_through = NULL, pending_read = NULL,
+                         marked_unread = 0, pending_unread = NULL
+                         WHERE id = ?1",
+                    params![chat],
+                )? > 0
+            };
             Removed {
-                existed: true,
+                existed,
                 media,
+                kept_starred,
             }
         } else if delete {
             self.delete_chat(chat)?
         } else {
-            self.clear_chat(chat)?
+            self.clear_chat_all(chat)?
         };
         transaction.commit()?;
         Ok(removed)
@@ -2843,13 +2906,59 @@ impl Archive {
             .execute("DELETE FROM chats WHERE id = ?1", params![chat])?
             > 0;
         self.purge_chat_rows(chat)?;
-        Ok(Removed { existed, media })
+        Ok(Removed {
+            existed,
+            media,
+            kept_starred: false,
+        })
     }
 
-    /// Removes a chat's messages while keeping the chat itself, matching
-    /// WhatsApp's "clear chat". The chat list preview empties through the
-    /// message join; unread counters reset because clearing implies read.
+    /// Removes a chat's unstarred messages while keeping the chat itself,
+    /// matching WhatsApp's "clear chat". The chat list preview follows the
+    /// remaining messages; unread counters reset because clearing implies read.
     pub fn clear_chat(&self, chat: &str) -> Result<Removed> {
+        let has_starred: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages m
+             JOIN stars s ON s.chat = m.chat AND s.id = m.id AND s.starred = 1
+             WHERE m.chat = ?1)",
+            params![chat],
+            |row| row.get(0),
+        )?;
+        if !has_starred {
+            return self.clear_chat_all(chat);
+        }
+        let filter = "m.chat = ?1 AND NOT EXISTS (SELECT 1 FROM stars s
+                      WHERE s.chat = m.chat AND s.id = m.id AND s.starred = 1)";
+        let mut media = self.cached_media(filter, params![chat])?;
+        self.connection.execute(
+            &format!(
+                "DELETE FROM message_pins WHERE chat = ?1 AND id IN
+                 (SELECT m.id FROM messages m WHERE {filter})"
+            ),
+            params![chat],
+        )?;
+        self.connection.execute(
+            &format!("DELETE FROM messages AS m WHERE {filter}"),
+            params![chat],
+        )?;
+        self.drop_referenced_media(&mut media)?;
+        self.connection
+            .execute("DELETE FROM drafts WHERE chat = ?1", params![chat])?;
+        let existed = self.connection.execute(
+            "UPDATE chats SET unread = 0, read_through = NULL, pending_read = NULL,
+                 marked_unread = 0, pending_unread = NULL
+                 WHERE id = ?1",
+            params![chat],
+        )? > 0;
+        Ok(Removed {
+            existed,
+            media,
+            kept_starred: true,
+        })
+    }
+
+    /// Removes every message and chat-scoped row while keeping the chat row.
+    fn clear_chat_all(&self, chat: &str) -> Result<Removed> {
         let media = self.chat_media(chat)?;
         let existed = self.connection.execute(
             "UPDATE chats SET unread = 0, read_through = NULL, pending_read = NULL,
@@ -2858,7 +2967,11 @@ impl Archive {
             params![chat],
         )? > 0;
         self.purge_chat_rows(chat)?;
-        Ok(Removed { existed, media })
+        Ok(Removed {
+            existed,
+            media,
+            kept_starred: false,
+        })
     }
 
     /// Drops every chat-scoped row outside the `chats` table itself.
@@ -3067,6 +3180,18 @@ impl Archive {
                                        WHERE json_extract(c.value, '$.image.path') = ?3)))",
             )?
             .query_row(params![chats, id, file.to_string_lossy()], |row| row.get(0))
+    }
+
+    /// Drops paths from `media` that are still referenced by any surviving
+    /// message in one pass, avoiding per-file scans when clearing large chats.
+    fn drop_referenced_media(&self, media: &mut Vec<PathBuf>) -> Result<()> {
+        if media.is_empty() {
+            return Ok(());
+        }
+        let in_use: std::collections::HashSet<PathBuf> =
+            self.cached_media("1=1", [])?.into_iter().collect();
+        media.retain(|file| !in_use.contains(file));
+        Ok(())
     }
 
     /// Attachment paths of the messages matching `filter` (over `messages m`),
@@ -6186,6 +6311,143 @@ pub(crate) mod tests {
                 .messages(&chat, None, 50)
                 .expect("messages")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn clearing_a_chat_keeps_starred_messages_and_their_media() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Somebody").expect("chat");
+        let image = |id: &str, ts: i64, file: &str| {
+            let mut row = message(chat, id, ts, false);
+            row.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: crate::model::Media {
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: crate::model::MediaState::Idle,
+                },
+            };
+            archive.insert_message(&row, None).expect("insert");
+            archive
+                .set_media_path(chat, id, Path::new(file))
+                .expect("media path");
+        };
+        image("normal", 100, "/cache/zapfast/media/normal.jpg");
+        image("starred", 200, "/cache/zapfast/media/starred.jpg");
+        archive
+            .insert_message(&message(chat, "unstarred", 300, false), None)
+            .expect("insert");
+        archive.star(chat, "starred", 210).expect("star");
+        archive.star(chat, "unstarred", 310).expect("star");
+        archive.unstar(chat, "unstarred", 320).expect("unstar");
+        archive.set_unread(chat, 3).expect("unread");
+        archive
+            .connection
+            .execute(
+                "INSERT INTO drafts (chat, text, updated_at) VALUES (?1, 'unsent', 300)",
+                params![chat],
+            )
+            .expect("draft");
+
+        let removed = archive
+            .clear_chat_through(chat, 300, false)
+            .expect("clear keeping starred");
+        assert!(removed.existed);
+        assert_eq!(
+            removed.media,
+            vec![PathBuf::from("/cache/zapfast/media/normal.jpg")]
+        );
+        let remaining: Vec<String> = archive
+            .messages(chat, None, 50)
+            .expect("messages")
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(remaining, ["starred"]);
+        assert!(
+            archive
+                .starred_ids(chat)
+                .expect("stars")
+                .contains("starred")
+        );
+        assert_eq!(archive.removal_point(chat).expect("barrier"), Some(300));
+        assert_eq!(rows(&archive, "drafts", chat), 0);
+        let row = archive.chat(chat).expect("chat").expect("still listed");
+        assert_eq!(row.unread, 0);
+        assert!(row.last.is_some());
+
+        // An earlier delete_starred=true cutoff (100) must not delete the
+        // starred message at 200 even though the replay barrier stays at 300.
+        let earlier = archive
+            .clear_chat_through(chat, 100, true)
+            .expect("earlier delete_starred clear");
+        assert!(earlier.media.is_empty());
+        assert_eq!(archive.removal_point(chat).expect("barrier"), Some(300));
+        assert_eq!(
+            archive
+                .messages(chat, None, 50)
+                .expect("messages")
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            ["starred"]
+        );
+
+        // Phone clear with delete_starred=true through 300 removes the remaining starred message too.
+        let removed_all = archive
+            .clear_chat_through(chat, 300, true)
+            .expect("clear deleting starred");
+        assert!(removed_all.existed);
+        assert_eq!(
+            removed_all.media,
+            vec![PathBuf::from("/cache/zapfast/media/starred.jpg")]
+        );
+        assert!(
+            archive
+                .messages(chat, None, 50)
+                .expect("messages")
+                .is_empty()
+        );
+        assert!(archive.starred_ids(chat).expect("stars").is_empty());
+        assert!(
+            archive
+                .chat(chat)
+                .expect("chat")
+                .expect("still listed")
+                .last
+                .is_none()
+        );
+
+        // Mapping a LID chat to its phone chat preserves starred messages
+        // retained behind the LID chat's clear cutoff.
+        let lid = "77@lid";
+        let phone = "5511999990000@s.whatsapp.net";
+        archive.ensure_chat(lid, "Ada").expect("lid chat");
+        archive
+            .insert_message(&message(lid, "m100", 100, false), None)
+            .expect("insert");
+        archive.star(lid, "m100", 110).expect("star");
+        archive.clear_chat_through(lid, 200, false).expect("clear");
+        archive.put_lid("77", "5511999990000").expect("put_lid");
+        let moved: Vec<String> = archive
+            .messages(phone, None, 50)
+            .expect("phone messages")
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(moved, ["m100"]);
+        assert!(
+            archive
+                .starred_ids(phone)
+                .expect("phone stars")
+                .contains("m100")
         );
     }
 
