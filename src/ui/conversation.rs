@@ -2987,6 +2987,7 @@ pub(crate) fn reply_strip_id() -> egui::Id {
 
 /// App data needed while drawing a checked-out conversation.
 struct View<'a> {
+    account: &'a crate::model::AccountId,
     palette: Palette,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
@@ -3491,6 +3492,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let list_label =
         || crate::a11y::messages_list_label(app.locale, &app.chat_title(chat), chat.is_group());
     let view = View {
+        account: &app.account().id,
         palette,
         locale: app.locale,
         chat,
@@ -3581,7 +3583,10 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 .tab_stop(Stop::CancelHistoryRecovery)
                 .clicked()
             {
-                actions.push(Action::CancelHistoryRecovery(chat.id.clone()));
+                actions.push(Action::CancelHistoryRecovery {
+                    account: view.account.clone(),
+                    chat: chat.id.clone(),
+                });
             }
         });
     }
@@ -5303,7 +5308,10 @@ fn phone_history_link(
                 input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
             }));
     if activated {
-        actions.push(Action::RecoverHistory(view.chat.id.clone()));
+        actions.push(Action::RecoverHistory {
+            account: view.account.clone(),
+            chat: view.chat.id.clone(),
+        });
     }
     // A retry past a saved stop should not pull the reader away from
     // recent messages. Home reveals it, after which Tab can reach it.
@@ -8566,6 +8574,7 @@ pub(crate) fn list_menu(
     let avatars = HashMap::new();
     let keyboard_navigation = std::cell::Cell::new(false);
     let view = View {
+        account: &app.account().id,
         palette: app.palette,
         locale: app.locale,
         chat,
@@ -16601,6 +16610,7 @@ END:VCARD"
         let avatars = HashMap::new();
         let keyboard_navigation = std::cell::Cell::new(false);
         let view = View {
+            account: &app.account().id,
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
@@ -16738,7 +16748,7 @@ END:VCARD"
             };
             let (_, actions) = draw(&ctx, &conversation, vec![enter]);
             assert!(
-                matches!(actions.as_slice(), [Action::RecoverHistory(chat)] if chat == &view.chat.id),
+                matches!(actions.as_slice(), [Action::RecoverHistory { account, chat }] if account == view.account && chat == &view.chat.id),
                 "Enter on the focused link asks"
             );
 
@@ -17624,6 +17634,7 @@ mod reaction_tests {
         let keyboard_navigation = std::cell::Cell::new(false);
         let pins = pinned.then(|| HashSet::from([msg.id.clone()]));
         let view = View {
+            account: &app.account().id,
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,

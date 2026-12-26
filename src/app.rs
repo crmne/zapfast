@@ -6188,7 +6188,8 @@ impl App {
                         conversation.keep_place =
                             conversation.messages.first().map(|m| m.id.clone());
                     }
-                    self.backend.send(Command::RecoverHistory(chat));
+                    let before = conversation.recovery_oldest.clone();
+                    self.backend.send(Command::RecoverHistory { chat, before });
                 } else if live && connected && outcome == OlderOutcome::TimedOut {
                     self.toast(crate::i18n::gettext(
                         self.locale,
@@ -8115,7 +8116,10 @@ impl App {
             .first()
             .map(|oldest| oldest.id.clone());
         account.backend.send(if conversation.recovering_history {
-            Command::RecoverHistory(chat.to_owned())
+            Command::RecoverHistory {
+                chat: chat.to_owned(),
+                before: conversation.recovery_oldest.clone(),
+            }
         } else {
             Command::FetchOlder {
                 chat: chat.to_owned(),
@@ -10070,8 +10074,8 @@ impl App {
             Action::MarkAllRead => self.mark_all_read(),
             Action::MarkUnread(chat) => self.mark_unread(&chat),
             Action::LoadOlder { chat, explicit } => self.load_older(&chat, explicit),
-            Action::RecoverHistory(chat) => {
-                if !self.is_connected() {
+            Action::RecoverHistory { account, chat } => {
+                if self.account().id != account || !self.is_connected() {
                     return;
                 }
                 let Some(conversation) = self.conversations.get_mut(&chat) else {
@@ -10091,8 +10095,13 @@ impl App {
                 conversation.phone_answered = None;
                 self.fetch_older(&chat, true);
             }
-            Action::CancelHistoryRecovery(chat) => {
-                if let Some(conversation) = self.conversations.get_mut(&chat) {
+            Action::CancelHistoryRecovery { account, chat } => {
+                if let Some(conversation) = self
+                    .accounts
+                    .iter_mut()
+                    .find(|candidate| candidate.id == account)
+                    .and_then(|owner| owner.conversations.get_mut(&chat))
+                {
                     conversation.recovering_history = false;
                 }
             }
@@ -20794,12 +20803,15 @@ mod tests {
             conversation.complete = true;
             conversation.messages.push(message(chat, "anchor", 100));
             app.apply(
-                Action::RecoverHistory(chat.into()),
+                Action::RecoverHistory {
+                    account: app.account().id.clone(),
+                    chat: chat.into(),
+                },
                 &egui::Context::default(),
             );
             assert!(matches!(
                 commands.try_recv(),
-                Ok(Command::RecoverHistory(_))
+                Ok(Command::RecoverHistory { .. })
             ));
             events
                 .send(Event::ChatCleared {
@@ -20824,7 +20836,7 @@ mod tests {
             assert!(conversation.recovery_oldest.is_none());
             assert!(
                 !std::iter::from_fn(|| commands.try_recv().ok())
-                    .any(|cmd| matches!(cmd, Command::RecoverHistory(_)))
+                    .any(|cmd| matches!(cmd, Command::RecoverHistory { .. }))
             );
         }
     }
@@ -20837,14 +20849,23 @@ mod tests {
         app.backend = backend;
         let chat = "peer@s.whatsapp.net";
         let ctx = egui::Context::default();
-        let request = Action::RecoverHistory(chat.into());
+        let request = Action::RecoverHistory {
+            account: app.account().id.clone(),
+            chat: chat.into(),
+        };
         let conversation = app.conversations.entry(chat.into()).or_default();
         conversation.messages.push(message(chat, "anchor", 100));
         for (complete, loading) in [(false, false), (true, true)] {
             let conversation = app.conversations.get_mut(chat).unwrap();
             conversation.complete = complete;
             conversation.loading_older = loading;
-            app.apply(Action::RecoverHistory(chat.into()), &ctx);
+            app.apply(
+                Action::RecoverHistory {
+                    account: app.account().id.clone(),
+                    chat: chat.into(),
+                },
+                &ctx,
+            );
             assert!(!app.conversations[chat].recovering_history);
             assert!(commands.try_recv().is_err());
         }
@@ -20877,12 +20898,15 @@ mod tests {
             conversation.complete = true;
             conversation.messages.push(message(chat, "anchor", 100));
             app.apply(
-                Action::RecoverHistory(chat.into()),
+                Action::RecoverHistory {
+                    account: app.account().id.clone(),
+                    chat: chat.into(),
+                },
                 &egui::Context::default(),
             );
             assert!(matches!(
                 commands.try_recv(),
-                Ok(Command::RecoverHistory(_))
+                Ok(Command::RecoverHistory { .. })
             ));
             events
                 .send(Event::Messages {
@@ -20916,7 +20940,7 @@ mod tests {
                     cmd,
                     Command::LoadChat { .. }
                         | Command::FetchOlder { .. }
-                        | Command::RecoverHistory(_)
+                        | Command::RecoverHistory { .. }
                 ))
             );
         }
@@ -20954,7 +20978,7 @@ mod tests {
         assert!(app.conversations[chat].phone_exhausted);
         assert!(
             !std::iter::from_fn(|| commands.try_recv().ok())
-                .any(|cmd| matches!(cmd, Command::RecoverHistory(_)))
+                .any(|cmd| matches!(cmd, Command::RecoverHistory { .. }))
         );
     }
 
@@ -20987,8 +21011,10 @@ mod tests {
         app.handle_events();
         assert!(!app.conversations[chat].fetching_phone);
         assert!(
-            !std::iter::from_fn(|| commands.try_recv().ok())
-                .any(|cmd| matches!(cmd, Command::RecoverHistory(_) | Command::FetchOlder { .. }))
+            !std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(
+                cmd,
+                Command::RecoverHistory { .. } | Command::FetchOlder { .. }
+            ))
         );
     }
 
@@ -21013,10 +21039,9 @@ mod tests {
         assert!(app.conversations[chat].recovering_history);
         assert_eq!(app.conversations[chat].recovered_pages, 1);
         assert_eq!(app.conversations[chat].keep_place.as_deref(), Some("older"));
-        assert!(
-            std::iter::from_fn(|| commands.try_recv().ok())
-                .any(|command| matches!(command, Command::RecoverHistory(id) if id == chat))
-        );
+        assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(
+            |command| matches!(command, Command::RecoverHistory { chat: id, .. } if id == chat)
+        ));
     }
 
     #[test]
@@ -21040,7 +21065,7 @@ mod tests {
                 .unwrap();
             app.handle_events();
             let retries = std::iter::from_fn(|| commands.try_recv().ok())
-                .filter(|command| matches!(command, Command::RecoverHistory(_)))
+                .filter(|command| matches!(command, Command::RecoverHistory { .. }))
                 .count();
             assert_eq!(retries, usize::from(attempt < 5));
             assert_eq!(app.conversations[chat].recovering_history, attempt < 5);
@@ -21089,7 +21114,7 @@ mod tests {
         assert_eq!(conversation.recovery_timeouts, 1);
         assert!(
             !std::iter::from_fn(|| commands.try_recv().ok())
-                .any(|cmd| matches!(cmd, Command::RecoverHistory(_)))
+                .any(|cmd| matches!(cmd, Command::RecoverHistory { .. }))
         );
     }
 
@@ -21116,7 +21141,9 @@ mod tests {
         app.handle_events();
         assert_eq!(app.conversations[chat].recovered_pages, 1);
         assert_eq!(app.conversations[chat].recovery_timeouts, 0);
-        assert!(matches!(commands.try_recv(), Ok(Command::RecoverHistory(id)) if id == chat));
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::RecoverHistory { chat: id, .. }) if id == chat)
+        );
     }
 
     #[test]
@@ -21141,6 +21168,39 @@ mod tests {
     }
 
     #[test]
+    fn history_recovery_actions_belong_to_the_account_that_drew_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let chat = "shared@s.whatsapp.net";
+        let origin = app.account().id.clone();
+        for account in &mut app.accounts {
+            let conversation = account.conversations.entry(chat.into()).or_default();
+            conversation.complete = true;
+            conversation.recovering_history = true;
+        }
+        app.apply(Action::SwitchAccount(AccountId::parse("2").unwrap()), &ctx);
+        app.apply(
+            Action::CancelHistoryRecovery {
+                account: origin.clone(),
+                chat: chat.into(),
+            },
+            &ctx,
+        );
+        assert!(!app.accounts[0].conversations[chat].recovering_history);
+        assert!(app.accounts[1].conversations[chat].recovering_history);
+        app.conversations.get_mut(chat).unwrap().recovering_history = false;
+        app.apply(
+            Action::RecoverHistory {
+                account: origin,
+                chat: chat.into(),
+            },
+            &ctx,
+        );
+        assert!(!app.conversations[chat].recovering_history);
+    }
+
+    #[test]
     fn cancelling_history_recovery_stops_continuation_from_an_inflight_batch() {
         let mut app = app();
         app.link = LinkStatus::Connected;
@@ -21152,7 +21212,10 @@ mod tests {
             .or_default()
             .recovering_history = true;
         app.apply(
-            Action::CancelHistoryRecovery(chat.into()),
+            Action::CancelHistoryRecovery {
+                account: app.account().id.clone(),
+                chat: chat.into(),
+            },
             &egui::Context::default(),
         );
         assert!(!app.conversations[chat].recovering_history);
@@ -21166,7 +21229,7 @@ mod tests {
         app.handle_events();
         assert!(
             !std::iter::from_fn(|| commands.try_recv().ok())
-                .any(|command| matches!(command, Command::RecoverHistory(_)))
+                .any(|command| matches!(command, Command::RecoverHistory { .. }))
         );
     }
 

@@ -8326,7 +8326,7 @@ impl Worker {
                     if let Some(late) = self.late_older.remove(index) {
                         if late.purpose == HistoryPurpose::Prefetch {
                             self.prefetch.answered_late(&chat);
-                        } else if late.purpose == HistoryPurpose::Recovery && count > 0 {
+                        } else if count > 0 {
                             // A queued retry will start before the new archive
                             // minimum. Fill the intervening rows without
                             // completing that retry.
@@ -8415,7 +8415,7 @@ impl Worker {
                 && let Some(index) = self
                     .late_older
                     .iter()
-                    .position(|late| late.chat == chat && late.purpose == HistoryPurpose::Recovery)
+                    .position(|late| late.chat == chat && late.purpose != HistoryPurpose::Prefetch)
             {
                 // The older request may never answer. Keep this page as
                 // evidence for the retry if it is the only reply we get.
@@ -8551,6 +8551,46 @@ impl Worker {
                 ));
             }
         }
+    }
+
+    /// A late answer can reach the archive while a retry is queued, even
+    /// when reading that answer for display failed. Bridge the gap from
+    /// the transcript before advancing to the archive's oldest message.
+    fn recover_history(&mut self, chat: ChatId, before: Option<super::PageKey>) {
+        let boundary = before.as_ref().map(|(time, id)| (*time, id.as_str()));
+        match self.archive.messages(&chat, boundary, PAGE) {
+            Ok(mut messages) if !messages.is_empty() => {
+                let full = messages.len() == PAGE;
+                for message in &mut messages {
+                    self.polish(message);
+                }
+                self.emit(Event::Messages {
+                    chat: chat.clone(),
+                    messages,
+                    older: true,
+                    complete: false,
+                });
+                if full {
+                    self.emit(Event::OlderFetched {
+                        chat,
+                        more: true,
+                        outcome: OlderOutcome::Delivered,
+                    });
+                    return;
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                log::warn!("could not read older messages: {error}");
+                self.emit(Event::OlderFetched {
+                    chat,
+                    more: true,
+                    outcome: OlderOutcome::Failed,
+                });
+                return;
+            }
+        }
+        self.fetch_older(chat, HistoryPurpose::Recovery);
     }
 
     /// Asks the phone for messages before the archive's earliest one.
@@ -9166,9 +9206,7 @@ impl Worker {
                     },
                 );
             }
-            Command::RecoverHistory(chat) => {
-                self.fetch_older(chat, HistoryPurpose::Recovery);
-            }
+            Command::RecoverHistory { chat, before } => self.recover_history(chat, before),
             Command::ReloadHistory { chat, message } => self.reload_history(chat, message),
             Command::SetHistoryPrefetch { on, focused } => {
                 self.prefetch.configure(on, focused);
@@ -34453,10 +34491,40 @@ mod older_history_tests {
     }
 
     #[test]
-    fn late_recovery_rows_reach_the_view_without_settling_the_retry() {
-        for session in [Some("sent"), None] {
+    fn recovery_replays_a_late_page_after_a_failed_read() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
+        waiting(&mut worker, true);
+        worker.expire_older_requests();
+        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        drain(&events);
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO unavailable");
+        worker.answer_older(filed, Some("sent"));
+        assert_eq!(silences(&drain(&events)), [true]);
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE unavailable RENAME TO messages");
+        worker.recover_history(CHAT.into(), Some((100, "m100".into())));
+        assert!(
+            matches!(drain(&events).first(), Some(Event::Messages { messages, older: true, .. })
+            if messages.len() == 1 && messages[0].id == "m50")
+        );
+    }
+
+    #[test]
+    fn late_foreground_rows_reach_the_view_without_settling_the_recovery_retry() {
+        for (purpose, session) in [
+            (HistoryPurpose::Recovery, Some("sent")),
+            (HistoryPurpose::Recovery, None),
+            (HistoryPurpose::Automatic, None),
+            (HistoryPurpose::Scroll, None),
+            (HistoryPurpose::Repair, None),
+        ] {
             let (mut worker, events, _, _) = receipt_tests::worker();
             waiting(&mut worker, true);
+            worker.pending_older.get_mut(CHAT).unwrap().purpose = purpose;
             worker.expire_older_requests();
             drain(&events);
             asked(&mut worker, true, false, 2, Some("retry"));

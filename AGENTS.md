@@ -750,9 +750,11 @@ protocol. These notes are for coding agents and new contributors.
   past that marker. Each advancing page requests another, with up to five
   attempts per page on silence. A reply identified as late cannot complete a
   newer request. With no usable request id, a pending recovery retry gives
-  the first nonempty page to an earlier timed-out recovery for that chat.
+  the first nonempty page to an earlier timed-out foreground request for that chat.
   The rows appear immediately. If no clearer answer arrives by the retry's
   deadline, it gets credit only for rows before its own archive anchor.
+  Each recovery command carries the transcript's oldest row so the worker
+  can display any intervening archive rows before asking the phone again.
   Clearing the chat ends recovery on both sides.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps

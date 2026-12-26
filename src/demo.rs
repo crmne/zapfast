@@ -23217,15 +23217,21 @@ mod tests {
                 .iter()
                 .any(|(stop, _)| *stop == Stop::CancelHistoryRecovery)
         );
-        app.actions
-            .push(Action::CancelHistoryRecovery(chat.clone()));
+        let account = app.account().id.clone();
+        app.actions.push(Action::CancelHistoryRecovery {
+            account: account.clone(),
+            chat: chat.clone(),
+        });
         render(&mut app, &ctx);
         assert!(
             stops(&ctx)
                 .iter()
                 .any(|(stop, _)| *stop == Stop::HistoryLink)
         );
-        app.actions.push(Action::RecoverHistory(chat.clone()));
+        app.actions.push(Action::RecoverHistory {
+            account,
+            chat: chat.clone(),
+        });
         render(&mut app, &ctx);
         assert!(app.conversations[&chat].fetching_phone);
         for _ in 0..2 {

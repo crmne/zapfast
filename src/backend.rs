@@ -380,7 +380,11 @@ pub enum Command {
         explicit: bool,
     },
     /// One page of a reader-started recovery, even past a saved stop.
-    RecoverHistory(ChatId),
+    RecoverHistory {
+        chat: ChatId,
+        /// Oldest row displayed when the reader requested this page.
+        before: Option<PageKey>,
+    },
     /// Requests phone history immediately before an archived message to repair
     /// gaps or ordering inside an already loaded conversation.
     ReloadHistory {

@@ -12,7 +12,7 @@ pub fn respond(app: &mut App) {
             // Demo chats contain their whole history. Finish the same requests
             // as the worker so cancelling or retrying never leaves a spinner.
             Command::FetchOlder { chat, .. }
-            | Command::RecoverHistory(chat)
+            | Command::RecoverHistory { chat, .. }
             | Command::ReloadHistory { chat, .. } => {
                 app.backend.deliver_demo_event(Event::OlderFetched {
                     chat,
