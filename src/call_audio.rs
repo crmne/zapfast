@@ -137,6 +137,85 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
         .collect()
 }
 
+/// Taps of the speaker's filter: 3 ms of the call's audio, so 1.5 ms of delay.
+const SPEAKER_TAPS: usize = 48;
+/// The speaker filter's cutoff, as a fraction of the slower rate. Half is the band's edge, 8 kHz
+/// for a call, and it leaves the input samples themselves unchanged, which the echo reference
+/// relies on.
+const SPEAKER_CUTOFF: f64 = 0.5;
+
+/// Resamples the peer's voice for the speaker with a windowed sinc, keeping its place between
+/// frames.
+///
+/// Linear interpolation from 16 kHz takes about 4 dB off 6 kHz and 8 dB off 8 kHz, and adds images
+/// above them, which is what made voices sound dull.
+struct SpeakerResampler {
+    /// One filter for each position an output sample can take between two input samples.
+    phases: Vec<[f32; SPEAKER_TAPS]>,
+    /// Input advanced per output sample, in units of one phase.
+    step: usize,
+    phase: usize,
+    /// Input still to pass over: at a very low rate one step is longer than the buffer.
+    skip: usize,
+    input: Vec<f32>,
+}
+
+impl SpeakerResampler {
+    fn new(from: u32, to: u32) -> Self {
+        let (mut a, mut b) = (from, to);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let (step, count) = ((from / a) as usize, (to / a) as usize);
+        let cutoff = SPEAKER_CUTOFF * (f64::from(to) / f64::from(from)).min(1.0);
+        let taps = SPEAKER_TAPS as f64;
+        let phases = (0..count)
+            .map(|phase| {
+                let mut filter = [0.0_f64; SPEAKER_TAPS];
+                for (tap, weight) in filter.iter_mut().enumerate() {
+                    let x = tap as f64 - (taps / 2.0 - 1.0) - phase as f64 / count as f64;
+                    let turn = std::f64::consts::PI * 2.0 * cutoff * x;
+                    let sinc = if turn == 0.0 { 1.0 } else { turn.sin() / turn };
+                    *weight = sinc * (std::f64::consts::PI * x / taps).cos().powi(2);
+                }
+                let sum: f64 = filter.iter().sum();
+                filter.map(|weight| (weight / sum) as f32)
+            })
+            .collect();
+        Self {
+            phases,
+            step,
+            phase: 0,
+            skip: 0,
+            input: vec![0.0; SPEAKER_TAPS - 1],
+        }
+    }
+
+    fn process(&mut self, samples: &[f32]) -> Vec<f32> {
+        self.input.extend_from_slice(samples);
+        let count = self.phases.len();
+        let mut out = Vec::with_capacity(samples.len() * count / self.step + 1);
+        let mut at = self.skip;
+        while at + SPEAKER_TAPS <= self.input.len() {
+            let window = &self.input[at..at + SPEAKER_TAPS];
+            out.push(
+                window
+                    .iter()
+                    .zip(&self.phases[self.phase])
+                    .map(|(sample, weight)| sample * weight)
+                    .sum(),
+            );
+            self.phase += self.step;
+            at += self.phase / count;
+            self.phase %= count;
+        }
+        let passed = at.min(self.input.len());
+        self.skip = at - passed;
+        self.input.drain(..passed);
+        out
+    }
+}
+
 /// Turns device audio into whole engine frames.
 ///
 /// A device delivers whatever it likes per read; the engine only ever wants 960 samples at 16 kHz,
@@ -210,56 +289,37 @@ struct Layout {
     channels: u16,
 }
 
-/// Turns the engine's frames into the interleaved samples one speaker stream wants, carrying the
-/// interpolation from one frame into the next.
-///
-/// Converting each frame on its own left its last samples holding the frame's final value rather
-/// than leading into the next frame's first, so every frame boundary (16 a second) put a small step
-/// in the waveform, which is heard as crackle under the peer's voice. Here the last sample of a
-/// frame is kept and the next frame interpolates on from it, so the stream is continuous. The
-/// position is kept as a whole number of device-rate ticks, so an odd rate such as 44.1 kHz never
-/// drifts. The price is one engine sample (62.5 µs) of delay.
-#[derive(Debug)]
+/// Turns the engine's frames into the interleaved samples one speaker stream wants. The resampler
+/// carries on from one frame into the next, so a frame's edge puts no step in the waveform, which
+/// is heard as crackle under the peer's voice.
 struct Playback {
-    layout: Layout,
-    /// Where the next output sample lies after `last`, in `1 / layout.rate` of an input sample.
-    phase: u64,
-    /// The last engine sample converted, as `f32`.
-    last: f32,
+    channels: u16,
+    resampler: Option<SpeakerResampler>,
 }
 
 impl Playback {
     fn new(layout: Layout) -> Self {
         Self {
-            layout,
-            phase: 0,
-            last: 0.0,
+            channels: layout.channels.max(1),
+            resampler: (layout.rate != RATE && layout.rate != 0)
+                .then(|| SpeakerResampler::new(RATE, layout.rate)),
         }
     }
 
     /// Turns an engine frame into the interleaved samples this device wants.
     fn convert(&mut self, frame: &[i16]) -> Vec<f32> {
-        let channels = usize::from(self.layout.channels.max(1));
-        let to = u64::from(self.layout.rate.max(1));
-        let from = u64::from(RATE);
-        let capacity = (frame.len() as u64 * to / from + 1) as usize * channels;
-        let mut out = Vec::with_capacity(capacity);
-        let mut emit = |sample: f32| out.extend(std::iter::repeat_n(sample, channels));
-        for sample in frame {
-            let sample = f32::from(*sample) / f32::from(i16::MAX);
-            if to == from {
-                emit(sample);
-                continue;
-            }
-            while self.phase < to {
-                let fraction = self.phase as f32 / to as f32;
-                emit(self.last + (sample - self.last) * fraction);
-                self.phase += from;
-            }
-            self.phase -= to;
-            self.last = sample;
+        let mut mono: Vec<f32> = frame
+            .iter()
+            .map(|sample| f32::from(*sample) / f32::from(i16::MAX))
+            .collect();
+        if let Some(resampler) = &mut self.resampler {
+            mono = resampler.process(&mono);
         }
-        out
+        // The sinc's negative lobes can carry a full-scale peak past full scale.
+        mono.into_iter()
+            .map(|sample| sample.clamp(-1.0, 1.0))
+            .flat_map(|sample| std::iter::repeat_n(sample, usize::from(self.channels)))
+            .collect()
     }
 }
 
@@ -1866,12 +1926,12 @@ mod tests {
         }
 
         // An odd rate still yields the samples the device's own rate asks for, frame after frame.
-        let mut odd = Playback::new(Layout {
-            rate: 44_100,
-            channels: 1,
-        });
-        let played: usize = (0..50).map(|_| odd.convert(&frame).len()).sum();
-        assert_eq!(played, 50 * FRAME_SAMPLES * 44_100 / RATE as usize);
+        // One far below any real device's must not end the call's sound either.
+        for rate in [44_100, 301] {
+            let mut odd = Playback::new(Layout { rate, channels: 1 });
+            let played: usize = (0..50).map(|_| odd.convert(&frame).len()).sum();
+            assert_eq!(played, 50 * FRAME_SAMPLES * rate as usize / RATE as usize);
+        }
     }
 
     /// Frames played one after another join without a step: a tone split across frames comes out
@@ -1951,6 +2011,59 @@ mod tests {
         assert!(samples[2 * ramp / 2] > 0.4 && samples[2 * ramp / 2] < 0.6);
         assert!(samples[2 * ramp..].iter().all(|sample| *sample == 1.0));
         assert!(samples.windows(2).all(|pair| pair[1] >= pair[0]));
+    }
+
+    /// The peak the resampler builds between two full-scale samples stays inside full scale on its
+    /// way to the device.
+    #[test]
+    fn the_speaker_never_clips() {
+        let mut pulses = vec![0_i16; FRAME_SAMPLES];
+        for at in (0..FRAME_SAMPLES - 1).step_by(40) {
+            pulses[at] = i16::MAX;
+            pulses[at + 1] = i16::MAX;
+        }
+        let full: Vec<f32> = pulses
+            .iter()
+            .map(|s| f32::from(*s) / f32::from(i16::MAX))
+            .collect();
+        for rate in [44_100_u32, 48_000] {
+            let raw = SpeakerResampler::new(RATE, rate).process(&full);
+            assert!(
+                raw.iter().any(|sample| sample.abs() > 1.0),
+                "{rate} Hz: no overshoot"
+            );
+            let played = Playback::new(Layout { rate, channels: 2 }).convert(&pulses);
+            assert!(played.iter().all(|sample| sample.abs() <= 1.0), "{rate} Hz");
+        }
+    }
+
+    /// A 6 kHz tone crosses frame boundaries at nearly full level and without images, where linear
+    /// interpolation lost about 4 dB.
+    #[test]
+    fn the_speaker_keeps_the_top_of_the_voice() {
+        for rate in [44_100_u32, 48_000] {
+            let tone: Vec<f32> = (0..FRAME_SAMPLES * 20)
+                .map(|at| (std::f32::consts::TAU * 6_000.0 * at as f32 / RATE as f32).sin() * 0.5)
+                .collect();
+            let mut resampler = SpeakerResampler::new(RATE, rate);
+            let out: Vec<f32> = tone
+                .chunks(FRAME_SAMPLES)
+                .flat_map(|frame| resampler.process(frame))
+                .collect();
+            let settled = &out[out.len() / 2..];
+            let (mut sine, mut cosine, mut energy) = (0.0_f64, 0.0_f64, 0.0_f64);
+            for (at, sample) in settled.iter().enumerate() {
+                let angle = std::f64::consts::TAU * 6_000.0 * at as f64 / f64::from(rate);
+                sine += f64::from(*sample) * angle.sin();
+                cosine += f64::from(*sample) * angle.cos();
+                energy += f64::from(*sample).powi(2);
+            }
+            let count = settled.len() as f64;
+            let amplitude = 2.0 * sine.hypot(cosine) / count;
+            let residual = energy / count - amplitude.powi(2) / 2.0;
+            assert!(amplitude > 0.5 * 0.89, "{rate} Hz: amplitude {amplitude}");
+            assert!(residual < 0.125 * 0.001, "{rate} Hz: residual {residual}");
+        }
     }
 
     #[test]
