@@ -1102,7 +1102,9 @@ Right-click a chat to pin, favorite, archive, mark as unread, or mute it for
 eight hours, one week, or indefinitely. These changes also apply on your
 phone. **Clear chat** is in this menu and in the chat header's menu; it needs a
 connection and asks first. It clears messages on this computer and your phone,
-removes cached media from this computer, and keeps the chat. Media saved in
+removes cached media from this computer, and keeps the chat and its starred
+messages. Clearing a chat on the phone deletes its starred messages here too
+only if you chose that there. Media saved in
 your configured download folder stays there. **Delete chat** in
 the same menu also needs a connection and confirmation. A deleted chat keeps
 its mute, so if a new message brings it back it stays quiet. Groups and

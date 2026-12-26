@@ -1524,11 +1524,12 @@ fn confirm_clear_chat(app: &mut App, ui: &mut egui::Ui, id: &str) {
         "This clears every message in your chat with {name}, including downloaded media, on this computer and on your phone. The chat itself stays. It cannot be undone.",
     )
     .replace("{name}", &name);
+    let starred = crate::i18n::gettext(locale, "Starred messages are kept.");
     confirm_destructive(
         app,
         ui,
         &crate::i18n::gettext(locale, "Clear chat?"),
-        &[&body],
+        &[&body, &starred],
         &crate::i18n::gettext(locale, "Clear chat"),
         [Action::ClearChat(id.to_owned())],
     );
