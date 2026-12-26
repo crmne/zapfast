@@ -473,8 +473,12 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             });
         } else if let Some((first, last)) = editing.as_mut() {
             let mut submit = false;
+            // Both fields and the check fill the panel, whatever its width.
+            let row = ui.available_width().min(400.0);
+            let check = 18.0 + theme::ICON_BUTTON_PAD;
+            let field_width = (row - check) / 2.0 - ui.spacing().item_spacing.x;
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 288.0).max(0.0) / 2.0);
+                ui.add_space((ui.available_width() - row) / 2.0);
                 let name_field = |ui: &mut egui::Ui, buffer: &mut String, salt: &str, hint| {
                     let format = egui::TextFormat::simple(theme::semibold(15.0), palette.text);
                     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
@@ -503,8 +507,8 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                                     .font(theme::semibold(15.0))
                                     .text_color(palette.text)
                                     .frame(Frame::NONE)
-                                    .desired_width(108.0)
-                                    .align(egui::Align2([align, egui::Align::TOP]))
+                                    .desired_width(field_width - 20.0)
+                                    .align(egui::Align2([align, Align::Center]))
                                     .layouter(&mut layouter),
                             )
                             .bidi_hint(hint)
@@ -543,14 +547,17 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             // The same choice as for a new contact, starting from the last
             // one: without it, nothing said where a new name goes (#1716).
             let to_phone = crate::i18n::gettext(locale, "Also save to your phone's contacts");
-            ui.add_space(2.0);
-            super::mirror::in_place(ui, |ui| {
-                ui.add(egui::Checkbox::new(
-                    &mut app.new_contact_to_phone,
-                    crate::bidi::atom(&*to_phone),
-                ))
-            })
-            .bidi_name(&to_phone);
+            let below = egui::Layout::top_down(Align::Min);
+            ui.allocate_ui_with_layout(vec2(row, 0.0), below, |ui| {
+                ui.set_width(row);
+                super::mirror::in_place(ui, |ui| {
+                    ui.add(egui::Checkbox::new(
+                        &mut app.new_contact_to_phone,
+                        crate::bidi::atom(&*to_phone),
+                    ))
+                })
+                .bidi_name(&to_phone);
+            });
             if submit && !(first.trim().is_empty() && last.trim().is_empty()) {
                 saved = Some((first.trim().to_owned(), last.trim().to_owned()));
             }

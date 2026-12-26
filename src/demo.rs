@@ -12344,6 +12344,40 @@ mod tests {
         }
     }
 
+    /// The name editor stays inside the info panel, with the check at its end,
+    /// and the text sits in the middle of its field.
+    #[test]
+    fn the_name_editor_fits_the_info_panel() {
+        let (ctx, drawn) = painted_texts("info-rename");
+        let shown = |wanted: &str| {
+            let found = drawn.iter().rfind(|(text, _)| text == wanted);
+            found.map(|(_, at)| *at).expect(wanted)
+        };
+        // The section below starts at the panel's margin, and the number is
+        // centred between the two.
+        let left = shown("Media, links and docs").left();
+        let right = 2.0 * shown(&crate::util::phone("393331234567")).center().x - left;
+        let field = |salt: &str| {
+            let text = ctx.read_response(egui::Id::unique(salt)).unwrap().rect;
+            text.expand2(egui::vec2(10.0, 5.0))
+        };
+        let (first, last) = (field("contact-first"), field("contact-last"));
+        assert!((first.left() - left).abs() < 1.0, "{first:?} at {left}");
+        assert!((first.width() - last.width()).abs() < 1.0);
+        assert!(last.left() > first.right());
+        // The check mark's button and the gap before it come after the fields.
+        let end = last.right() + 38.0;
+        assert!((end - right).abs() < 1.0, "{last:?} up to {right}");
+        for (field, name) in [(first, "Ada"), (last, "Lovelace")] {
+            let (_, text) = drawn
+                .iter()
+                .find(|(text, at)| text == name && field.contains(at.center()))
+                .unwrap_or_else(|| panic!("no {name} in {field:?}"));
+            let off = text.center().y - field.center().y;
+            assert!(off.abs() < 1.0, "{name} is {off} off the middle");
+        }
+    }
+
     /// The linking screen's gear opens Settings with what works without an
     /// account, the proxy above all, and Back returns to the code. Unlinking
     /// from Settings goes to the linking screen instead of staying (#1705).
@@ -12373,8 +12407,7 @@ mod tests {
             assert!(!has(&labels(&mut app, gone), gone), "{gone}");
         }
         assert!(!app.is_linked());
-        app.actions
-            .push(crate::model::Action::Open(Page::Chats));
+        app.actions.push(crate::model::Action::Open(Page::Chats));
         render(&mut app, &ctx);
         assert!(has(
             &accessible_labels(&mut app, &ctx),
