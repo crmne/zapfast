@@ -651,6 +651,12 @@ pub enum Command {
     RefreshCallDevices,
     /// Reads the account's call entries for the Calls page.
     LoadCallLog,
+    /// Hide one call from this account's local Calls list.
+    RemoveCallLogEntry {
+        chat: ChatId,
+        message: String,
+        session: u64,
+    },
     /// Clears this account’s Calls page on this computer, not its chat entries.
     ClearCallLog {
         through: i64,
@@ -1528,6 +1534,11 @@ pub enum Event {
         error: Option<String>,
     },
     Link(LinkStatus),
+    /// An unlink was not completed; the app lock must stay in place.
+    UnlinkFailed {
+        message: String,
+        cleanup_started: bool,
+    },
     /// Linked account identity.
     Me {
         id: String,
@@ -1918,6 +1929,7 @@ pub enum Event {
         session: u64,
     },
     CallLogClearFailed,
+    CallLogRemoveFailed,
     /// The account's status updates, newest first, for the Updates page.
     Statuses(Vec<StatusUpdate>),
     /// Our status post `attempt` went out: its draft can go.

@@ -70,6 +70,7 @@ mod star_recovery;
 mod statuses;
 mod sticker_pace;
 mod stickers;
+mod unlink_cleanup;
 mod wasa_recovery;
 #[cfg(test)]
 mod write_batching;
@@ -1239,7 +1240,11 @@ fn newest_device_preferences(
 fn keep_locked_setting(kept: &mut VecDeque<Command>, command: Command) {
     if matches!(
         command,
-        Command::SetDownloadFolder(_) | Command::SetKeepChatsArchived(_)
+        Command::SetDownloadFolder(_)
+            | Command::SetKeepChatsArchived(_)
+            | Command::SetOnline(_)
+            | Command::SetHistoryPrefetch { .. }
+            | Command::SetChatExportAllowed(_)
     ) {
         kept.retain(|older| std::mem::discriminant(older) != std::mem::discriminant(&command));
         kept.push_back(command);
@@ -1276,20 +1281,48 @@ pub async fn run(
     // Likewise the window's other settings, handed to the worker first.
     let mut locked_settings = VecDeque::new();
     let archive = loop {
-        let path = dirs.archive_db();
-        let opened = tokio::task::spawn_blocking(move || Archive::open(&path)).await;
+        let account = dirs.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            let archive = Archive::open(&account.archive_db())?;
+            // Do not read or emit the old account's archive after a restart
+            // interrupted its unlink.
+            let cleanup = unlink_cleanup::finish(&account, &archive, false);
+            Ok((archive, cleanup))
+        })
+        .await;
         match opened {
-            Ok(Ok(archive)) => break archive,
+            Ok(Ok((archive, Ok(finished)))) => {
+                if finished {
+                    let _ = events.send(Event::Link(LinkStatus::LoggedOut));
+                    waker.wake();
+                }
+                break archive;
+            }
             result => {
-                let status = match result {
-                    Ok(Err(error)) => archive_status(locale, &error),
-                    Err(_) => LinkStatus::Failed(
-                        crate::i18n::gettext(locale, "Archive unlock worker failed").into_owned(),
+                let (status, cleanup_pending) = match result {
+                    Ok(Ok((_, Err(error)))) => {
+                        log::warn!("could not finish pending unlink: {error:#}");
+                        (LinkStatus::Failed(unlink_retry_message(locale)), true)
+                    }
+                    Ok(Err(error)) => (archive_status(locale, &error), false),
+                    Err(_) => (
+                        LinkStatus::Failed(
+                            crate::i18n::gettext(locale, "Archive unlock worker failed")
+                                .into_owned(),
+                        ),
+                        false,
                     ),
-                    Ok(Ok(_)) => unreachable!(),
+                    Ok(Ok((_, Ok(_)))) => unreachable!(),
                 };
+                let key_lost = matches!(status, LinkStatus::KeyLost(_));
                 if let LinkStatus::Failed(error) | LinkStatus::KeyLost(error) = &status {
                     log::error!("could not unlock the message archive: {error}");
+                }
+                if let (true, LinkStatus::Failed(message)) = (cleanup_pending, &status) {
+                    let _ = events.send(Event::UnlinkFailed {
+                        message: message.clone(),
+                        cleanup_started: true,
+                    });
                 }
                 let _ = events.send(Event::Link(status));
                 waker.wake();
@@ -1298,7 +1331,16 @@ pub async fn run(
                 loop {
                     match inbox.recv().await {
                         Some(Command::Reconnect) => break,
-                        Some(Command::StartOverArchive) => {
+                        Some(Command::Unlink) if cleanup_pending => break,
+                        Some(Command::Unlink) => {
+                            let _ = events.send(Event::UnlinkFailed {
+                                message: unlink_retry_message(locale),
+                                cleanup_started: false,
+                            });
+                            waker.wake();
+                            break;
+                        }
+                        Some(Command::StartOverArchive) if key_lost => {
                             match set_aside_unreadable_archive(&dirs) {
                                 Ok(kept) => log::warn!(
                                     "set aside an unreadable archive as {}",
@@ -1423,6 +1465,9 @@ pub async fn run(
                 .is_ok());
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
+        call_log_refresh_pending: false,
+        unlink_cleanup_pending: false,
+        unlink_download_folder: None,
         locale,
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
@@ -1827,6 +1872,14 @@ async fn presence_target(client: &Client, jid: Jid) -> Jid {
     }
 }
 
+fn unlink_retry_message(locale: crate::i18n::Locale) -> String {
+    crate::i18n::gettext(
+        locale,
+        "Couldn't finish unlinking. Retry to clear this desktop's data.",
+    )
+    .into_owned()
+}
+
 /// Renames an archive whose key is gone, with its SQLite side files, and
 /// removes the linked session so the next link replays history into a new
 /// archive. Nothing is deleted from the archive: restoring the original
@@ -2056,6 +2109,12 @@ struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
     cache_drops_after_commit: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    /// A Calls snapshot requested while archive writes could still roll back.
+    call_log_refresh_pending: bool,
+    /// Remembers a logout even if its durable marker could not yet be written.
+    unlink_cleanup_pending: bool,
+    /// Apply the newest folder only after the old account state is gone.
+    unlink_download_folder: Option<Option<PathBuf>>,
     /// The language of the words the worker itself shows the person: file
     /// dialog titles and failure texts. The interface's, sent at start and
     /// whenever the setting changes.
@@ -4023,6 +4082,10 @@ impl Worker {
     }
 
     async fn start_bot(&mut self) {
+        if let Err(error) = self.finish_unlink_cleanup() {
+            self.report_unlink_failure(&error);
+            return;
+        }
         let path = self.dirs.session_db();
         if matches!(path.try_exists(), Ok(false))
             && let Err(error) = self.archive.reset_call_log_state()
@@ -4157,6 +4220,17 @@ impl Worker {
             log::warn!("the download folder is unavailable; using the cache");
         }
         self.dirs.media_cache_dir()
+    }
+
+    fn apply_download_folder(&mut self, folder: Option<PathBuf>) {
+        // Interrupted downloads leave hidden staging files behind.
+        if let Some(folder) = &folder
+            && self.cleaned_download_folders.insert(folder.clone())
+        {
+            discard_attachment_staging(folder);
+            download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
+        }
+        self.download_folder = folder;
     }
 
     fn set_online(&mut self, online: bool) {
@@ -4437,8 +4511,8 @@ impl Worker {
             .archive
             .group_messages_received_by(&format!("{lid}@lid"))
             .unwrap_or_default();
-        let changed = match self.archive.put_lid(lid, pn) {
-            Ok(changed) => changed,
+        let merged = match self.archive.put_lid(lid, pn) {
+            Ok(merged) => merged,
             Err(error) => {
                 log::warn!("could not remember an id mapping: {error}");
                 return;
@@ -4464,10 +4538,13 @@ impl Worker {
             }
             removed
         });
-        if changed || blocks_changed {
+        if merged.chats_changed || blocks_changed {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
+        }
+        if merged.hidden_calls_copied {
+            self.emit_call_log();
         }
         if statuses_moved {
             self.emit_statuses();
@@ -5807,7 +5884,38 @@ impl Worker {
         self.emit(self.me_event());
     }
 
+    fn report_unlink_failure(&mut self, error: &anyhow::Error) {
+        log::warn!("could not finish unlinking: {error:#}");
+        let message = unlink_retry_message(self.locale);
+        self.emit(Event::UnlinkFailed {
+            message: message.clone(),
+            cleanup_started: true,
+        });
+        self.set_status(LinkStatus::Failed(message));
+    }
+
+    fn finish_unlink_cleanup(&mut self) -> anyhow::Result<()> {
+        if unlink_cleanup::finish(&self.dirs, &self.archive, self.unlink_cleanup_pending)? {
+            let _ = self
+                .archive
+                .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
+            self.unlink_cleanup_pending = false;
+            if let Some(folder) = self.unlink_download_folder.take() {
+                self.apply_download_folder(folder);
+            }
+            self.set_status(LinkStatus::LoggedOut);
+            self.emit_stickers();
+        }
+        Ok(())
+    }
+
     async fn on_logged_out(&mut self) {
+        self.unlink_cleanup_pending = true;
+        if !unlink_cleanup::has_intent(&self.dirs, &self.archive).unwrap_or(false)
+            && let Err(error) = unlink_cleanup::record(&self.dirs, &self.archive)
+        {
+            log::warn!("could not record pending unlink: {error:#}");
+        }
         self.stop_chat_export().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
@@ -5831,12 +5939,7 @@ impl Worker {
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
         self.stop_bot().await;
-        if let Err(error) = self.archive.clear() {
-            log::warn!("could not clear the archive: {error}");
-        }
-        let _ = self
-            .archive
-            .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
+
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
@@ -5903,19 +6006,9 @@ impl Worker {
         self.pair_code = None;
         self.pairing_phone = None;
         self.set_syncing(false);
-        let session = self.dirs.session_db();
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut path = session.clone().into_os_string();
-            path.push(suffix);
-            let _ = std::fs::remove_file(path);
-        }
-        let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
-        let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
-        let _ = std::fs::remove_dir_all(self.dirs.sticker_cache_dir());
-        self.emit_stickers();
         self.emit(Event::Chats(Vec::new()));
-        self.emit_labels();
-        self.emit_communities();
+        self.emit(Event::Labels(Vec::new()));
+        self.emit(Event::Communities(Vec::new()));
         self.emit(Event::Drafts(Vec::new()));
         self.privacy_ready = false;
         self.privacy_confirmed = false;
@@ -5937,8 +6030,11 @@ impl Worker {
         self.privacy_warned = false;
         self.privacy_recovering = false;
         self.privacy_retry = Instant::now();
-        self.set_status(LinkStatus::LoggedOut);
-        // Recreate the store so the next connection starts linking.
+        if let Err(error) = self.finish_unlink_cleanup() {
+            self.report_unlink_failure(&error);
+            return;
+        }
+        // Recreate the store only after the previous link's data is gone.
         self.start_bot().await;
     }
 
@@ -7679,7 +7775,7 @@ impl Worker {
         }
     }
 
-    fn close_batch(&self, batched: bool) {
+    fn close_batch(&mut self, batched: bool) {
         if !batched {
             return;
         }
@@ -7694,6 +7790,11 @@ impl Worker {
             Err(error) => {
                 log::warn!("could not commit a batch of archive writes: {error}");
             }
+        }
+        // A nested savepoint can release without the outer batch committing.
+        // On rollback, read what actually remains rather than what was staged.
+        if self.call_log_refresh_pending && !self.archive.in_batch() {
+            self.emit_call_log();
         }
     }
 
@@ -8641,6 +8742,31 @@ impl Worker {
 
     /// Applies a UI or task command after checking current send permissions.
     async fn handle_command(&mut self, command: Command) {
+        // A failed unlink can leave the previous archive intact. Until
+        // cleanup succeeds, queued view requests must not reopen its data.
+        if self.unlink_cleanup_pending {
+            if let Command::SetDownloadFolder(folder) = command {
+                self.unlink_download_folder = Some(folder);
+                return;
+            }
+            if !matches!(
+                &command,
+                Command::Reconnect
+                    | Command::Relink
+                    | Command::Unlink
+                    | Command::RemoveAccount
+                    | Command::SetLocale(_)
+                    | Command::SetPreferredDevices(_)
+                    | Command::SetKeepChatsArchived(_)
+                    | Command::SetOnline(_)
+                    | Command::SetHistoryPrefetch { .. }
+                    | Command::SetChatExportAllowed(_)
+                    | Command::SetProxy(_)
+                    | Command::Shutdown
+            ) {
+                return;
+            }
+        }
         let destination = match &command {
             Command::SendText { chat, .. }
             | Command::ReplyInteractive { chat, .. }
@@ -8746,6 +8872,15 @@ impl Worker {
                 self.emit_call_devices().await;
             }
             Command::LoadCallLog => self.emit_call_log(),
+            Command::RemoveCallLogEntry {
+                chat,
+                message,
+                session,
+            } => {
+                if session == self.account_session {
+                    self.remove_call_log_entry(&chat, &message);
+                }
+            }
             Command::ClearCallLog { through, session } => {
                 if session == self.account_session {
                     self.clear_call_log(through);
@@ -9261,16 +9396,7 @@ impl Worker {
                 }
             }
             Command::SetPreferredDevices(devices) => self.preferred_devices = devices,
-            Command::SetDownloadFolder(folder) => {
-                // Interrupted downloads leave hidden staging files behind.
-                if let Some(folder) = &folder
-                    && self.cleaned_download_folders.insert(folder.clone())
-                {
-                    discard_attachment_staging(folder);
-                    download_folders::discard_staging(folder, &self.dirs.id, self.me_pn.as_deref());
-                }
-                self.download_folder = folder;
-            }
+            Command::SetDownloadFolder(folder) => self.apply_download_folder(folder),
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
@@ -10776,6 +10902,22 @@ impl Worker {
                 }
             },
             Command::Unlink => {
+                if self.unlink_cleanup_pending {
+                    self.start_bot().await;
+                    return;
+                }
+                if let Err(error) = unlink_cleanup::record(&self.dirs, &self.archive) {
+                    log::warn!("could not record pending unlink: {error:#}");
+                    self.emit(Event::UnlinkFailed {
+                        message: crate::i18n::gettext(
+                            self.locale,
+                            "Couldn't start unlinking. Please try again.",
+                        )
+                        .into_owned(),
+                        cleanup_started: false,
+                    });
+                    return;
+                }
                 let answered = if let Some(client) = self.client.clone() {
                     // The logged-out event clears this side either way; a
                     // phone that never confirmed may still list the device.
@@ -25166,6 +25308,9 @@ mod receipt_tests {
             std::env::temp_dir().join(format!("zapfast-worker-test-{}-{n}", std::process::id()));
         let worker = Worker {
             cache_drops_after_commit: Default::default(),
+            call_log_refresh_pending: false,
+            unlink_cleanup_pending: false,
+            unlink_download_folder: None,
             locale: crate::i18n::Locale::default(),
             privacy_ready: true,
             privacy_confirmed: true,
@@ -29158,6 +29303,90 @@ mod receipt_tests {
             matches!(worker.status, LinkStatus::Connecting),
             "registered session must enter Connecting, got {:?}",
             worker.status
+        );
+        assert_eq!(
+            worker.archive.meta("call_removals_current_link").unwrap(),
+            None,
+            "opening an existing link must not require writing Calls preferences"
+        );
+        worker.stop_bot().await;
+    }
+
+    #[test]
+    fn a_persisted_unlink_marker_resumes_cleanup_before_startup() {
+        let (worker, _events, _commands, _wa) = worker();
+        let session = worker.dirs.session_db();
+        std::fs::create_dir_all(&worker.dirs.state).unwrap();
+        std::fs::write(&session, b"old session").unwrap();
+        let key = [53; 32];
+        {
+            let archive =
+                Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key).unwrap();
+            archive.set_meta("me_pn", "old-account").unwrap();
+            unlink_cleanup::record(&worker.dirs, &archive).unwrap();
+        }
+        let archive = Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key).unwrap();
+        assert!(unlink_cleanup::finish(&worker.dirs, &archive, false).unwrap());
+        assert!(!session.exists());
+        assert!(archive.meta("me_pn").unwrap().is_none());
+        assert!(!unlink_cleanup::finish(&worker.dirs, &archive, false).unwrap());
+    }
+
+    #[test]
+    fn unlink_does_not_erase_a_replacement_session() {
+        let (worker, _events, _commands, _wa) = worker();
+        let session = worker.dirs.session_db();
+        std::fs::create_dir_all(&worker.dirs.state).unwrap();
+        std::fs::write(&session, b"old session").unwrap();
+        unlink_cleanup::record(&worker.dirs, &worker.archive).unwrap();
+        std::fs::rename(&session, session.with_extension("old")).unwrap();
+        std::fs::write(&session, b"replacement session").unwrap();
+        worker.archive.set_meta("me_pn", "replacement").unwrap();
+        assert!(unlink_cleanup::finish(&worker.dirs, &worker.archive, false).is_err());
+        assert_eq!(std::fs::read(&session).unwrap(), b"replacement session");
+        assert_eq!(
+            worker.archive.meta("me_pn").unwrap().as_deref(),
+            Some("replacement")
+        );
+    }
+
+    #[tokio::test]
+    async fn unlink_cleanup_failure_blocks_relink_until_retry() {
+        let (mut worker, events, _commands, _wa) = worker();
+        let session = worker.dirs.session_db();
+        // An unexpected directory at the session path makes file removal
+        // fail consistently, without relying on platform permission defaults.
+        std::fs::create_dir_all(&session).unwrap();
+        worker.on_logged_out().await;
+
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert!(worker.client.is_none());
+        assert!(worker.unlink_cleanup_pending);
+        assert!(worker.archive.unlink_state().unwrap().is_some());
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::LoggedOut)))
+        );
+        let downloads = worker.dirs.cache.join("download fixture");
+        worker
+            .handle_command(Command::SetDownloadFolder(Some(downloads.clone())))
+            .await;
+        assert_ne!(worker.download_folder.as_ref(), Some(&downloads));
+        worker.handle_command(Command::Reconnect).await;
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert!(worker.client.is_none());
+
+        std::fs::remove_dir(&session).unwrap();
+        worker.handle_command(Command::Unlink).await;
+        assert!(matches!(worker.status, LinkStatus::Unlinked { .. }));
+        assert!(!worker.unlink_cleanup_pending);
+        assert!(worker.archive.unlink_state().unwrap().is_none());
+        assert_eq!(worker.download_folder.as_ref(), Some(&downloads));
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::LoggedOut)))
         );
         worker.stop_bot().await;
     }
@@ -33462,7 +33691,7 @@ mod missing_attachment_tests {
 
     #[test]
     fn a_revoke_takes_its_cached_file_once_the_batch_commits() {
-        let (worker, _, _, _) = receipt_tests::worker();
+        let (mut worker, _, _, _) = receipt_tests::worker();
         let cache = worker.dirs.media_cache_dir();
         std::fs::create_dir_all(&cache).unwrap();
         let file = cache.join("revoked.jpg");

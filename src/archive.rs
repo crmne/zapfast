@@ -67,6 +67,12 @@ pub struct ArchivedSticker {
     pub raw: Option<Vec<u8>>,
 }
 
+/// Which views may need a new snapshot after merging a privacy id.
+pub(crate) struct LidMerge {
+    pub chats_changed: bool,
+    pub hidden_calls_copied: bool,
+}
+
 pub struct Archive {
     connection: Connection,
 }
@@ -157,6 +163,11 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, timestamp);
 CREATE TABLE IF NOT EXISTS cleared_calls (
+    chat TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (chat, id)
+);
+CREATE TABLE IF NOT EXISTS hidden_call_entries (
     chat TEXT NOT NULL,
     id TEXT NOT NULL,
     PRIMARY KEY (chat, id)
@@ -1707,7 +1718,7 @@ impl Archive {
 
     /// Stores a privacy id mapping and reconciles history already filed under
     /// the privacy id with the canonical phone-number chat.
-    pub fn put_lid(&self, lid: &str, pn: &str) -> Result<bool> {
+    pub(crate) fn put_lid(&self, lid: &str, pn: &str) -> Result<LidMerge> {
         let transaction = Batch::begin(&self.connection)?;
         let lid_chat = format!("{lid}@lid");
         let phone_chat = format!("{pn}@s.whatsapp.net");
@@ -1841,6 +1852,11 @@ impl Archive {
              SELECT ?2, id FROM cleared_calls WHERE chat = ?1",
             params![lid_chat, phone_chat],
         )?;
+        let copied_hidden_calls = transaction.execute(
+            "INSERT OR IGNORE INTO hidden_call_entries (chat, id)
+             SELECT ?2, id FROM hidden_call_entries WHERE chat = ?1",
+            params![lid_chat, phone_chat],
+        )?;
         Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
         self.settle_duplicates(&phone_chat, copies, Reactions::Kept)?;
         transaction.execute(
@@ -1948,7 +1964,10 @@ impl Archive {
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
+        Ok(LidMerge {
+            chats_changed: changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0,
+            hidden_calls_copied: copied_hidden_calls > 0,
+        })
     }
 
     /// How many distinct messages the unread counts of `from` and `to` cover,
@@ -3799,11 +3818,62 @@ impl Archive {
         Ok(())
     }
 
+    // Unlinking is off the sync hot path. NORMAL mode is fine for rebuilt chat
+    // state, but a power loss must not roll back a completed unlink decision.
+    fn durable_unlink<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
+        let previous: i64 = self
+            .connection
+            .pragma_query_value(None, "synchronous", |r| r.get(0))?;
+        self.connection.pragma_update(None, "synchronous", "FULL")?;
+        let result = change();
+        let restored = self.connection.pragma_update(None, "synchronous", previous);
+        match result {
+            Ok(value) => restored.map(|()| value),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn unlink_state(&self) -> Result<Option<String>> {
+        self.meta("unlink_cleanup_v1")
+    }
+
+    pub(crate) fn record_unlink(&self, generation: &str) -> Result<()> {
+        self.durable_unlink(|| self.set_meta("unlink_cleanup_v1", generation))
+    }
+
+    /// Clear the archive and persist the cleanup decision in the same commit.
+    pub(crate) fn clear_for_unlink(&self, generation: &str) -> Result<()> {
+        self.durable_unlink(|| {
+            let batch = Batch::begin(&self.connection)?;
+            Self::clear_rows(&batch)?;
+            batch.execute(
+                "INSERT INTO meta (key, value) VALUES ('unlink_cleanup_v1', ?1)",
+                [generation],
+            )?;
+            batch.commit()
+        })
+    }
+
+    pub(crate) fn complete_unlink(&self) -> Result<()> {
+        self.durable_unlink(|| {
+            self.connection
+                .execute("DELETE FROM meta WHERE key = 'unlink_cleanup_v1'", [])?;
+            Ok(())
+        })
+    }
+
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
-        self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
-        )
+        let batch = Batch::begin(&self.connection)?;
+        Self::clear_rows(&batch)?;
+        batch.commit()
+    }
+
+    fn clear_rows(batch: &Connection) -> Result<()> {
+        batch.execute_batch(
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM hidden_call_entries; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+        )?;
+        Ok(())
     }
 }
 
@@ -5703,7 +5773,7 @@ pub(crate) mod tests {
         // The phone-number chat exists and is not muted.
         archive.ensure_chat(phone, "Fixture").unwrap();
         assert!(
-            archive.put_lid("42", "15550000000").unwrap(),
+            archive.put_lid("42", "15550000000").unwrap().chats_changed,
             "restoring the mute is a change the chat list must hear about"
         );
         assert_eq!(archive.chat(phone).unwrap().unwrap().muted_until, Some(0));
@@ -6225,7 +6295,7 @@ pub(crate) mod tests {
             .unwrap();
         archive.set_draft(lid, "unsent", 100).unwrap();
 
-        assert!(archive.put_lid("9", "1").unwrap());
+        assert!(archive.put_lid("9", "1").unwrap().chats_changed);
 
         let messages = archive.messages(phone, None, 50).unwrap();
         assert_eq!(messages.len(), 3);
@@ -6974,7 +7044,7 @@ pub(crate) mod tests {
             .connection
             .execute_batch("DROP TRIGGER refuse_delete")
             .unwrap();
-        assert!(archive.put_lid("9", "1").unwrap());
+        assert!(archive.put_lid("9", "1").unwrap().chats_changed);
         assert!(archive.message_removed(chat, "removed").unwrap());
         assert!(archive.message(chat, "removed").unwrap().is_none());
         assert!(archive.message(chat, "kept").unwrap().is_some());
@@ -7029,6 +7099,54 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn unlink_archive_clear_rolls_back_if_call_removals_cannot_be_deleted() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "kept", 200, true), None)
+            .unwrap();
+        archive.set_meta("me_pn", "fixture-account").unwrap();
+        archive
+            .connection
+            .execute_batch(
+                "INSERT INTO cleared_calls (chat, id) VALUES ('fixture', 'cleared');
+             INSERT INTO hidden_call_entries (chat, id) VALUES ('fixture', 'hidden');
+             CREATE TRIGGER refuse_unlink BEFORE DELETE ON hidden_call_entries
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+            )
+            .unwrap();
+        let count = |sql| {
+            archive
+                .connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+
+        archive.record_unlink("original").unwrap();
+        assert!(archive.clear_for_unlink("original").is_err());
+        assert_eq!(archive.unlink_state().unwrap().as_deref(), Some("original"));
+        assert_eq!(count("SELECT COUNT(*) FROM cleared_calls"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM hidden_call_entries"), 1);
+        assert!(archive.message(chat, "kept").unwrap().is_some());
+        assert_eq!(
+            archive.meta("me_pn").unwrap().as_deref(),
+            Some("fixture-account")
+        );
+
+        archive
+            .connection
+            .execute_batch("DROP TRIGGER refuse_unlink;")
+            .unwrap();
+        archive.clear_for_unlink("original").unwrap();
+        assert_eq!(archive.unlink_state().unwrap().as_deref(), Some("original"));
+        assert_eq!(count("SELECT COUNT(*) FROM cleared_calls"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM hidden_call_entries"), 0);
+        assert!(archive.message(chat, "kept").unwrap().is_none());
+        assert!(archive.meta("me_pn").unwrap().is_none());
     }
 
     /// Failed unlink cleanup cannot make old requests recoverable by another account.

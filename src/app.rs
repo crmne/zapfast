@@ -1259,6 +1259,10 @@ pub struct App {
     /// The app lock: whether the window shows only the lock screen, the
     /// inactivity count, and the Settings password form.
     pub app_lock: crate::app_lock::AppLock,
+    /// Password recovery must receive successful cleanup from every account.
+    /// Retain accounts that failed so retry doesn't unlink those already done.
+    app_lock_unlink: HashMap<AccountId, UnlinkAttempt>,
+    app_lock_unlink_error: Option<String>,
     /// Spoken announcements for screen readers, emitted every frame.
     pub announcer: crate::announcer::Announcer,
     /// Whether "Connection lost" was announced, so the way back is announced
@@ -1266,6 +1270,12 @@ pub struct App {
     announced_offline: bool,
     /// "Connecting" is spoken once per offline episode, not on every retry.
     announced_connecting: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnlinkAttempt {
+    Pending,
+    Retry,
 }
 
 /// A message that flashes after a jump to it, as WhatsApp does.
@@ -2250,6 +2260,8 @@ impl App {
             pending_notifications: Vec::new(),
             badge: None,
             app_lock,
+            app_lock_unlink: HashMap::new(),
+            app_lock_unlink_error: None,
             announcer: Default::default(),
             announced_offline: false,
             announced_connecting: false,
@@ -4990,6 +5002,10 @@ impl App {
                 self.apply_backend_event(Event::Chats(chats), live);
             }
             Event::Link(status) => self.handle_link(status, live),
+            Event::UnlinkFailed {
+                message,
+                cleanup_started,
+            } => self.handle_unlink_failed(message, cleanup_started, live),
             Event::Me {
                 id,
                 lid,
@@ -5048,6 +5064,14 @@ impl App {
                 self.call_log = entries;
                 self.call_log_loaded = true;
                 self.call_log_session = Some(session);
+            }
+            Event::CallLogRemoveFailed => {
+                if !self.events_hidden {
+                    self.toast_error(crate::i18n::gettext(
+                        self.locale,
+                        "Couldn't remove the call.",
+                    ));
+                }
             }
             Event::CallLogClearFailed => {
                 if !self.events_hidden {
@@ -6683,6 +6707,10 @@ impl App {
 
     /// Updates one account's link state, discarding its drafts when it is unlinked.
     fn handle_link(&mut self, status: LinkStatus, live: bool) {
+        self.handle_link_state(status, live, true);
+    }
+
+    fn handle_link_state(&mut self, status: LinkStatus, live: bool, cleanup_complete: bool) {
         // Only a drop after being connected is news; the startup sequence
         // (Starting, Connecting, Connected) stays silent. An account that is
         // not on screen is never announced.
@@ -6757,6 +6785,10 @@ impl App {
                 self.poll_creating = false;
                 self.poll_draft = Default::default();
                 self.clear_account_notifications(&account);
+                self.me = None;
+                self.me_lid = None;
+                self.me_name = None;
+                self.me_about = None;
                 self.chats.clear();
                 self.forward_titles.borrow_mut().clear();
                 self.conversations.clear();
@@ -6800,7 +6832,17 @@ impl App {
                     self.dialog = None;
                 }
                 self.unsent_voice = None;
+                if matches!(
+                    &self.dialog,
+                    Some(Dialog::ConfirmRemoveCallLogEntry { account: id, .. })
+                        if id == &account
+                ) {
+                    self.dialog = None;
+                }
                 // So do the status feed, its viewer and the composer's draft.
+                self.stickers.clear();
+                self.stickers_received.clear();
+                self.stickers_pending = false;
                 self.statuses.clear();
                 self.statuses_loaded = false;
                 self.status_viewer = None;
@@ -6830,12 +6872,11 @@ impl App {
                     self.viewer_media_chat = None;
                     self.viewer_media_state.clear();
                 }
-                self.link = status;
-                // The password guarded chats that are gone now; a forgotten
-                // one is recovered exactly this way, once no number remains.
-                if !self.any_linked() {
-                    self.forget_app_lock();
+                if !cleanup_complete {
+                    return;
                 }
+                self.link = status;
+                self.account_unlink_finished();
                 self.toast_error(crate::i18n::gettext(
                     self.locale,
                     "This device was unlinked from your phone",
@@ -6848,6 +6889,74 @@ impl App {
             _ => {}
         }
         self.link = status;
+    }
+
+    fn account_unlink_finished(&mut self) {
+        let id = self.account().id.clone();
+        if self.app_lock_unlink.remove(&id).is_some() {
+            if self.app_lock_unlink.is_empty() {
+                self.forget_app_lock();
+            }
+            return;
+        }
+        // Outside password recovery, an empty chat list alone does not
+        // prove the other account's protected data is gone. A worker may
+        // still be opening its archive, or may have failed to clear it.
+        if self.app_lock_unlink.is_empty()
+            && self.accounts.iter().all(|account| {
+                matches!(account.link, LinkStatus::LoggedOut)
+                    || (matches!(account.link, LinkStatus::Unlinked { .. })
+                        && !account.is_linked()
+                        && account.me.is_none()
+                        && account.me_lid.is_none())
+            })
+        {
+            self.forget_app_lock();
+        }
+    }
+
+    fn handle_unlink_failed(&mut self, message: String, cleanup_started: bool, live: bool) {
+        if cleanup_started {
+            // The phone link is gone, but desktop data may still exist.
+            self.handle_link_state(LinkStatus::LoggedOut, live, false);
+            self.link = LinkStatus::Failed(message.clone());
+        }
+        let id = self.account().id.clone();
+        if let Some(attempt) = self.app_lock_unlink.get_mut(&id) {
+            *attempt = UnlinkAttempt::Retry;
+            self.app_lock_unlink_error = Some(message.clone());
+            if self.app_lock.forgetting == crate::app_lock::Forgetting::Unlinking {
+                self.app_lock.forgetting = crate::app_lock::Forgetting::Confirming;
+            }
+        }
+        self.toast_error(message);
+    }
+
+    fn start_app_lock_recovery(&mut self) {
+        use crate::app_lock::Forgetting;
+        if !self.app_lock.is_locked() || self.app_lock.forgetting != Forgetting::Confirming {
+            return;
+        }
+        if self.app_lock_unlink.is_empty() {
+            self.app_lock_unlink.extend(
+                self.accounts
+                    .iter()
+                    .map(|account| (account.id.clone(), UnlinkAttempt::Retry)),
+            );
+        }
+        self.app_lock_unlink_error = None;
+        self.app_lock.forgetting = Forgetting::Unlinking;
+        for account in &self.accounts {
+            if let Some(attempt @ UnlinkAttempt::Retry) = self.app_lock_unlink.get_mut(&account.id)
+            {
+                *attempt = UnlinkAttempt::Pending;
+                account.backend.send(Command::Unlink);
+            }
+        }
+    }
+
+    pub(crate) fn app_lock_unlink_error(&self) -> Option<&str> {
+        self.app_lock_unlink_error.as_deref()
     }
 
     fn handle_chat_updated(&mut self, chat: Chat, live: bool) {
@@ -11572,6 +11681,24 @@ impl App {
                 self.unread_kept.clear();
                 self.remember_list_filter();
             }
+            Action::RemoveCallLogEntry {
+                account,
+                chat,
+                message,
+            } => {
+                if self.account().id == account
+                    && matches!(&self.dialog, Some(Dialog::ConfirmRemoveCallLogEntry {
+                        account: asked_account, chat: asked_chat, message: asked_message,
+                    }) if asked_account == &account && asked_chat == &chat && asked_message == &message)
+                    && let Some(session) = self.call_log_session
+                {
+                    self.backend.send(Command::RemoveCallLogEntry {
+                        chat,
+                        message,
+                        session,
+                    });
+                }
+            }
             Action::ClearCallLog(id) => {
                 if self.account().id == id
                     && matches!(&self.dialog, Some(Dialog::ConfirmClearCallLog(account)) if account == &id)
@@ -12455,17 +12582,7 @@ impl App {
                     };
                 }
             }
-            Action::UnlinkLockedApp => {
-                // The lock lifts only once WhatsApp has unlinked and the
-                // chats are gone (`LinkStatus::LoggedOut`), never before.
-                // Every number linked here goes: the lock guards them all.
-                if self.app_lock.is_locked() {
-                    self.app_lock.forgetting = crate::app_lock::Forgetting::Unlinking;
-                    for account in &self.accounts {
-                        account.backend.send(Command::Unlink);
-                    }
-                }
-            }
+            Action::UnlinkLockedApp => self.start_app_lock_recovery(),
             Action::AppLockForm(mode) => {
                 use crate::app_lock::{Form, FormMode};
                 // Setting a password must not replace one without it, and
@@ -13413,6 +13530,8 @@ impl App {
                 }
                 self.app_lock.unlocked(matched);
                 if matched {
+                    self.app_lock_unlink.clear();
+                    self.app_lock_unlink_error = None;
                     // In the order they were asked for, so the last one is
                     // what the reader finds on screen. Nothing switches
                     // accounts while locked, so a link was meant for the
@@ -13452,6 +13571,8 @@ impl App {
     /// Forgets the app lock password and lifts the lock: after unlinking,
     /// when nothing is left behind it.
     fn forget_app_lock(&mut self) {
+        self.app_lock_unlink.clear();
+        self.app_lock_unlink_error = None;
         self.app_lock.form = None;
         self.app_lock.deferred.clear();
         self.app_lock.release();
@@ -17305,6 +17426,52 @@ mod tests {
         assert_eq!(
             app.open_chat, None,
             "the first account's chat is not restored"
+        );
+    }
+
+    #[test]
+    fn removing_one_call_requires_the_confirmed_call_and_current_phone_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let account = AccountId::parse("2").unwrap();
+        app.apply(Action::SwitchAccount(account.clone()), &ctx);
+        app.apply_backend_event(
+            Event::CallLog {
+                entries: Vec::new(),
+                session: 7,
+            },
+            false,
+        );
+        let chat = "15550003333@s.whatsapp.net";
+        let removal = |message: &str| Action::RemoveCallLogEntry {
+            account: account.clone(),
+            chat: chat.into(),
+            message: message.into(),
+        };
+
+        app.apply(removal("selected"), &ctx);
+        app.apply(
+            Action::ShowDialog(Dialog::ConfirmRemoveCallLogEntry {
+                account: account.clone(),
+                chat: chat.into(),
+                message: "selected".into(),
+            }),
+            &ctx,
+        );
+        app.apply(removal("different"), &ctx);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::RemoveCallLogEntry { .. }))
+        );
+
+        app.apply(removal("selected"), &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::RemoveCallLogEntry { chat: sent_chat, message, session: 7 }
+                    if sent_chat == chat && message == "selected"
+            ))
         );
     }
 
@@ -36392,6 +36559,98 @@ mod app_lock_tests {
         app.handle_link(LinkStatus::LoggedOut, true);
         assert!(!app.app_lock.is_locked());
         assert_eq!(app.settings.app_lock_hash, None);
+    }
+
+    #[test]
+    fn password_recovery_retries_only_the_account_that_failed() {
+        use crate::app_lock::Forgetting;
+
+        let count_unlinks = |inbox: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| inbox.try_recv().ok())
+                .filter(|command| matches!(command, Command::Unlink))
+                .count()
+        };
+        for cleanup_started in [false, true] {
+            let ctx = egui::Context::default();
+            let root = tempfile::tempdir().unwrap();
+            let (mut app, _) = App::headless(AppDirs::under(root.path()), settings(Some(PASSWORD)));
+            let id = AccountId("2".into());
+            let (second, _) = Account::detached(&app.dirs, id.clone(), Default::default()).unwrap();
+            app.accounts.push(second);
+            let (first_backend, mut first_commands, first_events) =
+                Backend::recording_with_events();
+            let (second_backend, mut second_commands, second_events) =
+                Backend::recording_with_events();
+            app.accounts[0].backend = first_backend;
+            app.accounts[1].backend = second_backend;
+            app.accounts[1]
+                .chats
+                .push(Chat::new(CHAT.into(), "Fixture".into()));
+            app.accounts[1].me = Some(CHAT.into());
+            let stored = app.settings.app_lock_hash.clone();
+
+            app.apply(Action::ForgotAppPassword(true), &ctx);
+            app.apply(Action::UnlinkLockedApp, &ctx);
+            assert_eq!(count_unlinks(&mut first_commands), 1);
+            assert_eq!(count_unlinks(&mut second_commands), 1);
+
+            first_events
+                .send(Event::Link(LinkStatus::LoggedOut))
+                .unwrap();
+            app.handle_events();
+            assert_eq!(app.app_lock.forgetting, Forgetting::Unlinking);
+            assert!(app.app_lock.is_locked());
+            assert_eq!(app.settings.app_lock_hash, stored);
+
+            second_events
+                .send(Event::UnlinkFailed {
+                    message: "Could not unlink".into(),
+                    cleanup_started,
+                })
+                .unwrap();
+            app.handle_events();
+            assert_eq!(app.accounts[1].chats.is_empty(), cleanup_started);
+            assert_eq!(app.accounts[1].me.is_none(), cleanup_started);
+            assert_eq!(app.app_lock.forgetting, Forgetting::Confirming);
+            assert_eq!(app.app_lock_unlink_error(), Some("Could not unlink"));
+            assert!(app.app_lock.is_locked());
+            assert_eq!(app.settings.app_lock_hash, stored);
+
+            app.apply(Action::UnlinkLockedApp, &ctx);
+            assert_eq!(count_unlinks(&mut first_commands), 0);
+            assert_eq!(count_unlinks(&mut second_commands), 1);
+            assert_eq!(app.app_lock.forgetting, Forgetting::Unlinking);
+
+            second_events
+                .send(Event::Link(LinkStatus::LoggedOut))
+                .unwrap();
+            app.handle_events();
+            assert!(!app.app_lock.is_locked());
+            assert_eq!(app.settings.app_lock_hash, None);
+        }
+    }
+
+    #[test]
+    fn another_accounts_unknown_archive_state_keeps_the_app_lock() {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), settings(Some(PASSWORD)));
+        let (second, _) =
+            Account::detached(&app.dirs, AccountId("2".into()), Default::default()).unwrap();
+        app.accounts.push(second);
+
+        for status in [
+            LinkStatus::Starting,
+            LinkStatus::Failed("Store unavailable".into()),
+        ] {
+            app.accounts[1].link = status;
+            app.handle_link(LinkStatus::LoggedOut, true);
+            assert!(app.app_lock.is_locked());
+            assert!(app.settings.app_lock_hash.is_some());
+        }
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        assert!(app.app_lock.is_locked(), "still waiting for actual cleanup");
     }
 
     #[test]
