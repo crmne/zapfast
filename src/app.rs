@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::account::Account;
 use crate::audio::{Player, Recorder};
-use crate::backend::{Backend, Command, Event, LinkStatus, Refusal, Unsent, Waker};
+use crate::backend::{Backend, Command, Event, LinkStatus, OlderOutcome, Refusal, Unsent, Waker};
 use crate::i18n::Locale;
 use crate::image_preview::PreviewState;
 use crate::model::{
@@ -282,6 +282,11 @@ pub struct Conversation {
     pub requested: bool,
     /// Whether a phone history request is active.
     pub fetching_phone: bool,
+    /// Reader-requested recovery continues only while each page makes progress.
+    pub recovering_history: bool,
+    pub recovered_pages: usize,
+    pub recovery_timeouts: u32,
+    pub recovery_oldest: Option<(i64, String)>,
     /// Whether the active phone request is the reader's own (see
     /// [`Command::FetchOlder`]).
     pub phone_explicit: bool,
@@ -291,8 +296,6 @@ pub struct Conversation {
     pub phone_answered: Option<Instant>,
     /// Consecutive empty phone responses used for backoff.
     pub phone_misses: u32,
-    /// Whether messages arrived after the latest phone request.
-    pub phone_delivered: bool,
     /// Whether the latest request brought nothing. A short chat would ask
     /// again for as long as it is open, so from then on only the reader asks,
     /// until the chat is opened again or the phone reconnects.
@@ -368,6 +371,12 @@ pub(crate) struct RowHeight {
 }
 
 impl Conversation {
+    /// A phone page starts before the archive's oldest row. Wait until the
+    /// view reaches it and any other request (including gap repair) finishes.
+    pub(crate) fn can_recover_history(&self) -> bool {
+        self.complete && !self.loading_older && !self.fetching_phone && !self.recovering_history
+    }
+
     fn merge(&mut self, incoming: Vec<Message>, older: bool) {
         // Prepend new older rows, but refresh duplicates too: on-demand
         // history can supply edits and phone ordering absent from our archive.
@@ -5383,9 +5392,6 @@ impl App {
                 let conversation = self.conversations.entry(chat.clone()).or_default();
                 let was_empty = conversation.messages.is_empty();
                 let messages_empty = messages.is_empty();
-                if older && !messages.is_empty() {
-                    conversation.phone_delivered = true;
-                }
                 conversation.merge(messages, older);
                 if older {
                     conversation.loading_older = false;
@@ -6096,9 +6102,20 @@ impl App {
                 }
             }
             Event::SyncProgress(percent) => self.sync_percent = Some(percent),
-            Event::OlderFetched { chat, more, silent } => {
+            Event::OlderFetched {
+                chat,
+                more,
+                outcome,
+            } => {
+                let connected = self.is_connected();
                 let conversation = self.conversations.entry(chat.clone()).or_default();
-                if silent {
+                if outcome == OlderOutcome::Silent {
+                    // A fresh end marker still stops continuation, even when
+                    // it belongs to an earlier attempt. Let the pending page settle.
+                    if !more && conversation.recovering_history {
+                        conversation.recovering_history = false;
+                        conversation.phone_exhausted = true;
+                    }
                     // A background page is not an answer to a request the
                     // reader made: it must not clear the spinner of a
                     // request still in flight, and it must not count
@@ -6110,28 +6127,60 @@ impl App {
                     // without this, scrolling up asks the phone instead of
                     // reading what the page just filed, and the page stays
                     // out of sight until the chat is opened again.
-                    conversation.complete = false;
+                    // An empty transcript has no paging anchor. Read the
+                    // archive again without settling any outstanding request.
+                    conversation.complete = conversation.messages.is_empty();
+                    if conversation.complete && conversation.requested {
+                        self.backend.send(Command::LoadChat { chat, before: None });
+                    }
                     return;
                 }
                 conversation.fetching_phone = false;
                 conversation.phone_explicit = false;
-                conversation.phone_exhausted = !more;
+                conversation.phone_exhausted |= !more;
                 conversation.phone_answered = Some(Instant::now());
-                conversation.phone_quiet = !conversation.phone_delivered;
-                if conversation.phone_delivered {
+                let delivered = outcome == OlderOutcome::Delivered;
+                conversation.phone_quiet = !delivered;
+                if delivered {
                     conversation.phone_misses = 0;
                 } else {
                     conversation.phone_misses = (conversation.phone_misses + 1).min(7);
                 }
-                conversation.phone_delivered = false;
-                // Page the archive again after phone history arrives. An
-                // empty chat has nothing to page from, and staying complete
-                // keeps its chip and the link that retries the phone (#842).
+                // Empty chats have no anchor for paging the archive again.
+                // Leave manual recovery reachable after an empty reply.
                 conversation.complete = conversation.messages.is_empty();
-                // An answer that came after its request timed out is only in
-                // the archive: read an empty chat again, or it stays empty.
-                if conversation.complete && conversation.requested && more {
-                    self.backend.send(Command::LoadChat { chat, before: None });
+                if !conversation.recovering_history {
+                    return;
+                }
+                let oldest = conversation
+                    .messages
+                    .first()
+                    .map(|m| (m.timestamp, m.id.clone()));
+                let advanced = delivered && oldest != conversation.recovery_oldest;
+                if advanced {
+                    conversation.recovered_pages += 1;
+                    conversation.recovery_oldest = oldest;
+                    conversation.recovery_timeouts = 0;
+                } else if outcome == OlderOutcome::TimedOut {
+                    conversation.recovery_timeouts += 1;
+                }
+                let retry = outcome == OlderOutcome::TimedOut && conversation.recovery_timeouts < 5;
+                conversation.recovering_history = connected && more && (advanced || retry);
+                if conversation.recovering_history {
+                    conversation.phone_answered = None;
+                    conversation.fetching_phone = true;
+                    conversation.phone_explicit = true;
+                    self.backend.send(Command::RecoverHistory(chat));
+                } else if live && connected && outcome == OlderOutcome::TimedOut {
+                    self.toast(crate::i18n::gettext(
+                        self.locale,
+                        "Your phone did not respond after several attempts. Recovery stopped. Late replies will still be saved.",
+                    ));
+                } else if live && connected && !advanced && outcome != OlderOutcome::Failed {
+                    self.toast(crate::i18n::gettext(
+                        self.locale,
+                        "Recovery stopped because your phone returned no older messages.",
+                    ));
                 }
             }
             Event::ReceiptsPrivacy { disabled } => self.account_receipts_off = disabled,
@@ -6732,6 +6781,13 @@ impl App {
 
     /// Updates one account's link state, discarding its drafts when it is unlinked.
     fn handle_link(&mut self, status: LinkStatus, live: bool) {
+        if self.is_connected() && !status.is_connected() {
+            // Settle the outstanding page normally, even if it arrives after
+            // reconnection, but do not start another one without a new click.
+            for conversation in self.conversations.values_mut() {
+                conversation.recovering_history = false;
+            }
+        }
         // Only a drop after being connected is news; the startup sequence
         // (Starting, Connecting, Connected) stays silent. An account that is
         // not on screen is never announced.
@@ -7108,6 +7164,14 @@ impl App {
             || self.conversations.contains_key(id)
         {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
+            // The worker discarded pending history requests. No completion
+            // will follow, even when the remaining stars need another read.
+            conversation.fetching_phone = false;
+            conversation.phone_explicit = false;
+            conversation.recovering_history = false;
+            conversation.recovery_oldest = None;
+            conversation.recovered_pages = 0;
+            conversation.recovery_timeouts = 0;
             conversation.messages.retain(kept);
             let unloaded_starred = kept_starred
                 && starred.as_ref().is_none_or(|ids| {
@@ -7962,7 +8026,7 @@ impl App {
         let Some(conversation) = account.conversations.get_mut(chat) else {
             return;
         };
-        if conversation.loading_older {
+        if conversation.loading_older || conversation.recovering_history {
             return;
         }
         let Some(oldest) = conversation.messages.first() else {
@@ -8032,9 +8096,13 @@ impl App {
             .messages
             .first()
             .map(|oldest| oldest.id.clone());
-        account.backend.send(Command::FetchOlder {
-            chat: chat.to_owned(),
-            explicit,
+        account.backend.send(if conversation.recovering_history {
+            Command::RecoverHistory(chat.to_owned())
+        } else {
+            Command::FetchOlder {
+                chat: chat.to_owned(),
+                explicit,
+            }
         });
         true
     }
@@ -9984,8 +10052,31 @@ impl App {
             Action::MarkAllRead => self.mark_all_read(),
             Action::MarkUnread(chat) => self.mark_unread(&chat),
             Action::LoadOlder { chat, explicit } => self.load_older(&chat, explicit),
-            Action::FetchOlder(chat) => {
+            Action::RecoverHistory(chat) => {
+                if !self.is_connected() {
+                    return;
+                }
+                let Some(conversation) = self.conversations.get_mut(&chat) else {
+                    return;
+                };
+                if !conversation.can_recover_history() {
+                    return;
+                }
+                conversation.recovering_history = true;
+                conversation.recovered_pages = 0;
+                conversation.recovery_timeouts = 0;
+                conversation.recovery_oldest = conversation
+                    .messages
+                    .first()
+                    .map(|m| (m.timestamp, m.id.clone()));
+                conversation.phone_exhausted = false;
+                conversation.phone_answered = None;
                 self.fetch_older(&chat, true);
+            }
+            Action::CancelHistoryRecovery(chat) => {
+                if let Some(conversation) = self.conversations.get_mut(&chat) {
+                    conversation.recovering_history = false;
+                }
             }
             Action::ReloadHistory { chat, message } => {
                 if !self.is_connected() {
@@ -20550,7 +20641,7 @@ mod tests {
             .send(Event::OlderFetched {
                 chat: chat.into(),
                 more: true,
-                silent: true,
+                outcome: OlderOutcome::Silent,
             })
             .unwrap();
         app.handle_events();
@@ -20574,7 +20665,7 @@ mod tests {
             .send(Event::OlderFetched {
                 chat: chat.into(),
                 more: false,
-                silent: false,
+                outcome: OlderOutcome::Empty,
             })
             .unwrap();
         app.handle_events();
@@ -20605,7 +20696,7 @@ mod tests {
             .send(Event::OlderFetched {
                 chat: chat.into(),
                 more: true,
-                silent: false,
+                outcome: OlderOutcome::Failed,
             })
             .unwrap();
         app.handle_events();
@@ -20638,10 +20729,11 @@ mod tests {
             .send(Event::OlderFetched {
                 chat: chat.into(),
                 more: true,
-                silent: false,
+                outcome: OlderOutcome::Silent,
             })
             .unwrap();
         app.handle_events();
+        assert!(app.conversations[chat].can_recover_history());
         assert!(
             std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
                 command,
@@ -20670,6 +20762,322 @@ mod tests {
             "the wait is capped"
         );
         assert!(conversation.phone_waiting());
+    }
+
+    #[test]
+    fn history_recovery_stops_when_a_chat_is_cleared() {
+        for kept_starred in [false, true] {
+            let mut app = app();
+            app.link = LinkStatus::Connected;
+            let (backend, mut commands, events) = Backend::recording_with_events();
+            app.backend = backend;
+            let chat = "peer@s.whatsapp.net";
+            let conversation = app.conversations.entry(chat.into()).or_default();
+            conversation.complete = true;
+            conversation.messages.push(message(chat, "anchor", 100));
+            app.apply(
+                Action::RecoverHistory(chat.into()),
+                &egui::Context::default(),
+            );
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::RecoverHistory(_))
+            ));
+            events
+                .send(Event::ChatCleared {
+                    chat: chat.into(),
+                    through: 100,
+                    delete_starred: !kept_starred,
+                    kept_starred,
+                })
+                .unwrap();
+            events
+                .send(Event::OlderFetched {
+                    chat: chat.into(),
+                    more: true,
+                    outcome: OlderOutcome::Silent,
+                })
+                .unwrap();
+            app.handle_events();
+            let conversation = &app.conversations[chat];
+            assert!(!conversation.recovering_history);
+            assert!(!conversation.fetching_phone);
+            assert!(!conversation.phone_explicit);
+            assert!(conversation.recovery_oldest.is_none());
+            assert!(
+                !std::iter::from_fn(|| commands.try_recv().ok())
+                    .any(|cmd| matches!(cmd, Command::RecoverHistory(_)))
+            );
+        }
+    }
+
+    #[test]
+    fn history_recovery_waits_for_local_pages_and_gap_repairs() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let ctx = egui::Context::default();
+        let request = Action::RecoverHistory(chat.into());
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.messages.push(message(chat, "anchor", 100));
+        for (complete, loading) in [(false, false), (true, true)] {
+            let conversation = app.conversations.get_mut(chat).unwrap();
+            conversation.complete = complete;
+            conversation.loading_older = loading;
+            app.apply(Action::RecoverHistory(chat.into()), &ctx);
+            assert!(!app.conversations[chat].recovering_history);
+            assert!(commands.try_recv().is_err());
+        }
+        app.conversations.get_mut(chat).unwrap().loading_older = false;
+        app.apply(
+            Action::ReloadHistory {
+                chat: chat.into(),
+                message: "anchor".into(),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::ReloadHistory { .. })
+        ));
+        app.apply(request, &ctx);
+        assert!(!app.conversations[chat].recovering_history);
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn history_recovery_ignores_archive_pages_and_stops_on_disconnect() {
+        for disconnected in [false, true] {
+            let mut app = app();
+            app.link = LinkStatus::Connected;
+            let (backend, mut commands, events) = Backend::recording_with_events();
+            app.backend = backend;
+            let chat = "peer@s.whatsapp.net";
+            let conversation = app.conversations.entry(chat.into()).or_default();
+            conversation.complete = true;
+            conversation.messages.push(message(chat, "anchor", 100));
+            app.apply(
+                Action::RecoverHistory(chat.into()),
+                &egui::Context::default(),
+            );
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::RecoverHistory(_))
+            ));
+            events
+                .send(Event::Messages {
+                    chat: chat.into(),
+                    messages: vec![message(chat, "local", 50)],
+                    older: true,
+                    complete: false,
+                })
+                .unwrap();
+            app.handle_events();
+            app.load_older(chat, true);
+            if disconnected {
+                app.link = LinkStatus::Connecting;
+            }
+            events
+                .send(Event::OlderFetched {
+                    chat: chat.into(),
+                    more: true,
+                    outcome: if disconnected {
+                        OlderOutcome::TimedOut
+                    } else {
+                        OlderOutcome::Empty
+                    },
+                })
+                .unwrap();
+            app.handle_events();
+            assert_eq!(app.conversations[chat].recovered_pages, 0);
+            assert!(!app.conversations[chat].recovering_history);
+            assert!(
+                !std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(
+                    cmd,
+                    Command::LoadChat { .. }
+                        | Command::FetchOlder { .. }
+                        | Command::RecoverHistory(_)
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn history_recovery_stops_on_a_late_end_marker_without_clearing_the_pending_page() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.recovering_history = true;
+        conversation.fetching_phone = true;
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: false,
+                outcome: OlderOutcome::Silent,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(!app.conversations[chat].recovering_history);
+        assert!(app.conversations[chat].fetching_phone);
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                outcome: OlderOutcome::TimedOut,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(!app.conversations[chat].fetching_phone);
+        assert!(app.conversations[chat].phone_exhausted);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|cmd| matches!(cmd, Command::RecoverHistory(_)))
+        );
+    }
+
+    #[test]
+    fn history_recovery_does_not_resume_after_a_reconnect() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.recovering_history = true;
+        conversation.fetching_phone = true;
+        app.handle_link(
+            LinkStatus::Disconnected {
+                reason: String::new(),
+            },
+            false,
+        );
+        app.handle_link(LinkStatus::Connected, false);
+        assert!(!app.conversations[chat].recovering_history);
+        assert!(app.conversations[chat].fetching_phone);
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                outcome: OlderOutcome::TimedOut,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(!app.conversations[chat].fetching_phone);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|cmd| matches!(cmd, Command::RecoverHistory(_) | Command::FetchOlder { .. }))
+        );
+    }
+
+    #[test]
+    fn history_recovery_requests_the_next_page_without_a_cooldown() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.recovering_history = true;
+        conversation.messages.push(message(chat, "older", 100));
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                outcome: OlderOutcome::Delivered,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(app.conversations[chat].recovering_history);
+        assert_eq!(app.conversations[chat].recovered_pages, 1);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::RecoverHistory(id) if id == chat))
+        );
+    }
+
+    #[test]
+    fn history_recovery_retries_timeouts_and_stops_after_five_attempts() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .recovering_history = true;
+        for attempt in 1..=5 {
+            events
+                .send(Event::OlderFetched {
+                    chat: chat.into(),
+                    more: true,
+                    outcome: OlderOutcome::TimedOut,
+                })
+                .unwrap();
+            app.handle_events();
+            let retries = std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, Command::RecoverHistory(_)))
+                .count();
+            assert_eq!(retries, usize::from(attempt < 5));
+            assert_eq!(app.conversations[chat].recovering_history, attempt < 5);
+            assert_eq!(app.conversations[chat].recovery_timeouts, attempt);
+        }
+    }
+
+    #[test]
+    fn history_recovery_stops_when_a_page_makes_no_progress() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.recovering_history = true;
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                outcome: OlderOutcome::Delivered,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(!app.conversations[chat].recovering_history);
+        assert!(!app.conversations[chat].phone_exhausted);
+    }
+
+    #[test]
+    fn cancelling_history_recovery_stops_continuation_from_an_inflight_batch() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .recovering_history = true;
+        app.apply(
+            Action::CancelHistoryRecovery(chat.into()),
+            &egui::Context::default(),
+        );
+        assert!(!app.conversations[chat].recovering_history);
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                outcome: OlderOutcome::Delivered,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::RecoverHistory(_)))
+        );
     }
 
     #[test]
@@ -20987,38 +21395,39 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let unanswered = |app: &mut App| {
-            let chat = chat.into();
-            let (more, silent) = (true, false);
-            let answer = Event::OlderFetched { chat, more, silent };
-            events.send(answer).unwrap();
+        let finish = |app: &mut App, outcome| {
+            events
+                .send(Event::OlderFetched {
+                    chat: chat.into(),
+                    more: true,
+                    outcome,
+                })
+                .unwrap();
             app.handle_events();
-            let conversation = app.conversations.get_mut("4915700000007@s.whatsapp.net");
-            let conversation = conversation.unwrap();
+            let conversation = app.conversations.get_mut(chat).unwrap();
             conversation.complete = true;
             conversation.phone_answered = None;
         };
 
         app.load_older(chat, false);
         assert_eq!(asked(), [false], "a short chat asks on its own");
-        unanswered(&mut app);
+        finish(&mut app, OlderOutcome::TimedOut);
         app.load_older(chat, false);
         assert_eq!(asked(), [false; 0], "and only once");
         app.fetch_older(chat, true);
         assert_eq!(asked(), [true], "the reader still can");
-        unanswered(&mut app);
+        finish(&mut app, OlderOutcome::TimedOut);
 
         app.open_chat(chat.into());
         app.load_older(chat, false);
         assert_eq!(asked(), [false], "opening the chat again asks again");
-        unanswered(&mut app);
+        finish(&mut app, OlderOutcome::TimedOut);
         app.handle_link(LinkStatus::Connected, true);
         app.load_older(chat, false);
         assert_eq!(asked(), [false], "and so does a new connection");
 
         // A phone that does send messages is asked for the ones before them.
-        app.conversations.get_mut(chat).unwrap().phone_delivered = true;
-        unanswered(&mut app);
+        finish(&mut app, OlderOutcome::Delivered);
         app.load_older(chat, false);
         assert_eq!(asked(), [false]);
     }
@@ -21116,7 +21525,7 @@ mod tests {
             .send(Event::OlderFetched {
                 chat: chat.into(),
                 more: false,
-                silent: false,
+                outcome: OlderOutcome::Empty,
             })
             .unwrap();
         app.handle_events();

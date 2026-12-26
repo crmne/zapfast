@@ -745,8 +745,11 @@ protocol. These notes are for coding agents and new contributors.
   link) reports a silent phone, once per chat until it answers or the link
   reconnects. Poll vote recovery asks for history whatever the setting says,
   but once per poll with it off (see the polls note). A chunk saying nothing more
-  remains on the phone sets `chats.history_start`, and that chat is not
-  asked again.
+  remains on the phone sets `chats.history_start`, which stops scrolling and
+  automatic requests. Only the reader's history link starts `RecoverHistory`
+  past that marker. Each advancing page requests another, with up to five
+  attempts per page on silence. Late replies refresh the archive without
+  completing a newer request. Clearing the chat ends recovery on both sides.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps
   edited snapshots under the protocol target id, even when the outer envelope

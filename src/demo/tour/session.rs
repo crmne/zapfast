@@ -2,13 +2,35 @@
 
 use crate::{
     app::App,
-    backend::Command,
+    backend::{Command, Event, OlderOutcome},
     model::{Content, LastMessage, Message, Quoted, Reaction},
 };
 
 pub fn respond(app: &mut App) {
     for command in app.backend.take_demo_commands() {
         match command {
+            // Demo chats contain their whole history. Finish the same requests
+            // as the worker so cancelling or retrying never leaves a spinner.
+            Command::FetchOlder { chat, .. }
+            | Command::RecoverHistory(chat)
+            | Command::ReloadHistory { chat, .. } => {
+                app.backend.deliver_demo_event(Event::OlderFetched {
+                    chat,
+                    more: false,
+                    outcome: OlderOutcome::Empty,
+                });
+            }
+            Command::LoadChat {
+                chat,
+                before: Some(_),
+            } => {
+                app.backend.deliver_demo_event(Event::Messages {
+                    chat,
+                    messages: Vec::new(),
+                    older: true,
+                    complete: true,
+                });
+            }
             Command::SetArchived(chat, archived) => {
                 if let Some(shown) = app.chats.iter_mut().find(|shown| shown.id == chat) {
                     shown.archived = archived;

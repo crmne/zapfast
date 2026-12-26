@@ -201,6 +201,21 @@ Availability depends on what the phone sends; messages deleted for you stay
 deleted. This action does not require unlinking your account or clearing the
 archive.
 
+### Load older messages from your phone
+
+In development builds, scroll to the oldest messages saved on this computer.
+Choose **Load older messages from your phone** to keep asking for earlier
+batches while your phone sends older messages. The link appears after local
+paging and any cooldown finish, when **Fetch older history** is off or
+automatic requests have stopped. You can try again even if the phone
+previously reported that no older messages were available.
+
+The chat shows the batch count and current attempt. **Cancel** stops
+further requests. ZapFast still saves replies that arrive later. If the phone
+doesn't respond, ZapFast waits longer between attempts and stops after five
+unanswered requests. It also stops if the connection drops, the phone reports
+the end, or a batch adds no earlier messages.
+
 ## Selecting messages
 
 Choose **Select messages** in the chat's menu (the three dots at the top),

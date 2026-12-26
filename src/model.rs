@@ -4037,7 +4037,8 @@ pub enum Action {
         explicit: bool,
     },
     /// Requests messages older than the local archive, for the reader.
-    FetchOlder(ChatId),
+    RecoverHistory(ChatId),
+    CancelHistoryRecovery(ChatId),
     ReloadHistory {
         chat: ChatId,
         message: String,
