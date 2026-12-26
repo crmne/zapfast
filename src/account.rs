@@ -70,6 +70,10 @@ pub struct Account {
     pub(crate) chat_export_sequence: u64,
     pub(crate) chat_export_allowed_sent: Option<bool>,
     pub(crate) attachment_drafts: HashMap<ChatId, AttachmentDraft>,
+    /// New texts of edits that could not be sent, by chat and message. Each
+    /// waits for its message to be edited again: it is never a draft, which
+    /// would go out as a new message.
+    pub(crate) unsent_edits: HashMap<(ChatId, String), String>,
     pub(crate) draft_mentions: HashMap<ChatId, Vec<ComposerMention>>,
     /// A voice message the worker refused, kept with its chat so it can be
     /// sent again from that chat or discarded.
@@ -286,6 +290,7 @@ impl Account {
             chat_export_allowed_sent: None,
             draft_mentions: HashMap::new(),
             attachment_drafts: HashMap::new(),
+            unsent_edits: HashMap::new(),
             unsent_voice: None,
             search: String::new(),
             search_selected: None,
@@ -421,15 +426,25 @@ impl Account {
         ) || (!self.chats.is_empty() && !matches!(self.link, LinkStatus::LoggedOut))
     }
 
-    /// The taskbar count: unarchived, unmuted, unlocked chats that look
-    /// unread. WhatsApp counts chats here, not the messages inside them.
+    /// Whether `chat` is a WhatsApp Community parent shell (hidden from regular Chats).
+    pub fn is_community_parent(&self, chat: &Chat) -> bool {
+        chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
+    }
+
+    /// The taskbar count: unarchived, unmuted, unlocked chats the Unread
+    /// filter lists, so the count never points at one that cannot be found.
+    /// WhatsApp counts chats here, not the messages inside them.
     pub fn unread_chat_count(&self) -> u32 {
         let now = crate::util::now();
         let chats = self
             .chats
             .iter()
             .filter(|chat| {
-                !chat.archived && !chat.locked && !chat.muted(now) && chat.looks_unread()
+                !chat.archived
+                    && !chat.locked
+                    && !chat.muted(now)
+                    && ChatFilter::Unread.matches(chat)
+                    && !self.is_community_parent(chat)
             })
             .count();
         u32::try_from(chats).unwrap_or(u32::MAX)

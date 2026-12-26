@@ -2,6 +2,7 @@
 //! refuse hosts that point at the reader's own machine or network.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,24 +41,13 @@ pub(super) struct PageMeta {
 /// Read the metadata from the part of `html` before `</head>` or `<body`.
 /// Open Graph wins over Twitter cards, which win over the plain tags.
 pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
-    // ASCII lowercasing keeps byte offsets, so searches on `lower` index `html`.
-    let lower = html.to_ascii_lowercase();
-    let end = ["</head>", "<body"]
-        .iter()
-        .filter_map(|marker| lower.find(marker))
-        .min()
-        .unwrap_or(html.len());
-
+    let end = head_end_after(html.as_bytes(), 0).unwrap_or(html.len());
     let mut metas: Vec<(String, String)> = Vec::new();
     let mut title_tag = None;
-    let mut at = 0;
-    while let Some(found) = lower[at..end].find('<') {
-        let start = at + found;
-        at = start + 1;
-        let rest = &lower[start..end];
-        if tag_is(rest, "<meta") {
-            let (attrs, used) = attributes(&html[start + 5..end]);
-            at = start + 5 + used;
+    scan_tags(&html.as_bytes()[..end], |tag, text| {
+        let tag = &html[tag];
+        if tag_is(tag.as_bytes(), b"meta") {
+            let attrs = attributes(&tag[5..]);
             let mut key = None;
             let mut content = None;
             for (name, value) in attrs {
@@ -70,15 +60,10 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
             if let (Some(key), Some(content)) = (key, content) {
                 metas.push((key.trim().to_ascii_lowercase(), content));
             }
-        } else if title_tag.is_none() && tag_is(rest, "<title") {
-            let Some(open) = rest.find('>') else { break };
-            let body = start + open + 1;
-            // An unclosed title runs to the end of the head.
-            let close = lower[body..end].find("</title").map_or(end, |n| body + n);
-            title_tag = Some(decode(&html[body..close]));
-            at = close;
+        } else if title_tag.is_none() && tag_is(tag.as_bytes(), b"title") {
+            title_tag = Some(decode(&html[text]));
         }
-    }
+    });
 
     let first = |keys: &[&str], limit: usize| {
         keys.iter().find_map(|wanted| {
@@ -107,16 +92,16 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
     }
 }
 
-/// Whether `rest` starts with the tag `name` followed by a name boundary.
-fn tag_is(rest: &str, name: &str) -> bool {
-    rest.strip_prefix(name)
-        .and_then(|after| after.chars().next())
-        .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+/// Match the name after the opening `<` up to a tag name boundary.
+fn tag_is(tag: &[u8], name: &[u8]) -> bool {
+    tag.get(1..1 + name.len())
+        .is_some_and(|found| found.eq_ignore_ascii_case(name))
+        && tag.get(1 + name.len()).copied().is_some_and(ends_name)
 }
 
 /// The attributes of a tag whose name has been read, with lowercase names and
-/// decoded values, and how many bytes of `input` the tag took.
-fn attributes(input: &str) -> (Vec<(String, String)>, usize) {
+/// decoded values.
+fn attributes(input: &str) -> Vec<(String, String)> {
     let bytes = input.as_bytes();
     let skip_space = |mut i: usize| {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -128,7 +113,7 @@ fn attributes(input: &str) -> (Vec<(String, String)>, usize) {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'>' => return (out, i + 1),
+            b'>' => break,
             c if c.is_ascii_whitespace() || c == b'/' => i += 1,
             _ => {
                 let start = i;
@@ -174,7 +159,7 @@ fn attributes(input: &str) -> (Vec<(String, String)>, usize) {
             }
         }
     }
-    (out, bytes.len())
+    out
 }
 
 /// Collapse whitespace and cap at `limit` characters; `None` if nothing is left.
@@ -424,7 +409,7 @@ async fn read_head(mut response: reqwest::Response, deadline: tokio::time::Insta
         let chunk = match tokio::time::timeout_at(deadline, response.chunk()).await {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => {
-                if let Some(start) = scan_tags(&body).open_tag {
+                if let Some(start) = scan_tags(&body, |_, _| {}).open_tag {
                     body.truncate(start);
                 }
                 break;
@@ -468,7 +453,7 @@ fn head_end_after(body: &[u8], scanned: usize) -> Option<usize> {
 /// style, a title or a comment is not markup, so its `<` and quotes open
 /// nothing either.
 fn whole_tags_end(head: &[u8]) -> usize {
-    scan_tags(head).whole
+    scan_tags(head, |_, _| {}).whole
 }
 
 /// Where a head's markup stands at its last byte.
@@ -479,7 +464,9 @@ struct TagScan {
     open_tag: Option<usize>,
 }
 
-fn scan_tags(head: &[u8]) -> TagScan {
+/// Visit each complete tag and the text it encloses for script, style and
+/// title. An unclosed text element runs to the end of the head.
+fn scan_tags(head: &[u8], mut visit: impl FnMut(Range<usize>, Range<usize>)) -> TagScan {
     let mut whole = 0;
     let mut tag_start = None;
     // As `attributes` reads them: a quote opens a value only right after `=`.
@@ -496,14 +483,14 @@ fn scan_tags(head: &[u8]) -> TagScan {
                 tag_start = None;
                 after_equals = false;
                 whole = at + 1;
-                if let Some(name) = text_element(&head[start..]) {
-                    match end_tag_in(&head[at + 1..], name) {
-                        // Resume at the closing tag's `<`.
-                        Some(length) => at += length,
-                        // The rest is that element's text, not a tag.
-                        None => break,
-                    }
+                let mut text_end = whole;
+                if let Some(name) = text_element(&head[start..whole]) {
+                    let text = &head[whole..];
+                    text_end += end_tag_in(text, name).unwrap_or(text.len());
                 }
+                visit(start..whole, whole..text_end);
+                at = text_end;
+                continue;
             } else if after_equals && matches!(byte, b'"' | b'\'') {
                 quote = Some(byte);
                 after_equals = false;
@@ -539,11 +526,7 @@ fn scan_tags(head: &[u8]) -> TagScan {
 fn text_element(tag: &[u8]) -> Option<&'static [u8]> {
     [&b"script"[..], b"style", b"title"]
         .into_iter()
-        .find(|name| {
-            tag.get(1..1 + name.len())
-                .is_some_and(|found| found.eq_ignore_ascii_case(name))
-                && tag.get(1 + name.len()).copied().is_some_and(ends_name)
-        })
+        .find(|name| tag_is(tag, name))
 }
 
 /// Where the end tag `</name`, followed by the end of its name, first starts
@@ -1052,6 +1035,34 @@ mod tests {
     fn falls_back_to_title_tag() {
         let meta = parse_page("<TITLE> Hello &amp; welcome </TITLE>", &base());
         assert_eq!(meta.title.as_deref(), Some("Hello & welcome"));
+    }
+
+    #[test]
+    fn preview_title_skips_markup_in_page_text() {
+        for before in [
+            "<script>// Set the <title> below before the page loads.\n</script>",
+            "<STYLE>/* <title> */</style>",
+            "<!-- <title> -->",
+            r#"<link data-example="<title>">"#,
+        ] {
+            let html = format!("{before}<title>News &amp; events</title>");
+            let meta = parse_page(&html, &base());
+            assert_eq!(meta.title.as_deref(), Some("News & events"), "{before}");
+        }
+    }
+
+    #[test]
+    fn preview_metadata_skips_markup_in_page_text() {
+        let html = r#"<script type="text/javascript">
+            const example = '<meta property="og:title" content="Sample">';
+            </script>
+            <!-- <meta property="og:image" content="/hidden.png"> -->
+            <style>/* <meta name="description" content="Sample"> */</style>
+            <meta name="twitter:title" content="News">"#;
+        let meta = parse_page(html, &base());
+        assert_eq!(meta.title.as_deref(), Some("News"));
+        assert_eq!(meta.description, None);
+        assert_eq!(meta.image, None);
     }
 
     #[test]

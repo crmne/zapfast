@@ -61,6 +61,7 @@ mod link_preview;
 mod link_preview_setting;
 mod link_watch;
 mod message_secrets;
+mod mp4_index;
 mod new_group;
 mod poll_history;
 mod polls;
@@ -74,8 +75,8 @@ mod wasa_recovery;
 mod write_batching;
 
 use super::{
-    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, Refusal, SendTurn, Unsent, Waker,
-    read_sync::ReadSync,
+    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite, Refusal,
+    SendTurn, Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -1511,7 +1512,8 @@ pub async fn run(
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
-        favorite_fetches: HashSet::new(),
+        favorite_fetches: HashMap::new(),
+        favorite_pending: HashMap::new(),
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
         sticker_download_failed: HashSet::new(),
@@ -1534,6 +1536,7 @@ pub async fn run(
         wasa_bot_failure_pending: false,
         bot_edit_placeholders: HashMap::new(),
         downloads: HashSet::new(),
+        motion_downloads: HashMap::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
@@ -2026,6 +2029,29 @@ struct SendingReaction {
     next: Option<String>,
 }
 
+/// A motion clip or audio-sticker sound downloading, with who waits for it,
+/// so playback and a favorite share one transfer.
+#[derive(Default)]
+struct MotionDownload {
+    /// Someone asked to play it, so its result is an `Event::Motion`.
+    playback: bool,
+    /// A favorite that needs the sound saved before it can be added.
+    favorite: Option<PendingFavorite>,
+    /// The transfer itself, cancelled with the account it belongs to.
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// A favorite's file downloading into the favorites folder. The verified bytes
+/// wait in `staging`, off its final name, until it is known the favorite is
+/// still wanted.
+struct FavoriteFetch {
+    /// Dropping it without publishing removes the staged file. Closed, so the
+    /// download can publish onto this name by rename.
+    staging: tempfile::TempPath,
+    /// The transfer itself, cancelled with the account it belongs to.
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
 struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
@@ -2245,7 +2271,9 @@ struct Worker {
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
-    favorite_fetches: HashSet<String>,
+    favorite_fetches: HashMap<String, FavoriteFetch>,
+    /// Each sound a favorite is waiting for, by the picture's content hash.
+    favorite_pending: HashMap<String, Arc<()>>,
     /// Favorites waiting for their turn, and the pause the server asked for.
     sticker_pace: sticker_pace::Pace,
     /// Recent stickers whose download failed this session, not asked again.
@@ -2297,6 +2325,8 @@ struct Worker {
     bot_edit_placeholders: HashMap<(ChatId, String), String>,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
+    /// Motion clips and audio-sticker sounds downloading, by chat and message.
+    motion_downloads: HashMap<(ChatId, String), MotionDownload>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
@@ -2925,6 +2955,15 @@ impl Worker {
             .ok()
             .flatten()
             .is_some_and(|through| timestamp <= through)
+    }
+
+    /// Whether a chat was deleted and has not returned. The phone's settings
+    /// for it (archived, pinned, muted, read, unlocked) may arrive after its
+    /// deletion, and must not file it again as an empty chat (#896). A chat
+    /// that does return brings them with its history.
+    fn removed_outright(&self, chat: &str) -> bool {
+        matches!(self.archive.chat(chat), Ok(None))
+            && matches!(self.archive.removal_point(chat), Ok(Some(_)))
     }
 
     /// Blocks a deleted message's replay, failing closed if the barrier cannot be read.
@@ -5476,6 +5515,9 @@ impl Worker {
             }
             E::ArchiveUpdate(update) => {
                 let chat = self.canonical(&update.jid);
+                if self.removed_outright(&chat) {
+                    return;
+                }
                 // The update can arrive before history creates the chat.
                 self.ensure_chat(&chat, None);
                 let _ = self.archive.set_archived_at(
@@ -5487,6 +5529,9 @@ impl Worker {
             }
             E::PinUpdate(update) => {
                 let chat = self.canonical(&update.jid);
+                if self.removed_outright(&chat) {
+                    return;
+                }
                 self.ensure_chat(&chat, None);
                 let _ = self.archive.set_pinned_at(
                     &chat,
@@ -5503,12 +5548,20 @@ impl Worker {
                 if chat.ends_with("@newsletter") && matches!(self.archive.chat(&chat), Ok(None)) {
                     return;
                 }
-                self.ensure_chat(&chat, None);
                 let until = if update.action.muted.unwrap_or(false) {
                     Some(seconds(update.action.mute_end_timestamp.unwrap_or(0)))
                 } else {
                     None
                 };
+                if self.removed_outright(&chat) {
+                    let _ = self.archive.set_removed_muted_at(
+                        &chat,
+                        until,
+                        update.timestamp.as_millis(),
+                    );
+                    return;
+                }
+                self.ensure_chat(&chat, None);
                 let _ = self
                     .archive
                     .set_muted_at(&chat, until, update.timestamp.as_millis());
@@ -5520,8 +5573,11 @@ impl Worker {
             E::StarUpdate(update) => self.star_update(update),
             E::LockChatUpdate(update) => {
                 let chat = self.canonical(&update.jid);
-                self.ensure_chat(&chat, None);
                 let locked = update.action.locked.unwrap_or(false);
+                if !locked && self.removed_outright(&chat) {
+                    return;
+                }
+                self.ensure_chat(&chat, None);
                 let _ = self
                     .archive
                     .set_locked_at(&chat, locked, update.timestamp.as_millis());
@@ -5568,6 +5624,9 @@ impl Worker {
             }
             E::MarkChatAsReadUpdate(update) => {
                 let chat = self.canonical(&update.jid);
+                if self.removed_outright(&chat) {
+                    return;
+                }
                 self.ensure_chat(&chat, None);
                 if update.action.read.unwrap_or(true) {
                     let through = update
@@ -5788,6 +5847,22 @@ impl Worker {
         self.presence_waiting.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
+        // Sounds and favorites still downloading belong to the account that
+        // just left: stop them before their folders are purged, so none
+        // recreates a file afterwards or answers for the next account.
+        self.favorite_pending.clear();
+        for (_, fetch) in self.favorite_fetches.drain() {
+            if let Some(task) = fetch.task {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        for (_, download) in self.motion_downloads.drain() {
+            if let Some(task) = download.task {
+                task.abort();
+                let _ = task.await;
+            }
+        }
         self.poll_sending.clear();
         self.interactive_sending.clear();
         self.poll_history = Default::default();
@@ -8908,7 +8983,9 @@ impl Worker {
                 query,
                 from,
                 until,
-            } => self.search_chat_messages(chat, query, from, until),
+                limit,
+                request,
+            } => self.search_chat_messages(chat, query, (from, until), limit, request),
             Command::LoadStarred => self.emit_starred(),
             Command::SetStar {
                 chat,
@@ -9004,8 +9081,9 @@ impl Worker {
                 chat,
                 id,
                 generation,
+                text,
                 accepted,
-            } => self.edit_settled(chat, id, generation, accepted),
+            } => self.edit_settled(chat, id, generation, text, accepted),
             Command::Revoke { chat, id } => self.revoke(chat, id),
             // The answers name the chat as it was filed when the deletion was
             // sent; it may have moved to its phone number meanwhile.
@@ -9148,7 +9226,11 @@ impl Worker {
                 result,
             } => self.favorite_pushed(&hash, updated_at, result),
             Command::FavoritesPushed => self.favorites_pushed(),
-            Command::FavoriteFetched { hash, result } => self.favorite_fetched(&hash, result),
+            Command::FavoriteFetched {
+                hash,
+                session,
+                result,
+            } => self.favorite_fetched(&hash, session, result),
             Command::FavoritesRecovered { complete } => self.favorites_recovered(complete),
             Command::FirstNamesRecovered { complete } => self.first_names_recovered(complete),
             Command::BotNames {
@@ -10820,21 +10902,12 @@ impl Worker {
                 result,
             } => self.downloaded(chat, id, card, result),
             Command::DownloadMotion { chat, message } => self.download_motion(chat, message),
-            Command::MotionDownloaded { chat, id, result } => {
-                // The chat may have moved to its phone number meanwhile.
-                let chat = self.canonical_str(&chat);
-                let result = result
-                    .and_then(|path| {
-                        let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
-                        self.record_download(path, saved)
-                    })
-                    .map_err(|error| failure_text(self.locale, &error));
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result,
-                });
-            }
+            Command::MotionDownloaded {
+                chat,
+                id,
+                session,
+                result,
+            } => self.motion_downloaded(chat, id, session, result),
             Command::AvatarFetched {
                 lookup,
                 id,
@@ -12584,6 +12657,75 @@ impl Worker {
     /// cache. It is fetched like any attachment: verified, under the size
     /// limit, and within the deadline.
     fn download_motion(&mut self, chat: ChatId, id: String) {
+        if let Err(error) = self.start_motion_download(chat.clone(), id.clone(), true, None) {
+            self.emit(Event::Motion {
+                chat,
+                message: id,
+                result: Err(error),
+            });
+        }
+    }
+
+    /// Fulfils a finished transfer once: files it for the photo or sticker,
+    /// drops the file when its message is gone, then answers the favorite
+    /// waiting for it and the reader who asked to play it.
+    fn motion_downloaded(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        session: u64,
+        result: Result<PathBuf, String>,
+    ) {
+        // A transfer from the account that left must not touch the next
+        // account's transfer for the same message.
+        if self.star_session != session {
+            return;
+        }
+        let Some(download) = self.motion_downloads.remove(&(chat.clone(), id.clone())) else {
+            // The download belongs to an account or request that is gone.
+            return;
+        };
+        // A privacy-id mapping learned while it transferred moved the message.
+        let chat = self.canonical_str(&chat);
+        let result = result.and_then(|path| {
+            let saved = self.archive.put_motion_path(&chat, &id, Some(&path));
+            self.record_download(path, saved)
+        });
+        let result = result.map_err(|error| failure_text(self.locale, &error));
+        // A favorite-only download shows the cached sound without playing it.
+        if download.favorite.is_some() && !download.playback && result.is_ok() {
+            self.emit_message(&chat, &id);
+        }
+        if let Some(pending) = download.favorite {
+            self.favorite_sound_downloaded(pending, result.clone());
+        }
+        if download.playback {
+            self.emit(Event::Motion {
+                chat,
+                message: id,
+                result,
+            });
+        }
+    }
+
+    /// Starts the download, or joins the one already running for the same
+    /// message, answering why it could not start so a favorite waiting for
+    /// the sound can show it.
+    fn start_motion_download(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        playback: bool,
+        favorite: Option<PendingFavorite>,
+    ) -> Result<(), String> {
+        let key = (chat.clone(), id.clone());
+        if let Some(download) = self.motion_downloads.get_mut(&key) {
+            download.playback |= playback;
+            if favorite.is_some() {
+                download.favorite = favorite;
+            }
+            return Ok(());
+        }
         let clip = self.archive.motion_clip(&chat, &id).ok().flatten();
         let video = clip
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
@@ -12619,18 +12761,12 @@ impl Worker {
             (Some(client), Some(video)) if !attachment_is_too_large(video.1) => (client, video),
             (client, video) => {
                 let locale = self.locale;
-                let error = match (client, video) {
+                return Err(match (client, video) {
                     (None, _) => crate::i18n::gettext(locale, "Not connected to WhatsApp"),
                     (_, None) => crate::i18n::gettext(locale, "The clip has not arrived"),
                     _ => std::borrow::Cow::Owned(attachment_limit_text(locale)),
                 }
-                .into_owned();
-                self.emit(Event::Motion {
-                    chat,
-                    message: id,
-                    result: Err(error),
-                });
-                return;
+                .into_owned());
             }
         };
         // An expired sound asks the phone for a fresh copy, as attachments do.
@@ -12643,7 +12779,8 @@ impl Worker {
         };
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
-        tokio::spawn(async move {
+        let session = self.star_session;
+        let task = tokio::spawn(async move {
             let path = derived_media_path(&dir, &chat, &id, suffix, &mime);
             let result = with_attachment_deadline(attachment_deadline(size), async {
                 let error = match download_attachment(
@@ -12678,8 +12815,22 @@ impl Worker {
                 download_attachment(&client, &audio, &dir, &path, ATTACHMENT_DOWNLOAD_LIMIT).await
             })
             .await;
-            let _ = commands.send(Command::MotionDownloaded { chat, id, result });
+            let _ = commands.send(Command::MotionDownloaded {
+                chat,
+                id,
+                session,
+                result,
+            });
         });
+        self.motion_downloads.insert(
+            key,
+            MotionDownload {
+                playback,
+                favorite,
+                task: Some(task),
+            },
+        );
+        Ok(())
     }
 
     /// Files the result and releases any picker request that started it.
@@ -13248,10 +13399,6 @@ impl Worker {
         }
     }
 
-    /// How many in-chat matches the pane lists. One more is asked for, so a
-    /// full page can be told apart from a truncated one.
-    const CHAT_SEARCH_LIMIT: usize = 80;
-
     /// Answers the info panel with a chat's media, documents and links, or
     /// with why they could not be listed. A listing asked for while private
     /// content is withheld waits, as a transcript page does, so the panel is
@@ -13276,26 +13423,25 @@ impl Worker {
         self.emit(Event::ChatShared { request, result });
     }
 
-    /// Answers the in-chat search with its matches.
+    /// Answers the in-chat search with its `limit` newest matches. One more is
+    /// asked for, so a full list can be told apart from a truncated one.
     fn search_chat_messages(
         &mut self,
         chat: ChatId,
         query: String,
-        from: Option<i64>,
-        until: Option<i64>,
+        (from, until): (Option<i64>, Option<i64>),
+        limit: usize,
+        request: u64,
     ) {
-        match self.archive.search_chat_messages(
-            &chat,
-            &query,
-            from,
-            until,
-            Self::CHAT_SEARCH_LIMIT + 1,
-        ) {
+        match self
+            .archive
+            .search_chat_messages(&chat, &query, from, until, limit + 1)
+        {
             Ok(mut messages) => {
                 // The extra row is not shown: it is how the pane learns the
                 // archive held more, so it can say the list was cut.
-                let truncated = messages.len() > Self::CHAT_SEARCH_LIMIT;
-                messages.truncate(Self::CHAT_SEARCH_LIMIT);
+                let truncated = messages.len() > limit;
+                messages.truncate(limit);
                 for message in &mut messages {
                     self.polish(message);
                 }
@@ -13304,14 +13450,18 @@ impl Worker {
                     query,
                     from,
                     until,
+                    request,
                     messages,
                     truncated,
                 });
             }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
+            Err(error) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not search: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+                self.emit(Event::ChatSearchFailed(request));
+            }
         }
     }
 
@@ -13430,18 +13580,18 @@ impl Worker {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
             ));
-            self.emit_message(&chat, &id);
+            self.edit_refused(chat, id, text);
             return;
         };
         let (message, content, mention_rows) =
-            match self.prepare_text_edit(&chat, &id, text, mentions) {
+            match self.prepare_text_edit(&chat, &id, text.clone(), mentions) {
                 Ok(prepared) => prepared,
                 Err(_) => {
                     self.emit(Event::Error(
                         crate::i18n::gettext(self.locale, "Could not prepare the message edit")
                             .into_owned(),
                     ));
-                    self.emit_message(&chat, &id);
+                    self.edit_refused(chat, id, text);
                     return;
                 }
             };
@@ -13476,9 +13626,17 @@ impl Worker {
                 chat,
                 id,
                 generation,
+                text,
                 accepted,
             });
         });
+    }
+
+    /// Puts the archived text, which is what WhatsApp has, back in the bubble
+    /// and hands the reader the one that was not sent.
+    fn edit_refused(&self, chat: ChatId, id: String, text: String) {
+        self.emit_message(&chat, &id);
+        self.emit(Event::EditRefused { chat, id, text });
     }
 
     /// Numbers an edit about to be sent, the newest for its message.
@@ -13519,13 +13677,14 @@ impl Worker {
     }
 
     /// Applies an accepted edit unless a newer one was applied already or the
-    /// phone changed the message since. A refusal of the newest edit puts the
-    /// archived text, which is what WhatsApp has, back in the bubble.
+    /// phone changed the message since. A refusal of the newest edit is undone
+    /// in the bubble.
     fn edit_settled(
         &mut self,
         chat: ChatId,
         id: String,
         generation: u64,
+        text: String,
         accepted: Result<(Content, Vec<MentionRef>), String>,
     ) {
         let key = (chat, id.clone());
@@ -13552,7 +13711,7 @@ impl Worker {
                 let newest = edits.is_some_and(|edits| edits.sent == generation);
                 self.emit(Event::Error(error));
                 if newest {
-                    self.emit_message(&chat, &id);
+                    self.edit_refused(chat, id, text);
                 }
             }
         }
@@ -14916,11 +15075,24 @@ fn spell_out_content(content: &mut Content, names: &[(String, String)]) {
     }
 }
 
+/// The body inside an audio sticker's wrapper, which carries its own context.
+fn audio_sticker_inner_mut(message: &mut wa::Message) -> Option<&mut wa::Message> {
+    message
+        .audio_sticker_message
+        .as_option_mut()?
+        .message
+        .as_option_mut()
+}
+
 fn apply_ephemeral_expiration(message: &mut wa::Message, expiration: Option<u32>) -> Option<u32> {
     let expiration = expiration.filter(|expiration| *expiration > 0)?;
-    message
-        .set_ephemeral_expiration(expiration)
-        .then_some(expiration)
+    // An audio sticker's body lives inside a future-proof wrapper, which the
+    // library's own setter does not reach.
+    let set = match audio_sticker_inner_mut(message) {
+        Some(inner) => inner.set_ephemeral_expiration(expiration),
+        None => message.set_ephemeral_expiration(expiration),
+    };
+    set.then_some(expiration)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -16807,6 +16979,10 @@ async fn prepare_media(
     let size = bytes.len() as u64;
     let mime_owned = mime.to_owned();
     if whatsapp_video_mime(mime) {
+        // Phones refuse a video whose index follows its media (#1685).
+        let bytes = tokio::task::spawn_blocking(move || mp4_index::index_first(bytes))
+            .await
+            .map_err(|error| error.to_string())?;
         // The picture, size, and length phones show before downloading it.
         // Reading a second of frames takes a moment, so off the runtime.
         let poster = {
@@ -16943,6 +17119,24 @@ fn join_line(
 ) -> (Option<oneshot::Receiver<()>>, oneshot::Sender<()>) {
     let (done, next) = oneshot::channel();
     (line.insert(chat.clone(), next), done)
+}
+
+/// Attaches a favorite's sound to its sticker message, wrapped as WhatsApp
+/// sends an audio sticker.
+fn attach_sticker_audio(message: &mut wa::Message, audio: Option<wa::message::AudioMessage>) {
+    let Some(audio) = audio else {
+        return;
+    };
+    let Some(sticker) = message.sticker_message.as_option_mut() else {
+        return;
+    };
+    sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+        audio,
+    )));
+    let inner = std::mem::take(message);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    message.audio_sticker_message = MessageField::some(wrapper);
 }
 
 fn percent_encode(text: &str) -> String {
@@ -17230,8 +17424,19 @@ fn attach_quote(
     let Some((context, shown)) = quote else {
         return Ok(None);
     };
-    if !message.set_context_info(context) {
-        return Err("Could not attach the reply context".to_owned());
+    // An audio sticker's body lives inside a future-proof wrapper, where the
+    // quote must be attached.
+    match audio_sticker_inner_mut(message) {
+        Some(inner) => {
+            if !inner.set_context_info(context) {
+                return Err("Could not attach the reply context".to_owned());
+            }
+        }
+        None => {
+            if !message.set_context_info(context) {
+                return Err("Could not attach the reply context".to_owned());
+            }
+        }
     }
     Ok(Some(shown))
 }
@@ -18710,6 +18915,61 @@ mod tests {
             context
         });
         assert_eq!(classify(&wrapped), None);
+    }
+
+    /// A clip that finishes after the chat's privacy id was mapped is filed
+    /// and announced under the number the chat moved to.
+    #[test]
+    fn a_finished_clip_is_filed_under_the_canonical_chat() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        let chat = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Alice").unwrap();
+        let mut message = crate::archive::tests::message(chat, "clip", 10, false);
+        message.content = Content::Image {
+            caption: None,
+            media: media(None, None, None, None),
+            motion: Some(crate::model::Motion::default()),
+        };
+        worker.archive.insert_message(&message, None).unwrap();
+        worker.learn_lid("9", "200");
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clip.mp4");
+        std::fs::write(&path, b"clip").unwrap();
+        worker.motion_downloads.insert(
+            ("9@lid".to_owned(), "clip".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: None,
+            },
+        );
+
+        let session = worker.star_session;
+        worker.motion_downloaded(
+            "9@lid".to_owned(),
+            "clip".to_owned(),
+            session,
+            Ok(path.clone()),
+        );
+
+        let stored = worker.archive.message(chat, "clip").unwrap().unwrap();
+        let Content::Image {
+            motion: Some(motion),
+            ..
+        } = stored.content
+        else {
+            panic!("the photo keeps its clip");
+        };
+        assert_eq!(motion.path.as_deref(), Some(path.as_path()));
+        let announced = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Motion { chat, result, .. } => Some((chat, result)),
+                _ => None,
+            })
+            .expect("the reader who asked to play it is answered");
+        assert_eq!(announced.0, chat);
+        assert!(announced.1.is_ok());
     }
 
     #[test]
@@ -22717,6 +22977,7 @@ mod tests {
                 chat.clone(),
                 original.id.clone(),
                 generation,
+                String::new(),
                 Ok((content, mentions)),
             );
             let stored = worker
@@ -22740,6 +23001,7 @@ mod tests {
                 chat.clone(),
                 original.id.clone(),
                 generation,
+                String::new(),
                 Ok((content, mentions)),
             );
             let stored = worker
@@ -22749,6 +23011,44 @@ mod tests {
                 .unwrap();
             assert!(stored.mentions.is_empty());
         }
+    }
+
+    /// The text of an edit that was not sent comes back, after the bubble got
+    /// the archived one, unless a newer edit is still on its way.
+    #[test]
+    fn a_refused_edit_hands_its_text_back() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let original = receipt_tests::own_message("edit-target", 1);
+        let chat = original.chat.clone();
+        let id = original.id.clone();
+        worker.archive.insert_message(&original, None).unwrap();
+        let handed_back = |events: &std::sync::mpsc::Receiver<Event>, typed: &str| {
+            let events: Vec<_> = events.try_iter().collect();
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Error(_),
+                    Event::MessageUpdated(message),
+                    Event::EditRefused { chat: from, id: edited, text },
+                ] if message.content == original.content
+                    && *from == chat
+                    && *edited == id
+                    && text == typed
+            )
+        };
+
+        assert!(worker.client.is_none(), "offline");
+        worker.edit_text(chat.clone(), id.clone(), "Offline".into(), Vec::new());
+        assert!(handed_back(&events, "Offline"));
+
+        let older = worker.begin_edit(&chat, &id);
+        let newer = worker.begin_edit(&chat, &id);
+        let refused = || Err("refused".into());
+        worker.edit_settled(chat.clone(), id.clone(), older, "Older".into(), refused());
+        let events_now: Vec<_> = events.try_iter().collect();
+        assert!(matches!(events_now.as_slice(), [Event::Error(_)]));
+        worker.edit_settled(chat.clone(), id.clone(), newer, "Newer".into(), refused());
+        assert!(handed_back(&events, "Newer"));
     }
 
     /// A refused edit leaves the archive alone and puts the original back in
@@ -22763,6 +23063,7 @@ mod tests {
         worker.archive.insert_message(&original, None).unwrap();
         let stored = |worker: &Worker| worker.archive.message(&chat, &id).unwrap().unwrap();
         let text = |body: &str| (Content::text(body), Vec::new());
+        let typed = || String::from("Typed");
         let updates = |events: &std::sync::mpsc::Receiver<Event>| {
             std::iter::from_fn(|| events.try_recv().ok())
                 .filter_map(|event| match event {
@@ -22773,7 +23074,13 @@ mod tests {
         };
 
         let refused = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), refused, Err("refused".into()));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            refused,
+            typed(),
+            Err("refused".into()),
+        );
         assert_eq!(stored(&worker).content, original.content);
         assert!(!stored(&worker).edited);
         assert_eq!(
@@ -22784,22 +23091,40 @@ mod tests {
 
         let older = worker.begin_edit(&chat, &id);
         let newer = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), older, Err("refused".into()));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            older,
+            typed(),
+            Err("refused".into()),
+        );
         assert!(
             updates(&events).is_empty(),
             "a newer edit is still on its way"
         );
-        worker.edit_settled(chat.clone(), id.clone(), newer, Ok(text("Newer")));
+        worker.edit_settled(chat.clone(), id.clone(), newer, typed(), Ok(text("Newer")));
         let older = worker.begin_edit(&chat, &id);
         let newest = worker.begin_edit(&chat, &id);
-        worker.edit_settled(chat.clone(), id.clone(), newest, Ok(text("Newest")));
-        worker.edit_settled(chat.clone(), id.clone(), older, Ok(text("Late")));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            newest,
+            typed(),
+            Ok(text("Newest")),
+        );
+        worker.edit_settled(chat.clone(), id.clone(), older, typed(), Ok(text("Late")));
         assert_eq!(stored(&worker).content, Content::text("Newest"));
         assert!(stored(&worker).edited);
 
         let pending = worker.begin_edit(&chat, &id);
         worker.edits.remove(&(chat.clone(), id.clone()));
-        worker.edit_settled(chat.clone(), id.clone(), pending, Ok(text("Stale")));
+        worker.edit_settled(
+            chat.clone(),
+            id.clone(),
+            pending,
+            typed(),
+            Ok(text("Stale")),
+        );
         assert_eq!(
             stored(&worker).content,
             Content::text("Newest"),
@@ -23500,6 +23825,49 @@ mod receipt_tests {
         assert!(
             !worker.archive.chat(chat).unwrap().unwrap().left,
             "being listed again means we are back in"
+        );
+    }
+
+    /// A call from before its chat was deleted does not bring the chat back;
+    /// a later one does (#896).
+    #[test]
+    fn a_call_from_before_a_chats_deletion_is_not_filed() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let now = crate::util::now();
+        worker.store_message(own_message("old", now - 200), None, None);
+        worker
+            .archive
+            .remove_chat_through(PEER, now - 100, true)
+            .unwrap();
+        let call = |id: &str, timestamp: i64| super::calls::CallEntry {
+            chat: PEER.into(),
+            caller: None,
+            call_id: id.into(),
+            from_me: false,
+            timestamp,
+            video: false,
+            status: crate::calls::CallOutcome::NoAnswer,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry(call("before", now - 150));
+        assert!(worker.archive.chat(PEER).unwrap().is_none());
+        worker.file_call_entry(call("after", now - 50));
+        let id = |call: &str| format!("{}{call}", crate::model::CALL_ENTRY_PREFIX);
+        assert!(
+            worker
+                .archive
+                .message(PEER, &id("before"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            worker
+                .archive
+                .message(PEER, &id("after"))
+                .unwrap()
+                .is_some()
         );
     }
 
@@ -24887,7 +25255,8 @@ mod receipt_tests {
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
-            favorite_fetches: HashSet::new(),
+            favorite_fetches: HashMap::new(),
+            favorite_pending: HashMap::new(),
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
             sticker_download_failed: HashSet::new(),
@@ -24910,6 +25279,7 @@ mod receipt_tests {
             wasa_bot_failure_pending: false,
             bot_edit_placeholders: HashMap::new(),
             downloads: HashSet::new(),
+            motion_downloads: HashMap::new(),
             status_downloads: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
@@ -27957,6 +28327,15 @@ mod receipt_tests {
         let (photo, clip) = (cache.join("photo.jpg"), cache.join("clip.mp4"));
         std::fs::write(&photo, b"photo").unwrap();
         std::fs::write(&clip, b"clip").unwrap();
+        // The clip's download started while the chat was still its privacy id.
+        worker.motion_downloads.insert(
+            (PEER_LID.to_owned(), "photo".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: None,
+            },
+        );
         worker.learn_lid("167650256810092", "4917663430455");
         events.try_iter().for_each(drop);
 
@@ -27972,6 +28351,7 @@ mod receipt_tests {
             .handle_command(Command::MotionDownloaded {
                 chat: PEER_LID.into(),
                 id: "photo".into(),
+                session: worker.star_session,
                 result: Ok(clip.clone()),
             })
             .await;
@@ -28051,6 +28431,7 @@ mod receipt_tests {
                 chat: PEER_LID.into(),
                 id: "edited".into(),
                 generation,
+                text: "changed".into(),
                 accepted: Ok((Content::text("changed"), Vec::new())),
             },
             Command::Starred {
@@ -31702,6 +32083,106 @@ mod chat_removal_tests {
 
     const CHAT: &str = "4915700000001@s.whatsapp.net";
 
+    /// The phone sends a chat's settings after its deletion. None of them
+    /// files the chat again, except a lock, which must hold if it returns
+    /// (#896).
+    #[tokio::test]
+    async fn a_deleted_group_is_not_brought_back_by_its_old_settings() {
+        const GROUP: &str = "120363000000000001@g.us";
+        let at = |seconds| whatsapp_rust::wacore::time::from_secs(seconds).unwrap();
+        let jid = || GROUP.parse::<Jid>().unwrap();
+        let mute = |muted: bool, when: i64| {
+            let mut action = wa::sync_action_value::MuteAction::default();
+            action.muted = Some(muted);
+            action.mute_end_timestamp = Some(-1);
+            wa_events::Event::MuteUpdate(
+                wa_events::MuteUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(when))
+                    .from_full_sync(true)
+                    .action(Box::new(action))
+                    .build(),
+            )
+        };
+        let lock = |locked: bool| {
+            let mut action = wa::sync_action_value::LockChatAction::default();
+            action.locked = Some(locked);
+            wa_events::Event::LockChatUpdate(
+                wa_events::LockChatUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(action))
+                    .build(),
+            )
+        };
+        let mut archived = wa::sync_action_value::ArchiveChatAction::default();
+        archived.archived = Some(false);
+        let mut pinned = wa::sync_action_value::PinAction::default();
+        pinned.pinned = Some(false);
+        let mut read = wa::sync_action_value::MarkChatAsReadAction::default();
+        read.read = Some(true);
+        let settings = [
+            mute(false, 140),
+            mute(true, 150),
+            wa_events::Event::ArchiveUpdate(
+                wa_events::ArchiveUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(archived))
+                    .build(),
+            ),
+            wa_events::Event::PinUpdate(
+                wa_events::PinUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(pinned))
+                    .build(),
+            ),
+            wa_events::Event::MarkChatAsReadUpdate(
+                wa_events::MarkChatAsReadUpdate::builder()
+                    .jid(jid())
+                    .timestamp(at(150))
+                    .from_full_sync(true)
+                    .action(Box::new(read))
+                    .build(),
+            ),
+            lock(false),
+        ];
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(GROUP, &[100, 200]), true);
+        worker
+            .handle_wa_event(Arc::new(wa_events::Event::DeleteChatUpdate(
+                wa_events::DeleteChatUpdate::builder()
+                    .jid(jid())
+                    .delete_media(false)
+                    .timestamp(at(300))
+                    .action(Box::default())
+                    .from_full_sync(true)
+                    .build(),
+            )))
+            .await;
+        assert!(worker.archive.chat(GROUP).unwrap().is_none(), "deleted");
+        for (step, setting) in settings.into_iter().enumerate() {
+            worker.handle_wa_event(Arc::new(setting)).await;
+            assert!(worker.archive.chat(GROUP).unwrap().is_none(), "{step}");
+        }
+        // A newer message brings the group back, muted as the phone has it.
+        worker.apply_history(history(GROUP, &[400]), false);
+        let chat = worker.archive.chat(GROUP).unwrap().expect("it returned");
+        assert_eq!(chat.muted_until, Some(0));
+
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker
+            .archive
+            .remove_chat_through(GROUP, 300, true)
+            .unwrap();
+        worker.handle_wa_event(Arc::new(lock(true))).await;
+        assert!(worker.archive.chat(GROUP).unwrap().unwrap().locked);
+    }
+
     /// An incoming confirmation survives failed cleanup and recovers offline.
     #[tokio::test]
     async fn incoming_confirmation_is_recoverable_after_storage_failure() {
@@ -32874,6 +33355,39 @@ mod chat_removal_tests {
             })
         ));
     }
+
+    /// A motion download that outlives a logout belongs to the account that
+    /// left: it must not consume the next account's transfer for the same
+    /// message.
+    #[tokio::test]
+    async fn a_motion_answer_from_the_previous_account_is_dropped() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        const CHAT: &str = "1@s.whatsapp.net";
+        worker.motion_downloads.insert(
+            (CHAT.to_owned(), "m1".to_owned()),
+            MotionDownload {
+                playback: true,
+                favorite: None,
+                task: None,
+            },
+        );
+        let previous = worker.star_session;
+        worker.star_session = previous.wrapping_add(1);
+        worker
+            .handle_command(Command::MotionDownloaded {
+                chat: CHAT.into(),
+                id: "m1".into(),
+                session: previous,
+                result: Ok(PathBuf::from("clip.mp4")),
+            })
+            .await;
+        assert!(
+            worker
+                .motion_downloads
+                .contains_key(&(CHAT.to_owned(), "m1".to_owned())),
+            "the next account's transfer is untouched"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -33245,10 +33759,19 @@ mod saved_download_tests {
     async fn finish(worker: &mut Worker, target: Target, result: Result<PathBuf, String>) {
         let message = fixture(target);
         if target == Target::Motion {
+            worker.motion_downloads.insert(
+                (message.chat.clone(), message.id.clone()),
+                MotionDownload {
+                    playback: true,
+                    favorite: None,
+                    task: None,
+                },
+            );
             worker
                 .handle_command(Command::MotionDownloaded {
                     chat: message.chat,
                     id: message.id,
+                    session: worker.star_session,
                     result,
                 })
                 .await;
@@ -33563,6 +34086,59 @@ mod older_history_tests {
         let events = drain(&events);
         assert_eq!(silences(&events), [false]);
         assert_eq!(pages(&events), 1, "the reader's page shows");
+    }
+
+    /// The in-chat search lists as many matches as the pane asked for, and says
+    /// whether the archive holds older ones, exactly at the limit too (#1665).
+    #[test]
+    fn a_chat_search_lists_up_to_the_limit_it_is_given() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(chat_removal_tests::history(CHAT, &[10, 20, 30]), false);
+        drain(&events);
+        let mut search = |limit| {
+            worker.search_chat_messages(CHAT.to_owned(), "sent".into(), (None, None), limit, 1);
+            drain(&events)
+                .into_iter()
+                .find_map(|event| match event {
+                    Event::ChatHits {
+                        messages,
+                        truncated,
+                        ..
+                    } => Some((
+                        messages.into_iter().map(|hit| hit.id).collect::<Vec<_>>(),
+                        truncated,
+                    )),
+                    _ => None,
+                })
+                .expect("an answer")
+        };
+        assert_eq!(search(2), (vec!["m30".into(), "m20".into()], true));
+        assert_eq!(
+            search(3),
+            (vec!["m30".into(), "m20".into(), "m10".into()], false)
+        );
+    }
+
+    /// A chat search the archive cannot answer names itself, so the pane can
+    /// offer the same page again (#1665).
+    #[test]
+    fn a_failed_chat_search_says_which_one_failed() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
+        drain(&events);
+        worker.search_chat_messages(CHAT.to_owned(), "sent".into(), (None, None), 160, 7);
+        let answers = drain(&events);
+        assert!(
+            answers.iter().any(|event| matches!(event, Event::Error(_))),
+            "the reader is told"
+        );
+        assert!(
+            answers
+                .iter()
+                .any(|event| matches!(event, Event::ChatSearchFailed(7)))
+        );
     }
 
     /// The bug the ids fix: a background request times out, the reader asks

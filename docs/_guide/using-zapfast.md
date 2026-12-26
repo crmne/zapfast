@@ -43,7 +43,9 @@ composer (or press Shift+F10 while it is focused) for **Cut**, **Copy**,
 **Select all** and **Paste**. Cut and Copy need a selection; Select all and
 Paste are always available, and Paste here stages copied files and pictures the
 same way Ctrl+V (Command+V on macOS) does. Below them are the formatting items:
-select text for **Bold**, **Italic**, **Strikethrough**, or **Monospace**.
+select text for **Bold** (`Ctrl+B`, Command+B on macOS), **Italic** (`Ctrl+I`,
+Command+I on macOS), **Strikethrough**, or **Monospace**. Choose one again to
+take it off. Without a selection `Ctrl+B` hides the chat list.
 Spaces at the edges of the selection stay outside the markers, and bold, italic
 and strikethrough mark each selected line. Formatting keeps the text selected
 and can be undone.
@@ -84,10 +86,12 @@ five seconds ago may show its first frame for a moment when it plays again.
 
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through
-your proxy if one is set, and shows a preview card above the message box, for the first link. Of the
-page it downloads only the start, up to the end of its head (`</head>` or
-`<body`), and never more than 2 MiB. Edits
-and captions get no card. The card is sent with the message. ZapFast identifies
+your proxy if one is set, and shows a preview card above the message box for
+the first link. ZapFast ignores title, description and picture tags inside
+scripts, styles and HTML comments.
+It downloads only the start of the page, up to the end of its head (`</head>`
+or `<body`), and never more than 2 MiB. Edits and captions get no card.
+The card is sent with the message. ZapFast identifies
 itself to the site as ZapFast, and some sites give no preview to apps they do
 not recognise, in which case the message goes out with a plain link. ZapFast
 never looks up or contacts addresses on this computer or your local network
@@ -120,8 +124,11 @@ ringed, and clicking it takes your reaction back), or click **You** in the
 list to remove your reaction. Members can react in groups where only
 admins can post, too. A reaction shows at once; if WhatsApp does not get it,
 the one you had before comes back and ZapFast says so.
-Editing uses the composer. Press Escape to cancel. If WhatsApp refuses an
-edit, the message keeps its earlier text.
+Editing uses the composer. Press Escape to cancel. What you were writing
+before, and the message it replies to, come back when the edit ends. If an edit
+can't be sent, the message keeps its earlier text and the edit opens again with
+your new one. If you are in another chat or have started writing something else
+by then, choose **Edit** on that message again to find it.
 
 **Development builds** also show when your message was delivered and read when
 you click its time or ticks, as on WhatsApp.
@@ -267,7 +274,9 @@ Favorites, and stickers from locked chats, stay out of it.
 
 Right-click a sticker in a chat or the picker to add it to your
 **Favorites**. Favorites stay in sync with your phone: a sticker you favorite
-or unfavorite on either side follows on the other.
+or unfavorite on either side follows on the other. Sending an audio sticker
+from Favorites includes its sound, which is kept with the favorite on this
+computer.
 
 Click a downloaded sticker in a chat to see it on its own, larger and playing
 if it is animated, with the name and publisher of its pack when the sticker
@@ -321,6 +330,12 @@ when pressed straight after pasting, and a quick Ctrl+V tap pastes a picture
 just as a held one does. Other text fields, such as search, paste only text,
 and nothing is staged while a menu, the picker, a recording, or a full-size
 video is open.
+
+**Development builds** can take files you are dragging to another chat, on
+Linux, macOS and Windows: hold them over that chat in the list, and it opens
+after a moment, ready for the drop. It is marked as read, as when you click it.
+While you edit a message, record, or select messages, the open chat stays.
+
 Staged files open a review area below the chat header. The selected photo
 is shown large and fitted whole; other files show their name and size. A
 picture with a side past the largest texture the graphics card takes (4096
@@ -360,8 +375,11 @@ them.
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
 videos, so a QuickTime `.mov`, WebM, MKV, or AVI file goes as a document
-instead and arrives as the original file. Audio works the same way: MP3, M4A,
-AAC, AMR, and OGG go as audio messages, other formats as documents.
+instead and arrives as the original file. Many recorders write an MP4's index
+at its end, which phones refuse to play, so ZapFast moves the index to the
+front as it sends the video, without changing its picture or sound.
+Audio works the same way as video: MP3, M4A, AAC, AMR, and OGG go as audio
+messages, other formats as documents.
 
 Staged attachments stay with their chat, along with their caption and reply,
 when you switch chats or accounts, and come back when you return. Unlike text
@@ -386,7 +404,8 @@ tools along the top: **Crop**, **Pen**, **Highlighter**, **Arrow**,
 picked, so a drag across the picture draws a line. The pen, highlighter, arrow
 and rectangle draw in one of seven colours and three thicknesses, picked under
 the picture. Until ZapFast quits, the editor opens with the tool, colour and
-thickness you used last.
+thickness you used last. Over the picture, the mouse pointer takes the shape of
+the tool, in the colour it draws in.
 
 **Pixelate** turns the region you drag over into coarse blocks, to hide a name
 or a number. The blocks show in the colours the sent picture will have; a large
@@ -1002,9 +1021,10 @@ Under the **Favorites** chip, the list keeps the phone's order and stays in plac
 While you scroll through a conversation, the day of the first message on screen
 stays at the top of the transcript, and fades away a moment after you stop.
 
-A shared contact message shows the name from its vCard. When the card names a
-WhatsApp account, **Chat** opens a private conversation with it and, if the
-person is not already in ZapFast's contacts, **Add** saves them, adding them to
+A shared contact message shows the name from its vCard and, when the card names
+a WhatsApp account, the person's profile picture. **Message** then opens a
+private conversation with them and, if they are not already in ZapFast's
+contacts, **Add contact** saves them, adding them to
 your phone's contacts if you chose that for the last contact you added. Under the
 name the card shows the WhatsApp number those buttons use, which is the one
 WhatsApp attached to the card even where the card writes another; a card with
@@ -1095,7 +1115,8 @@ leave archived chats in place.
 
 The search icon in a chat's header (`Ctrl+F`) opens a pane listing that
 chat's matches, newest first, by the same rules as the search bar. Its
-calendar narrows them to one day.
+calendar narrows them to one day. The pane lists 80 matches at first; **Show
+older matches** below them adds the next 80.
 
 Click the chat header, or choose **Info** in its menu, to open the info panel
 beside the chat. It shows the picture, the number or the members, and the
@@ -1171,6 +1192,18 @@ chat opens that chat here. This works from a terminal, a script, or anything
 else that hands a link to the desktop. On Windows the `.msi` installer
 registers `whatsapp:` links, unless another program already opens them; a
 copy run from the `.zip` registers nothing.
+
+If another program opens these links, you can hand them to ZapFast. On Linux,
+run:
+
+```sh
+xdg-mime default zapfast.desktop x-scheme-handler/whatsapp x-scheme-handler/wa
+```
+
+For the Flatpak, write `rocks.zapfast.ZapFast.desktop` instead of
+`zapfast.desktop`. On Windows, ZapFast's installer never takes the links from
+another program: remove that program first, then run the installer again. On
+macOS, ZapFast does not open these links yet.
 
 ```sh
 xdg-open 'whatsapp://send?phone=20123456789'

@@ -179,6 +179,8 @@ pub struct PreparedSticker {
     pub animated: bool,
     pub width: u32,
     pub height: u32,
+    /// A favorite's sound, uploaded and attached with the sticker.
+    pub sound: Option<crate::backend::sticker_store::SavedSound>,
 }
 
 /// A sticker as clicked: its chat, id, time, quote and place in the chat's
@@ -194,6 +196,22 @@ pub struct StickerPick {
     )>,
     pub turn: SendTurn,
     pub previous: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+/// An audio sticker's sound a favorite is downloading before it can be saved.
+#[derive(Debug)]
+pub struct PendingFavorite {
+    /// The picture the person favorited.
+    pub source: PathBuf,
+    /// Its content hash, the identity of the favorite the download serves.
+    pub hash: String,
+    /// This request's claim on that favorite. A later change or request
+    /// replaces it, so a download that finishes late is discarded.
+    pub token: Arc<()>,
+    pub mime: String,
+    pub seconds: Option<u32>,
+    /// When the person asked for the favorite, in Unix milliseconds.
+    pub requested_at: i64,
 }
 
 #[derive(Debug)]
@@ -413,12 +431,16 @@ pub enum Command {
     SearchMessages {
         query: String,
     },
-    /// Searches one chat, optionally inside a Unix-second day range.
+    /// Searches one chat, optionally inside a Unix-second day range, for at
+    /// most `limit` of its newest matches.
     SearchChatMessages {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        limit: usize,
+        /// Comes back with the answer, so a late one is told apart.
+        request: u64,
     },
     /// Stars or unstars one archived message.
     SetStar {
@@ -494,6 +516,8 @@ pub enum Command {
         /// Orders edits sent from here, so a late answer to an older one
         /// cannot replace a newer one.
         generation: u64,
+        /// The new text as it was typed, to hand back if it is refused.
+        text: String,
         accepted: Result<(crate::model::Content, Vec<crate::model::MentionRef>), String>,
     },
     Revoke {
@@ -741,6 +765,8 @@ pub enum Command {
     /// Internal: a favorite from the phone finished downloading.
     FavoriteFetched {
         hash: String,
+        /// The account the download belongs to.
+        session: u64,
         result: Result<PathBuf, String>,
     },
     /// Takes a sticker out of Recent here and on the phone.
@@ -1205,10 +1231,12 @@ pub enum Command {
         id: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal motion-clip download result.
+    /// Internal motion-clip or audio-sticker sound download result.
     MotionDownloaded {
         chat: ChatId,
         id: String,
+        /// The account the download belongs to.
+        session: u64,
         result: Result<PathBuf, String>,
     },
     /// Internal recent-sticker download result.
@@ -1540,17 +1568,21 @@ pub enum Event {
     /// The starred messages, newest star first.
     StarredList(Vec<crate::archive::Starred>),
     /// Messages in one chat matching a search, newest first, echoing the
-    /// query and range asked for so a stale answer can be told apart.
+    /// query, range and request so a stale answer can be told apart.
     ChatHits {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        request: u64,
         messages: Vec<Message>,
         /// Whether the archive held more matches than `messages` carries, so
         /// the pane can say so instead of dropping them silently.
         truncated: bool,
     },
+    /// The archive could not answer the in-chat search of this `request`. The
+    /// reason comes as an `Error`.
+    ChatSearchFailed(u64),
     /// One chat's media, documents and links, newest first, for the info
     /// panel, or why they could not be listed.
     ChatShared {
@@ -1934,6 +1966,13 @@ pub enum Event {
         quoting: Option<crate::model::ReplyTarget>,
         unsent: Unsent,
         reason: Refusal,
+    },
+    /// An edit was not sent. It returns the new text in wire form, so the
+    /// reader does not type it again; [`Event::Error`] says why.
+    EditRefused {
+        chat: ChatId,
+        id: String,
+        text: String,
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,
