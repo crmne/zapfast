@@ -430,12 +430,12 @@ impl Worker {
                 let data = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let picture = image::load_from_memory(&data).map_err(|error| error.to_string())?;
-                let thumbnail = encode_jpeg(&picture.thumbnail(320, 320), 70)?;
-                // The wire declares image/jpeg, so the upload is a JPEG
-                // whatever the picked file was.
-                let jpeg = encode_jpeg(&picture, 90)?;
-                let (width, height) = (picture.width(), picture.height());
+                let StatusPhoto {
+                    jpeg,
+                    thumbnail,
+                    width,
+                    height,
+                } = status_photo(&data)?;
                 let upload = client
                     .upload(jpeg, MediaType::Image, UploadOptions::default())
                     .await
@@ -567,9 +567,39 @@ impl Worker {
     }
 }
 
+/// A picked picture as a status sends it.
+struct StatusPhoto {
+    /// The wire declares image/jpeg, so the upload is a JPEG whatever the
+    /// picked file was.
+    jpeg: Vec<u8>,
+    thumbnail: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+fn status_photo(data: &[u8]) -> Result<StatusPhoto, String> {
+    let picture = crate::bounded_image::decode_photo(data)?;
+    Ok(StatusPhoto {
+        jpeg: encode_jpeg(&picture, 90)?,
+        thumbnail: encode_jpeg(&picture.thumbnail(320, 320), 70)?,
+        width: picture.width(),
+        height: picture.height(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_photo_goes_out_upright() {
+        let photo = status_photo(&crate::bounded_image::sideways_jpeg()).expect("prepared");
+        assert_eq!((photo.width, photo.height), (20, 40));
+        for bytes in [photo.jpeg, photo.thumbnail] {
+            let sent = image::load_from_memory(&bytes).expect("decodes");
+            assert!(crate::bounded_image::is_upright(&sent));
+        }
+    }
 
     /// A post's picture downloads under the automatic limit and its video
     /// as one the person asked for; a text post has nothing to download.

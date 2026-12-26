@@ -401,11 +401,8 @@ impl CustomImage {
 
 /// Reads an image for display, no larger than [`MAX_SIDE`].
 pub fn decode(path: &Path) -> Result<ColorImage, String> {
-    let decoded = image::ImageReader::open(path)
-        .and_then(image::ImageReader::with_guessed_format)
-        .map_err(|error| error.to_string())?
-        .decode()
-        .map_err(|error| error.to_string())?;
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let decoded = crate::bounded_image::decode_photo(&bytes)?;
     let rgba = bounded(decoded).to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Ok(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
@@ -426,8 +423,7 @@ fn bounded(image: image::DynamicImage) -> image::DynamicImage {
 pub fn import(source: &Path, state: &Path) -> Result<PathBuf, String> {
     let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
     let format = image::guess_format(&bytes).map_err(|_| "not an image".to_owned())?;
-    let decoded =
-        image::load_from_memory_with_format(&bytes, format).map_err(|error| error.to_string())?;
+    let decoded = crate::bounded_image::decode_photo(&bytes)?;
     let (contents, extension) = if decoded.width().max(decoded.height()) > MAX_SIDE {
         encode(&bounded(decoded))?
     } else {
@@ -483,6 +479,19 @@ mod tests {
     use super::*;
     use crate::paths::AppDirs;
     use egui::vec2;
+
+    #[test]
+    fn a_sideways_photo_makes_an_upright_wallpaper() {
+        let folder = std::env::temp_dir().join(format!("zapfast-wall-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let source = folder.join("photo.jpg");
+        std::fs::write(&source, crate::bounded_image::sideways_jpeg()).expect("written");
+        let shown = decode(&source).map(|image| image.resolution());
+        let imported = import(&source, &folder).and_then(|copy| decode(&copy));
+        std::fs::remove_dir_all(&folder).expect("removed");
+        assert_eq!(shown, Ok([20, 40]));
+        assert_eq!(imported.map(|image| image.resolution()), Ok([20, 40]));
+    }
 
     #[test]
     fn default_tile_keeps_its_intrinsic_dimensions() {

@@ -11,7 +11,7 @@ const LIMIT: usize = 100 * 1024;
 
 /// A picture's size and whether it has any transparent pixel.
 pub fn inspect(bytes: &[u8]) -> Result<(u32, u32, bool), String> {
-    let picture = image::load_from_memory(bytes)
+    let picture = crate::bounded_image::decode_photo(bytes)
         .map_err(|error| format!("This picture could not be read: {error}"))?;
     let transparent =
         picture.color().has_alpha() && picture.to_rgba8().pixels().any(|pixel| pixel[3] < 255);
@@ -25,7 +25,7 @@ pub fn make(
     transparent: bool,
     emojis: &[String],
 ) -> Result<Vec<u8>, String> {
-    let picture = image::load_from_memory(bytes)
+    let picture = crate::bounded_image::decode_photo(bytes)
         .map_err(|error| format!("This picture could not be read: {error}"))?
         .to_rgba8();
     let crop = crop.clamped(picture.width(), picture.height());
@@ -98,6 +98,21 @@ fn encode_at(sticker: &image::RgbaImage, quality: f32) -> Result<Vec<u8>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The crop is chosen on the picture as the dialog shows it, upright.
+    #[test]
+    fn a_sideways_photo_makes_an_upright_sticker() {
+        let photo = crate::bounded_image::sideways_jpeg();
+        assert_eq!(inspect(&photo), Ok((20, 40, false)));
+        let middle = StickerCrop {
+            x: 0,
+            y: 10,
+            side: 20,
+        };
+        let sticker = make(&photo, middle, false, &[]).expect("made");
+        let sticker = image::load_from_memory(&sticker).expect("decodes");
+        assert!(crate::bounded_image::is_upright(&sticker));
+    }
 
     fn png(width: u32, height: u32, see_through: bool) -> Vec<u8> {
         use image::ImageEncoder;

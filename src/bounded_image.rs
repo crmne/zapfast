@@ -515,6 +515,14 @@ pub(crate) fn decode_photo(bytes: &[u8]) -> Result<image::DynamicImage, String> 
     Ok(image)
 }
 
+/// Whether [`decode_photo`] turns this photo, so its pixels are not the ones
+/// stored in `bytes`.
+pub(crate) fn is_turned(bytes: &[u8]) -> bool {
+    !matches!(image::guess_format(bytes), Ok(ImageFormat::WebP))
+        && open(bytes, PHOTO)
+            .is_ok_and(|(_, orientation)| orientation != image::metadata::Orientation::NoTransforms)
+}
+
 /// Decodes a still raster image, rejecting one that would allocate past the
 /// bound before reserving the buffer, and scaling down one with a side past
 /// `texture_side`, as the GPU takes no texture larger than that. Mirrors
@@ -857,6 +865,38 @@ impl ImageLoader for FittedImageLoader {
     fn has_pending(&self) -> bool {
         self.work.has_pending()
     }
+}
+
+/// A phone's portrait photo, 20 by 40 pixels with red over blue, as phones
+/// store it: on its side, with an EXIF tag saying how to turn it.
+#[cfg(test)]
+pub(crate) fn sideways_jpeg() -> Vec<u8> {
+    use image::ImageEncoder as _;
+    let stored = image::RgbImage::from_fn(40, 20, |x, _| {
+        image::Rgb(if x < 20 { [220, 20, 20] } else { [20, 20, 220] })
+    });
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+    // A TIFF header and one entry: orientation (0x0112) 6, a quarter turn right.
+    encoder
+        .set_exif_metadata(vec![
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+        ])
+        .expect("sets EXIF");
+    encoder
+        .write_image(&stored, 40, 20, image::ExtendedColorType::Rgb8)
+        .expect("encodes");
+    bytes
+}
+
+/// Whether `picture` is a [`sideways_jpeg`] the right way up, at any size.
+#[cfg(test)]
+pub(crate) fn is_upright(picture: &image::DynamicImage) -> bool {
+    let picture = picture.to_rgb8();
+    let (width, height) = picture.dimensions();
+    let top = picture.get_pixel(width / 2, height / 8);
+    let bottom = picture.get_pixel(width / 2, height - 1 - height / 8);
+    top[0] > 150 && top[2] < 100 && bottom[2] > 150 && bottom[0] < 100
 }
 
 #[cfg(test)]

@@ -366,7 +366,8 @@ Pictures sent this way become photos, which WhatsApp shows inline. ZapFast
 sends a JPEG file as it is, including any metadata in it, such as the place
 where it was taken. It encodes other pictures afresh, which leaves their
 metadata behind: as a PNG when any part is see-through, so the background stays
-clear, and otherwise as a compressed JPEG. To send any picture as it is, choose
+clear, and otherwise as a compressed JPEG. A photo your camera stored sideways
+is also encoded afresh, so it goes out upright. To send any picture as it is, choose
 **Send as document** in the plus menu beside the message field
 instead. The files you select there go as documents with their own name and
 bytes, pictures included, and show as files in the review area until you send
