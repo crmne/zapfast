@@ -6636,6 +6636,10 @@ impl App {
                 self.poll_creating = false;
                 self.poll_draft = Default::default();
                 self.clear_account_notifications(&account);
+                self.me = None;
+                self.me_lid = None;
+                self.me_name = None;
+                self.me_about = None;
                 self.chats.clear();
                 self.forward_titles.borrow_mut().clear();
                 self.conversations.clear();
