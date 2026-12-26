@@ -5182,14 +5182,18 @@ fn asks_phone_at_top(
 }
 
 /// Whether the top of the transcript may offer the reader a link to ask the
-/// phone: with Fetch older history off nothing asks on its own, and an empty
-/// or short chat has nothing to scroll (#842).
+/// phone: with Fetch older history off, or once the phone brought nothing,
+/// nothing asks on its own, and an empty or short chat has nothing to scroll
+/// (#842).
 fn phone_history_link_wanted(
     history_prefetch: bool,
     connected: bool,
     conversation: &Conversation,
 ) -> bool {
-    !history_prefetch && connected && !conversation.fetching_phone && !conversation.phone_exhausted
+    (!history_prefetch || conversation.phone_quiet)
+        && connected
+        && !conversation.fetching_phone
+        && !conversation.phone_exhausted
 }
 
 /// Whether the link is drawn this frame: wanted, and not waiting out the
@@ -5203,8 +5207,8 @@ fn phone_history_link_offered(
         && !conversation.phone_waiting()
 }
 
-/// Without Fetch older history, an empty or short chat does not ask the phone
-/// on its own and cannot be scrolled to the top, so the reader asks here.
+/// An empty or short chat that does not ask the phone on its own cannot be
+/// scrolled to the top, so the reader asks here.
 fn phone_history_link(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -16590,6 +16594,12 @@ END:VCARD"
             !phone_history_link_offered(true, true, &conversation),
             "the prefetch asks by itself"
         );
+        conversation.phone_quiet = true;
+        assert!(
+            phone_history_link_offered(true, true, &conversation),
+            "until the phone brought nothing"
+        );
+        conversation.phone_quiet = false;
         assert!(
             !phone_history_link_offered(false, false, &conversation),
             "a disconnected phone is not asked"

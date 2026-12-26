@@ -204,6 +204,8 @@ name or description, in the interface language or in English.
   three unanswered requests in a row, that chat's background recovery pauses
   until one of those requests gets a late reply, or ZapFast reconnects or
   restarts. This does not mark history complete or prevent manual requests.
+  A short chat you open asks the phone once; if nothing comes, a link at its
+  top asks again.
   A matched background reply resets that chat's timeout count, even if late.
   Requests that cannot be sent still back off the whole account. Pages fetched
   this way go into the archive without moving the view. A chat the phone says
