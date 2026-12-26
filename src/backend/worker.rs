@@ -711,10 +711,8 @@ async fn publish_download(
     };
     match published {
         Ok(landed) => {
-            // Anywhere but the cache is the reader's own folder.
-            if cache.is_some_and(|cache| cache != path) {
-                crate::downloaded::mark(&landed);
-            }
+            // The cache too: its files can be opened in another app.
+            crate::downloaded::mark(&landed);
             Ok(landed)
         }
         Err(error) => {
@@ -728,6 +726,7 @@ async fn publish_download(
                 .await
                 .map_err(|error| error.to_string())?;
             publish_attachment(&staging, cache).await?;
+            crate::downloaded::mark(cache);
             Ok(cache.to_owned())
         }
     }
@@ -18692,8 +18691,9 @@ mod tests {
         assert_eq!(std::fs::read(second).unwrap(), b"synthetic picture");
     }
 
-    /// Every way a file leaves a chat for a folder marks it as downloaded;
-    /// the cache, and a file saved onto itself, are left alone.
+    /// Every way a file leaves a chat for a folder marks it as downloaded, and
+    /// so does the cache, whose files open in other apps. A file saved onto
+    /// itself is left alone.
     #[tokio::test]
     async fn files_saved_from_a_chat_are_marked_as_downloaded() {
         let root = tempfile::tempdir().unwrap();
@@ -18720,11 +18720,17 @@ mod tests {
         assert_eq!(crate::downloaded::take_marked(), [landed.as_path()]);
         assert_eq!(std::fs::read(&landed).unwrap(), b"synthetic");
 
-        // Into the cache, which only ZapFast reads.
+        // Into the cache, or falling back to it from a folder that refuses.
         publish_download(&landed, &cache, false, Some(&cache))
             .await
             .unwrap();
-        assert!(crate::downloaded::take_marked().is_empty());
+        assert_eq!(crate::downloaded::take_marked(), [cache.as_path()]);
+        let refused = root.path().join("missing").join("report.pdf");
+        let fallback = publish_download(&cache, &refused, true, Some(&landed))
+            .await
+            .unwrap();
+        assert_eq!(fallback, landed);
+        assert_eq!(crate::downloaded::take_marked(), [landed]);
     }
 
     /// Saving an attachment into its own folder under its own name keeps its bytes.
