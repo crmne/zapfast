@@ -1366,7 +1366,8 @@ archived chats stay quiet while they remain archived. You can change both settin
 With several numbers linked, turning a mouse wheel over your picture moves to
 the next or previous number. The bell beside a number in the account switcher
 mutes all of that number's notifications while it stays connected, and leaves
-its unread chats out of the app icon's badge, as a muted chat's are.
+its unread chats out of the app icon's badge, as a muted chat's are. With
+notifications off for every number, the badge counts them all.
 Each number keeps its own theme: the one picked in **Settings > Appearance**
 applies to the number on screen, and switching numbers switches the theme. A
 number linked later starts in the theme on screen, and the lock screen shows
