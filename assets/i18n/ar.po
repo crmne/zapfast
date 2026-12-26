@@ -471,43 +471,36 @@ msgid "Sunday"
 msgstr "الأحد"
 
 #: src/util.rs:555
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Monday"
 msgstr "الاثنين"
 
 #: src/util.rs:556
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Tuesday"
 msgstr "الثلاثاء"
 
 #: src/util.rs:557
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Wednesday"
 msgstr "الأربعاء"
 
 #: src/util.rs:558
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Thursday"
 msgstr "الخميس"
 
 #: src/util.rs:559
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Friday"
 msgstr "الجمعة"
 
 #: src/util.rs:560
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Saturday"
 msgstr "السبت"
 
 #: src/util.rs:561
-#, fuzzy
 msgctxt "weekday in a phrase"
 msgid "Sunday"
 msgstr "الأحد"
@@ -712,9 +705,8 @@ msgid "New chat"
 msgstr "دردشة جديدة"
 
 #: src/ui/chats.rs:528
-#, fuzzy
 msgid "Clear call history"
-msgstr "مسح الدردشة"
+msgstr "مسح سجل المكالمات"
 
 #: src/ui/chats.rs:546 src/ui/updates.rs:984
 msgid "New status"
@@ -825,9 +817,9 @@ msgid "Contacts"
 msgstr "جهات الاتصال"
 
 #: src/ui/chats.rs:1718
-#, fuzzy, rust-format
+#, rust-format
 msgid "Open chat with {number}"
-msgstr "الرسائل مع {name}"
+msgstr "فتح دردشة مع {number}"
 
 #: src/ui/chats.rs:1823 src/ui/conversation.rs:2747 src/ui/conversation.rs:4206
 #: src/ui/conversation.rs:4343 src/ui/conversation.rs:4401
@@ -1092,9 +1084,8 @@ msgid "Group"
 msgstr "مجموعة"
 
 #: src/ui/conversation.rs:1095 src/ui/info.rs:576
-#, fuzzy
 msgid "online"
-msgstr "متصل"
+msgstr "متصل الآن"
 
 #: src/ui/conversation.rs:1615
 msgid "You blocked this contact"
@@ -1146,7 +1137,6 @@ msgid "Add a caption"
 msgstr "أضف تعليقًا"
 
 #: src/ui/conversation.rs:2077
-#, fuzzy
 msgctxt "composer field"
 msgid "Message"
 msgstr "رسالة"
@@ -1219,9 +1209,8 @@ msgid "Send location"
 msgstr "إرسال الموقع"
 
 #: src/ui/conversation.rs:2541 src/ui/dialogs.rs:642 src/ui/dialogs.rs:730
-#, fuzzy
 msgid "Send contact"
-msgstr "حفظ جهة الاتصال"
+msgstr "إرسال جهة الاتصال"
 
 #: src/ui/conversation.rs:2546 src/ui/polls.rs:17
 msgid "Create poll"
@@ -1307,9 +1296,8 @@ msgid "No messages here yet"
 msgstr "لا توجد رسائل هنا بعد"
 
 #: src/ui/conversation.rs:5107
-#, fuzzy
 msgid "Load older messages from your phone"
-msgstr "جارٍ تحميل الرسائل الأقدم من هاتفك…"
+msgstr "تحميل الرسائل الأقدم من هاتفك"
 
 #: src/ui/conversation.rs:5425 src/ui/image_preview.rs:499
 msgid "React"
@@ -1379,9 +1367,8 @@ msgid "Pin message"
 msgstr "تثبيت الرسالة"
 
 #: src/ui/conversation.rs:8234
-#, fuzzy
 msgid "30 days"
-msgstr "90 يومًا"
+msgstr "30 يومًا"
 
 #: src/ui/conversation.rs:8246 src/ui/conversation.rs:8595
 msgid "Reply privately"
@@ -1445,9 +1432,8 @@ msgid "Copy image"
 msgstr "نسخ الصورة"
 
 #: src/ui/conversation.rs:8263 src/ui/conversation.rs:8868
-#, fuzzy
 msgid "Copy video"
-msgstr "نسخ الشيفرة"
+msgstr "نسخ الفيديو"
 
 #: src/ui/conversation.rs:8264 src/ui/conversation.rs:8877
 #: src/ui/image_preview.rs:546 src/ui/image_preview.rs:1170
@@ -1494,9 +1480,8 @@ msgid "Card {number}: {button}"
 msgstr "البطاقة {number}: {button}"
 
 #: src/ui/conversation.rs:9044 src/ui/conversation.rs:11617
-#, fuzzy
 msgid "View invite"
-msgstr "عرض مرة واحدة"
+msgstr "عرض الدعوة"
 
 #: src/ui/conversation.rs:9053
 msgid "Go to replied message"
@@ -1512,9 +1497,8 @@ msgid "Only messages you sent"
 msgstr "الرسائل التي أرسلتها فقط"
 
 #: src/ui/conversation.rs:9184
-#, fuzzy
 msgid "It has not been sent yet"
-msgstr "لم تُحمَّل الأصوات السابقة بعد"
+msgstr "لم يُرسَل بعد"
 
 #: src/ui/conversation.rs:9185
 msgid "The time limit has passed"
@@ -1693,19 +1677,16 @@ msgstr[4] "{} صفحة"
 msgstr[5] "{} صفحة"
 
 #: src/ui/conversation.rs:11596
-#, fuzzy
 msgid "WhatsApp group invite"
-msgstr "دعوة إلى مجموعة"
+msgstr "دعوة إلى مجموعة واتساب"
 
 #: src/ui/conversation.rs:11627
-#, fuzzy
 msgid "Invite expired"
-msgstr "تم نسخ رابط الدعوة"
+msgstr "انتهت صلاحية الدعوة"
 
 #: src/ui/conversation.rs:11629
-#, fuzzy
 msgid "Invite unavailable"
-msgstr "الدعوة عبر رابط"
+msgstr "الدعوة غير متاحة"
 
 #: src/ui/conversation.rs:11753 src/ui/locations.rs:54
 msgid "Open in a map"
@@ -1761,21 +1742,19 @@ msgstr "تجاهل"
 
 #: src/ui/conversation.rs:13618
 msgid "Pause playback"
-msgstr ""
+msgstr "إيقاف التشغيل مؤقتًا"
 
 #: src/ui/conversation.rs:13620
-#, fuzzy
 msgid "Play recording"
-msgstr "تم التشغيل"
+msgstr "تشغيل التسجيل"
 
 #: src/ui/conversation.rs:13740
-#, fuzzy
 msgid "Resume recording"
-msgstr "إزالة التفاعل"
+msgstr "استئناف التسجيل"
 
 #: src/ui/conversation.rs:13775
 msgid "Pause recording"
-msgstr ""
+msgstr "إيقاف التسجيل مؤقتًا"
 
 #: src/ui/conversation.rs:13831
 msgid "Cancel selection"
@@ -1911,7 +1890,7 @@ msgstr "لا توجد جهات اتصال مطابقة"
 #: src/ui/dialogs.rs:752
 #, rust-format
 msgid "Send {contact}'s contact to {chat}?"
-msgstr ""
+msgstr "إرسال جهة الاتصال {contact} إلى {chat}؟"
 
 #: src/ui/dialogs.rs:933
 msgid "Forward message"
@@ -2246,16 +2225,15 @@ msgid "Unlink"
 msgstr "إلغاء الربط"
 
 #: src/ui/dialogs.rs:1977
-#, fuzzy
 msgid "Clear call history?"
-msgstr "مسح الدردشة؟"
+msgstr "مسح سجل المكالمات؟"
 
 #: src/ui/dialogs.rs:1980
 msgid ""
 "This clears all calls for this account from the Calls list on this computer. "
 "Call entries in chats and the history on your phone stay. New calls will "
 "appear here."
-msgstr ""
+msgstr "يؤدي هذا إلى مسح كل المكالمات لهذا الحساب من قائمة المكالمات على هذا الكمبيوتر. ستبقى سجلات المكالمات في الدردشات والسجل على هاتفك. ستظهر المكالمات الجديدة هنا."
 
 #: src/ui/dialogs.rs:1982 src/ui/dialogs.rs:2010 src/ui/settings.rs:595
 #: src/ui/widgets.rs:1326
@@ -2313,16 +2291,15 @@ msgstr "إعادة تعيين الرابط"
 msgid ""
 "Calls don't use your proxy. WhatsApp's call servers will see this computer's "
 "address."
-msgstr ""
+msgstr "لا تستخدم المكالمات الوكيل (Proxy) لديك. ستتمكن خوادم المكالمات في واتساب من رؤية عنوان هذا الكمبيوتر."
 
 #: src/ui/dialogs.rs:2127
 msgid "Call without the proxy?"
-msgstr ""
+msgstr "هل تريد الاتصال بدون الوكيل (Proxy)؟"
 
 #: src/ui/dialogs.rs:2139
-#, fuzzy
 msgid "Call anyway"
-msgstr "رابط المكالمة"
+msgstr "الاتصال على أي حال"
 
 #: src/ui/dialogs.rs:2160
 msgid "Join the call?"
@@ -2476,7 +2453,7 @@ msgstr "يستخدم خيار «اتباع النظام» ألوان Omarchy."
 
 #: src/ui/settings.rs:363
 msgid "Each account keeps its own theme."
-msgstr ""
+msgstr "يحتفظ كل حساب بسمته الخاصة."
 
 #: src/ui/settings.rs:384 src/ui/settings.rs:2594
 msgid "Loading local themes…"
@@ -2778,11 +2755,11 @@ msgstr "أنهِ التطبيق من علبة النظام أو بـCtrl+Q."
 
 #: src/ui/settings.rs:797
 msgid "Tray icon"
-msgstr ""
+msgstr "أيقونة شريط النظام"
 
 #: src/ui/settings.rs:798
 msgid "White or black can match your panel or taskbar."
-msgstr ""
+msgstr "يمكن أن يتناسق الأبيض أو الأسود مع اللوحة أو شريط المهام."
 
 #: src/ui/settings.rs:804 src/ui/settings.rs:812
 msgid "Start at login"
@@ -2816,7 +2793,7 @@ msgstr ""
 msgid ""
 "This proxy address can't be used for downloads, so they are blocked. Check "
 "the user name and password."
-msgstr ""
+msgstr "لا يمكن استخدام عنوان الوكيل (Proxy) هذا للتنزيلات، لذا فهي محظورة. تحقق من اسم المستخدم وكلمة المرور."
 
 #: src/ui/settings.rs:856
 #, rust-format
@@ -3096,7 +3073,6 @@ msgid "Update to {version}"
 msgstr "التحديث إلى {version}"
 
 #: src/ui/settings.rs:2109
-#, fuzzy
 msgctxt "tray icon"
 msgid "Colour"
 msgstr "اللون"
@@ -3104,12 +3080,12 @@ msgstr "اللون"
 #: src/ui/settings.rs:2113
 msgctxt "tray icon"
 msgid "White"
-msgstr ""
+msgstr "أبيض"
 
 #: src/ui/settings.rs:2117
 msgctxt "tray icon"
 msgid "Black"
-msgstr ""
+msgstr "أسود"
 
 #: src/ui/settings.rs:2202
 msgid "Mention sound"
@@ -3434,12 +3410,11 @@ msgstr "قبول"
 
 #: src/ui/call.rs:986
 msgid "Answer without the proxy?"
-msgstr ""
+msgstr "هل تريد الرد بدون الوكيل (Proxy)؟"
 
 #: src/ui/call.rs:1004
-#, fuzzy
 msgid "Answer anyway"
-msgstr "الإجابات"
+msgstr "الرد على أي حال"
 
 #: src/ui/calls.rs:103
 msgid "Missed group voice call"
@@ -3711,7 +3686,7 @@ msgstr "تم مسح ذاكرة الوسائط المؤقتة"
 
 #: src/app.rs:4944 src/backend/worker.rs:3939
 msgid "Couldn't clear call history."
-msgstr ""
+msgstr "تعذّر مسح سجل المكالمات."
 
 #: src/app.rs:5022
 #, rust-format
@@ -3723,28 +3698,25 @@ msgid "Joined community group."
 msgstr "تم الانضمام إلى مجموعة المجتمع."
 
 #: src/app.rs:5089
-#, fuzzy
 msgctxt "message status"
 msgid "Starred"
-msgstr "المميزة بنجمة"
+msgstr "مميزة بنجمة"
 
 #: src/app.rs:5092
 msgid "Star removed"
 msgstr "تمت إزالة النجمة"
 
 #: src/app.rs:5129
-#, fuzzy
 msgid "Pinned for 24 hours"
-msgstr "مثبتة لمدة 7 أيام"
+msgstr "مثبتة لمدة 24 ساعة"
 
 #: src/app.rs:5132
 msgid "Pinned for 7 days"
 msgstr "مثبتة لمدة 7 أيام"
 
 #: src/app.rs:5135
-#, fuzzy
 msgid "Pinned for 30 days"
-msgstr "مثبتة لمدة 7 أيام"
+msgstr "مثبتة لمدة 30 يومًا"
 
 #: src/app.rs:5137
 msgid "Pin removed"
@@ -3768,9 +3740,8 @@ msgid "Loading chat history"
 msgstr "جارٍ تحميل سجل الدردشة"
 
 #: src/app.rs:5966 src/app.rs:6004
-#, fuzzy
 msgid "Could not use this sound"
-msgstr "تعذّر استخدام هذه الصورة"
+msgstr "تعذّر استخدام هذا الصوت"
 
 #: src/app.rs:5985
 msgid "Could not use this image"
@@ -3823,14 +3794,12 @@ msgid "Only admins can change disappearing messages."
 msgstr "لا يمكن تغيير الرسائل المؤقتة إلا للمشرفين."
 
 #: src/app.rs:6384 src/backend/worker.rs:11526
-#, fuzzy
 msgid "Connect to WhatsApp to send this contact"
-msgstr "اتصل بواتساب لمسح هذه الدردشة"
+msgstr "اتصل بواتساب لإرسال جهة الاتصال هذه"
 
 #: src/app.rs:6388 src/backend/worker.rs:11520
-#, fuzzy
 msgid "This contact has no phone number"
-msgstr "الربط برقم الهاتف"
+msgstr "ليس لجهة الاتصال هذه رقم هاتف"
 
 #: src/app.rs:6425
 msgid "Connect to WhatsApp to archive this chat"
@@ -3895,13 +3864,13 @@ msgstr "افتح دردشة أولاً"
 #: src/app.rs:8552
 msgid ""
 "Not sent: the edited picture is still being saved. Try again in a moment."
-msgstr ""
+msgstr "لم يتم الإرسال: لا تزال الصورة المعدّلة قيد الحفظ. حاول مرة أخرى بعد لحظة."
 
 #: src/app.rs:8561
 msgid ""
 "Not sent: the changes to a picture could not be saved. Edit it again to save "
 "or discard them."
-msgstr ""
+msgstr "لم يتم الإرسال: تعذّر حفظ التغييرات على إحدى الصور. عدّلها مرة أخرى لحفظ التغييرات أو تجاهلها."
 
 #: src/app.rs:8682
 #, rust-format
@@ -3979,7 +3948,7 @@ msgstr "تم نسخ رابط الدعوة"
 msgid ""
 "This proxy address can't be used for downloads. Check the user name and "
 "password."
-msgstr ""
+msgstr "لا يمكن استخدام عنوان الوكيل (Proxy) هذا للتنزيلات. تحقق من اسم المستخدم وكلمة المرور."
 
 #: src/app.rs:12212
 msgid "Enter the phone number with its country code, using digits only"
@@ -4394,9 +4363,8 @@ msgid "Focus the message input"
 msgstr "التركيز على حقل الرسالة"
 
 #: src/ui/keys.rs:1391
-#, fuzzy
 msgid "Emoji picker (in the message input)"
-msgstr "التركيز على حقل الرسالة"
+msgstr "منتقي الرموز التعبيرية (في حقل الرسالة)"
 
 #: src/ui/keys.rs:1393
 msgid "Previous / next chat"
@@ -4604,9 +4572,8 @@ msgid "Cancel (Esc)"
 msgstr "إلغاء (Esc)"
 
 #: src/ui/image_editor.rs:203
-#, fuzzy
 msgid "Keep changes"
-msgstr "مغادرة القناة"
+msgstr "الاحتفاظ بالتغييرات"
 
 #: src/ui/image_editor.rs:238
 msgid "Reset"
@@ -4622,55 +4589,51 @@ msgstr "تدوير لليسار"
 
 #: src/ui/image_editor.rs:640
 msgid "Crop"
-msgstr ""
+msgstr "اقتصاص"
 
 #: src/ui/image_editor.rs:641
-#, fuzzy
 msgid "Pen"
-msgstr "تثبيت"
+msgstr "قلم"
 
 #: src/ui/image_editor.rs:644
 msgid "Highlighter"
-msgstr ""
+msgstr "قلم التمييز"
 
 #: src/ui/image_editor.rs:646
 msgid "Arrow"
-msgstr ""
+msgstr "سهم"
 
 #: src/ui/image_editor.rs:647
 msgid "Rectangle"
-msgstr ""
+msgstr "مستطيل"
 
 #: src/ui/image_editor.rs:648
 msgid "Pixelate"
-msgstr ""
+msgstr "تمويه بالبكسل"
 
 #: src/ui/image_editor.rs:668
-#, fuzzy
 msgid "Yellow"
 msgstr "أصفر"
 
 #: src/ui/image_editor.rs:672
 msgid "White"
-msgstr ""
+msgstr "أبيض"
 
 #: src/ui/image_editor.rs:673
 msgid "Black"
-msgstr ""
+msgstr "أسود"
 
 #: src/ui/image_editor.rs:695
-#, fuzzy
 msgid "Thin line"
-msgstr "متصل"
+msgstr "خط رفيع"
 
 #: src/ui/image_editor.rs:700
 msgid "Medium line"
-msgstr ""
+msgstr "خط متوسط"
 
 #: src/ui/image_editor.rs:705
-#, fuzzy
 msgid "Thick line"
-msgstr "عاد الاتصال"
+msgstr "خط سميك"
 
 #: src/ui/image_preview.rs:380
 msgid "Close preview (Esc)"
@@ -4857,9 +4820,8 @@ msgid "This picture could not be read"
 msgstr "تعذّرت قراءة هذه الصورة"
 
 #: src/backend/worker.rs:155
-#, fuzzy
 msgid "This picture is too large to draw on"
-msgstr "تعذّرت قراءة هذه الصورة"
+msgstr "هذه الصورة أكبر من أن يُرسَم عليها"
 
 #: src/backend/worker.rs:157 src/backend/worker.rs:21345
 msgid "A pack needs a name"
@@ -5562,20 +5524,18 @@ msgid "Could not encode the attachment"
 msgstr "تعذّر ترميز المرفق"
 
 #: src/backend/worker.rs:14218
-#, fuzzy
 msgid "Could not save the message, so it was not sent"
-msgstr "تعذّرت قراءة الرسالة المراد حذفها"
+msgstr "تعذّر حفظ الرسالة، لذا لم يتم إرسالها"
 
 #: src/backend/worker.rs:14380
 msgid ""
 "Could not send the reaction. If this is an old announcement, choose Reload "
 "earlier messages on a newer message and try again."
-msgstr ""
+msgstr "تعذّر إرسال التفاعل. إذا كان هذا إعلانًا قديمًا، فاختر «إعادة تحميل الرسائل السابقة» على رسالة أحدث ثم حاول مرة أخرى."
 
 #: src/backend/worker.rs:14383
-#, fuzzy
 msgid "Could not send the reaction."
-msgstr "تعذّر إرسال التعديل: {error}"
+msgstr "تعذّر إرسال التفاعل."
 
 #: src/backend/worker.rs:16160
 msgid "Only admins can change this group's name and photo."
@@ -5702,14 +5662,12 @@ msgid "Could not open the device store"
 msgstr "تعذّر فتح مخزن الجهاز"
 
 #: src/backend/worker/group_invites.rs:56
-#, fuzzy
 msgid "This group invite is unavailable."
-msgstr "الأرشيف غير متاح"
+msgstr "دعوة المجموعة هذه غير متاحة."
 
 #: src/backend/worker/group_invites.rs:94
-#, fuzzy
 msgid "This group invite has expired."
-msgstr "انتهت صلاحية رابط الدعوة هذا."
+msgstr "انتهت صلاحية دعوة المجموعة هذه."
 
 #: src/backend/worker/interactive/replies.rs:254
 msgid ""
@@ -6170,9 +6128,8 @@ msgid "Settings (Ctrl+,)"
 msgstr "الإعدادات (Ctrl+,)"
 
 #: src/ui/rail.rs:555
-#, fuzzy
 msgid "Mark all as read"
-msgstr "تعليم كمقروءة"
+msgstr "تعليم الكل كمقروء"
 
 #: src/ui/mod.rs:582
 #, rust-format
@@ -6539,9 +6496,8 @@ msgid "Download update"
 msgstr "تنزيل التحديث"
 
 #: src/ui/update.rs:208
-#, fuzzy
 msgid "The update server answered with an error page. Try again later."
-msgstr "أنشأت مجموعات كثيرة مؤخرًا. حاول مرة أخرى لاحقًا."
+msgstr "ردّ خادم التحديث بصفحة خطأ. حاول مرة أخرى لاحقًا."
 
 #: src/a11y.rs:97
 #, rust-format
@@ -6554,10 +6510,9 @@ msgid "Messages with {name}"
 msgstr "الرسائل مع {name}"
 
 #: src/a11y.rs:112
-#, fuzzy
 msgctxt "message status"
 msgid "Unread"
-msgstr "غير المقروءة"
+msgstr "غير مقروءة"
 
 #: src/a11y.rs:122
 #, rust-format
