@@ -1362,7 +1362,8 @@ asks once for permission to show notifications. On Linux, a notification that ar
 window is open behind others also highlights ZapFast in the taskbar until you
 switch to it. GNOME and Hyprland get no highlight: GNOME would show a second
 notice, and Hyprland can bring the window to the front instead. Muted chats do not send notifications, and
-archived chats stay quiet while they remain archived. You can change both settings.
+archived chats stay quiet while they remain archived, except when someone mentions
+you or replies to you in a group. You can change both settings.
 With several numbers linked, turning a mouse wheel over your picture moves to
 the next or previous number. The bell beside a number in the account switcher
 mutes all of that number's notifications while it stays connected, and leaves
@@ -1378,7 +1379,8 @@ notifications** in Settings: notifications then say only "New message". A chat
 with a sound of its own keeps it, except while ZapFast is locked.
 Messages that arrive within 5 seconds of a chat's notification make no new
 notification or sound, so a burst of messages announces itself once; in a group,
-a mention of you or a reply to you still makes its own notification.
+a mention of you or a reply to you still makes its own notification, even when
+the group is muted or archived.
 To hear less from busy chats, set **Limit repeat notifications** in
 **Settings > Notifications** to direct messages, groups, or both: a chat then
 sends one notification, then stays quiet for 10 minutes or until you read it,
