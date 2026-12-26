@@ -576,6 +576,8 @@ All screenshots use offline demo content.
 Previously unsupported messages are recovered automatically from the local
 archive when their original data is available and they have not been edited.
 Existing cards gain their supported actions too. You do not need to link again.
+Meta AI replies that showed as unsupported are recovered the same way: their text,
+code and tables show as a message.
 Edited messages keep their current text, and downloaded images and documents
 stay available.
 

@@ -531,8 +531,12 @@ fn draft(text: &str) -> Vec<Span> {
 }
 
 fn spans(text: &str, mentions: &[Mention], typed: bool) -> Vec<Span> {
+    let fence_len = |line: &str| {
+        let t = line.trim();
+        (t.len() >= 3 && t.bytes().all(|b| b == b'`')).then_some(t.len())
+    };
     let mut spans = Vec::new();
-    let mut in_block = false;
+    let mut in_block: Option<usize> = None;
     let mut first = true;
     for line in text.split('\n') {
         if !first {
@@ -543,15 +547,19 @@ fn spans(text: &str, mentions: &[Mention], typed: bool) -> Vec<Span> {
         }
         first = false;
         let trimmed = line.trim_end();
-        // A standalone ``` toggles a block. Inline ``` is handled below.
-        if trimmed.trim() == "```" {
-            in_block = !in_block;
+        // A standalone line of three or more backticks opens a block, and only
+        // one at least as long closes it, so a shorter fence inside stays
+        // monospace text. Inline ``` is handled below.
+        if let Some(len) = fence_len(trimmed)
+            && in_block.is_none_or(|open| len >= open)
+        {
+            in_block = if in_block.is_some() { None } else { Some(len) };
             if typed {
                 spans.push(Span::marker(line));
             }
             continue;
         }
-        if in_block {
+        if in_block.is_some() {
             spans.push(Span {
                 text: line.to_owned(),
                 mono: true,
@@ -1499,6 +1507,7 @@ mod tests {
             "*_both_* ~*nested*~",
             "```\nlet x = 1;\n  ```  \nafter",
             "```\nunclosed block",
+            "````\n```\ncode\n  ````  \nafter",
             "> *quoted*\n- one\n  * two\n• three",
             "2 * 3 = 6, snake_case_name, *unclosed, a**b*",
             "café *crème* ~مرحبا~ 👍🏽 *שלום*",
@@ -1520,6 +1529,7 @@ mod tests {
             "inline ```mono``` text",
             "*_both_* ~*nested*~",
             "```\nlet x = 1;\n```\nafter",
+            "````\nbefore\n```\ncode\n````\nafter",
             "2 * 3 = 6, snake_case_name, *unclosed, a**b*",
             "café *crème* ~مرحبا~ 👍🏽",
         ] {
@@ -2425,6 +2435,15 @@ mod monospace_tests {
         let spans = mono("```\ncode\n```\nafter");
         assert!(spans.iter().any(|(text, mono)| text == "code" && *mono));
         assert!(spans.iter().any(|(text, mono)| text == "after" && !*mono));
+    }
+
+    #[test]
+    fn a_longer_fence_preserves_inner_triple_backticks() {
+        let spans = mono("````\nbefore\n```\nafter\n````\noutside");
+        assert!(spans.iter().any(|(text, mono)| text == "before" && *mono));
+        assert!(spans.iter().any(|(text, mono)| text == "```" && *mono));
+        assert!(spans.iter().any(|(text, mono)| text == "after" && *mono));
+        assert!(spans.iter().any(|(text, mono)| text == "outside" && !*mono));
     }
 
     #[test]
