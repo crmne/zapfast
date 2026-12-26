@@ -515,19 +515,59 @@ pub(crate) fn decode_photo(bytes: &[u8]) -> Result<image::DynamicImage, String> 
     Ok(image)
 }
 
-/// Decodes a HEIC photo whole, within the same bound, in the sRGB colours the
-/// interface and a JPEG without a profile are read as. The container says how
-/// the photo is turned, which heifer applies; an EXIF tag only repeats it.
+/// The most pixels of a HEIC photo. The largest that phones commonly take have
+/// about 50 million; a file of a few kilobytes can claim any number.
+const HEIC_PIXELS: u64 = 64_000_000;
+
+/// How long a HEIC photo may take to decode, and on how many threads. A phone's
+/// takes well under a second.
+const HEIC_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+const HEIC_THREADS: usize = 4;
+
+/// Decodes a HEIC photo whole, in the sRGB colours the interface and a JPEG
+/// without a profile are read as, and gives up on one that takes too long. The
+/// container says how the photo is turned, which heifer applies; an EXIF tag
+/// only repeats it.
 pub(crate) fn decode_heic(bytes: &[u8]) -> Result<image::RgbaImage, String> {
-    let max_pixels = PHOTO.max_alloc / 4;
+    let control = heifer::DecodeControl::new();
+    let _timer = cancel_after(HEIC_TIME, &control)?;
+    decode_heic_with(bytes, &control)
+}
+
+/// Cancels `control` after `time`, unless what it returns is dropped before.
+fn cancel_after(
+    time: std::time::Duration,
+    control: &heifer::DecodeControl,
+) -> Result<std::sync::mpsc::Sender<()>, String> {
+    let control = control.clone();
+    let (timer, dropped) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("zapfast-heic-timer".to_owned())
+        .spawn(move || {
+            if dropped.recv_timeout(time) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                control.cancel();
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    Ok(timer)
+}
+
+fn decode_heic_with(
+    bytes: &[u8],
+    control: &heifer::DecodeControl,
+) -> Result<image::RgbaImage, String> {
     let info = heifer::read_info(bytes).map_err(|err| err.to_string())?;
     if info.width.max(info.height) > PHOTO.max_side
-        || u64::from(info.width) * u64::from(info.height) > max_pixels
+        || u64::from(info.width) * u64::from(info.height) > HEIC_PIXELS
     {
         return Err("Image size exceeds limit".to_owned());
     }
-    let options = heifer::Options::new().with_max_pixels(max_pixels);
-    let photo = heifer::decode_srgb_rgba8(bytes, &options).map_err(|err| err.to_string())?;
+    let options = heifer::Options::new()
+        .with_max_pixels(HEIC_PIXELS)
+        .with_max_memory_bytes(PHOTO.max_alloc)
+        .with_max_threads(HEIC_THREADS);
+    let photo = heifer::decode_srgb_rgba8_with_control(bytes, &options, control)
+        .map_err(|err| err.to_string())?;
     image::RgbaImage::from_raw(photo.width, photo.height, photo.data)
         .ok_or_else(|| "Image size does not match its pixels".to_owned())
 }
@@ -1019,12 +1059,29 @@ mod tests {
         };
         assert!(decode_heic(&grid(128, 128)).is_ok());
         // Too many pixels on sides that fit, then too long a side.
-        for (width, height) in [(12_000, 12_000), (30_001, 128)] {
+        for (width, height) in [(8_001, 8_000), (30_001, 128)] {
             assert_eq!(
                 decode_heic(&grid(width, height)),
                 Err("Image size exceeds limit".to_owned()),
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn a_heic_photo_that_takes_too_long_is_an_error() {
+        let control = heifer::DecodeControl::new();
+        let timer = cancel_after(std::time::Duration::from_millis(1), &control).unwrap();
+        for _ in 0..3_000 {
+            if control.is_cancelled() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        drop(timer);
+        assert!(control.is_cancelled());
+        for photo in [HEIC_ROTATED, HEIC_CLEAR] {
+            assert!(decode_heic_with(photo, &control).is_err());
         }
     }
 
@@ -1036,7 +1093,7 @@ mod tests {
             .windows(8)
             .position(|bytes| bytes == b"RGB XYZ ")
             .expect("the profile's colour spaces");
-        heic[at..at + 4].copy_from_slice(b"CMYK");
+        heic[at + 4..at + 8].copy_from_slice(b"Luv ");
         assert!(decode_heic(&heic).is_err());
     }
 
