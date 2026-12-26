@@ -571,7 +571,9 @@ fn drop_target(app: &mut App, ctx: &egui::Context) {
         .current_chat()
         .map(|chat| app.chat_title(chat))
         .unwrap_or_default();
-    egui::Area::new(egui::Id::unique("drop-target"))
+    // egui keeps an area as wide as it was first, which would cut the longer
+    // name of a chat that the files open meanwhile. Each chat has its own.
+    egui::Area::new(egui::Id::unique("drop-target").with(&app.open_chat))
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .order(egui::Order::Foreground)
         .interactable(false)
@@ -1017,6 +1019,41 @@ pub(crate) fn caption_room(ctx: &egui::Context, rect: egui::Rect, min_content: f
     }
 }
 
+/// Where a screen that covers `window` puts the controls it would draw in
+/// `row`, at its top: in line with the caption buttons ZapFast draws and
+/// beside them, or in `row` itself without them. The space down to the row's
+/// bottom drags the window, so call it before drawing the controls.
+pub(crate) fn cover_row(ui: &mut egui::Ui, window: egui::Rect, row: egui::Rect) -> egui::Rect {
+    caption_drag(ui, window.with_max_y(row.bottom()));
+    let height = theme::caption_footprint(ui.ctx()).height;
+    if height == 0.0 {
+        return row;
+    }
+    // The gap the photo viewer's header leaves beside the buttons.
+    const GAP: f32 = 14.0;
+    let bar = window.with_max_y(window.top() + height);
+    let room = caption_room(ui.ctx(), bar, 0.0);
+    let middle = caption_middle(ui.ctx()).unwrap_or(bar.center().y);
+    egui::Rect::from_x_y_ranges(
+        row.left().max(bar.left() + room.left + GAP)
+            ..=row.right().min(bar.right() - room.right - GAP),
+        egui::Rangef::new(middle, middle).expand(height / 2.0),
+    )
+}
+
+/// The areas `fastframe_titlebar::controls` draws the caption buttons in.
+const CAPTION_AREAS: [&str; 2] = ["fastframe-titlebar-left", "fastframe-titlebar-right"];
+
+/// The height the caption buttons ZapFast draws are centred at: not the
+/// middle of their footprint, which counts the margin above them. `None`
+/// before they were first drawn.
+fn caption_middle(ctx: &egui::Context) -> Option<f32> {
+    CAPTION_AREAS
+        .into_iter()
+        .find_map(|area| ctx.memory(|memory| memory.area_rect(egui::Id::unique(area))))
+        .map(|buttons| buttons.center().y)
+}
+
 /// The caption buttons ZapFast draws, over the window's top corners and
 /// above everything else in it, and the resizable edges, while the custom
 /// title bar is on (Windows and Linux).
@@ -1050,12 +1087,9 @@ fn window_chrome(app: &App, ui: &mut egui::Ui) {
     fastframe_titlebar::controls(ui, &style, &labels);
     // The buttons draw in egui's foreground layer, as the call screen, the
     // media viewer and dialogs do; a newer area there would cover them, and a
-    // modal one would take their clicks. These are the crate's area names.
+    // modal one would take their clicks.
     let layout = fastframe_titlebar::layout();
-    for (area, buttons) in [
-        ("fastframe-titlebar-left", &layout.left),
-        ("fastframe-titlebar-right", &layout.right),
-    ] {
+    for (area, buttons) in CAPTION_AREAS.into_iter().zip([&layout.left, &layout.right]) {
         if buttons.is_empty() {
             continue;
         }
@@ -1070,6 +1104,37 @@ fn window_chrome(app: &App, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod idle_tests {
     use super::*;
+
+    /// The controls of a screen over the window sit level with the caption
+    /// buttons as drawn, which keep a margin above them.
+    #[test]
+    fn a_covering_screens_controls_are_level_with_the_caption_buttons() {
+        let ctx = egui::Context::default();
+        let footprint = fastframe_titlebar::Footprint {
+            left: 0.0,
+            right: 122.0,
+            height: 41.0,
+        };
+        crate::theme::preview_titlebar(&ctx, footprint);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 640.0));
+        let row = egui::Rect::from_min_size(egui::pos2(28.0, 28.0), vec2(844.0, 64.0));
+        let mut controls = row;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                controls = cover_row(ui, window, row);
+                egui::Area::new(egui::Id::unique(CAPTION_AREAS[1]))
+                    .fixed_pos(egui::pos2(778.0, 14.0))
+                    .show(ui.ctx(), |ui| ui.allocate_space(vec2(108.0, 28.0)));
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(controls.center().y, 28.0);
+        assert!(controls.right() <= window.right() - footprint.right);
+    }
 
     #[test]
     fn settings_uses_panel_background_not_wallpaper_color() {

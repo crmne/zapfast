@@ -48,28 +48,33 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let people = app.call_people();
     let me = app.call_self();
     let caller = app.call_caller_name();
-    // The whole window, minus the strip macOS keeps for the traffic lights.
-    let screen = ctx.content_rect();
-    let screen = screen.with_min_y(screen.top() + theme::titlebar_inset(ctx));
+    // The whole window, with everything on it below macOS's traffic lights.
+    let window = ctx.content_rect();
+    let screen = window.with_min_y(window.top() + theme::titlebar_inset(ctx));
     let response = egui::Area::new(egui::Id::unique(SURFACE))
         .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
+        .fixed_pos(window.min)
         .show(ctx, |ui| {
-            ui.set_min_size(screen.size());
+            ui.set_min_size(window.size());
             // A peer's picture is letterboxed in black, as any video is.
             let backdrop = if call.video && call.remote_video && app.call_remote_frame.is_some() {
                 Color32::BLACK
             } else {
                 palette.window
             };
-            ui.painter().rect_filled(screen, 0.0, backdrop);
+            ui.painter().rect_filled(window, 0.0, backdrop);
             // Clicks and scrolling stop here rather than reaching the chat
             // drawn underneath.
             ui.interact(
-                screen,
+                window,
                 egui::Id::unique(SURFACE).with("backdrop"),
                 egui::Sense::click_and_drag(),
             );
+            // Beside the traffic lights, it drags the window as a header does.
+            let lights = window.with_max_y(screen.top());
+            if lights.is_positive() {
+                super::titlebar_drag(ui, lights);
+            }
             // Where ZapFast draws the title bar, the screen's top drags the
             // window, beneath the corner's buttons.
             super::caption_drag(

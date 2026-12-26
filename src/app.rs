@@ -606,6 +606,22 @@ pub struct UnreadRow {
     pub open: bool,
 }
 
+/// How long dragged files rest over a chat in the list before it opens.
+pub const SPRING_LOAD: f64 = 0.6;
+
+/// How far dragged files move from where they opened a chat, in points,
+/// before they can open another one.
+const SPRING_LOAD_MOVED: f32 = 8.0;
+
+/// The chat that dragged files rest over.
+struct DropHover {
+    chat: ChatId,
+    /// When they came over it.
+    since: f64,
+    /// Whether it was opened for them already.
+    opened: bool,
+}
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -683,6 +699,9 @@ pub struct App {
     pub reply_to: Option<crate::model::ReplyTarget>,
     /// Outgoing message being edited.
     pub editing: Option<String>,
+    /// What the composer held, set aside while it holds the message being
+    /// edited.
+    edit_draft: Option<EditDraft>,
     composing: bool,
     last_keystroke: Option<Instant>,
     /// The search pane beside the open chat: its query, day filter and the
@@ -693,6 +712,11 @@ pub struct App {
     pub chat_search_hits: Vec<Message>,
     /// Whether the archive held more matches than the pane lists.
     pub chat_search_truncated: bool,
+    /// How many matches the pane asks for: a page, and one more for each
+    /// **Show older matches**, until the query or day changes.
+    chat_search_limit: usize,
+    /// The latest in-chat search asked for: only its answer counts.
+    chat_search_request: u64,
     /// Whether an answer for the current query and day is still due.
     pub chat_search_pending: bool,
     /// The result the arrow keys have reached, if any.
@@ -772,6 +796,18 @@ pub struct App {
     pub(crate) sweep: Option<Sweep>,
     /// Whether files are being dragged over the window.
     pub dropping: bool,
+    /// Where files being dragged over the window are, when the platform can
+    /// say. The window gets no pointer moves during such a drag.
+    pub drop_pointer: Option<egui::Pos2>,
+    /// The chat that dragged files rest over, so it opens after
+    /// [`SPRING_LOAD`] for the drop (as Finder opens a folder).
+    drop_hover: Option<DropHover>,
+    /// Whether a row in the list had the files over it this frame.
+    drop_hover_seen: bool,
+    /// Where dragged files were when they opened a chat, until they move on.
+    /// Rows move under files that rest: opening an unread chat, or a new
+    /// message, puts another one there, which nobody pointed at.
+    drop_opened_at: Option<egui::Pos2>,
     /// Where the Ctrl/Cmd+V shortcut stands across frames.
     paste_keys: PasteKeys,
     /// The paste the composer menu queued, and the draft that asked for it.
@@ -1283,6 +1319,14 @@ pub(crate) struct AttachmentDraft {
     quoting: Option<crate::model::ReplyTarget>,
     /// A voice recording left unsent, paused.
     recording: Option<Recorder>,
+}
+
+/// The unsent message an edit takes the composer from.
+#[derive(Default)]
+struct EditDraft {
+    text: String,
+    mentions: Vec<ComposerMention>,
+    reply: Option<crate::model::ReplyTarget>,
 }
 
 /// Localizes known number-lookup failures while preserving unknown failure details.
@@ -1959,6 +2003,7 @@ impl App {
             mention_selected: 0,
             reply_to: None,
             editing: None,
+            edit_draft: None,
             composing: false,
             last_keystroke: None,
             chat_search_open: false,
@@ -1979,6 +2024,8 @@ impl App {
             chat_search: String::new(),
             chat_search_hits: Vec::new(),
             chat_search_truncated: false,
+            chat_search_limit: crate::model::CHAT_SEARCH_PAGE,
+            chat_search_request: 0,
             chat_search_pending: false,
             chat_search_selected: None,
             chat_search_day: None,
@@ -2003,6 +2050,10 @@ impl App {
             selection_anchor: None,
             sweep: None,
             dropping: false,
+            drop_pointer: None,
+            drop_hover: None,
+            drop_hover_seen: false,
+            drop_opened_at: None,
             paste_keys: PasteKeys::default(),
             pending_paste: None,
             picker: None,
@@ -2282,6 +2333,61 @@ impl App {
             .is_some_and(|(prefilled_chat, prefilled)| prefilled_chat == chat && prefilled == text)
     }
 
+    /// Puts a sent message's text in the composer to be edited.
+    fn begin_edit(&mut self, id: String, text: String) {
+        // From one edit to another, the unsent message stays aside.
+        if self.editing.is_none() {
+            self.edit_draft = Some(EditDraft {
+                text: std::mem::take(&mut self.composer),
+                mentions: std::mem::take(&mut self.composer_mentions),
+                reply: self.reply_to.take(),
+            });
+        }
+        self.editing = Some(id);
+        self.composer_tools_open = false;
+        self.reply_to = None;
+        self.composer = text;
+        self.composer_mentions.clear();
+        self.emoji_start = None;
+        self.mention_start = None;
+        self.focus_composer = true;
+    }
+
+    /// Takes back an edit that was not sent: it opens again while nothing
+    /// else is in its chat's composer, and otherwise waits for the reader to
+    /// edit that message again.
+    fn edit_refused(&mut self, chat: ChatId, id: String, text: String) {
+        let free = !self.events_hidden
+            && self.open_chat.as_deref() == Some(chat.as_str())
+            && self.editing.is_none()
+            && self.composer.trim().is_empty()
+            && self.recording.is_none()
+            && self
+                .conversations
+                .get(&chat)
+                .is_some_and(|conversation| conversation.message(&id).is_some());
+        if free {
+            self.begin_edit(id, text);
+        } else {
+            self.unsent_edits.insert((chat, id), text);
+        }
+    }
+
+    /// Leaves an edit, handing the composer back to the unsent text and reply
+    /// it replaced. Answers whether a message was being edited.
+    fn end_edit(&mut self) -> bool {
+        if self.editing.take().is_none() {
+            return false;
+        }
+        let draft = self.edit_draft.take().unwrap_or_default();
+        self.composer = draft.text;
+        self.composer_mentions = draft.mentions;
+        self.reply_to = draft.reply;
+        self.emoji_start = None;
+        self.mention_start = None;
+        true
+    }
+
     /// Parks the current account's text, mentions and attachments before switching accounts.
     /// Where a photo taken now would go: the open chat, in the account on
     /// screen.
@@ -2292,6 +2398,7 @@ impl App {
     }
 
     fn park_composer(&mut self) {
+        self.end_edit();
         if let Some(previous) = self.open_chat.clone() {
             self.save_attachment_draft(&previous);
             let draft = std::mem::take(&mut self.composer);
@@ -2299,7 +2406,7 @@ impl App {
                 // A link's text is not the reader's, so the draft they wrote
                 // stays exactly as it was.
                 self.composer_mentions.clear();
-            } else if self.editing.take().is_some() || draft.trim().is_empty() {
+            } else if draft.trim().is_empty() {
                 self.drafts.remove(&previous);
                 self.draft_mentions.remove(&previous);
                 self.composer_mentions.clear();
@@ -3535,6 +3642,7 @@ impl App {
         self.drafts.remove(id);
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
+        self.unsent_edits.retain(|(chat, _), _| chat != id);
         self.typing.remove(id);
         self.unread_kept.remove(id);
         if self.scroll_chat_into_view.as_deref() == Some(id) {
@@ -3601,6 +3709,7 @@ impl App {
             self.forget_unstaged_pictures();
             self.reply_to = None;
             self.editing = None;
+            self.edit_draft = None;
             self.picker = None;
             self.reaction_target = None;
             self.reaction_anchor = None;
@@ -3712,11 +3821,6 @@ impl App {
         })
     }
 
-    /// Whether `chat` is a WhatsApp Community parent shell (hidden from regular Chats).
-    pub fn is_community_parent(&self, chat: &Chat) -> bool {
-        chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
-    }
-
     /// Whether the active account has admin rights to manage `community_id`.
     pub fn can_manage_community(&self, community_id: &str) -> bool {
         if self
@@ -3730,7 +3834,6 @@ impl App {
             .and_then(|announce| self.chat(&announce.id))
             .is_some_and(crate::model::Chat::can_manage_group)
     }
-
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -4298,11 +4401,15 @@ impl App {
             && !self.settings.chat_lock_hint_dismissed
     }
 
-    /// A person never written to, left out of the list as on the phone. One
-    /// the reader kept (pinned, a favorite, labeled, unread, locked, or with
-    /// an unsent draft) stays listed.
+    /// A person never written to, left out of the list as on the phone, or a
+    /// group with neither a message nor a name: one deleted on the phone that
+    /// earlier versions filed again (#896). One the reader kept (pinned, a
+    /// favorite, labeled, unread, locked, or with an unsent draft) stays
+    /// listed.
     fn unlisted_stranger(&self, chat: &Chat) -> bool {
-        chat.kind == crate::model::ChatKind::Direct
+        let nobody = chat.kind == crate::model::ChatKind::Direct
+            || (chat.is_group() && chat.name.trim().is_empty());
+        nobody
             && chat.never_messaged()
             && !chat.pinned
             && !chat.favorite
@@ -4577,8 +4684,7 @@ impl App {
             .count()
     }
 
-    /// The taskbar count: unarchived, unmuted, unlocked chats that look
-    /// unread. WhatsApp counts chats here, not the messages inside them.
+    /// The taskbar count: see [`Account::unread_chat_count`].
     pub fn unread_chat_count(&self) -> u32 {
         self.account().unread_chat_count()
     }
@@ -4659,11 +4765,20 @@ impl App {
         }
     }
 
+    /// The open chat's unsent text, also while the composer holds a message
+    /// being edited.
+    fn unsent_text(&self) -> &str {
+        if self.editing.is_none() {
+            return &self.composer;
+        }
+        self.edit_draft.as_ref().map_or("", |draft| &draft.text)
+    }
+
     /// Whether a chat holds unsent text or attachments. Editing a sent
     /// message is not a draft.
     fn has_draft(&self, chat: &str) -> bool {
         if self.open_chat.as_deref() == Some(chat) {
-            (self.editing.is_none() && !self.composer.trim().is_empty()) || !self.pending.is_empty()
+            !self.unsent_text().trim().is_empty() || !self.pending.is_empty()
         } else {
             self.parked_draft(chat)
         }
@@ -5415,23 +5530,44 @@ impl App {
                 query,
                 from,
                 until,
+                request,
                 messages,
                 truncated,
             } => {
                 // Hits for another chat, for a query the user has already
-                // replaced, or for a day they have already moved off,
-                // arrive too late to matter.
+                // replaced, for a day they have already moved off, or for
+                // a list since started over, arrive too late to matter.
                 let (want_from, want_until) = self.chat_search_range();
                 if live
                     && self.open_chat.as_deref() == Some(chat.as_str())
                     && query == self.chat_search.trim()
                     && from == want_from
                     && until == want_until
+                    && request == self.chat_search_request
                 {
+                    // The same search listing more keeps the row the arrows
+                    // reached; a new query or day dropped it when asking.
+                    let reached = self
+                        .chat_search_selected
+                        .and_then(|index| self.chat_search_hits.get(index))
+                        .map(|hit| hit.id.clone());
+                    self.chat_search_selected =
+                        reached.and_then(|id| messages.iter().position(|hit| hit.id == id));
                     self.chat_search_hits = messages;
                     self.chat_search_truncated = truncated;
                     self.chat_search_pending = false;
-                    self.chat_search_selected = None;
+                }
+            }
+            Event::ChatSearchFailed(request) => {
+                // A page more that could not be read leaves the list as it
+                // was, so **Show older matches** can ask for it again.
+                if live
+                    && self.chat_search_pending
+                    && request == self.chat_search_request
+                    && self.chat_search_limit > crate::model::CHAT_SEARCH_PAGE
+                {
+                    self.chat_search_limit -= crate::model::CHAT_SEARCH_PAGE;
+                    self.chat_search_pending = false;
                 }
             }
             Event::SearchHits { query, messages } => {
@@ -5570,6 +5706,17 @@ impl App {
             Event::MessageUpdated(message) => {
                 let message = *message;
                 self.update_pending_notification(&message);
+                // Changed since, by the phone say: a new text for the old one
+                // is out of date.
+                if self
+                    .conversations
+                    .get(&message.chat)
+                    .and_then(|conversation| conversation.message(&message.id))
+                    .is_some_and(|known| known.content != message.content)
+                {
+                    self.unsent_edits
+                        .remove(&(message.chat.clone(), message.id.clone()));
+                }
                 // The starred panel holds its own copy. An edit has to
                 // replace that row, or the open list keeps the old text.
                 let in_starred = self.starred.iter().any(|entry| {
@@ -5791,6 +5938,7 @@ impl App {
             }
             Event::MessageDeleted { chat, id } => {
                 self.cancel_pending_message(&chat, &id);
+                self.unsent_edits.remove(&(chat.clone(), id.clone()));
                 // The current message deleted, the list's cursor goes to the
                 // one after it, or before it when it was the newest, so the
                 // reader stays where they were rather than at the newest.
@@ -5829,8 +5977,7 @@ impl App {
                     conversation.messages.retain(|message| message.id != id);
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
-                    self.editing = None;
-                    self.composer.clear();
+                    self.end_edit();
                 }
                 self.forget_viewer_item(&chat, &id);
                 // A photo that left the chat leaves the album on screen.
@@ -6403,6 +6550,7 @@ impl App {
                 unsent,
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
+            Event::EditRefused { chat, id, text } => self.edit_refused(chat, id, text),
             Event::GroupSaving { chat, saving } => {
                 if saving {
                     self.group_saving.insert(chat);
@@ -6691,6 +6839,12 @@ impl App {
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
                 self.subgroup_create.clear_all();
+                self.app_lock.deferred.retain(|held| {
+                    !matches!(
+                        held,
+                        crate::app_lock::Deferred::OpenChat { account: id, .. } if id == &account
+                    )
+                });
                 self.open_chat = None;
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
@@ -6703,6 +6857,7 @@ impl App {
                 self.drafts.clear();
                 self.draft_mentions.clear();
                 self.attachment_drafts.clear();
+                self.unsent_edits.clear();
                 // A confirmation only applies to the phone link that supplied its Calls list.
                 self.call_log.clear();
                 self.call_log_loaded = false;
@@ -6728,6 +6883,8 @@ impl App {
                     self.pending.clear();
                     self.pending_view_once = false;
                     self.reply_to = None;
+                    self.editing = None;
+                    self.edit_draft = None;
                     self.composer.clear();
                     self.composer_mentions.clear();
                     // The camera was for one of its chats: it stops too.
@@ -6926,6 +7083,7 @@ impl App {
         self.drafts.remove(id);
         self.draft_mentions.remove(id);
         self.attachment_drafts.remove(id);
+        self.unsent_edits.retain(|(chat, _), _| chat != id);
         // A cleared chat has no history left to ask the phone for.
         let origin = self.account().id.clone();
         self.link_history
@@ -6935,7 +7093,10 @@ impl App {
         // Nothing earlier is left here, and the phone no longer has it either.
         let open = self.open_chat.as_deref() == Some(id);
         let editing = self.editing.clone();
-        let reply = self.reply_to.clone();
+        let reply = self
+            .reply_to
+            .clone()
+            .or_else(|| self.edit_draft.as_ref()?.reply.clone());
         let reaction = self.reaction_target.clone();
         let (editing_gone, reply_gone, reaction_gone) = {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
@@ -6960,12 +7121,13 @@ impl App {
         };
         if open && live {
             if editing_gone {
-                self.editing = None;
-                self.composer.clear();
-                self.composer_mentions.clear();
+                self.end_edit();
             }
             if reply_gone {
                 self.reply_to = None;
+                if let Some(draft) = &mut self.edit_draft {
+                    draft.reply = None;
+                }
             }
             if reaction_gone {
                 self.reaction_target = None;
@@ -7112,6 +7274,7 @@ impl App {
         self.close_info();
         self.open_message_menu = None;
         if let Some(chat) = self.open_chat.take() {
+            self.end_edit();
             self.invalidate_composer_undo();
             self.save_attachment_draft(&chat);
             self.stop_composing(&chat);
@@ -7119,7 +7282,7 @@ impl App {
             if self.is_untouched_prefill(&chat, &draft) {
                 // A link's text is not the reader's; theirs stays.
                 self.composer_mentions.clear();
-            } else if self.editing.take().is_none() && !draft.trim().is_empty() {
+            } else if !draft.trim().is_empty() {
                 self.drafts.insert(chat.clone(), draft);
                 let mentions = std::mem::take(&mut self.composer_mentions);
                 self.draft_mentions.insert(chat.clone(), mentions);
@@ -7278,9 +7441,28 @@ impl App {
         self.backend.send(Command::SearchMessages { query });
     }
 
-    /// Asks for the open chat's matches, for the query and day in force.
+    /// Asks for the open chat's newest matches, for a query or day that has
+    /// just changed.
     fn request_chat_search(&mut self) {
         self.chat_search_selected = None;
+        self.chat_search_limit = crate::model::CHAT_SEARCH_PAGE;
+        self.send_chat_search();
+    }
+
+    /// Asks for the open chat's matches again, a page more of them.
+    fn request_more_chat_hits(&mut self) {
+        // A second click before the answer would skip past a page the reader
+        // has not seen yet.
+        if self.chat_search_pending || !self.chat_search_truncated {
+            return;
+        }
+        self.chat_search_limit += crate::model::CHAT_SEARCH_PAGE;
+        self.send_chat_search();
+    }
+
+    /// Asks for the open chat's matches, for the query and day in force.
+    fn send_chat_search(&mut self) {
+        self.chat_search_request += 1;
         let query = self.chat_search.trim().to_owned();
         let (from, until) = self.chat_search_range();
         let Some(chat) = self
@@ -7301,6 +7483,8 @@ impl App {
             query,
             from,
             until,
+            limit: self.chat_search_limit,
+            request: self.chat_search_request,
         });
     }
 
@@ -7314,16 +7498,13 @@ impl App {
             return;
         }
         if self.open_chat.as_deref() == Some(id) {
+            self.end_edit();
             self.save_attachment_draft(id);
         }
-        if self.open_chat.as_deref() == Some(id)
-            && self.editing.is_none()
-            && self.composer.is_empty()
-        {
+        if self.open_chat.as_deref() == Some(id) && self.composer.is_empty() {
             self.store_draft(id, "");
         }
         if self.open_chat.as_deref() == Some(id)
-            && self.editing.is_none()
             && !self.composer.is_empty()
             && !self.is_untouched_prefill(id, &self.composer)
         {
@@ -8046,6 +8227,8 @@ impl App {
             self.emoji_jump = None;
             self.jump_highlight = None;
             if let Some(previous) = self.open_chat.take() {
+                // An unfinished edit is discarded, never kept as a draft.
+                self.end_edit();
                 self.save_attachment_draft(&previous);
                 let draft = std::mem::take(&mut self.composer);
                 // Text a link brought, and the reader never changed, is not
@@ -8053,8 +8236,7 @@ impl App {
                 // is theirs, and is kept as any other text is.
                 let untouched_prefill = self.is_untouched_prefill(&previous, &draft);
                 self.prefilled = None;
-                // Discard an unfinished edit instead of keeping it as a draft.
-                if self.editing.take().is_some() || draft.trim().is_empty() {
+                if draft.trim().is_empty() {
                     self.drafts.remove(&previous);
                     self.draft_mentions.remove(&previous);
                     self.composer_mentions.clear();
@@ -8471,7 +8653,8 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         self.stop_composing(&chat);
-        if let Some(id) = self.editing.take() {
+        if let Some(id) = self.editing.clone() {
+            self.end_edit();
             if let Some(message) = self
                 .conversations
                 .get_mut(&chat)
@@ -9381,6 +9564,16 @@ impl App {
                 };
                 self.apply(Action::Open(page), ctx);
             }
+            Action::OpenAccountChat { account, chat } => {
+                if self.accounts.iter().any(|entry| {
+                    entry.id == account && !matches!(entry.link, LinkStatus::LoggedOut)
+                }) {
+                    self.switch_account(&account);
+                    if self.account().id == account {
+                        self.apply(Action::OpenChat(chat), ctx);
+                    }
+                }
+            }
             Action::OpenChat(id) => {
                 // A chat where someone mentioned us opens at the mention, as
                 // on WhatsApp, rather than at the first unread message.
@@ -9632,8 +9825,14 @@ impl App {
                 text,
                 quoting,
             } => {
+                let editing = self.editing.is_some();
                 self.send_text(chat, text, quoting);
-                self.reply_to = None;
+                if editing {
+                    // The reply on screen is the unsent message's again.
+                    self.set_composer_cursor(ctx, self.composer.chars().count());
+                } else {
+                    self.reply_to = None;
+                }
             }
             Action::SendLocation {
                 chat,
@@ -10153,12 +10352,8 @@ impl App {
             Action::Reply(id) => {
                 // Replying while editing starts a new message: the edited
                 // text must not go out as the reply.
-                if self.editing.take().is_some() {
-                    self.composer.clear();
-                    self.composer_mentions.clear();
-                    self.emoji_start = None;
-                    self.mention_start = None;
-                    self.set_composer_cursor(ctx, 0);
+                if self.end_edit() {
+                    self.set_composer_cursor(ctx, self.composer.chars().count());
                 }
                 self.reply_to = Some(id.clone().into());
                 self.focus_composer = true;
@@ -10459,26 +10654,18 @@ impl App {
                                 _ => None,
                             }
                         });
-                if let Some(text) = text {
-                    self.editing = Some(id);
-                    self.composer_tools_open = false;
-                    self.reply_to = None;
-                    let cursor = text.chars().count();
-                    self.composer = text;
-                    self.composer_mentions.clear();
-                    self.emoji_start = None;
-                    self.mention_start = None;
-                    self.set_composer_cursor(ctx, cursor);
-                    self.focus_composer = true;
+                if let Some((chat, text)) = open.zip(text) {
+                    let text = self
+                        .unsent_edits
+                        .remove(&(chat, id.clone()))
+                        .unwrap_or(text);
+                    self.set_composer_cursor(ctx, text.chars().count());
+                    self.begin_edit(id, text);
                 }
             }
             Action::CancelEdit => {
-                if self.editing.take().is_some() {
-                    self.composer.clear();
-                    self.composer_mentions.clear();
-                    self.emoji_start = None;
-                    self.mention_start = None;
-                    self.set_composer_cursor(ctx, 0);
+                if self.end_edit() {
+                    self.set_composer_cursor(ctx, self.composer.chars().count());
                 }
             }
             Action::DeleteForEveryone { chat, id } => {
@@ -11931,6 +12118,7 @@ impl App {
                 self.chat_search = query;
                 self.request_chat_search();
             }
+            Action::MoreChatHits => self.request_more_chat_hits(),
             Action::SetChatSearchDay(day) => {
                 self.chat_search_day = day;
                 self.chat_search_calendar = false;
@@ -13284,14 +13472,19 @@ impl App {
     /// too, so each request lands in its account after the ones before it.
     fn replay_deferred(&mut self, request: crate::app_lock::Deferred, here: &AccountId) {
         use crate::app_lock::Deferred;
-        if let Deferred::OpenChat { account, .. } = &request
-            && !self.accounts.iter().any(|entry| &entry.id == account)
-        {
+        if let Deferred::OpenChat { account, chat } = request {
+            if self
+                .accounts
+                .iter()
+                .any(|entry| entry.id == account && !matches!(entry.link, LinkStatus::LoggedOut))
+            {
+                self.actions.push(Action::OpenAccountChat { account, chat });
+            }
             return;
         }
         let account = match &request {
             Deferred::Message(target) => target.account.clone(),
-            Deferred::OpenChat { account, .. } => account.clone(),
+            Deferred::OpenChat { .. } => unreachable!(),
             Deferred::Chat(_) | Deferred::Invite(_) => here.clone(),
         };
         self.actions.push(Action::SwitchAccount(account));
@@ -13306,9 +13499,7 @@ impl App {
                     });
                 }
             }
-            Deferred::OpenChat { chat, .. } => {
-                self.actions.push(Action::OpenChat(chat));
-            }
+            Deferred::OpenChat { .. } => unreachable!(),
             Deferred::Chat(request) => {
                 self.actions.push(Action::ShowWindow);
                 // The intent replays beside its chat, in the account that
@@ -14315,6 +14506,7 @@ impl App {
         }
         self.refresh_all_unread();
         crate::ui::show(self, ui);
+        self.settle_spring_load();
         self.apply_actions(ctx);
         if let Some(reopened) = first_touch {
             self.launch_touched(&reopened);
@@ -14374,17 +14566,67 @@ impl App {
             return;
         };
         let marker = format.marker();
-        let selected = (
-            first.0 + marker.len(),
-            last.1 + marker.len() * (2 * spans.len() - 1),
-        );
+        let chars: Vec<char> = self.composer.chars().collect();
+        let marker_at = |at: usize| {
+            chars
+                .get(at..at + marker.len())
+                .is_some_and(|found| found.iter().copied().eq(marker.chars()))
+        };
+        // What is formatted this way already, with its markers inside or just
+        // outside the selection.
+        let formatted: Vec<Option<(usize, usize)>> = spans
+            .iter()
+            .map(|&(from, to)| {
+                let from = if marker_at(from) {
+                    from + marker.len()
+                } else {
+                    from
+                };
+                let to = to
+                    .checked_sub(marker.len())
+                    .filter(|&end| end > from && marker_at(end))
+                    .unwrap_or(to);
+                (from < to
+                    && from >= marker.len()
+                    && marker_at(from - marker.len())
+                    && marker_at(to))
+                .then_some((from, to))
+            })
+            .collect();
+        // All of it formatted loses the markers; otherwise the rest gets them.
+        let remove = formatted.iter().all(Option::is_some);
+        let changed: Vec<(usize, usize)> = if remove {
+            formatted.iter().copied().flatten().collect()
+        } else {
+            spans
+                .iter()
+                .zip(&formatted)
+                .filter(|(_, formatted)| formatted.is_none())
+                .map(|(span, _)| *span)
+                .collect()
+        };
+        // The text keeps its selection, without the outermost markers.
+        let from = formatted[0].map_or(first.0, |span| span.0);
+        let to = formatted[spans.len() - 1].map_or(last.1, |span| span.1);
+        let before = |at: usize| {
+            let markers = changed
+                .iter()
+                .map(|&(from, to)| usize::from(from <= at) + usize::from(to < at))
+                .sum::<usize>();
+            markers * marker.len()
+        };
+        let selected = if remove {
+            (from - before(from), to - before(to))
+        } else {
+            (from + before(from), to + before(to))
+        };
         let byte = |at| {
             self.composer
                 .char_indices()
                 .nth(at)
                 .map_or(self.composer.len(), |(byte, _)| byte)
         };
-        let bytes: Vec<(usize, usize)> = spans
+        let bytes: Vec<(usize, usize)> = changed
             .iter()
             .map(|&(from, to)| (byte(from), byte(to)))
             .collect();
@@ -14398,8 +14640,13 @@ impl App {
         undo.add_undo(&(original, self.composer.clone()));
         // From the end, so each insertion leaves the offsets before it valid.
         for &(from, to) in bytes.iter().rev() {
-            self.composer.insert_str(to, marker);
-            self.composer.insert_str(from, marker);
+            if remove {
+                self.composer.replace_range(to..to + marker.len(), "");
+                self.composer.replace_range(from - marker.len()..from, "");
+            } else {
+                self.composer.insert_str(to, marker);
+                self.composer.insert_str(from, marker);
+            }
         }
         let range = egui::text::CCursorRange::two(
             egui::text::CCursor::new(selected.0),
@@ -14604,6 +14851,82 @@ impl App {
                 true
             });
         });
+    }
+
+    /// Whether the open chat holds something unfinished that opening another
+    /// one would end: an edit, a recording, selected messages, or a name or
+    /// description being written in its panel.
+    pub fn chat_in_progress(&self) -> bool {
+        self.editing.is_some()
+            || self.recording.is_some()
+            || self.selection.is_some()
+            || self.contact_edit.is_some()
+            || self.group_name_edit.is_some()
+            || self.group_description_edit.is_some()
+    }
+
+    /// Whether files dragged over the window are over `row`, a chat's row in
+    /// the list; resting there for [`SPRING_LOAD`] opens the chat, so the
+    /// files can be dropped into it.
+    pub fn spring_load(&mut self, ctx: &egui::Context, chat: &ChatId, row: egui::Rect) -> bool {
+        let Some(pointer) = self.drop_pointer.filter(|pointer| row.contains(*pointer)) else {
+            return false;
+        };
+        let now = ctx.input(|input| input.time);
+        let mut hover = match self.drop_hover.take() {
+            Some(hover) if hover.chat == *chat => hover,
+            _ if self
+                .drop_opened_at
+                .is_some_and(|opened| opened.distance(pointer) <= SPRING_LOAD_MOVED) =>
+            {
+                return false;
+            }
+            _ => DropHover {
+                chat: chat.clone(),
+                since: now,
+                opened: false,
+            },
+        };
+        self.drop_hover_seen = true;
+        if !hover.opened {
+            let left = SPRING_LOAD - (now - hover.since);
+            if left > 0.0 {
+                // Resting files send nothing, so the wait ends by the clock.
+                ctx.request_repaint_after(Duration::from_secs_f64(left));
+            } else {
+                hover.opened = true;
+                self.drop_opened_at = Some(pointer);
+                // The open chat may be behind another page, such as Settings.
+                if self.open_chat.as_ref() != Some(chat) || !self.chat_view() {
+                    self.actions.push(Action::OpenChat(chat.clone()));
+                    // As a click does, so the row stays under the files.
+                    if !self.show_archived
+                        && !self.locked_folder_open()
+                        && self.search.trim().is_empty()
+                    {
+                        self.actions.push(Action::KeepUnread(chat.clone()));
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
+        self.drop_hover = Some(hover);
+        true
+    }
+
+    /// Forgets the chat that dragged files rested over once no row has them:
+    /// they left it or were dropped, or the row scrolled away or was covered.
+    fn settle_spring_load(&mut self) {
+        if !std::mem::take(&mut self.drop_hover_seen) {
+            self.drop_hover = None;
+        }
+        if let Some(opened) = self.drop_opened_at
+            && self
+                .drop_pointer
+                .is_none_or(|pointer| pointer.distance(opened) > SPRING_LOAD_MOVED)
+        {
+            self.drop_opened_at = None;
+        }
     }
 
     /// Handles dropped files and pasted images for the open chat.
@@ -14820,10 +15143,9 @@ impl App {
     /// the archive when another chat opens.
     fn flush_open_draft(&self) {
         if let Some(chat) = self.open_chat.as_deref()
-            && self.editing.is_none()
-            && !self.is_untouched_prefill(chat, &self.composer)
+            && !self.is_untouched_prefill(chat, self.unsent_text())
         {
-            self.store_draft(chat, &self.composer);
+            self.store_draft(chat, self.unsent_text());
         }
     }
 
@@ -15778,6 +16100,197 @@ mod tests {
         }
     }
 
+    /// Text typed before an edit started is still there once the edit ends,
+    /// however it ends, and is what the chat keeps when it is left. While the
+    /// chat stays open, it also still replies to the same message.
+    #[test]
+    fn an_edit_gives_the_unsent_text_back() {
+        let ctx = egui::Context::default();
+        let chat = "source@s.whatsapp.net";
+        let editing = || {
+            let mut app = app();
+            for id in [chat, "other@s.whatsapp.net"] {
+                app.chats.push(Chat::new(id.into(), "Source".into()));
+            }
+            let sent = [("first", 1), ("second", 2)].map(|(id, at)| {
+                let mut sent = message(chat, id, at);
+                sent.from_me = true;
+                sent.content = Content::text(format!("The {id} message"));
+                sent
+            });
+            app.conversations.insert(
+                chat.into(),
+                Conversation {
+                    messages: sent.into(),
+                    requested: true,
+                    ..Default::default()
+                },
+            );
+            app.open_chat(chat.into());
+            app.composer = "half-written @Ada".into();
+            app.composer_mentions = vec![ComposerMention {
+                name: "Ada".into(),
+                id: "ada@s.whatsapp.net".into(),
+            }];
+            app.reply_to = Some("first".into());
+            app.apply(Action::Edit("first".into()), &ctx);
+            app.apply(Action::Edit("second".into()), &ctx);
+            assert_eq!(app.composer, "The second message");
+            assert!(app.reply_to.is_none(), "an edit is not a reply");
+            assert!(app.composer_mentions.is_empty());
+            assert!(app.has_draft(chat), "the text aside is still a draft");
+            app
+        };
+        let back = |app: &App, how: &str| {
+            assert!(app.editing.is_none(), "{how} ends the edit");
+            assert_eq!(app.composer, "half-written @Ada", "{how}");
+            assert_eq!(app.composer_mentions.len(), 1, "{how} keeps the mention");
+        };
+
+        let mut app = editing();
+        app.apply(Action::CancelEdit, &ctx);
+        back(&app, "cancelling");
+        assert_eq!(app.reply_to.as_deref(), Some("first"));
+
+        let mut app = editing();
+        app.composer.clear();
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "Corrected".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        back(&app, "saving");
+        assert_eq!(app.reply_to.as_deref(), Some("first"));
+
+        let mut app = editing();
+        app.apply(Action::Reply("second".into()), &ctx);
+        back(&app, "replying");
+        assert_eq!(app.reply_to.as_deref(), Some("second"), "the newer reply");
+
+        let mut app = editing();
+        app.apply_backend_event(
+            Event::MessageDeleted {
+                chat: chat.into(),
+                id: "second".into(),
+            },
+            true,
+        );
+        back(&app, "deleting the message");
+        assert_eq!(app.reply_to.as_deref(), Some("first"));
+
+        let mut app = editing();
+        app.handle_chat_cleared(chat, 1, true);
+        app.apply(Action::CancelEdit, &ctx);
+        assert!(app.reply_to.is_none(), "the message replied to is gone");
+
+        let mut app = editing();
+        app.open_chat("other@s.whatsapp.net".into());
+        assert!(app.composer.is_empty());
+        app.open_chat(chat.into());
+        back(&app, "leaving the chat");
+
+        let mut app = editing();
+        app.close_open_chat();
+        app.open_chat(chat.into());
+        back(&app, "closing the chat");
+    }
+
+    /// An edit that was not sent opens again with its new text. While its
+    /// chat's composer holds something else it waits for that message to be
+    /// edited again, and it is never a draft, which would go out as a new
+    /// message.
+    #[test]
+    fn a_refused_edit_is_not_typed_again() {
+        let ctx = egui::Context::default();
+        let chat = "source@s.whatsapp.net";
+        let other = "other@s.whatsapp.net";
+        let original = || {
+            let mut sent = message(chat, "sent", 1);
+            sent.from_me = true;
+            sent.content = Content::text("Teh message");
+            sent
+        };
+        let saved = |draft: &str| {
+            let mut app = app();
+            for id in [chat, other] {
+                app.chats.push(Chat::new(id.into(), "Source".into()));
+            }
+            app.conversations.insert(
+                chat.into(),
+                Conversation {
+                    messages: vec![original()],
+                    requested: true,
+                    ..Default::default()
+                },
+            );
+            app.open_chat(chat.into());
+            app.composer = draft.into();
+            app.apply(Action::Edit("sent".into()), &ctx);
+            app.composer.clear();
+            app.apply(
+                Action::SendText {
+                    chat: chat.into(),
+                    text: "The message".into(),
+                    quoting: None,
+                },
+                &ctx,
+            );
+            assert!(app.editing.is_none());
+            app
+        };
+        let refuse = |app: &mut App| {
+            for event in [
+                Event::MessageUpdated(Box::new(original())),
+                Event::EditRefused {
+                    chat: chat.into(),
+                    id: "sent".into(),
+                    text: "The message".into(),
+                },
+            ] {
+                app.apply_backend_event(event, true);
+            }
+        };
+
+        let mut app = saved("");
+        refuse(&mut app);
+        assert_eq!(app.editing.as_deref(), Some("sent"));
+        assert_eq!(app.composer, "The message");
+        assert!(!app.has_draft(chat));
+        app.apply(Action::CancelEdit, &ctx);
+        assert!(app.composer.is_empty());
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "Teh message", "cancelling gave it up");
+
+        let mut app = saved("half-written");
+        refuse(&mut app);
+        assert!(app.editing.is_none());
+        assert_eq!(app.composer, "half-written", "the unsent text stays");
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "The message");
+        app.apply(Action::CancelEdit, &ctx);
+        assert_eq!(app.composer, "half-written");
+
+        let mut app = saved("");
+        app.open_chat(other.into());
+        refuse(&mut app);
+        assert!(app.composer.is_empty() && app.editing.is_none());
+        app.open_chat(chat.into());
+        assert!(app.composer.is_empty(), "not a draft");
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "The message");
+
+        let mut app = saved("half-written");
+        refuse(&mut app);
+        let mut newer = original();
+        newer.content = Content::text("Changed on the phone");
+        app.apply_backend_event(Event::MessageUpdated(Box::new(newer)), true);
+        app.apply(Action::Edit("sent".into()), &ctx);
+        assert_eq!(app.composer, "Changed on the phone");
+    }
+
     /// Editing owns a distinct history from another message and the draft.
     #[test]
     fn composer_undo_cannot_cross_edit_targets_or_return_to_draft() {
@@ -16369,6 +16882,27 @@ mod tests {
             format(" a\nb ", 0, 5, Monospace),
             (" ```a\nb``` ".into(), Some(4..7))
         );
+        // Formatted again, the text is as it was, and still selected.
+        assert_eq!(
+            format("say *hello* there", 4, 11, Bold),
+            ("say hello there".into(), Some(4..9))
+        );
+        for (text, start, end, kind, again) in [
+            ("say *hello* there", 5, 10, Bold, ("say hello there", 4..9)),
+            ("_one_\n_two é_", 1, 12, Italic, ("one\ntwo é", 0..9)),
+            ("```a\nb```", 3, 6, Monospace, ("a\nb", 0..3)),
+            // Only one line is bold, so the other becomes bold too.
+            ("*one*\ntwo", 1, 9, Bold, ("*one*\n*two*", 1..10)),
+            ("one\n*two*", 0, 8, Bold, ("*one*\n*two*", 1..10)),
+        ] {
+            assert_eq!(
+                format(text, start, end, kind),
+                (again.0.into(), Some(again.1)),
+                "{text}"
+            );
+        }
+        // Part of a row of markers is text like any other.
+        assert_eq!(format("````", 0, 1, Monospace).0, "`".repeat(10));
         // The same selections read back with no marker left literal.
         for (text, start, end) in [("say hello there", 3, 10), ("one \n\n  two é", 0, 13)] {
             let (formatted, _) = format(text, start, end, Bold);
@@ -16455,6 +16989,122 @@ mod tests {
             0,
             "a headless app's own waker reaches no window"
         );
+    }
+
+    /// A moment past [`SPRING_LOAD`], which adding to the clock may round down.
+    const WAITED: f64 = SPRING_LOAD + 0.01;
+
+    #[test]
+    fn files_resting_over_a_chat_open_it_for_the_drop() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, 60.0));
+        let above = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 60.0));
+        let chat: ChatId = "rest@s.whatsapp.net".into();
+        let other: ChatId = "other@s.whatsapp.net".into();
+        let ctx = egui::Context::default();
+        // One frame of a list with the other chat above this one. Answers
+        // which of the two rows has the files, and when it asks for a frame.
+        let frame = |app: &mut App, time: f64| {
+            let mut over = [false; 2];
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                over = [(&other, above), (&chat, row)]
+                    .map(|(id, rect)| app.spring_load(ui.ctx(), id, rect));
+                app.settle_spring_load();
+            });
+            output.textures_delta.clear();
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            (over, delay)
+        };
+        let opens = |app: &App| {
+            app.actions
+                .iter()
+                .filter(|action| matches!(action, Action::OpenChat(id) if *id == chat))
+                .count()
+        };
+        // egui asks for frames of its own at first.
+        for time in [0.0, 0.1, 0.2] {
+            frame(&mut app, time);
+        }
+        assert_eq!(frame(&mut app, 0.3).0, [false, false], "no files dragged");
+        app.drop_pointer = Some(egui::pos2(50.0, 130.0));
+        // One frame is asked for, when the wait is over.
+        let (over, delay) = frame(&mut app, 1.0);
+        assert_eq!(over, [false, true]);
+        assert!(delay > Duration::from_millis(500), "{delay:?}");
+        assert!(delay <= Duration::from_secs_f64(SPRING_LOAD), "{delay:?}");
+        let (over, delay) = frame(&mut app, 1.0 + SPRING_LOAD / 2.0);
+        assert_eq!(over, [false, true]);
+        assert!(delay <= Duration::from_secs_f64(SPRING_LOAD / 2.0));
+        assert_eq!(opens(&app), 0, "not yet");
+        frame(&mut app, 1.0 + WAITED);
+        assert_eq!(opens(&app), 1);
+        // Files that rest on ask for nothing more.
+        frame(&mut app, 2.0);
+        let (over, delay) = frame(&mut app, 3.0);
+        assert_eq!(over, [false, true]);
+        assert!(delay > Duration::from_secs(60), "{delay:?}");
+        assert_eq!(opens(&app), 1, "opened once");
+        // Passing over another row starts the wait again, at once: there may
+        // be no later event to start it.
+        app.actions.clear();
+        app.drop_pointer = Some(egui::pos2(50.0, 10.0));
+        let (over, delay) = frame(&mut app, 4.1);
+        assert_eq!(over, [true, false]);
+        assert!(delay <= Duration::from_secs_f64(SPRING_LOAD), "{delay:?}");
+        app.drop_pointer = Some(egui::pos2(50.0, 130.0));
+        frame(&mut app, 4.2);
+        frame(&mut app, 4.2 + SPRING_LOAD / 2.0);
+        assert_eq!(opens(&app), 0);
+        // An open chat is not opened again, unless a page covers it.
+        app.open_chat = Some(chat.clone());
+        app.page = Page::Chats;
+        frame(&mut app, 4.2 + WAITED);
+        assert_eq!(opens(&app), 0);
+        app.drop_pointer = None;
+        frame(&mut app, 5.0);
+        app.page = Page::Settings;
+        app.drop_pointer = Some(egui::pos2(50.0, 130.0));
+        frame(&mut app, 6.0);
+        frame(&mut app, 6.0 + WAITED);
+        assert_eq!(opens(&app), 1, "back from Settings");
+    }
+
+    /// A wait that was cut short, as by the lock screen, does not count
+    /// towards the next one over the same chat.
+    #[test]
+    fn files_wait_anew_over_a_row_that_was_out_of_sight() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, 60.0));
+        let chat: ChatId = "rest@s.whatsapp.net".into();
+        let ctx = egui::Context::default();
+        let mut frame = |time: f64, drawn: bool| {
+            app.drop_pointer = Some(row.center());
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if drawn {
+                    app.spring_load(ui.ctx(), &chat, row);
+                }
+                app.settle_spring_load();
+            });
+            output.textures_delta.clear();
+            app.actions
+                .drain(..)
+                .any(|action| matches!(action, Action::OpenChat(_)))
+        };
+        assert!(!frame(1.0, true));
+        assert!(!frame(1.1, false));
+        assert!(!frame(5.0, true), "the wait starts here");
+        assert!(!frame(5.0 + SPRING_LOAD / 2.0, true));
+        assert!(frame(5.0 + WAITED, true));
     }
 
     /// While recording, the light, the timer and the waveform ask for a
@@ -30071,22 +30721,25 @@ mod tests {
             [("eng".to_owned(), false), ("engine".to_owned(), false)]
         );
         assert!(app.chat_search_pending);
-        let hits =
-            |query: &str, from: Option<i64>, until: Option<i64>, ids: &[&str]| Event::ChatHits {
+        // Answers are numbered in the order the searches were asked.
+        let hits = |request, query: &str, from: Option<i64>, until: Option<i64>, ids: &[&str]| {
+            Event::ChatHits {
                 chat: chat.into(),
                 query: query.into(),
                 from,
                 until,
+                request,
                 messages: ids.iter().map(|id| message(chat, id, 1)).collect(),
                 truncated: false,
-            };
+            }
+        };
         // The answer to the query already replaced arrives too late.
-        events.send(hits("eng", None, None, &["old"])).unwrap();
+        events.send(hits(1, "eng", None, None, &["old"])).unwrap();
         app.handle_events();
         assert!(app.chat_search_hits.is_empty());
         assert!(app.chat_search_pending);
         events
-            .send(hits("engine", None, None, &["m1", "m2"]))
+            .send(hits(2, "engine", None, None, &["m1", "m2"]))
             .unwrap();
         app.handle_events();
         assert_eq!(app.chat_search_hits.len(), 2);
@@ -30098,11 +30751,13 @@ mod tests {
         assert_eq!(app.chat_search_day, Some(day));
         assert_eq!(app.chat_search_month, day, "the calendar follows the pick");
         assert!(!app.chat_search_calendar, "picking a day closes it");
-        events.send(hits("engine", None, None, &["m3"])).unwrap();
+        events.send(hits(2, "engine", None, None, &["m3"])).unwrap();
         app.handle_events();
         assert_eq!(app.chat_search_hits.len(), 2, "still the earlier list");
         let (from, until) = app.chat_search_range();
-        events.send(hits("engine", from, until, &["m1"])).unwrap();
+        events
+            .send(hits(3, "engine", from, until, &["m1"]))
+            .unwrap();
         app.handle_events();
         assert_eq!(app.chat_search_hits.len(), 1);
         // A day on its own lists that day; with neither, nothing is asked.
@@ -30113,6 +30768,81 @@ mod tests {
         assert!(app.chat_search_hits.is_empty());
         assert!(!app.chat_search_pending);
         assert_eq!(app.chat_search_range(), (None, None));
+    }
+
+    /// **Show older matches** asks for one page more of the same search, once
+    /// per answer, and a new query starts from the first page again (#1665).
+    #[test]
+    fn older_matches_are_listed_a_page_at_a_time() {
+        use crate::model::CHAT_SEARCH_PAGE;
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        app.open_chat = Some(chat.into());
+        app.apply(Action::OpenChatSearch, &ctx);
+        let mut asked = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::SearchChatMessages { query, limit, .. } => Some((query, limit)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let answer = |app: &mut App, request, ids: &[&str], truncated| {
+            app.apply_backend_event(
+                Event::ChatHits {
+                    chat: chat.into(),
+                    query: "engine".into(),
+                    from: None,
+                    until: None,
+                    request,
+                    messages: ids.iter().map(|id| message(chat, id, 1)).collect(),
+                    truncated,
+                },
+                true,
+            );
+        };
+        app.apply(Action::ChatSearch("engine".into()), &ctx);
+        assert_eq!(asked(), [("engine".to_owned(), CHAT_SEARCH_PAGE)]);
+        app.apply(Action::MoreChatHits, &ctx);
+        assert!(asked().is_empty(), "the first answer is still on its way");
+        answer(&mut app, 1, &["m3", "m2"], true);
+        app.chat_search_selected = Some(1);
+        app.apply(Action::MoreChatHits, &ctx);
+        assert_eq!(asked(), [("engine".to_owned(), 2 * CHAT_SEARCH_PAGE)]);
+        assert_eq!(app.chat_search_hits.len(), 2, "the list stays meanwhile");
+        // Older matches that could not be read can be asked for again.
+        app.apply_backend_event(Event::ChatSearchFailed(2), true);
+        assert_eq!(app.chat_search_hits.len(), 2, "the list outlives a failure");
+        app.apply(Action::MoreChatHits, &ctx);
+        assert_eq!(asked(), [("engine".to_owned(), 2 * CHAT_SEARCH_PAGE)]);
+        // A message that arrived meanwhile moves the rows down by one.
+        answer(&mut app, 3, &["m4", "m3", "m2", "m1"], false);
+        assert_eq!(app.chat_search_hits.len(), 4);
+        assert_eq!(
+            app.chat_search_selected,
+            Some(2),
+            "the arrows stay on their match"
+        );
+        app.apply(Action::MoreChatHits, &ctx);
+        assert!(asked().is_empty(), "nothing older is left");
+        app.apply(Action::ChatSearch("engines".into()), &ctx);
+        assert_eq!(asked(), [("engines".to_owned(), CHAT_SEARCH_PAGE)]);
+
+        // Back on the first query, the answers to its earlier searches are
+        // late: the list has started over, and only its own answer counts.
+        app.apply(Action::ChatSearch("engine".into()), &ctx);
+        assert_eq!(asked(), [("engine".to_owned(), CHAT_SEARCH_PAGE)]);
+        answer(&mut app, 1, &["late"], true);
+        answer(&mut app, 3, &["late"], true);
+        app.apply_backend_event(Event::ChatSearchFailed(3), true);
+        app.apply(Action::MoreChatHits, &ctx);
+        assert!(asked().is_empty(), "its own answer is still on its way");
+        answer(&mut app, 5, &["m4", "m3"], true);
+        assert_eq!(app.chat_search_hits.len(), 2);
+        assert!(!app.chat_search_pending);
     }
 
     #[test]
@@ -31567,6 +32297,27 @@ mod tests {
         assert_eq!(app.scroll_anchor, None);
     }
 
+    /// A chat the list never shows as unread must not hold the badge up: a
+    /// community's own shell, or a channel (#1711).
+    #[test]
+    fn the_app_badge_counts_only_what_the_unread_filter_lists() {
+        let mut app = app();
+        let unread = |id: &str| {
+            let mut chat = Chat::new(id.into(), id.into());
+            chat.unread = 1;
+            chat
+        };
+        let mut shell = unread("1@g.us");
+        shell.is_parent_group = true;
+        app.chats = vec![shell, unread("2@newsletter")];
+        app.chat_filter = ChatFilter::Unread;
+        assert!(app.visible_chats().is_empty());
+        assert_eq!(app.unread_chat_count(), 0);
+        app.chats.push(unread("3@g.us"));
+        assert_eq!(app.visible_chats().len(), 1);
+        assert_eq!(app.unread_chat_count(), 1);
+    }
+
     #[test]
     fn the_app_badge_counts_unread_chats_not_messages() {
         let mut app = app();
@@ -31924,6 +32675,20 @@ mod tests {
         app.open_chat = None;
         app.drafts.insert("2@s.whatsapp.net".into(), "hello".into());
         assert_eq!(names(&app), ["Stranger", "Ada", "Group"]);
+    }
+
+    /// Earlier versions filed a group deleted on the phone again, empty and
+    /// without a name (#896). It shows once it has either.
+    #[test]
+    fn a_group_with_neither_name_nor_message_stays_out_of_the_list() {
+        let mut app = app();
+        app.chats = vec![Chat::new("3@g.us".into(), String::new())];
+        assert!(app.visible_chats().is_empty());
+        app.chats[0].last_activity = 10;
+        assert_eq!(app.visible_chats().len(), 1, "a message brings it back");
+        app.chats[0].last_activity = 0;
+        app.chats[0].name = "Group".into();
+        assert_eq!(app.visible_chats().len(), 1, "so does its name");
     }
 
     #[test]

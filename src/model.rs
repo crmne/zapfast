@@ -847,6 +847,10 @@ pub struct ChatLink {
 /// list can be told apart from a cut one.
 pub const MEDIA_LIST_LIMIT: usize = 500;
 
+/// How many matches the in-chat search lists at first, and how many more each
+/// **Show older matches** adds.
+pub const CHAT_SEARCH_PAGE: usize = 80;
+
 /// What the info panel lists for one chat: its pictures and videos, its
 /// documents, and the web links in its text, each newest first.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -3845,6 +3849,11 @@ pub enum Action {
     /// Steps forward again after a back step.
     NavigateForward,
     OpenChat(ChatId),
+    /// Opens a chat only inside `account` if that account is still present and linked.
+    OpenAccountChat {
+        account: AccountId,
+        chat: ChatId,
+    },
     /// Starts a voice call with the chat: the person, or everyone in a group.
     StartCall(ChatId),
     /// Starts a video call with the chat: the person, or everyone in a group.
@@ -3965,6 +3974,8 @@ pub enum Action {
     CloseContactEdit,
     /// Replaces the query of the open chat's search.
     ChatSearch(String),
+    /// Lists the next page of older matches in the in-chat search.
+    MoreChatHits,
     /// Restricts the in-chat search to a local calendar day.
     SetChatSearchDay(Option<jiff::civil::Date>),
     CloseChat,

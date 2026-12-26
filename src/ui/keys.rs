@@ -3,7 +3,9 @@
 use egui::{Key, Modifiers};
 
 use crate::app::App;
-use crate::model::{Action, Chat, ChatId, Dialog, InfoView, Page, PickerTab, Scroll};
+use crate::model::{
+    Action, Chat, ChatId, ComposerFormat, Dialog, InfoView, Page, PickerTab, Scroll,
+};
 
 /// Whether Home, End and Ctrl+End scroll the open chat rather than move the
 /// cursor of the focused text field (#456).
@@ -45,8 +47,74 @@ fn camera_keys(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+/// How long after a file drag has left the window the Escape that cancelled
+/// it can still arrive, in seconds. The two take different ways here but have
+/// one cause, and a press later than this is meant for the window.
+const DRAG_ESCAPE_LAG: f64 = 0.25;
+
+/// A file drag over the window, and the Escape that cancels it.
+#[derive(Clone, Copy, Default)]
+struct DragEscape {
+    /// Whether files were over the window in the last frame.
+    over: bool,
+    /// When they left it without a drop, while the Escape may still come.
+    left: Option<f64>,
+    /// The Escape came while they were still over the window.
+    cancelled: bool,
+    /// That press is held, so its repeats belong to it.
+    held: bool,
+}
+
+/// Drops the Escape that cancels a file drag over the window. A window that
+/// kept the keyboard gets that press too, as on Windows when the drag starts
+/// in a window behind it, and it would close the chat.
+fn swallow_drag_escape(ctx: &egui::Context) {
+    let id = egui::Id::unique("file-drag-escape");
+    let mut drag = ctx
+        .data(|data| data.get_temp::<DragEscape>(id))
+        .unwrap_or_default();
+    let (now, hovering, dropped, pressed) = ctx.input(|input| {
+        let pressed = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        });
+        (
+            input.time,
+            !input.raw.hovered_files.is_empty(),
+            !input.raw.dropped_files.is_empty(),
+            pressed,
+        )
+    });
+    if hovering {
+        drag.left = None;
+    } else if drag.over {
+        // Files may have rested for long with no frame, so the time counts
+        // from the frame they are gone in.
+        let cancelled = std::mem::take(&mut drag.cancelled);
+        drag.left = (!dropped && !cancelled).then_some(now);
+    }
+    drag.over = hovering;
+    if pressed {
+        drag.held = hovering || drag.left.is_some_and(|left| now - left < DRAG_ESCAPE_LAG);
+        drag.cancelled = hovering;
+        drag.left = None;
+    }
+    if drag.held {
+        ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+    }
+    ctx.data_mut(|data| data.insert_temp(id, drag));
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
+    swallow_drag_escape(ctx);
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
     if ctx.input_mut(take_quit) {
@@ -79,23 +147,30 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     // or with no field focused.
     let jump_allowed =
         jump_keys_reach_chat(editing_text, composer_focused, app.composer.is_empty());
-    // The emoji keys open the picker only where the smiley would: beside the
-    // focused message field, which hides the smiley while editing. A
-    // selection, a block or a read-only chat replaces the field, which can
-    // keep its focus for a frame after.
-    let emoji_keys_allowed = composer_focused
+    // A selection, a block or a read-only chat replaces the message field,
+    // which can keep its focus for a frame after.
+    let composer_typing = composer_focused
         && app.chat_view()
         && app.current_chat().is_some_and(|chat| {
             chat.can_send() && !app.blocklist.contains(&chat.id) && !app.selecting_in(&chat.id)
         })
-        && app.editing.is_none()
         && app.dialog.is_none()
         && !app.show_update
-        && app.picker != Some(PickerTab::Emoji)
         && app.reaction_target.is_none()
         && app.recording.is_none()
         // The call screen covers the chats.
         && (app.call.is_none() || app.call_surface_hidden);
+    // The emoji keys open the picker only where the smiley would: beside the
+    // field, which hides the smiley while editing.
+    let emoji_keys_allowed =
+        composer_typing && app.editing.is_none() && app.picker != Some(PickerTab::Emoji);
+    // Bold and italic need selected text: without it Ctrl+B is the chat list's.
+    let selected = composer_typing
+        .then(|| egui::TextEdit::load_state(ctx, egui::Id::unique("composer-text")))
+        .flatten()
+        .and_then(|state| state.cursor.char_range())
+        .map(|range| range.as_sorted_char_range())
+        .filter(|range| !range.is_empty());
     let mut actions = Vec::new();
     ctx.input_mut(|input| {
         // The message list's key counts only with its modifier alone:
@@ -112,6 +187,21 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
                 } if messages_modifier_alone(*modifiers)
             )
         });
+        // With Alt held too it is AltGr, which types characters.
+        if let Some(range) = selected.filter(|_| !input.modifiers.alt) {
+            for (key, format) in [
+                (Key::B, ComposerFormat::Bold),
+                (Key::I, ComposerFormat::Italic),
+            ] {
+                if input.consume_key(Modifiers::COMMAND, key) {
+                    actions.push(Action::FormatComposer {
+                        format,
+                        start: range.start.0,
+                        end: range.end.0,
+                    });
+                }
+            }
+        }
         let mut key = |modifiers: Modifiers, key: Key, action: Action| {
             if input.consume_key(modifiers, key) {
                 actions.push(action);
@@ -1335,6 +1425,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+C", "Copy the selected messages"),
     ("Ctrl+B", "Collapse or expand the chat list"),
     (
+        "Ctrl+B / Ctrl+I",
+        "Bold or italic (with text selected in the message input)",
+    ),
+    (
         "Ctrl+End",
         "Jump to the newest message (when the input is empty)",
     ),
@@ -1422,6 +1516,10 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
         }
         "Copy the selected messages" => gettext(locale, "Copy the selected messages"),
         "Collapse or expand the chat list" => gettext(locale, "Collapse or expand the chat list"),
+        "Bold or italic (with text selected in the message input)" => gettext(
+            locale,
+            "Bold or italic (with text selected in the message input)",
+        ),
         "Jump to the newest message (when the input is empty)" => gettext(
             locale,
             "Jump to the newest message (when the input is empty)",
@@ -2411,6 +2509,57 @@ mod tests {
         assert!(matches!(app.actions.as_slice(), [Action::CloseInfo]));
     }
 
+    /// Ctrl+B and Ctrl+I format the text selected in the message field.
+    /// Without a selection, Ctrl+B is still the chat list's, and with Alt held
+    /// (AltGr) both type.
+    #[test]
+    fn bold_and_italic_keys_format_the_selected_text() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.page = Page::Chats;
+        app.chats
+            .push(Chat::new("1@s.whatsapp.net".into(), "Ada".into()));
+        app.open_chat = Some("1@s.whatsapp.net".into());
+        app.composer = "say hello".into();
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("composer-text");
+        // Focus lasts one frame here, as nothing draws the field.
+        let select = |start: usize, end: usize| {
+            ctx.memory_mut(|memory| memory.request_focus(field));
+            let mut state = egui::TextEdit::load_state(&ctx, field).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(start),
+                    egui::text::CCursor::new(end),
+                )));
+            egui::TextEdit::store_state(&ctx, field, state);
+        };
+        for (key, wanted) in [
+            (Key::B, ComposerFormat::Bold),
+            (Key::I, ComposerFormat::Italic),
+        ] {
+            // Swept from the end, a selection counts the same.
+            select(9, 4);
+            assert!(!press(&mut app, &ctx, key, Modifiers::COMMAND));
+            assert!(matches!(
+                app.actions.as_slice(),
+                [Action::FormatComposer { format, start: 4, end: 9 }] if *format == wanted
+            ));
+            app.actions.clear();
+        }
+        select(4, 9);
+        press(&mut app, &ctx, Key::I, Modifiers::COMMAND | Modifiers::ALT);
+        assert!(app.actions.is_empty());
+        select(4, 4);
+        press(&mut app, &ctx, Key::B, Modifiers::COMMAND);
+        assert!(matches!(app.actions.as_slice(), [Action::ToggleSidebar]));
+    }
+
     /// What the composer is in the middle of goes first: a reply, an edit,
     /// staged files and suggestions are cancelled before the panel closes,
     /// and a focused composer with nothing to cancel still closes the panel
@@ -2557,6 +2706,74 @@ mod tests {
     }
 
     #[test]
+    fn escape_that_cancels_a_file_drag_leaves_the_chat_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        app.page = Page::Chats;
+        app.open_chat = Some("fixture".into());
+        let ctx = egui::Context::default();
+        // `escape` is whether the key is down.
+        let mut down = false;
+        let mut frame = |time: f64, files: bool, escape: bool| {
+            let mut input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            if files {
+                input.hovered_files.push(egui::HoveredFile::default());
+            }
+            if escape || down {
+                input.events.push(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: escape,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            down = escape;
+            let mut output = ctx.run_ui(input, |ui| handle(&mut app, ui.ctx()));
+            output.textures_delta.clear();
+            app.actions
+                .drain(..)
+                .any(|action| matches!(action, Action::CloseChat))
+        };
+        assert!(!frame(1.0, true, false));
+        assert!(!frame(1.1, true, true), "pressed over the window");
+        assert!(!frame(1.2, true, true), "the drag has yet to leave");
+        assert!(!frame(1.3, false, true), "still held");
+        assert!(!frame(3.0, false, true), "held for long");
+        assert!(!frame(3.1, false, false));
+        assert!(frame(3.2, false, true), "a new press closes the chat");
+        frame(3.3, false, false);
+        assert!(!frame(4.0, true, false));
+        assert!(!frame(4.1, false, true), "arrived after the drag left");
+        assert!(!frame(4.2, false, false));
+        assert!(frame(4.3, false, true), "a new press straight after");
+        frame(4.4, false, false);
+        assert!(!frame(5.0, true, false));
+        assert!(!frame(5.1, true, true));
+        assert!(!frame(5.2, false, false), "left as the key came up");
+        assert!(frame(5.3, false, true), "a new press straight after");
+        frame(5.4, false, false);
+        // Files that rested for long with no frame, then left.
+        assert!(!frame(6.0, true, false));
+        assert!(
+            !frame(20.0, false, true),
+            "came with the frame they left in"
+        );
+        assert!(!frame(20.1, false, false));
+        // Files taken across the window and dropped elsewhere.
+        assert!(!frame(30.0, true, false));
+        assert!(!frame(30.1, false, false));
+        assert!(frame(30.6, false, true), "a press of its own");
+    }
+
+    #[test]
     fn escape_closes_the_update_before_touching_an_unfinished_message() {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::headless(
@@ -2611,13 +2828,16 @@ mod tests {
         let mut survived = false;
         let mut output = ctx.run_ui(
             egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                }],
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                ],
                 ..Default::default()
             },
             |ui| {

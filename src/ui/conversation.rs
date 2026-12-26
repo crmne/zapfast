@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{
@@ -3106,6 +3107,7 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
         }
         Content::Sticker { .. } => 140.0,
         Content::Audio { .. } => 60.0,
+        Content::Contact { .. } => CONTACT_PHOTO + CONTACT_BUTTON,
         Content::DisappearingTimer { .. } => 0.0,
         _ => 40.0,
     };
@@ -3363,6 +3365,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     reaction.sender.clone()
                 }
             }),
+    );
+    // So does the person on a shared contact's card.
+    senders.extend(
+        conversation
+            .messages
+            .iter()
+            .filter_map(|message| shared_contact(ui.ctx(), message)?.chat()),
     );
     for sender in senders {
         let picture = app.avatar(&sender);
@@ -6289,12 +6298,12 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
 }
 
 /// Whether a bubble's contents begin with a box of their own: a quote, a
-/// link's card, or a file's row.
+/// link's card, a file's row, or a contact's photo.
 fn opens_with_box(message: &Message) -> bool {
     message.quoted.is_some()
         || match &message.content {
             Content::Text { preview, .. } => preview.is_some(),
-            Content::Document { .. } => true,
+            Content::Document { .. } | Content::Contact { .. } => true,
             Content::Interactive {
                 card: Some(card), ..
             } => card.document.is_some(),
@@ -6509,6 +6518,9 @@ fn bubble_frame(
                 settled.unwrap_or(cap),
                 actions,
             );
+        }
+        if matches!(message.content, Content::Contact { .. }) {
+            contact_buttons(ui, view, message, settled.unwrap_or(cap), actions);
         }
         if let Content::Interactive {
             card: Some(card), ..
@@ -6901,6 +6913,12 @@ fn bubble_frame(
 /// Minimum shared width for cards inside message bubbles.
 const CARD_WIDTH: f32 = 320.0;
 const CAROUSEL_CARD_WIDTH: f32 = 280.0;
+/// A shared contact's card: the photo, the name and the buttons under them.
+const CONTACT_CARD_WIDTH: f32 = 280.0;
+/// The photo on a shared contact's card.
+const CONTACT_PHOTO: f32 = 48.0;
+/// Height of a row of buttons across the foot of a shared contact's card.
+const CONTACT_BUTTON: f32 = 42.0;
 /// Location cards: a map preview across the top, then the details.
 const LOCATION_CARD_WIDTH: f32 = 300.0;
 const CAROUSEL_GAP: f32 = 8.0;
@@ -6915,6 +6933,9 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     }
     if matches!(message.content, Content::GroupInvitation { .. }) {
         return Some(CARD_WIDTH.min(cap));
+    }
+    if matches!(message.content, Content::Contact { .. }) {
+        return Some(CONTACT_CARD_WIDTH.min(cap));
     }
     if matches!(
         message.content,
@@ -9362,6 +9383,34 @@ struct SharedContact {
     first_name: Option<String>,
 }
 
+impl SharedContact {
+    /// The private chat with the person's WhatsApp account.
+    fn chat(&self) -> Option<String> {
+        self.account
+            .as_ref()
+            .map(|account| format!("{account}@s.whatsapp.net"))
+    }
+}
+
+/// The contact `message` shares, read from its card once and then kept: a
+/// card may carry a whole photo, too much to go through again every frame.
+fn shared_contact(ctx: &egui::Context, message: &Message) -> Option<Arc<SharedContact>> {
+    let Content::Contact {
+        display_name,
+        vcard,
+    } = &message.content
+    else {
+        return None;
+    };
+    let id = bubble_id(&message.chat, &message.id).with(("shared-contact", vcard.len()));
+    if let Some(known) = ctx.data(|data| data.get_temp::<Option<Arc<SharedContact>>>(id)) {
+        return known;
+    }
+    let contact = shared_contact_details(vcard, display_name).map(Arc::new);
+    ctx.data_mut(|data| data.insert_temp(id, contact.clone()));
+    contact
+}
+
 /// A vCard text value with its escapes undone.
 fn vcard_unescape(value: &str) -> String {
     let mut text = String::new();
@@ -9421,7 +9470,7 @@ fn vcard_tel_account(property: &str, value: &str) -> Option<String> {
 }
 
 /// The number a contact card shows under its name: the WhatsApp account that
-/// **Chat** and **Add** act on when there is one, even where the card's own
+/// **Message** and **Add contact** act on when there is one, even where the card's own
 /// telephone number differs, so the name cannot stand in for someone else.
 fn shared_contact_number(contact: &SharedContact) -> String {
     contact
@@ -9823,75 +9872,8 @@ fn content(
                 )
             })
         }
-        Content::Contact {
-            display_name,
-            vcard,
-        } => {
-            let icon = |ui: &mut egui::Ui| {
-                theme::icon(ui, Icon::Contact, 18.0, palette.accent);
-            };
-            let details = shared_contact_details(vcard, display_name);
-            mirrored_row(ui, own, icon, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 5.0;
-                    let name = details
-                        .as_ref()
-                        .map_or(display_name.as_str(), |contact| contact.name.as_str());
-                    widgets::rich_text(ui, name, theme::medium(14.0), palette.text);
-                    if let Some(contact) = details.as_ref() {
-                        theme::text(
-                            ui,
-                            shared_contact_number(contact),
-                            theme::regular(12.5),
-                            palette.secondary,
-                        );
-                    }
-                    if let Some(SharedContact {
-                        account: Some(account),
-                        first_name,
-                        ..
-                    }) = details.as_ref()
-                    {
-                        let id = format!("{account}@s.whatsapp.net");
-                        ui.horizontal(|ui| {
-                            if theme::pill_button(
-                                ui,
-                                &palette,
-                                crate::i18n::gettext(view.locale, "Chat").as_ref(),
-                                true,
-                            )
-                            .clicked()
-                            {
-                                actions.push(Action::StartChat {
-                                    id: id.clone(),
-                                    name: name.to_owned(),
-                                    dismiss_dialog: true,
-                                });
-                            }
-                            if !view.contacts.contains_key(&id)
-                                && theme::pill_button(
-                                    ui,
-                                    &palette,
-                                    crate::i18n::gettext(view.locale, "Add").as_ref(),
-                                    false,
-                                )
-                                .clicked()
-                            {
-                                // Split where the card's first name ends, so a
-                                // first name of several words stays whole.
-                                let (first, last) =
-                                    crate::util::editor_names(name, first_name.as_deref());
-                                actions.push(Action::NewContact {
-                                    phone: format!("+{account}"),
-                                    first,
-                                    last,
-                                    to_phone: None,
-                                });
-                            }
-                        });
-                    }
-                });
-            });
+        Content::Contact { display_name, .. } => {
+            contact_card(ui, view, message, display_name, width);
             None
         }
         Content::StickerPack {
@@ -11637,6 +11619,222 @@ fn group_invitation_card(
                 }
             });
     });
+}
+
+/// A shared contact as the phone shows it: the person's photo with the name
+/// beside it, and the number the buttons under them use.
+fn contact_card(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    display_name: &str,
+    width: f32,
+) {
+    const GAP: f32 = 12.0;
+    let palette = view.palette;
+    let contact = shared_contact(ui.ctx(), message);
+    let name = contact
+        .as_ref()
+        .map_or(display_name, |contact| contact.name.as_str());
+    let room = (width - CONTACT_PHOTO - GAP).max(1.0);
+    let title = widgets::line(ui, name, theme::semibold(15.0), palette.text, room, 2);
+    let number = contact.as_ref().map(|contact| {
+        widgets::line(
+            ui,
+            &shared_contact_number(contact),
+            theme::regular(13.0),
+            palette.secondary,
+            room,
+            1,
+        )
+    });
+    let below = number.as_ref().map_or(0.0, |number| number.size().y + 2.0);
+    let text = title.size().y + below;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, text.max(CONTACT_PHOTO)), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    // The card starts on the reading side, whichever side the bubble is on.
+    let rtl = view.locale.rtl();
+    let photo = Rect::from_center_size(
+        pos2(
+            if rtl {
+                rect.right() - CONTACT_PHOTO / 2.0
+            } else {
+                rect.left() + CONTACT_PHOTO / 2.0
+            },
+            rect.center().y,
+        ),
+        Vec2::splat(CONTACT_PHOTO),
+    );
+    let chat = contact.as_ref().and_then(|contact| contact.chat());
+    widgets::paint_avatar(
+        ui,
+        &palette,
+        photo,
+        name,
+        chat.as_deref().unwrap_or(name),
+        chat.as_ref()
+            .and_then(|chat| view.avatars.get(chat))
+            .and_then(|picture| picture.as_deref()),
+    );
+    let start = |line: f32| {
+        if rtl {
+            photo.left() - GAP - line
+        } else {
+            photo.right() + GAP
+        }
+    };
+    let top = rect.center().y - text / 2.0;
+    title.paint(ui, pos2(start(title.size().x), top), palette.text);
+    if let Some(number) = number {
+        let at = pos2(start(number.size().x), top + text - number.size().y);
+        number.paint(ui, at, palette.secondary);
+    }
+}
+
+/// What can be done with a shared contact, across the foot of its bubble as
+/// on the phone: write to the person, and save them unless they are known.
+/// The two share a row where both fit, and stack where they do not.
+fn contact_buttons(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    use crate::i18n::gettext;
+    let Some(contact) = shared_contact(ui.ctx(), message) else {
+        return;
+    };
+    let (Some(account), Some(chat)) = (&contact.account, contact.chat()) else {
+        return;
+    };
+    let palette = view.palette;
+    let mut buttons = vec![(
+        gettext(view.locale, "Message"),
+        Action::StartChat {
+            id: chat.clone(),
+            name: contact.name.clone(),
+            dismiss_dialog: true,
+        },
+    )];
+    if !view.contacts.contains_key(&chat) {
+        // Split where the card's first name ends, so a first name of several
+        // words stays whole.
+        let (first, last) = crate::util::editor_names(&contact.name, contact.first_name.as_deref());
+        buttons.push((
+            gettext(view.locale, "Add contact"),
+            Action::NewContact {
+                phone: format!("+{account}"),
+                first,
+                last,
+                to_phone: None,
+            },
+        ));
+    }
+    // As the option rows of a business message: link colours are meant for
+    // incoming bubbles, and an outgoing one is tinted.
+    let color = if message.from_me {
+        palette.text
+    } else {
+        palette.link
+    };
+    // The buttons belong to the bubble itself, side padding included, and the
+    // last ones follow its bottom corners.
+    let margin = text_margin(&palette);
+    let (left, right) = (f32::from(margin.left), f32::from(margin.right));
+    let bottom = f32::from(margin.bottom);
+    let full = width + left + right;
+    let font = theme::medium(14.0);
+    let labels: Vec<_> = buttons
+        .iter()
+        .map(|(label, _)| {
+            ui.painter()
+                .bidi_layout_no_wrap(label.to_string(), font.clone(), color)
+        })
+        .collect();
+    let share = full / buttons.len() as f32;
+    let beside = labels.iter().all(|label| label.size().x + 20.0 <= share);
+    let rows = if beside { 1 } else { buttons.len() };
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(width, rows as f32 * CONTACT_BUTTON - bottom),
+        Sense::hover(),
+    );
+    let area = Rect::from_min_max(rect.min - vec2(left, 0.0), rect.max + vec2(right, bottom));
+    let radius = if palette.bubbles == theme::BubbleStyle::Messages {
+        widgets::MESSAGES_BUBBLE_RADIUS
+    } else {
+        widgets::BUBBLE_RADIUS
+    };
+    let line = Stroke::new(1.0, palette.secondary.gamma_multiply(0.25));
+    let count = buttons.len();
+    for (index, ((label, action), galley)) in buttons.into_iter().zip(labels).enumerate() {
+        let button = if beside {
+            // The first button is on the reading side.
+            let column = if view.locale.rtl() {
+                count - 1 - index
+            } else {
+                index
+            };
+            Rect::from_min_size(
+                pos2(area.left() + column as f32 * share, area.top()),
+                vec2(share, area.height()),
+            )
+        } else {
+            Rect::from_min_size(
+                pos2(area.left(), area.top() + index as f32 * CONTACT_BUTTON),
+                vec2(full, CONTACT_BUTTON),
+            )
+        };
+        let id = bubble_id(&message.chat, &message.id).with(("contact-button", index));
+        let response = ui
+            .interact(button, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+        });
+        theme::reveal_focus(&response);
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id.with("rect"), button));
+        if ui.is_rect_visible(button) {
+            let at = |x: f32, y: f32| {
+                if (button.bottom() - area.bottom()).abs() < 0.5 && (x - y).abs() < 0.5 {
+                    radius
+                } else {
+                    0
+                }
+            };
+            if response.hovered() || response.has_focus() {
+                ui.painter().rect_filled(
+                    button,
+                    CornerRadius {
+                        sw: at(button.left(), area.left()),
+                        se: at(button.right(), area.right()),
+                        ..CornerRadius::ZERO
+                    },
+                    palette
+                        .text
+                        .gamma_multiply(if response.is_pointer_button_down_on() {
+                            0.08
+                        } else {
+                            0.04
+                        }),
+                );
+            }
+            ui.painter().hline(button.x_range(), button.top(), line);
+            if button.left() > area.left() + 0.5 {
+                ui.painter().vline(button.left(), button.y_range(), line);
+            }
+            theme::focus_outline(ui, response.id, button.shrink(3.0), 6.0);
+            let place = button.center() - galley.size() / 2.0;
+            ui.painter().galley(place, galley, color);
+        }
+        if response.clicked() {
+            actions.push(action);
+        }
+    }
 }
 
 /// The inside of a link preview card, a bubble's or the composer's: a

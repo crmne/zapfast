@@ -2337,5 +2337,39 @@ mod tests {
             app.open_chat.is_none(),
             "deferred OpenChat for a missing account must not open in the active account"
         );
+
+        // An already-queued OpenAccountChat for a removed or logged-out account
+        // must also be ignored at execution time without touching the active account.
+        app.actions.push(Action::OpenAccountChat {
+            account: crate::model::AccountId("removed-account".into()),
+            chat: "stale@g.us".into(),
+        });
+        step(&mut app);
+        assert!(
+            app.open_chat.is_none(),
+            "queued OpenAccountChat for a missing account must be a no-op"
+        );
+
+        // Logging out drops any pending deferred OpenChat for that account.
+        let active_id = app.account().id.clone();
+        app.lock_app();
+        app.app_lock.defer(crate::app_lock::Deferred::OpenChat {
+            account: active_id.clone(),
+            chat: "logged-out-sub@g.us".into(),
+        });
+        let _ = events.send(crate::backend::Event::Link(
+            crate::backend::LinkStatus::LoggedOut,
+        ));
+        step(&mut app);
+        assert!(
+            app.app_lock.deferred.is_empty(),
+            "logout must drop deferred OpenChat requests for that account"
+        );
+        app.unlock_for_test();
+        step(&mut app);
+        assert!(
+            app.open_chat.is_none(),
+            "unlinked account must not open a previously deferred subgroup"
+        );
     }
 }
