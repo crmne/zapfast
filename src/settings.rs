@@ -1051,6 +1051,12 @@ pub struct AccountSettings {
     /// the theme on screen as its own.
     #[serde(deserialize_with = "or_none", skip_serializing_if = "Option::is_none")]
     pub theme: Option<AccountTheme>,
+    /// Community JIDs pinned to the top of the Communities tab, in display order.
+    #[serde(default)]
+    pub pinned_communities: Vec<String>,
+    /// Community JIDs collapsed to their header row in the Communities tab.
+    #[serde(default)]
+    pub collapsed_communities: Vec<String>,
 }
 
 /// Reads a theme that may be unreadable here (a choice a newer release
@@ -1118,6 +1124,8 @@ impl Default for AccountSettings {
             list_filter: None,
             call_filter: None,
             theme: None,
+            pinned_communities: Vec::new(),
+            collapsed_communities: Vec::new(),
         }
     }
 }
@@ -1137,6 +1145,8 @@ impl AccountSettings {
             list_filter: None,
             call_filter: None,
             theme: Some(settings.account_theme()),
+            pinned_communities: Vec::new(),
+            collapsed_communities: Vec::new(),
         }
     }
 
