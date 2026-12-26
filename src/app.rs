@@ -86,6 +86,27 @@ pub struct ScrollRoute {
     last_input: Option<f64>,
     /// Whether the gesture's fingers lifted: new input starts another.
     lifted: bool,
+    /// The account and conversation that owned the latest message scroll.
+    /// Kept after the gesture settles so late native momentum cannot follow a
+    /// conversation switch into the newly opened transcript.
+    message_chat: Option<(AccountId, ChatId)>,
+    /// Once the view changes, keep rejecting the old native contact even if
+    /// the reader returns to the same conversation before that contact ends.
+    message_scroll_revoked: bool,
+    /// Send egui one terminal event when revoking a Windows scroll gesture.
+    /// Repeating it would make independent wheel bursts look like new gestures.
+    #[cfg(windows)]
+    message_scroll_revocation_end_sent: bool,
+    /// Whether a Windows touchpad contact is still down. A contact can be
+    /// stationary for several frames before its first movement arrives.
+    trackpad_contact_active: bool,
+    /// Wheel-action modifiers persist in egui across frames while a native
+    /// trackpad gesture remains active.
+    #[cfg(windows)]
+    native_wheel_action: NativeWheelActionState,
+    /// egui derived zoom before a conversation change revoked its source.
+    #[cfg(windows)]
+    suppress_preview_zoom: bool,
     /// Scrolling taken for the owner this frame.
     carry: Option<(ScrollPane, f32)>,
 }
@@ -103,6 +124,26 @@ impl ScrollRoute {
     /// wheel reaching something else only passes over it.
     pub fn busy(&self) -> bool {
         self.owner.is_some()
+    }
+
+    /// Revokes a message gesture as soon as its view changes. Keep the
+    /// revocation latched if the reader returns before the next input check.
+    fn revoke_message_scroll(&mut self, _keep_wheel_action: bool) {
+        if !self.message_scroll_revoked {
+            #[cfg(windows)]
+            {
+                self.message_scroll_revocation_end_sent = false;
+            }
+        }
+        self.message_scroll_revoked = true;
+        self.owner = None;
+        self.last_input = None;
+        self.lifted = false;
+        self.trackpad_contact_active = false;
+        #[cfg(windows)]
+        if !_keep_wheel_action {
+            self.native_wheel_action = NativeWheelActionState::default();
+        }
     }
 
     /// The pane the gesture under way began over, if any.
@@ -126,10 +167,28 @@ impl ScrollRoute {
     /// `moved` is whether wheel input arrived this frame, `lifted` whether
     /// the fingers left the trackpad, and `gliding` whether fastframe-scroll's
     /// glide is still adding to the scroll.
-    fn route(&mut self, ctx: &egui::Context, moved: bool, lifted: bool, gliding: bool) {
+    #[cfg(test)]
+    fn route(&mut self, ctx: &egui::Context, input: ScrollEventSummary, gliding: bool) {
+        self.route_for_chat(ctx, input, gliding, None);
+    }
+
+    fn route_for_chat(
+        &mut self,
+        ctx: &egui::Context,
+        input: ScrollEventSummary,
+        gliding: bool,
+        current_chat: Option<(AccountId, ChatId)>,
+    ) {
         self.placed = std::mem::take(self.placing.get_mut().unwrap_or_else(|p| p.into_inner()));
         self.carry = None;
         let now = ctx.input(|input| input.time);
+        if self
+            .message_chat
+            .as_ref()
+            .is_some_and(|owner| current_chat.as_ref() != Some(owner))
+        {
+            self.revoke_message_scroll(input.trackpad_started);
+        }
         // Floating layers, such as menus and dialogs, are no pane.
         let under = ctx
             .input(|input| input.pointer.hover_pos())
@@ -146,16 +205,53 @@ impl ScrollRoute {
         let recent = self
             .last_input
             .is_some_and(|at| now - at < SCROLL_GESTURE_GAP);
-        if moved {
-            if self.lifted || !recent {
-                self.owner = under;
+        if input.trackpad_started {
+            self.message_scroll_revoked = false;
+            #[cfg(windows)]
+            {
+                self.message_scroll_revocation_end_sent = false;
             }
-            self.last_input = Some(now);
+            self.owner = under;
+            self.message_chat = if under == Some(ScrollPane::Messages) {
+                current_chat.clone()
+            } else {
+                None
+            };
             self.lifted = false;
         }
-        self.lifted |= lifted;
+        if let Some(active) = input.trackpad_contact_active {
+            self.trackpad_contact_active = active;
+        }
+        if input.moved {
+            let trackpad_owns_movement =
+                input.trackpad_moved && !input.moved_after_lift && !input.independent_moved;
+            if input.independent_scroll_took_over
+                || (input.momentum_moved && input.independent_moved)
+                || (!input.momentum_moved
+                    && (self.lifted
+                        || input.moved_after_lift
+                        || (!recent && !trackpad_owns_movement)))
+            {
+                self.owner = under;
+                self.message_chat = if under == Some(ScrollPane::Messages) {
+                    current_chat.clone()
+                } else {
+                    None
+                };
+            }
+            self.last_input = Some(now);
+            self.lifted = input.lifted_after_move;
+        } else {
+            self.lifted |= input.lifted;
+        }
         let settling = ctx.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO);
-        if !moved && !gliding && !settling && !recent {
+        if !input.moved
+            && !input.trackpad_started
+            && !self.trackpad_contact_active
+            && !gliding
+            && !settling
+            && !recent
+        {
             self.owner = None;
         }
         let Some(owner) = self.owner else {
@@ -168,6 +264,544 @@ impl ScrollRoute {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScrollEventSummary {
+    moved: bool,
+    trackpad_moved: bool,
+    lifted: bool,
+    moved_after_lift: bool,
+    lifted_after_move: bool,
+    momentum_moved: bool,
+    /// A regular wheel event can arrive with stale momentum from an older gesture.
+    independent_moved: bool,
+    /// An independent wheel superseded momentum removed before egui processed
+    /// this frame, so it must pick its pane without waiting for a terminal.
+    independent_scroll_took_over: bool,
+    /// A new contact starts a gesture even if its first frame has no delta.
+    trackpad_started: bool,
+    /// Whether the touchpad contact remains active after this frame. A
+    /// Momentum terminal also clears the contact state when it ends inertia.
+    trackpad_contact_active: Option<bool>,
+}
+
+/// Applies the Windows wheel helper to only the non-native part of a mixed
+/// frame. Native touchpad points bypass its axis lock, while line-wheel input
+/// keeps the usual lock and discrete-wheel behavior.
+#[cfg(windows)]
+fn apply_windows_scrolling(
+    scrolling: &mut fastframe_scroll::Scrolling,
+    ctx: &egui::Context,
+    stale_message_scroll: bool,
+    wheel_action: &mut NativeWheelActionState,
+) -> bool {
+    let original_events = ctx.input(|input| input.events.clone());
+    let options = ctx.options(|options| options.input_options);
+    let raw_input_filtered = std::mem::take(&mut wheel_action.raw_input_filtered);
+    let independent_scroll_took_over = if raw_input_filtered {
+        std::mem::take(&mut wheel_action.independent_scroll_took_over)
+    } else {
+        independent_scroll_took_over(&original_events)
+    };
+    let mut filtered_wheel_action = *wheel_action;
+    let events = if raw_input_filtered {
+        original_events.clone()
+    } else {
+        filter_stale_native_momentum(
+            &original_events,
+            stale_message_scroll,
+            false,
+            &mut filtered_wheel_action,
+            wheel_action_modifiers(&options),
+        )
+    };
+    let original_scroll = ctx.input(|input| input.smooth_scroll_delta);
+    let mut original_wheel_action = *wheel_action;
+    let all_native_scroll =
+        native_trackpad_scroll_delta(&original_events, &options, &mut original_wheel_action);
+    let mut retained_wheel_action = filtered_wheel_action;
+    let native_scroll = native_trackpad_scroll_delta(&events, &options, &mut retained_wheel_action);
+    *wheel_action = if stale_message_scroll {
+        retained_wheel_action
+    } else {
+        original_wheel_action
+    };
+    wheel_action.superseded = filtered_wheel_action.superseded;
+    let other_scroll = original_scroll - all_native_scroll;
+    if !events.iter().any(is_native_trackpad_scroll) {
+        ctx.input_mut(|input| {
+            input.events = events;
+            input.smooth_scroll_delta = other_scroll;
+        });
+        scrolling.apply(ctx);
+        return independent_scroll_took_over;
+    }
+    let other_events = events
+        .iter()
+        .filter(|event| !is_native_trackpad_scroll(event))
+        .cloned()
+        .collect();
+
+    ctx.input_mut(|input| {
+        input.events = other_events;
+        input.smooth_scroll_delta = other_scroll;
+    });
+    scrolling.apply(ctx);
+    ctx.input_mut(|input| {
+        input.events = events;
+        input.smooth_scroll_delta += native_scroll;
+    });
+    scrolling.stop();
+    independent_scroll_took_over
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Default)]
+struct NativeWheelActionState {
+    modifiers: egui::Modifiers,
+    active: bool,
+    /// An independent wheel took over this native gesture. Ignore its late
+    /// contact or momentum until it ends or a fresh contact starts.
+    superseded: bool,
+    /// The raw-input hook already filtered this frame before egui derived
+    /// scroll and zoom. The UI pass must not replay the stateful filter.
+    raw_input_filtered: bool,
+    /// The raw-input hook removed momentum beside an independent wheel. The
+    /// router still needs this signal after those events have been removed.
+    independent_scroll_took_over: bool,
+}
+
+#[cfg(windows)]
+fn wheel_action_modifiers(options: &egui::InputOptions) -> egui::Modifiers {
+    options.zoom_modifier | options.horizontal_scroll_modifier | options.vertical_scroll_modifier
+}
+
+/// Whether a scroll event represents an independent physical wheel action.
+/// An unlabelled discrete delta is a wheel; an unlabelled point delta can be
+/// a trackpad on platforms that do not report its source.
+fn is_independent_wheel(
+    unit: egui::MouseWheelUnit,
+    delta: egui::Vec2,
+    source: egui::MouseWheelSource,
+) -> bool {
+    delta != egui::Vec2::ZERO
+        && match source {
+            egui::MouseWheelSource::Wheel => true,
+            egui::MouseWheelSource::Unknown => {
+                matches!(
+                    unit,
+                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page
+                )
+            }
+            egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum => false,
+        }
+}
+
+#[cfg(windows)]
+fn independent_scroll_took_over(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| match event {
+        egui::Event::MouseWheel {
+            delta,
+            unit,
+            source,
+            ..
+        } => is_independent_wheel(*unit, *delta, *source),
+        _ => false,
+    })
+}
+
+#[cfg(windows)]
+fn should_suppress_stale_preview_zoom(ctx: &egui::Context, stale_message_scroll: bool) -> bool {
+    if !stale_message_scroll {
+        return false;
+    }
+    let zoom_modifier = ctx.options(|options| options.input_options.zoom_modifier);
+    ctx.input(|input| {
+        input.zoom_delta() != 1.0
+            && input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::MouseWheel {
+                        modifiers,
+                        source:
+                            egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum,
+                        ..
+                    } if modifiers.matches_any(zoom_modifier)
+                )
+            })
+    })
+}
+
+#[cfg(windows)]
+fn filter_stale_native_momentum(
+    events: &[egui::Event],
+    stale_message_scroll: bool,
+    emit_revocation_end: bool,
+    wheel_action: &mut NativeWheelActionState,
+    scroll_action_modifiers: egui::Modifiers,
+) -> Vec<egui::Event> {
+    let latest_trackpad_start = events.iter().rposition(|event| {
+        matches!(
+            event,
+            egui::Event::MouseWheel {
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Trackpad,
+                ..
+            }
+        )
+    });
+    let fresh_momentum_start = latest_trackpad_start.and_then(|trackpad_start| {
+        events
+            .iter()
+            .enumerate()
+            .skip(trackpad_start + 1)
+            .find_map(|(index, event)| {
+                matches!(
+                    event,
+                    egui::Event::MouseWheel {
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                        ..
+                    }
+                )
+                .then_some(index)
+            })
+    });
+    let fresh_momentum_end = fresh_momentum_start.and_then(|momentum_start| {
+        events
+            .iter()
+            .enumerate()
+            .skip(momentum_start + 1)
+            .find_map(|(index, event)| {
+                matches!(
+                    event,
+                    egui::Event::MouseWheel {
+                        phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
+                        source: egui::MouseWheelSource::Momentum,
+                        ..
+                    }
+                )
+                .then_some(index)
+            })
+    });
+
+    let mut fresh_trackpad_contact = false;
+    let mut superseded = wheel_action.superseded;
+    let mut wheel_action_active = wheel_action.active && !emit_revocation_end;
+    let mut wheel_action_modifiers = if emit_revocation_end {
+        egui::Modifiers::NONE
+    } else {
+        wheel_action.modifiers
+    };
+    let latest_independent_scroll_at = events.iter().rposition(|event| match event {
+        egui::Event::MouseWheel {
+            delta,
+            unit,
+            source,
+            ..
+        } => is_independent_wheel(*unit, *delta, *source),
+        _ => false,
+    });
+    let mut filtered = Vec::with_capacity(events.len() * 2 + 1);
+
+    if stale_message_scroll && emit_revocation_end {
+        push_filtered_wheel_event(
+            &mut filtered,
+            &egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            &mut wheel_action_active,
+            &mut wheel_action_modifiers,
+        );
+    }
+
+    for (index, event) in events.iter().enumerate() {
+        let independent_scroll = matches!(
+            event,
+            egui::Event::MouseWheel { delta, unit, source, .. }
+                if is_independent_wheel(*unit, *delta, *source)
+        );
+        if independent_scroll {
+            if wheel_action_active && wheel_action_modifiers.matches_any(scroll_action_modifiers) {
+                push_filtered_wheel_event(
+                    &mut filtered,
+                    &egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::End,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    &mut wheel_action_active,
+                    &mut wheel_action_modifiers,
+                );
+            }
+            superseded = true;
+        }
+
+        if let egui::Event::MouseWheel { source, phase, .. } = event {
+            match (source, phase) {
+                (egui::MouseWheelSource::Trackpad, egui::TouchPhase::Start) => {
+                    superseded = false;
+                }
+                (
+                    egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum,
+                    egui::TouchPhase::End | egui::TouchPhase::Cancel,
+                ) => {
+                    if superseded {
+                        push_filtered_wheel_event(
+                            &mut filtered,
+                            event,
+                            &mut wheel_action_active,
+                            &mut wheel_action_modifiers,
+                        );
+                        if *source == egui::MouseWheelSource::Momentum {
+                            superseded = false;
+                        }
+                        continue;
+                    }
+                    if *source == egui::MouseWheelSource::Momentum {
+                        superseded = false;
+                    }
+                }
+                _ => {}
+            }
+            if superseded
+                && matches!(
+                    source,
+                    egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum
+                )
+            {
+                continue;
+            }
+        }
+
+        if stale_message_scroll
+            && let egui::Event::MouseWheel {
+                phase,
+                source: egui::MouseWheelSource::Trackpad,
+                ..
+            } = event
+        {
+            match phase {
+                egui::TouchPhase::Start => fresh_trackpad_contact = true,
+                egui::TouchPhase::Move if !fresh_trackpad_contact => continue,
+                egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                    fresh_trackpad_contact = false;
+                }
+                _ => {}
+            }
+            push_filtered_wheel_event(
+                &mut filtered,
+                event,
+                &mut wheel_action_active,
+                &mut wheel_action_modifiers,
+            );
+            continue;
+        }
+
+        if let egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Momentum,
+            phase,
+            ..
+        } = event
+        {
+            let fresh_handoff = latest_trackpad_start.zip(fresh_momentum_start).is_some_and(
+                |(trackpad_start, momentum_start)| {
+                    index >= momentum_start
+                        && momentum_start > trackpad_start
+                        && fresh_momentum_end.is_none_or(|end| index <= end)
+                },
+            );
+            if stale_message_scroll {
+                if fresh_handoff {
+                    push_filtered_wheel_event(
+                        &mut filtered,
+                        event,
+                        &mut wheel_action_active,
+                        &mut wheel_action_modifiers,
+                    );
+                }
+                continue;
+            }
+            if latest_independent_scroll_at.is_some() {
+                let fresh_contact_after_wheel = latest_trackpad_start
+                    .zip(latest_independent_scroll_at)
+                    .is_some_and(|(trackpad_start, wheel_at)| {
+                        trackpad_start > wheel_at && index >= trackpad_start
+                    });
+                if fresh_handoff && fresh_contact_after_wheel {
+                    push_filtered_wheel_event(
+                        &mut filtered,
+                        event,
+                        &mut wheel_action_active,
+                        &mut wheel_action_modifiers,
+                    );
+                    continue;
+                }
+                if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel) {
+                    push_filtered_wheel_event(
+                        &mut filtered,
+                        event,
+                        &mut wheel_action_active,
+                        &mut wheel_action_modifiers,
+                    );
+                }
+                continue;
+            }
+            let Some(trackpad_start) = latest_trackpad_start else {
+                push_filtered_wheel_event(
+                    &mut filtered,
+                    event,
+                    &mut wheel_action_active,
+                    &mut wheel_action_modifiers,
+                );
+                continue;
+            };
+            if fresh_handoff && fresh_momentum_start.is_some_and(|start| start > trackpad_start) {
+                push_filtered_wheel_event(
+                    &mut filtered,
+                    event,
+                    &mut wheel_action_active,
+                    &mut wheel_action_modifiers,
+                );
+            }
+            continue;
+        }
+
+        push_filtered_wheel_event(
+            &mut filtered,
+            event,
+            &mut wheel_action_active,
+            &mut wheel_action_modifiers,
+        );
+    }
+
+    wheel_action.active = wheel_action_active;
+    wheel_action.modifiers = wheel_action_modifiers;
+    wheel_action.superseded = superseded;
+
+    filtered
+}
+
+#[cfg(windows)]
+fn push_filtered_wheel_event(
+    filtered: &mut Vec<egui::Event>,
+    event: &egui::Event,
+    wheel_action_active: &mut bool,
+    wheel_action_modifiers: &mut egui::Modifiers,
+) {
+    if let egui::Event::MouseWheel {
+        phase, modifiers, ..
+    } = event
+    {
+        match phase {
+            egui::TouchPhase::Start => {
+                *wheel_action_active = true;
+                *wheel_action_modifiers = *modifiers;
+            }
+            egui::TouchPhase::Move => {
+                if *wheel_action_active {
+                    *wheel_action_modifiers |= *modifiers;
+                } else {
+                    *wheel_action_modifiers = *modifiers;
+                }
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                *wheel_action_active = false;
+                *wheel_action_modifiers = egui::Modifiers::NONE;
+            }
+        }
+    }
+    filtered.push(event.clone());
+}
+
+#[cfg(windows)]
+fn is_native_trackpad_scroll(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum,
+            ..
+        }
+    )
+}
+
+#[cfg(windows)]
+fn native_trackpad_scroll_delta(
+    events: &[egui::Event],
+    options: &egui::InputOptions,
+    action: &mut NativeWheelActionState,
+) -> egui::Vec2 {
+    let mut delta = egui::Vec2::ZERO;
+
+    for event in events {
+        let egui::Event::MouseWheel {
+            delta: event_delta,
+            phase,
+            unit,
+            source,
+            modifiers,
+        } = event
+        else {
+            continue;
+        };
+
+        match phase {
+            egui::TouchPhase::Start => {
+                action.modifiers = *modifiers;
+                action.active = true;
+            }
+            egui::TouchPhase::Move => {
+                if action.active {
+                    action.modifiers |= *modifiers;
+                } else {
+                    action.modifiers = *modifiers;
+                }
+                if *unit != egui::MouseWheelUnit::Point
+                    || !matches!(
+                        source,
+                        egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum
+                    )
+                {
+                    continue;
+                }
+                if action.modifiers.matches_any(options.zoom_modifier) {
+                    continue;
+                }
+
+                let mut point_delta = *event_delta;
+                let horizontal = action
+                    .modifiers
+                    .matches_any(options.horizontal_scroll_modifier);
+                let vertical = action
+                    .modifiers
+                    .matches_any(options.vertical_scroll_modifier);
+                if horizontal && !vertical {
+                    point_delta = egui::vec2(point_delta.x + point_delta.y, 0.0);
+                } else if !horizontal && vertical {
+                    point_delta = egui::vec2(0.0, point_delta.x + point_delta.y);
+                }
+                delta += point_delta;
+            }
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                // egui drops the accumulated wheel delta at a terminal phase.
+                // Keep the subtraction used by `apply_windows_scrolling` in
+                // sync so later independent wheel input is not reversed.
+                delta = egui::Vec2::ZERO;
+                action.modifiers = egui::Modifiers::NONE;
+                action.active = false;
+            }
+        }
+    }
+
+    delta
 }
 /// Delay after the last keystroke before clearing typing state.
 const COMPOSING_TIMEOUT: Duration = Duration::from_secs(4);
@@ -2503,6 +3137,7 @@ impl App {
         self.park_composer();
         self.clear_account_ui();
         self.active = index;
+        self.revoke_message_scroll_if_owner_changed();
         self.adding_account = false;
         if let Some(abandoned) = abandoned {
             self.remove_account(abandoned);
@@ -2688,6 +3323,7 @@ impl App {
         self.clear_account_ui();
         self.accounts.push(account);
         self.active = self.accounts.len() - 1;
+        self.revoke_message_scroll_if_owner_changed();
         self.show_account_theme();
         self.adding_account = true;
         self.page = Page::Chats;
@@ -2753,6 +3389,7 @@ impl App {
         } else if self.active >= self.accounts.len() {
             self.active = self.accounts.len() - 1;
         }
+        self.revoke_message_scroll_if_owner_changed();
         if removing_active {
             self.adding_account = false;
             self.restore_composer();
@@ -5323,12 +5960,15 @@ impl App {
                         if live {
                             self.invalidate_composer_undo();
                         }
-                        self.open_chat = None;
-                        // The dialog belongs to the account on screen.
-                        if live
-                            && matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat == &open)
-                        {
-                            self.dialog = None;
+                        if live {
+                            self.set_open_chat(None);
+                            // The dialog belongs to the account on screen.
+                            if matches!(&self.dialog, Some(Dialog::SendContact(chat)) if chat == &open)
+                            {
+                                self.dialog = None;
+                            }
+                        } else {
+                            self.open_chat = None;
                         }
                     } else if self
                         .chat(&open)
@@ -6835,6 +7475,9 @@ impl App {
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
                 self.open_chat = None;
+                if !self.events_hidden {
+                    self.revoke_message_scroll_if_owner_changed();
+                }
                 // Every recorded place named a chat of the account that just
                 // went away, but only when that account is the one on screen.
                 if !self.events_hidden {
@@ -7294,6 +7937,9 @@ impl App {
             self.close_info();
         }
         self.open_chat = id;
+        if !self.events_hidden {
+            self.revoke_message_scroll_if_chat_changed();
+        }
     }
 
     /// Closes the currently open conversation, parking any unsent draft and
@@ -7328,6 +7974,9 @@ impl App {
         self.reaction_target = None;
         self.reaction_anchor = None;
         self.emoji_jump = None;
+        if !self.events_hidden {
+            self.revoke_message_scroll_if_chat_changed();
+        }
     }
 
     /// Closes a community parent container if it is currently open or
@@ -13479,6 +14128,10 @@ impl App {
             return;
         }
         self.app_lock.lock();
+        #[cfg(windows)]
+        {
+            self.scroll_route.native_wheel_action = NativeWheelActionState::default();
+        }
         // Nothing private stays readable in the tree behind the lock screen.
         self.announcer.forget_private();
         self.window_focused = false;
@@ -14467,6 +15120,10 @@ impl App {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
         self.apply_theme(ctx);
+        #[cfg(windows)]
+        {
+            self.scroll_route.suppress_preview_zoom = false;
+        }
         let user_input = ctx.input(|input| input.events.iter().any(is_user_input));
         if user_input {
             self.app_lock.note_input();
@@ -14511,8 +15168,30 @@ impl App {
             self.dropping = false;
             ctx.input(|input| self.paste_keys.read(input));
         } else {
-            self.scrolling.apply(ctx);
-            self.route_scroll(ctx);
+            #[cfg(windows)]
+            let independent_scroll_took_over = {
+                let current_chat = self.scroll_chat_identity();
+                let stale_message_scroll = self.scroll_route.message_scroll_revoked
+                    || self
+                        .scroll_route
+                        .message_chat
+                        .as_ref()
+                        .is_some_and(|owner| current_chat.as_ref() != Some(owner));
+                self.scroll_route.suppress_preview_zoom =
+                    should_suppress_stale_preview_zoom(ctx, stale_message_scroll);
+                apply_windows_scrolling(
+                    &mut self.scrolling,
+                    ctx,
+                    stale_message_scroll,
+                    &mut self.scroll_route.native_wheel_action,
+                )
+            };
+            #[cfg(not(windows))]
+            let independent_scroll_took_over = {
+                self.scrolling.apply(ctx);
+                false
+            };
+            self.route_scroll(ctx, independent_scroll_took_over);
             // A menu paste joins the frame's input as the keyboard's own
             // would, so files and pictures still go through the same path.
             // It belongs to the draft that asked for it: a notification or
@@ -15124,21 +15803,256 @@ impl App {
 
     /// Keeps this frame's scrolling with the pane its gesture began over,
     /// after fastframe-scroll's axis lock and glide have had their say.
-    fn route_scroll(&mut self, ctx: &egui::Context) {
-        let (moved, lifted) = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .fold((false, false), |(moved, lifted), event| match event {
-                    egui::Event::MouseWheel { delta, phase, .. } => (
-                        moved || *delta != egui::Vec2::ZERO,
-                        lifted || matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel),
-                    ),
-                    _ => (moved, lifted),
-                })
+    fn scroll_event_summary(events: &[egui::Event]) -> ScrollEventSummary {
+        let mut summary = ScrollEventSummary::default();
+        let mut lift_seen = false;
+        let mut trackpad_start_seen = false;
+        let mut momentum_started_after_trackpad = false;
+        for (index, event) in events.iter().enumerate() {
+            if let egui::Event::MouseWheel {
+                delta,
+                unit,
+                phase,
+                source,
+                ..
+            } = event
+            {
+                if *source == egui::MouseWheelSource::Trackpad {
+                    match phase {
+                        egui::TouchPhase::Start => {
+                            summary.trackpad_started = true;
+                            summary.trackpad_contact_active = Some(true);
+                            trackpad_start_seen = true;
+                            momentum_started_after_trackpad = false;
+                            // A new contact supersedes any lift earlier in the
+                            // same batch. Keep only phases after this start.
+                            summary.lifted = false;
+                            lift_seen = false;
+                        }
+                        egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                            summary.trackpad_contact_active = Some(false);
+                        }
+                        egui::TouchPhase::Move => {}
+                    }
+                }
+                if *source == egui::MouseWheelSource::Momentum
+                    && *phase == egui::TouchPhase::Start
+                    && trackpad_start_seen
+                {
+                    momentum_started_after_trackpad = true;
+                }
+                let momentum_handoff = *source == egui::MouseWheelSource::Trackpad
+                    && *phase == egui::TouchPhase::End
+                    && events[index + 1..].iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Momentum,
+                                ..
+                            }
+                        )
+                    });
+                let stale_momentum_terminal = *source == egui::MouseWheelSource::Momentum
+                    && trackpad_start_seen
+                    && !momentum_started_after_trackpad;
+                if matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+                    && !momentum_handoff
+                    && !stale_momentum_terminal
+                {
+                    summary.lifted = true;
+                    lift_seen = true;
+                }
+                if *source == egui::MouseWheelSource::Momentum
+                    && matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+                    && trackpad_start_seen
+                {
+                    momentum_started_after_trackpad = false;
+                }
+                if *source == egui::MouseWheelSource::Momentum
+                    && matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+                    && !stale_momentum_terminal
+                {
+                    summary.trackpad_contact_active = Some(false);
+                }
+                if *delta != egui::Vec2::ZERO {
+                    summary.moved = true;
+                    summary.trackpad_moved |= *source == egui::MouseWheelSource::Trackpad;
+                    summary.momentum_moved |= *source == egui::MouseWheelSource::Momentum;
+                    summary.independent_moved |= is_independent_wheel(*unit, *delta, *source);
+                    if lift_seen {
+                        summary.moved_after_lift = true;
+                        lift_seen = false;
+                    }
+                }
+            }
+        }
+        summary.lifted_after_move = lift_seen;
+        summary
+    }
+
+    fn scroll_chat_identity(&self) -> Option<(AccountId, ChatId)> {
+        self.open_chat
+            .clone()
+            .map(|chat| (self.account().id.clone(), chat))
+    }
+
+    fn revoke_message_scroll_if_owner_changed(&mut self) {
+        let current_chat = self.scroll_chat_identity();
+        if self
+            .scroll_route
+            .message_chat
+            .as_ref()
+            .is_some_and(|owner| current_chat.as_ref() != Some(owner))
+        {
+            self.scroll_route.revoke_message_scroll(false);
+        }
+    }
+
+    pub(crate) fn suppress_image_preview_zoom(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.scroll_route.suppress_preview_zoom
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    fn revoke_message_scroll_if_chat_changed(&mut self) {
+        let account = self.account().id.clone();
+        if self
+            .scroll_route
+            .message_chat
+            .as_ref()
+            .is_some_and(|(owner_account, _)| owner_account == &account)
+        {
+            self.revoke_message_scroll_if_owner_changed();
+        }
+    }
+
+    /// Remove stale native scrolling before egui derives scroll or zoom.
+    /// Filtering in `frame_ui` is too late because `InputState` has already
+    /// processed the events.
+    #[cfg(windows)]
+    pub fn filter_stale_message_scroll_before_egui(
+        &mut self,
+        ctx: &egui::Context,
+        input: &mut egui::RawInput,
+    ) {
+        let activity_event_count = input.events.len();
+        self.filter_stale_message_scroll_before_egui_with_activity(
+            ctx,
+            input,
+            activity_event_count,
+        );
+    }
+
+    /// Filters every event before egui derives scroll and zoom, while counting
+    /// only the real platform events as app-lock activity. Demo input is added
+    /// before this call so it receives the same filtering as physical input.
+    #[cfg(windows)]
+    pub fn filter_stale_message_scroll_before_egui_with_activity(
+        &mut self,
+        ctx: &egui::Context,
+        input: &mut egui::RawInput,
+        activity_event_count: usize,
+    ) {
+        self.revoke_message_scroll_if_owner_changed();
+        let stale_message_scroll = self.scroll_route.message_scroll_revoked;
+        self.scroll_route.native_wheel_action.raw_input_filtered = true;
+        self.scroll_route
+            .native_wheel_action
+            .independent_scroll_took_over = independent_scroll_took_over(&input.events);
+        let fresh_trackpad_contact = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                    ..
+                }
+            )
         });
+        let real_events = input.events.iter().take(activity_event_count);
+        let revoked_user_input = stale_message_scroll && real_events.clone().any(is_user_input);
+        let trackpad_move_activity = real_events.clone().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                    ..
+                } if *delta != egui::Vec2::ZERO
+            )
+        });
+        if revoked_user_input || trackpad_move_activity {
+            // Revoked scroll events must not reach egui, but a real finger
+            // move still counts as activity for the app lock, including when
+            // an independent wheel takes over before the UI pass sees it.
+            self.app_lock.note_input();
+        }
+        let independent_wheel = input.events.iter().any(|event| match event {
+            egui::Event::MouseWheel {
+                delta,
+                unit,
+                source,
+                ..
+            } => is_independent_wheel(*unit, *delta, *source),
+            _ => false,
+        });
+        let native_scroll_action = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum,
+                    ..
+                }
+            )
+        });
+        if stale_message_scroll
+            || fresh_trackpad_contact
+            || independent_wheel
+            || native_scroll_action
+            || self.scroll_route.native_wheel_action.superseded
+        {
+            let emit_revocation_end =
+                stale_message_scroll && !self.scroll_route.message_scroll_revocation_end_sent;
+            let options = ctx.options(|options| options.input_options);
+            input.events = filter_stale_native_momentum(
+                &input.events,
+                stale_message_scroll,
+                emit_revocation_end,
+                &mut self.scroll_route.native_wheel_action,
+                wheel_action_modifiers(&options),
+            );
+        }
+        if stale_message_scroll {
+            self.scroll_route.message_scroll_revocation_end_sent = true;
+            if input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::MouseWheel {
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                        ..
+                    }
+                )
+            }) {
+                self.scroll_route.message_scroll_revoked = false;
+                self.scroll_route.message_scroll_revocation_end_sent = false;
+            }
+        }
+    }
+
+    fn route_scroll(&mut self, ctx: &egui::Context, independent_scroll_took_over: bool) {
+        let mut input = ctx.input(|input| Self::scroll_event_summary(&input.events));
+        input.independent_scroll_took_over = independent_scroll_took_over;
         let gliding = self.scrolling.gliding();
-        self.scroll_route.route(ctx, moved, lifted, gliding);
+        self.scroll_route
+            .route_for_chat(ctx, input, gliding, self.scroll_chat_identity());
     }
 
     pub fn save_state(&mut self) {
@@ -15827,10 +16741,14 @@ fn is_user_input(event: &egui::Event) -> bool {
             | egui::Event::PointerMoved(_)
             | egui::Event::MouseMoved(_)
             | egui::Event::PointerButton { .. }
-            | egui::Event::MouseWheel { .. }
             | egui::Event::Zoom(_)
             | egui::Event::Touch { .. }
             | egui::Event::Ime(_)
+    ) || matches!(
+        event,
+        egui::Event::MouseWheel { phase, source, .. }
+            if !matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel)
+                && *source != egui::MouseWheelSource::Momentum
     )
 }
 
@@ -20190,7 +21108,7 @@ mod tests {
                 |ui| {
                     let ctx = ui.ctx().clone();
                     app.scrolling.apply(&ctx);
-                    app.route_scroll(&ctx);
+                    app.route_scroll(&ctx, false);
                 },
             );
             output.textures_delta.clear();
@@ -20232,6 +21150,2982 @@ mod tests {
         assert!(!app.scrolling.gliding(), "the glide stops");
         run(&mut app, time + 1.0, egui::Vec2::ZERO);
         assert_eq!(app.scroll_route.owner, None, "the next gesture picks");
+    }
+
+    #[test]
+    fn momentum_and_terminal_scroll_phases_do_not_extend_lock_inactivity() {
+        let wheel = |source, phase| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase,
+            source,
+        };
+
+        assert!(!is_user_input(&wheel(
+            egui::MouseWheelSource::Momentum,
+            egui::TouchPhase::Move
+        )));
+        assert!(!is_user_input(&wheel(
+            egui::MouseWheelSource::Trackpad,
+            egui::TouchPhase::End
+        )));
+        assert!(is_user_input(&wheel(
+            egui::MouseWheelSource::Trackpad,
+            egui::TouchPhase::Move
+        )));
+        assert!(is_user_input(&wheel(
+            egui::MouseWheelSource::Unknown,
+            egui::TouchPhase::Move
+        )));
+    }
+
+    #[test]
+    fn changing_conversations_clears_the_old_message_scroll_owner() {
+        let context = egui::Context::default();
+        let old_chat = (AccountId("1".into()), "old@s.whatsapp.net".into());
+        let new_chat = (AccountId("1".into()), "new@s.whatsapp.net".into());
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            message_chat: Some(old_chat),
+            last_input: Some(1.0),
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        {
+            route.native_wheel_action = NativeWheelActionState {
+                modifiers: egui::Modifiers::SHIFT,
+                active: true,
+                superseded: false,
+                ..Default::default()
+            };
+        }
+
+        route.route_for_chat(
+            &context,
+            ScrollEventSummary::default(),
+            false,
+            Some(new_chat),
+        );
+
+        assert_eq!(route.owner, None);
+        #[cfg(windows)]
+        {
+            assert_eq!(route.native_wheel_action.modifiers, egui::Modifiers::NONE);
+            assert!(!route.native_wheel_action.active);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacement_trackpad_contact_keeps_its_pane_and_modifiers_after_chat_change() {
+        let context = egui::Context::default();
+        let old_chat = (AccountId("1".into()), "old@s.whatsapp.net".into());
+        let new_chat = (AccountId("1".into()), "new@s.whatsapp.net".into());
+        let chats = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        let messages = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0));
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(1.0),
+            message_chat: Some(old_chat),
+            trackpad_contact_active: true,
+            native_wheel_action: NativeWheelActionState {
+                modifiers: egui::Modifiers::SHIFT,
+                active: true,
+                superseded: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        route.place(ScrollPane::Chats, chats);
+        route.place(ScrollPane::Messages, messages);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.008),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::SHIFT,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::SHIFT,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route_for_chat(ui.ctx(), summary, false, Some(new_chat.clone()));
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+        assert_eq!(route.message_chat, None);
+        assert_eq!(route.native_wheel_action.modifiers, egui::Modifiers::SHIFT);
+        assert!(route.native_wheel_action.active);
+
+        route.place(ScrollPane::Chats, chats);
+        route.place(ScrollPane::Messages, messages);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.016),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(150.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::SHIFT,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route_for_chat(ui.ctx(), summary, false, Some(new_chat.clone()));
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_trackpad_frame_keeps_both_point_scroll_axes() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let native = egui::vec2(3.0, 2.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: native,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                observed = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, native);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_point_moves_keep_large_deltas_direct_after_start_frame() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let mut start = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+            },
+        );
+        start.textures_delta.clear();
+
+        let native = egui::vec2(0.0, 10.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut movement = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: native,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                observed = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        movement.textures_delta.clear();
+
+        assert_eq!(observed, native);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn line_axis_lock_does_not_remove_a_native_point_axis_in_a_mixed_frame() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let native = egui::vec2(3.0, 2.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, 1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: native,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                observed = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(
+            observed.x, native.x,
+            "the vertical line wheel keeps its axis lock"
+        );
+        assert!(
+            observed.y > native.y,
+            "the line delta is still applied vertically"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_wheel_input_drops_native_momentum_from_the_same_frame() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let independent = egui::vec2(1.0, 0.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut retained_momentum = false;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 2.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: independent,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                observed = ui.input(|input| {
+                    retained_momentum = input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                source: egui::MouseWheelSource::Momentum,
+                                ..
+                            }
+                        )
+                    });
+                    input.smooth_scroll_delta()
+                });
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, independent);
+        assert!(!retained_momentum);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_wheel_keeps_momentum_terminal_for_routing_without_inertia() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let independent = egui::vec2(1.0, 0.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut summary = ScrollEventSummary::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.99),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -3.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::End,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: independent,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                ui.input(|input| {
+                    summary = App::scroll_event_summary(&input.events);
+                    observed = input.smooth_scroll_delta();
+                });
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, independent);
+        assert!(summary.moved_after_lift);
+        assert_eq!(summary.trackpad_contact_active, Some(false));
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vertical_wheel_after_momentum_end_keeps_its_direction() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let independent = egui::vec2(0.0, -1.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -3.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::End,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: independent,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                observed = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, independent);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_wheel_takes_over_when_old_momentum_has_no_terminal() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let independent = egui::vec2(0.0, -1.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut summary = ScrollEventSummary::default();
+        let mut scroll_took_over = false;
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.99),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        route.place(
+            ScrollPane::Messages,
+            egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0)),
+        );
+
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -3.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: independent,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                scroll_took_over =
+                    apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                ui.input(|input| {
+                    summary = App::scroll_event_summary(&input.events);
+                    observed = input.smooth_scroll_delta();
+                });
+                summary.independent_scroll_took_over = scroll_took_over;
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, independent, "old inertia is discarded");
+        assert!(summary.independent_moved);
+        assert!(!summary.momentum_moved, "the old momentum was filtered");
+        assert!(scroll_took_over);
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pre_egui_filter_keeps_wheel_takeover_for_pane_routing_after_removing_momentum() {
+        let context = egui::Context::default();
+        let mut app = app();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.99),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        route.place(
+            ScrollPane::Messages,
+            egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0)),
+        );
+        let mut input = egui::RawInput {
+            time: Some(1.0),
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -1.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -3.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+            ],
+            ..Default::default()
+        };
+
+        app.filter_stale_message_scroll_before_egui(&context, &mut input);
+        assert!(input.events.iter().all(|event| {
+            !matches!(
+                event,
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Momentum,
+                    phase: egui::TouchPhase::Move,
+                    ..
+                }
+            )
+        }));
+
+        let mut output = context.run_ui(input, |ui| {
+            let scroll_took_over = apply_windows_scrolling(
+                &mut app.scrolling,
+                ui.ctx(),
+                false,
+                &mut app.scroll_route.native_wheel_action,
+            );
+            let mut summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+            summary.independent_scroll_took_over = scroll_took_over;
+            route.route(ui.ctx(), summary, false);
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn continuing_contact_keeps_accepted_move_through_the_pre_egui_and_ui_passes() {
+        let context = egui::Context::default();
+        let mut app = app();
+        let mut start = egui::RawInput {
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Trackpad,
+            }],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&context, &mut start);
+        let mut first_output = context.run_ui(start, |ui| {
+            apply_windows_scrolling(
+                &mut app.scrolling,
+                ui.ctx(),
+                false,
+                &mut app.scroll_route.native_wheel_action,
+            );
+        });
+        first_output.textures_delta.clear();
+
+        let contact = egui::vec2(3.0, 2.0);
+        let mut continuing = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: contact,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&context, &mut continuing);
+        assert!(matches!(
+            continuing.events.first(),
+            Some(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Trackpad,
+                phase: egui::TouchPhase::Move,
+                delta,
+                ..
+            }) if *delta == contact
+        ));
+
+        let mut observed = egui::Vec2::ZERO;
+        let mut second_output = context.run_ui(continuing, |ui| {
+            apply_windows_scrolling(
+                &mut app.scrolling,
+                ui.ctx(),
+                false,
+                &mut app.scroll_route.native_wheel_action,
+            );
+            observed = ui.input(|input| input.smooth_scroll_delta());
+        });
+        second_output.textures_delta.clear();
+
+        assert_eq!(observed.x, contact.x);
+        assert!(observed.y > contact.y);
+        assert!(app.scroll_route.native_wheel_action.superseded);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn each_independent_wheel_resupersedes_until_the_latest_fresh_contact() {
+        let wheel = |source, phase, delta| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            modifiers: egui::Modifiers::NONE,
+            phase,
+            source,
+        };
+        let events = vec![
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Start,
+                egui::Vec2::ZERO,
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 1.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Wheel,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 2.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 3.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Start,
+                egui::Vec2::ZERO,
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 4.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Wheel,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 5.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Momentum,
+                egui::TouchPhase::Start,
+                egui::Vec2::ZERO,
+            ),
+            wheel(
+                egui::MouseWheelSource::Momentum,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 6.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Start,
+                egui::Vec2::ZERO,
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 7.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Momentum,
+                egui::TouchPhase::Start,
+                egui::Vec2::ZERO,
+            ),
+            wheel(
+                egui::MouseWheelSource::Momentum,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 8.0),
+            ),
+        ];
+        let mut action = NativeWheelActionState::default();
+        let filtered = filter_stale_native_momentum(
+            &events,
+            false,
+            false,
+            &mut action,
+            wheel_action_modifiers(&egui::InputOptions::default()),
+        );
+        let contains_move = |delta, source| {
+            filtered.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::MouseWheel {
+                        delta: actual,
+                        phase: egui::TouchPhase::Move,
+                        source: actual_source,
+                        ..
+                    } if *actual == egui::vec2(0.0, delta) && *actual_source == source
+                )
+            })
+        };
+
+        assert!(contains_move(1.0, egui::MouseWheelSource::Trackpad));
+        assert!(!contains_move(3.0, egui::MouseWheelSource::Trackpad));
+        assert!(contains_move(4.0, egui::MouseWheelSource::Trackpad));
+        assert!(!contains_move(6.0, egui::MouseWheelSource::Momentum));
+        assert!(contains_move(7.0, egui::MouseWheelSource::Trackpad));
+        assert!(contains_move(8.0, egui::MouseWheelSource::Momentum));
+        assert!(!action.superseded);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn move_modifiers_end_the_native_action_before_an_unmodified_wheel() {
+        let scroll_modifiers = wheel_action_modifiers(&egui::InputOptions::default());
+        for modifier in [egui::Modifiers::SHIFT, egui::Modifiers::CTRL] {
+            let mut action = NativeWheelActionState::default();
+            let contact = [
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -1.0),
+                    modifiers: modifier,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+            ];
+            let filtered_contact =
+                filter_stale_native_momentum(&contact, false, false, &mut action, scroll_modifiers);
+            assert_eq!(filtered_contact, contact);
+            assert!(action.active);
+            assert!(action.modifiers.matches_any(scroll_modifiers));
+
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            };
+            let filtered_wheel = filter_stale_native_momentum(
+                std::slice::from_ref(&wheel),
+                false,
+                false,
+                &mut action,
+                scroll_modifiers,
+            );
+
+            assert!(matches!(
+                filtered_wheel.as_slice(),
+                [
+                    egui::Event::MouseWheel {
+                        phase: egui::TouchPhase::End,
+                        source: egui::MouseWheelSource::Momentum,
+                        modifiers: egui::Modifiers::NONE,
+                        ..
+                    },
+                    independent
+                ] if independent == &wheel
+            ));
+            assert!(!action.active);
+            assert_eq!(action.modifiers, egui::Modifiers::NONE);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn filtered_trackpad_move_before_wheel_takeover_survives_the_ui_pass() {
+        let mut app = app();
+        let context = egui::Context::default();
+        let mut run_frame = |events: Vec<egui::Event>| {
+            let activity_event_count = events.len();
+            let mut input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            app.filter_stale_message_scroll_before_egui_with_activity(
+                &context,
+                &mut input,
+                activity_event_count,
+            );
+            let mut observed = (egui::Vec2::ZERO, 1.0);
+            let mut output = context.run_ui(input, |ui| {
+                apply_windows_scrolling(
+                    &mut app.scrolling,
+                    ui.ctx(),
+                    false,
+                    &mut app.scroll_route.native_wheel_action,
+                );
+                observed = ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
+            });
+            output.textures_delta.clear();
+            observed
+        };
+
+        let trackpad_start = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::ZERO,
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Start,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+        run_frame(vec![trackpad_start]);
+
+        let contact_delta = egui::vec2(3.0, 2.0);
+        let (scroll, zoom) = run_frame(vec![
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: contact_delta,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]);
+
+        assert_eq!(scroll.x, contact_delta.x);
+        assert!(scroll.y > contact_delta.y);
+        assert_eq!(zoom, 1.0);
+        assert!(app.scroll_route.native_wheel_action.superseded);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shift_and_move_modifiers_are_closed_before_independent_wheel_input() {
+        let run_frame = |app: &mut App, context: &egui::Context, events: Vec<egui::Event>| {
+            let mut input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let activity_event_count = input.events.len();
+            app.filter_stale_message_scroll_before_egui_with_activity(
+                context,
+                &mut input,
+                activity_event_count,
+            );
+            let mut observed = (egui::Vec2::ZERO, 1.0);
+            let mut output = context.run_ui(input, |ui| {
+                apply_windows_scrolling(
+                    &mut app.scrolling,
+                    ui.ctx(),
+                    false,
+                    &mut app.scroll_route.native_wheel_action,
+                );
+                observed = ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
+            });
+            output.textures_delta.clear();
+            observed
+        };
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let trackpad_start = |modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::ZERO,
+            modifiers,
+            phase: egui::TouchPhase::Start,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+        let trackpad_move = |modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::ZERO,
+            modifiers,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+
+        // A Shift modifier recorded on Start must not leak across frame boundaries.
+        let mut app_with_shift_start = app();
+        let context = egui::Context::default();
+        run_frame(
+            &mut app_with_shift_start,
+            &context,
+            vec![trackpad_start(egui::Modifiers::SHIFT)],
+        );
+        let (scroll, zoom) = run_frame(&mut app_with_shift_start, &context, vec![wheel.clone()]);
+        assert_eq!(scroll.x, 0.0);
+        assert!(scroll.y > 0.0);
+        assert_eq!(zoom, 1.0);
+
+        // A modifier first seen on Move is retained even when that move is in
+        // a frame by itself, matching egui's in-touch modifier accumulation.
+        let mut app_with_shift_move = app();
+        let context = egui::Context::default();
+        run_frame(
+            &mut app_with_shift_move,
+            &context,
+            vec![trackpad_start(egui::Modifiers::NONE)],
+        );
+        run_frame(
+            &mut app_with_shift_move,
+            &context,
+            vec![trackpad_move(egui::Modifiers::SHIFT)],
+        );
+        let (scroll, zoom) = run_frame(&mut app_with_shift_move, &context, vec![wheel.clone()]);
+        assert_eq!(scroll.x, 0.0);
+        assert!(scroll.y > 0.0);
+        assert_eq!(zoom, 1.0);
+
+        // A Start and modifier-bearing Move earlier in the same batch also
+        // close before the wheel event.
+        let mut app_same_batch = app();
+        let context = egui::Context::default();
+        let (scroll, zoom) = run_frame(
+            &mut app_same_batch,
+            &context,
+            vec![
+                trackpad_start(egui::Modifiers::NONE),
+                trackpad_move(egui::Modifiers::SHIFT),
+                wheel,
+            ],
+        );
+        assert_eq!(scroll.x, 0.0);
+        assert!(scroll.y > 0.0);
+        assert_eq!(zoom, 1.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn second_wheel_takes_over_again_after_a_new_contact_starts() {
+        let wheel = |source, phase, delta| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            modifiers: egui::Modifiers::NONE,
+            phase,
+            source,
+        };
+        let mut action = NativeWheelActionState::default();
+        let events = vec![
+            wheel(
+                egui::MouseWheelSource::Wheel,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 1.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Start,
+                egui::Vec2::ZERO,
+            ),
+            wheel(
+                egui::MouseWheelSource::Wheel,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 2.0),
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 3.0),
+            ),
+        ];
+        let filtered = filter_stale_native_momentum(
+            &events,
+            false,
+            false,
+            &mut action,
+            wheel_action_modifiers(&egui::InputOptions::default()),
+        );
+        assert!(filtered.contains(&events[0]));
+        assert!(filtered.contains(&events[2]));
+        assert!(!filtered.contains(&events[3]));
+        assert!(action.superseded);
+
+        let fresh_contact = [
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Start,
+                egui::Vec2::ZERO,
+            ),
+            wheel(
+                egui::MouseWheelSource::Trackpad,
+                egui::TouchPhase::Move,
+                egui::vec2(0.0, 4.0),
+            ),
+        ];
+        let filtered = filter_stale_native_momentum(
+            &fresh_contact,
+            false,
+            false,
+            &mut action,
+            wheel_action_modifiers(&egui::InputOptions::default()),
+        );
+        assert_eq!(filtered, fresh_contact);
+        assert!(!action.superseded);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_trackpad_contact_drops_old_momentum_from_the_same_frame() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let native = egui::vec2(1.0, 2.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut retained_momentum = false;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 3.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: native,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                observed = ui.input(|input| {
+                    retained_momentum = input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                source: egui::MouseWheelSource::Momentum,
+                                ..
+                            }
+                        )
+                    });
+                    input.smooth_scroll_delta()
+                });
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, native);
+        assert!(!retained_momentum);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_message_momentum_is_dropped_after_a_conversation_switch() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let mut observed = egui::Vec2::ZERO;
+        let mut retained_momentum = false;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -2.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), true, &mut wheel_action);
+                observed = ui.input(|input| {
+                    retained_momentum = input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                delta,
+                                phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Momentum,
+                                ..
+                            } if *delta != egui::Vec2::ZERO
+                        )
+                    });
+                    input.smooth_scroll_delta()
+                });
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, egui::Vec2::ZERO);
+        assert!(!retained_momentum);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_ctrl_momentum_is_removed_before_egui_derives_zoom() {
+        let mut app = app();
+        let account = app.account().id.clone();
+        app.scroll_route.message_chat = Some((account, "old@s.whatsapp.net".into()));
+        app.open_chat = Some("new@s.whatsapp.net".into());
+        let events = vec![
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::CTRL,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -12.0),
+                modifiers: egui::Modifiers::CTRL,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+        let mut unfiltered_zoom = 1.0;
+        let mut unfiltered_output = egui::Context::default().run_ui(
+            egui::RawInput {
+                events: events.clone(),
+                ..Default::default()
+            },
+            |ui| unfiltered_zoom = ui.input(|input| input.zoom_delta()),
+        );
+        unfiltered_output.textures_delta.clear();
+        assert_ne!(unfiltered_zoom, 1.0, "egui derives zoom before frame_ui");
+
+        let mut input = egui::RawInput {
+            events: events.clone(),
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut input);
+        assert!(matches!(
+            input.events.as_slice(),
+            [egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                modifiers: egui::Modifiers::NONE,
+                delta,
+                ..
+            }] if *delta == egui::Vec2::ZERO
+        ));
+
+        let context = egui::Context::default();
+        let mut zoom = 1.0;
+        let mut output = context.run_ui(input, |ui| {
+            zoom = ui.input(|input| input.zoom_delta());
+        });
+        output.textures_delta.clear();
+        assert_eq!(zoom, 1.0);
+
+        let mut fresh_handoff = egui::RawInput {
+            events: vec![
+                events[0].clone(),
+                events[1].clone(),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -2.0),
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut fresh_handoff);
+        assert_eq!(fresh_handoff.events.len(), 3);
+        assert!(matches!(
+            fresh_handoff.events.first(),
+            Some(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Trackpad,
+                phase: egui::TouchPhase::Start,
+                ..
+            })
+        ));
+        assert!(matches!(
+            fresh_handoff.events.get(1),
+            Some(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::Start,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fresh_trackpad_contact_removes_old_ctrl_momentum_before_egui_derives_zoom() {
+        let mut app = app();
+        let account = app.account().id.clone();
+        app.open_chat = Some("same@s.whatsapp.net".into());
+        app.scroll_route.message_chat = Some((account, "same@s.whatsapp.net".into()));
+        let mut input = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -12.0),
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -2.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+            ],
+            ..Default::default()
+        };
+
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut input);
+        assert!(input.events.iter().all(|event| {
+            !matches!(
+                event,
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Momentum,
+                    ..
+                }
+            )
+        }));
+
+        let context = egui::Context::default();
+        let mut zoom = 1.0;
+        let mut output = context.run_ui(input, |ui| {
+            zoom = ui.input(|input| input.zoom_delta());
+        });
+        output.textures_delta.clear();
+        assert_eq!(zoom, 1.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn returning_to_the_same_chat_does_not_revive_an_old_trackpad_contact() {
+        let mut app = app();
+        let account = app.account().id.clone();
+        app.scroll_route.message_chat = Some((account, "same@s.whatsapp.net".into()));
+        app.open_chat = Some("other@s.whatsapp.net".into());
+
+        let mut switched_away = egui::RawInput {
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            }],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut switched_away);
+        assert!(app.scroll_route.message_scroll_revoked);
+        assert!(matches!(
+            switched_away.events.as_slice(),
+            [egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                delta,
+                ..
+            }] if *delta == egui::Vec2::ZERO
+        ));
+        assert!(!switched_away.events.iter().any(|event| {
+            matches!(event, egui::Event::MouseWheel { delta, .. } if *delta != egui::Vec2::ZERO)
+        }));
+
+        app.open_chat = Some("same@s.whatsapp.net".into());
+        let mut returned = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 4.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 5.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut returned);
+        assert!(app.scroll_route.message_scroll_revoked);
+        assert!(returned.events.is_empty());
+
+        let mut fresh = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 6.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut fresh);
+        assert!(!app.scroll_route.message_scroll_revoked);
+        assert!(fresh.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Start,
+                    source: egui::MouseWheelSource::Trackpad,
+                    ..
+                }
+            )
+        }));
+        assert!(fresh.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Move,
+                    delta,
+                    source: egui::MouseWheelSource::Trackpad,
+                    ..
+                } if delta.y == 6.0
+            )
+        }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chat_round_trip_before_input_check_keeps_message_scroll_revoked() {
+        let mut app = app();
+        let account = app.account().id.clone();
+        app.open_chat = Some("same@s.whatsapp.net".into());
+        app.scroll_route.message_chat = Some((account, "same@s.whatsapp.net".into()));
+        app.scroll_route.owner = Some(ScrollPane::Messages);
+
+        app.set_open_chat(Some("other@s.whatsapp.net".into()));
+        app.set_open_chat(Some("same@s.whatsapp.net".into()));
+
+        assert!(app.scroll_route.message_scroll_revoked);
+        assert_eq!(app.scroll_route.owner, None);
+        let mut stale_move = egui::RawInput {
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -12.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            }],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut stale_move);
+        assert!(matches!(
+            stale_move.events.as_slice(),
+            [egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                delta,
+                ..
+            }] if *delta == egui::Vec2::ZERO
+        ));
+
+        let mut next_frame = egui::RawInput {
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -6.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            }],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut next_frame);
+        assert!(next_frame.events.is_empty(), "revocation end is sent once");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn revoked_trackpad_move_counts_as_app_lock_activity_before_filtering() {
+        let mut app = app();
+        let started = Instant::now();
+        let clock = std::sync::Arc::new(std::sync::Mutex::new(started));
+        let read_clock = std::sync::Arc::clone(&clock);
+        app.app_lock.set_clock(std::sync::Arc::new(move || {
+            *read_clock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }));
+        let timeout = Duration::from_secs(60);
+        *clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = started + Duration::from_secs(59);
+        assert_eq!(app.app_lock.idle_left(timeout), Duration::from_secs(1));
+
+        let account = app.account().id.clone();
+        app.scroll_route.message_chat = Some((account, "old@s.whatsapp.net".into()));
+        app.open_chat = Some("new@s.whatsapp.net".into());
+        let mut revoked_move = egui::RawInput {
+            events: vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -12.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            }],
+            ..Default::default()
+        };
+
+        app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut revoked_move);
+
+        assert_eq!(app.app_lock.idle_left(timeout), timeout);
+        assert!(revoked_move.events.iter().all(|event| {
+            !matches!(
+                event,
+                egui::Event::MouseWheel {
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                    ..
+                }
+            )
+        }));
+
+        *clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = started + Duration::from_secs(119);
+        let mut momentum_and_terminal = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -12.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::End,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+            ],
+            ..Default::default()
+        };
+
+        app.filter_stale_message_scroll_before_egui(
+            &egui::Context::default(),
+            &mut momentum_and_terminal,
+        );
+
+        assert_eq!(app.app_lock.idle_left(timeout), Duration::ZERO);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn superseded_trackpad_move_resets_idle_lock_but_momentum_and_demo_input_do_not() {
+        let mut app = app();
+        let started = Instant::now();
+        let clock = std::sync::Arc::new(std::sync::Mutex::new(started));
+        let read_clock = std::sync::Arc::clone(&clock);
+        app.app_lock.set_clock(std::sync::Arc::new(move || {
+            *read_clock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }));
+        let timeout = Duration::from_secs(60);
+        app.scroll_route.native_wheel_action.superseded = true;
+        *clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = started + Duration::from_secs(59);
+
+        let trackpad_move = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+        let mut scripted_input = egui::RawInput {
+            events: vec![trackpad_move.clone()],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui_with_activity(
+            &egui::Context::default(),
+            &mut scripted_input,
+            0,
+        );
+        assert_eq!(app.app_lock.idle_left(timeout), Duration::from_secs(1));
+
+        let mut real_input = egui::RawInput {
+            events: vec![trackpad_move],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui_with_activity(
+            &egui::Context::default(),
+            &mut real_input,
+            1,
+        );
+        assert_eq!(app.app_lock.idle_left(timeout), timeout);
+        assert!(
+            real_input.events.is_empty(),
+            "the UI delta stays suppressed"
+        );
+
+        *clock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = started + Duration::from_secs(119);
+        let mut momentum_and_lift = egui::RawInput {
+            events: vec![
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -1.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                },
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::End,
+                    source: egui::MouseWheelSource::Trackpad,
+                },
+            ],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui_with_activity(
+            &egui::Context::default(),
+            &mut momentum_and_lift,
+            2,
+        );
+        assert_eq!(app.app_lock.idle_left(timeout), Duration::ZERO);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_derived_zoom_is_not_forwarded_to_an_image_preview() {
+        let context = egui::Context::default();
+        let mut zoom = 1.0;
+        let mut suppress_stale = false;
+        let mut allow_current = true;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -12.0),
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                zoom = ui.input(|input| input.zoom_delta());
+                suppress_stale = should_suppress_stale_preview_zoom(ui.ctx(), true);
+                allow_current = !should_suppress_stale_preview_zoom(ui.ctx(), false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_ne!(zoom, 1.0);
+        assert!(suppress_stale);
+        assert!(allow_current);
+
+        let independent_wheel_context = egui::Context::default();
+        let mut independent_wheel_allowed = false;
+        let mut independent_output = independent_wheel_context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -1.0),
+                    modifiers: egui::Modifiers::CTRL,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                independent_wheel_allowed = !should_suppress_stale_preview_zoom(ui.ctx(), true);
+            },
+        );
+        independent_output.textures_delta.clear();
+        assert!(independent_wheel_allowed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn revoked_message_scroll_sends_one_end_and_keeps_wheel_burst_owner() {
+        let mut app = app();
+        let account = app.account().id.clone();
+        app.scroll_route.message_chat = Some((account, "old@s.whatsapp.net".into()));
+        app.scroll_route.owner = Some(ScrollPane::Messages);
+        app.open_chat = Some("new@s.whatsapp.net".into());
+        let current_chat = app.scroll_chat_identity();
+        let context = egui::Context::default();
+        let chats = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        let messages = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0));
+
+        for (index, pointer) in [egui::pos2(50.0, 50.0), egui::pos2(150.0, 50.0)]
+            .into_iter()
+            .enumerate()
+        {
+            app.scroll_route.place(ScrollPane::Chats, chats);
+            app.scroll_route.place(ScrollPane::Messages, messages);
+            let mut input = egui::RawInput {
+                time: Some(1.0 + index as f64 * 0.01),
+                events: vec![
+                    egui::Event::PointerMoved(pointer),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ],
+                ..Default::default()
+            };
+            app.filter_stale_message_scroll_before_egui(&egui::Context::default(), &mut input);
+            let terminal_count = input
+                .events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        egui::Event::MouseWheel {
+                            phase: egui::TouchPhase::End,
+                            source: egui::MouseWheelSource::Momentum,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(terminal_count, usize::from(index == 0));
+
+            let mut output = context.run_ui(input, |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                app.scroll_route
+                    .route_for_chat(ui.ctx(), summary, false, current_chat.clone());
+            });
+            output.textures_delta.clear();
+        }
+
+        assert_eq!(app.scroll_route.owner, Some(ScrollPane::Chats));
+        assert!(app.scroll_route.message_scroll_revoked);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fresh_momentum_in_a_new_conversation_batch_survives_stale_filtering() {
+        let events = vec![
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 2.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 4.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+
+        let filtered = filter_stale_native_momentum(
+            &events,
+            true,
+            true,
+            &mut NativeWheelActionState::default(),
+            wheel_action_modifiers(&egui::InputOptions::default()),
+        );
+
+        assert_eq!(filtered.len(), events.len() - 1);
+        assert!(matches!(
+            filtered.first(),
+            Some(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                modifiers: egui::Modifiers::NONE,
+                ..
+            })
+        ));
+        assert_eq!(&filtered[1..], &events[2..]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_active_trackpad_move_is_dropped_until_a_fresh_contact_starts() {
+        let stale_move = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -12.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        };
+
+        let filtered = filter_stale_native_momentum(
+            &[stale_move],
+            true,
+            true,
+            &mut NativeWheelActionState::default(),
+            wheel_action_modifiers(&egui::InputOptions::default()),
+        );
+
+        assert!(matches!(
+            filtered.as_slice(),
+            [egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Momentum,
+                phase: egui::TouchPhase::End,
+                modifiers: egui::Modifiers::NONE,
+                delta,
+                ..
+            }] if *delta == egui::Vec2::ZERO
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stale_ctrl_momentum_end_resets_egui_before_independent_wheel_scroll() {
+        let context = egui::Context::default();
+        let mut ctrl_zoom = 1.0;
+        let mut first_output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -12.0),
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| ctrl_zoom = ui.input(|input| input.zoom_delta()),
+        );
+        first_output.textures_delta.clear();
+        assert_ne!(ctrl_zoom, 1.0);
+
+        let independent_wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let filtered = filter_stale_native_momentum(
+            &[independent_wheel],
+            true,
+            true,
+            &mut NativeWheelActionState::default(),
+            wheel_action_modifiers(&egui::InputOptions::default()),
+        );
+        let mut zoom = 1.0;
+        let mut scroll = egui::Vec2::ZERO;
+        let mut second_output = context.run_ui(
+            egui::RawInput {
+                events: filtered,
+                ..Default::default()
+            },
+            |ui| {
+                zoom = ui.input(|input| input.zoom_delta());
+                scroll = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        second_output.textures_delta.clear();
+        assert_eq!(zoom, 1.0);
+        assert_ne!(scroll, egui::Vec2::ZERO);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_wheel_ends_prior_ctrl_momentum_before_egui() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let mut ctrl_zoom = 1.0;
+        let mut first_output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -12.0),
+                        modifiers: egui::Modifiers::CTRL,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                ctrl_zoom = ui.input(|input| input.zoom_delta());
+            },
+        );
+        first_output.textures_delta.clear();
+        assert_ne!(ctrl_zoom, 1.0);
+        assert!(wheel_action.active);
+
+        let independent_wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let filtered = filter_stale_native_momentum(
+            &[independent_wheel],
+            false,
+            false,
+            &mut wheel_action,
+            wheel_action_modifiers(&egui::InputOptions::default()),
+        );
+        assert!(matches!(
+            filtered.as_slice(),
+            [
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Momentum,
+                    phase: egui::TouchPhase::End,
+                    modifiers: egui::Modifiers::NONE,
+                    delta,
+                    ..
+                },
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                    ..
+                }
+            ] if *delta == egui::Vec2::ZERO
+        ));
+
+        let mut zoom = 1.0;
+        let mut scroll = egui::Vec2::ZERO;
+        let mut second_output = context.run_ui(
+            egui::RawInput {
+                events: filtered,
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                zoom = ui.input(|input| input.zoom_delta());
+                scroll = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        second_output.textures_delta.clear();
+        assert_eq!(zoom, 1.0);
+        assert_ne!(scroll, egui::Vec2::ZERO);
+        assert!(!wheel_action.active);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unmodified_trackpad_contact_before_independent_wheel_keeps_native_delta() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let contact = egui::vec2(3.0, 2.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut terminal_seen = false;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: contact,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, 1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                ui.input(|input| {
+                    observed = input.smooth_scroll_delta();
+                    terminal_seen = input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                phase: egui::TouchPhase::End | egui::TouchPhase::Cancel,
+                                source: egui::MouseWheelSource::Momentum,
+                                ..
+                            }
+                        )
+                    });
+                });
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed.x, contact.x);
+        assert!(observed.y > contact.y);
+        assert!(!terminal_seen);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_wheel_takeover_suppresses_late_native_motion_until_terminal_or_fresh_contact() {
+        let mut app = app();
+        app.scroll_route.native_wheel_action = NativeWheelActionState {
+            modifiers: egui::Modifiers::CTRL,
+            active: true,
+            superseded: false,
+            ..Default::default()
+        };
+        let context = egui::Context::default();
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let mut input = egui::RawInput {
+            events: vec![wheel],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&context, &mut input);
+        assert!(app.scroll_route.native_wheel_action.superseded);
+        assert!(matches!(
+            input.events.as_slice(),
+            [
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Momentum,
+                    phase: egui::TouchPhase::End,
+                    delta,
+                    ..
+                },
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    ..
+                }
+            ] if *delta == egui::Vec2::ZERO
+        ));
+
+        let late_momentum = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -8.0),
+            modifiers: egui::Modifiers::CTRL,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Momentum,
+        };
+        let mut late_input = egui::RawInput {
+            events: vec![late_momentum],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&context, &mut late_input);
+        assert!(late_input.events.is_empty());
+        assert!(app.scroll_route.native_wheel_action.superseded);
+
+        let terminal = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::ZERO,
+            modifiers: egui::Modifiers::CTRL,
+            phase: egui::TouchPhase::End,
+            source: egui::MouseWheelSource::Momentum,
+        };
+        let mut terminal_input = egui::RawInput {
+            events: vec![terminal.clone()],
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&context, &mut terminal_input);
+        assert_eq!(terminal_input.events, vec![terminal]);
+        assert!(!app.scroll_route.native_wheel_action.superseded);
+
+        app.scroll_route.native_wheel_action.superseded = true;
+        let fresh_contact = vec![
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 6.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+        ];
+        let mut fresh_input = egui::RawInput {
+            events: fresh_contact.clone(),
+            ..Default::default()
+        };
+        app.filter_stale_message_scroll_before_egui(&context, &mut fresh_input);
+        assert_eq!(fresh_input.events, fresh_contact);
+        assert!(!app.scroll_route.native_wheel_action.superseded);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fresh_momentum_after_a_new_contact_is_preserved() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let contact = egui::vec2(1.0, 2.0);
+        let momentum = egui::vec2(0.0, 3.0);
+        let mut observed = egui::Vec2::ZERO;
+        let mut retained_momentum = false;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: contact,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: momentum,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                observed = ui.input(|input| {
+                    retained_momentum = input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::MouseWheel {
+                                source: egui::MouseWheelSource::Momentum,
+                                ..
+                            }
+                        )
+                    });
+                    input.smooth_scroll_delta()
+                });
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, contact + momentum);
+        assert!(retained_momentum);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn independent_pinch_does_not_remove_native_trackpad_pan() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let native = egui::vec2(3.0, 2.0);
+        let mut observed_scroll = egui::Vec2::ZERO;
+        let mut observed_zoom = 1.0;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::Zoom(1.25),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: native,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                (observed_scroll, observed_zoom) =
+                    ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed_scroll, native);
+        assert_eq!(observed_zoom, 1.25);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ctrl_trackpad_zoom_is_not_reapplied_as_scroll() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let modifiers = egui::Modifiers::CTRL;
+        let mut observed_scroll = egui::Vec2::ZERO;
+        let mut observed_zoom = 1.0;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -2.0),
+                        modifiers,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+                (observed_scroll, observed_zoom) =
+                    ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed_scroll, egui::Vec2::ZERO);
+        assert_ne!(observed_zoom, 1.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discarded_momentum_uses_wheel_modifiers_retained_across_frames() {
+        let context = egui::Context::default();
+        let mut scrolling = fastframe_scroll::Scrolling::default();
+        let mut wheel_action = NativeWheelActionState::default();
+        let shift = egui::Modifiers::SHIFT;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: shift,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -4.0),
+                        modifiers: shift,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), false, &mut wheel_action);
+            },
+        );
+        output.textures_delta.clear();
+
+        let mut observed = egui::Vec2::ZERO;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -4.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                apply_windows_scrolling(&mut scrolling, ui.ctx(), true, &mut wheel_action);
+                observed = ui.input(|input| input.smooth_scroll_delta());
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(observed, egui::Vec2::ZERO);
+    }
+
+    #[test]
+    fn native_momentum_handoff_does_not_count_as_a_new_scroll_gesture() {
+        let events = [
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            ScrollEventSummary {
+                moved: true,
+                momentum_moved: true,
+                trackpad_contact_active: Some(false),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn native_momentum_end_completes_the_scroll_gesture() {
+        let events = [egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::ZERO,
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::End,
+            source: egui::MouseWheelSource::Momentum,
+        }];
+
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            ScrollEventSummary {
+                lifted: true,
+                lifted_after_move: true,
+                trackpad_contact_active: Some(false),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn momentum_end_releases_a_trackpad_contact_after_inertia_settles() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.0),
+            trackpad_contact_active: true,
+            ..Default::default()
+        };
+
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::ZERO,
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::End,
+                    source: egui::MouseWheelSource::Momentum,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert!(!route.trackpad_contact_active);
+        assert_eq!(route.owner, None);
+    }
+
+    #[test]
+    fn new_scroll_after_pending_end_is_a_new_gesture() {
+        let events = [
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+        ];
+
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            ScrollEventSummary {
+                moved: true,
+                trackpad_moved: true,
+                trackpad_started: true,
+                trackpad_contact_active: Some(true),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn an_old_momentum_end_does_not_lift_a_new_trackpad_contact() {
+        let events = [
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            ScrollEventSummary {
+                trackpad_started: true,
+                trackpad_contact_active: Some(true),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn lift_after_the_last_move_is_kept_for_the_next_gesture() {
+        let events = [
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -3.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+
+        assert_eq!(
+            App::scroll_event_summary(&events),
+            ScrollEventSummary {
+                moved: true,
+                lifted: true,
+                lifted_after_move: true,
+                momentum_moved: true,
+                trackpad_contact_active: Some(false),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn momentum_keeps_its_owner_when_reported_after_trackpad_lift() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.0),
+            lifted: true,
+            ..Default::default()
+        };
+
+        route.route(
+            &context,
+            ScrollEventSummary {
+                moved: true,
+                momentum_moved: true,
+                ..Default::default()
+            },
+            false,
+        );
+
+        assert_eq!(route.owner, Some(ScrollPane::Messages));
+        assert!(!route.lifted, "momentum continues the contact gesture");
+    }
+
+    #[test]
+    fn independent_wheel_in_a_momentum_frame_picks_the_pane_under_pointer() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.99),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[test]
+    fn independent_wheel_with_trackpad_motion_takes_over_after_idle() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.0),
+            trackpad_contact_active: true,
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![egui::Event::PointerMoved(egui::pos2(50.0, 50.0))],
+                ..Default::default()
+            },
+            |ui| {
+                route.route(
+                    ui.ctx(),
+                    ScrollEventSummary {
+                        moved: true,
+                        trackpad_moved: true,
+                        independent_moved: true,
+                        trackpad_contact_active: Some(true),
+                        ..Default::default()
+                    },
+                    false,
+                );
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[test]
+    fn new_trackpad_contact_picks_its_pane_while_old_momentum_is_queued() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.99),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Momentum,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[test]
+    fn trackpad_start_keeps_its_pane_until_movement_arrives_next_frame() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.0),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        route.place(
+            ScrollPane::Messages,
+            egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0)),
+        );
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.008),
+                events: vec![egui::Event::PointerMoved(egui::pos2(150.0, 50.0))],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+        route.place(
+            ScrollPane::Messages,
+            egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0)),
+        );
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.016),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(150.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[test]
+    fn trackpad_start_after_a_lift_clears_the_old_lift_in_the_same_frame() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(1.0),
+            ..Default::default()
+        };
+        let chats = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        let messages = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 100.0));
+        route.place(ScrollPane::Chats, chats);
+        route.place(ScrollPane::Messages, messages);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.01),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::End,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Start,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+
+        route.place(ScrollPane::Chats, chats);
+        route.place(ScrollPane::Messages, messages);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.02),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(150.0, 50.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Trackpad,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Chats));
+    }
+
+    #[test]
+    fn trackpad_to_momentum_handoff_keeps_its_original_pane() {
+        let context = egui::Context::default();
+        let mut route = ScrollRoute {
+            owner: Some(ScrollPane::Messages),
+            last_input: Some(0.99),
+            ..Default::default()
+        };
+        route.place(
+            ScrollPane::Chats,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0)),
+        );
+
+        let events = vec![
+            egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::End,
+                source: egui::MouseWheelSource::Trackpad,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::Vec2::ZERO,
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Start,
+                source: egui::MouseWheelSource::Momentum,
+            },
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Momentum,
+            },
+        ];
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let summary = App::scroll_event_summary(&ui.input(|input| input.events.clone()));
+                route.route(ui.ctx(), summary, false);
+            },
+        );
+        output.textures_delta.clear();
+
+        assert_eq!(route.owner, Some(ScrollPane::Messages));
     }
 
     /// The chat a link asked for can refuse to open: a locked chat outside

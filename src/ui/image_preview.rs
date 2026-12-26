@@ -1149,11 +1149,15 @@ fn still(
             // Read before the scroll area, which would otherwise take the
             // wheel. The zoom lands on the preview the viewer will put back,
             // so the next frame lays out the new size.
-            let zoom = zoom_input(ui, stage, trackpad).map(|(factor, pointer)| {
-                preview.zoom_by(factor);
-                let zoomed = display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
-                (pointer, zoomed)
-            });
+            let zoom = (!app.suppress_image_preview_zoom())
+                .then(|| zoom_input(ui, stage, trackpad))
+                .flatten()
+                .map(|(factor, pointer)| {
+                    preview.zoom_by(factor);
+                    let zoomed =
+                        display_size(texture.size, canvas, preview.is_fit(), preview.zoom());
+                    (pointer, zoomed)
+                });
             let area = egui::ScrollArea::both()
                 .id_salt("image-preview-scroll")
                 .auto_shrink([false, false])
