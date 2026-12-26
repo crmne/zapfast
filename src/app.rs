@@ -6778,6 +6778,12 @@ impl App {
                 }
             }
             LinkStatus::LoggedOut => {
+                // Settings can stay open without an account, so the linking
+                // screen would wait unseen behind them. Someone who opened
+                // them there stays.
+                if self.is_linked() && !self.events_hidden {
+                    self.page = Page::Chats;
+                }
                 if live {
                     self.invalidate_composer_undo();
                     // An invite previewed by this account must not be joined

@@ -97,8 +97,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ctx.data_mut(|data| data.remove::<egui::Rect>(composer_rect_id()));
     titlebar_strip(app, ui);
     if !app.is_linked() {
-        login::show(app, ui);
-        accounts::corner(app, ctx);
+        // Settings open before linking too, over the whole window (#1705).
+        if matches!(app.page, Page::Settings | Page::Wallpaper) {
+            egui::CentralPanel::default()
+                .frame(central_frame(app))
+                .show(ui, |ui| match app.page {
+                    Page::Wallpaper => settings::wallpaper_show(app, ui),
+                    _ => settings::show(app, ui),
+                });
+        } else {
+            login::show(app, ui);
+            accounts::corner(app, ctx);
+        }
         dialogs::show(app, ctx);
         overlay::finish(ctx);
         update::show(app, ctx);
@@ -870,7 +880,9 @@ fn titlebar_strip(app: &App, ui: &mut egui::Ui) {
     if inset == 0.0 {
         return;
     }
-    let fill = if linked {
+    // The page under it goes on in the strip.
+    let settings = matches!(app.page, Page::Settings | Page::Wallpaper);
+    let fill = if settings && !app.app_lock.is_locked() {
         app.palette.panel
     } else {
         app.palette.window

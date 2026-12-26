@@ -721,27 +721,34 @@ fn sections(app: &App) -> Vec<Section> {
         |settings| &mut settings.send_typing,
     );
     app_lock_rows(app, &mut privacy);
-    privacy.row(
-        translated(locale, "Blocked contacts"),
-        "",
-        move |ui, app| {
-            if theme::pill_button(
-                ui,
-                &app.palette,
-                &crate::i18n::gettext(locale, "Manage"),
-                false,
-            )
-            .clicked()
-            {
-                app.actions
-                    .push(Action::ShowDialog(Dialog::BlockedContacts));
-            }
-        },
-    );
+    // Before linking there is no account to block contacts on, name or
+    // unlink; the linking screen itself switches and removes accounts.
+    let linked = app.is_linked();
+    if linked {
+        privacy.row(
+            translated(locale, "Blocked contacts"),
+            "",
+            move |ui, app| {
+                if theme::pill_button(
+                    ui,
+                    &app.palette,
+                    &crate::i18n::gettext(locale, "Manage"),
+                    false,
+                )
+                .clicked()
+                {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::BlockedContacts));
+                }
+            },
+        );
+    }
     // The account values live on the phone: they are shown once fetched and
     // edited only while connected with a fresh snapshot.
     let editable = app.is_connected() && app.account_privacy.editable();
-    let note = if app.account_privacy.fetch_failed {
+    let note = if !linked {
+        None
+    } else if app.account_privacy.fetch_failed {
         Some(crate::i18n::gettext(
             locale,
             "Could not load your account privacy. Trying again when ZapFast reconnects.",
@@ -949,20 +956,22 @@ fn sections(app: &App) -> Vec<Section> {
     );
 
     let mut account_section = Section::new(translated(locale, "Account"));
-    account_section.block(
-        vec![
-            translated(locale, "Your name"),
-            Text {
-                shown: crate::i18n::pgettext(locale, "profile", "About"),
-                source: "About".into(),
-            },
-            translated(locale, "Change profile picture"),
-            translated(locale, "Unlink this computer"),
-            translated(locale, "Add account"),
-            translated(locale, "Remove this account"),
-        ],
-        |ui, app| account(app, ui),
-    );
+    if linked {
+        account_section.block(
+            vec![
+                translated(locale, "Your name"),
+                Text {
+                    shown: crate::i18n::pgettext(locale, "profile", "About"),
+                    source: "About".into(),
+                },
+                translated(locale, "Change profile picture"),
+                translated(locale, "Unlink this computer"),
+                translated(locale, "Add account"),
+                translated(locale, "Remove this account"),
+            ],
+            |ui, app| account(app, ui),
+        );
+    }
 
     let mut files = Section::new(translated(locale, "Files"));
     // The account on screen: each number keeps its own archive and media.

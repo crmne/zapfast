@@ -12330,12 +12330,70 @@ mod tests {
                 assert!(ctx.read_response(chip).is_some(), "{page}: no chip");
             }
         }
-        for page in ["login", "pair", "phone"] {
+        for page in [
+            "login",
+            "pair",
+            "phone",
+            "login,settings",
+            "login,wallpaper",
+        ] {
             let mut app = self::app();
             apply_flags(&mut app, Some(page));
             render(&mut app, &ctx);
             assert!(!app.is_linked());
         }
+    }
+
+    /// The linking screen's gear opens Settings with what works without an
+    /// account, the proxy above all, and Back returns to the code. Unlinking
+    /// from Settings goes to the linking screen instead of staying (#1705).
+    #[test]
+    fn settings_open_before_linking() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("login"));
+        render(&mut app, &ctx);
+        press_labelled(
+            &mut app,
+            &ctx,
+            &crate::ui::keys::label("Settings (Ctrl+,)"),
+            egui::accesskit::Role::Button,
+        );
+        assert_eq!(app.page, Page::Settings);
+        let labels = |app: &mut App, search: &str| {
+            // Lowercase: what is typed in the search field is a label too.
+            app.settings_search = search.to_lowercase();
+            accessible_labels(app, &ctx)
+        };
+        let has = |labels: &[String], text: &str| labels.iter().any(|label| label == text);
+        assert!(has(&labels(&mut app, "proxy"), "Proxy"));
+        for gone in ["Blocked contacts", "Unlink this computer"] {
+            assert!(!has(&labels(&mut app, gone), gone), "{gone}");
+        }
+        assert!(!app.is_linked());
+        app.actions
+            .push(crate::model::Action::Open(Page::Chats));
+        render(&mut app, &ctx);
+        assert!(has(
+            &accessible_labels(&mut app, &ctx),
+            "Link this computer"
+        ));
+
+        // Linked, the same rows are there, and unlinking leaves Settings.
+        app.link = LinkStatus::Connected;
+        app.page = Page::Settings;
+        for back in ["Blocked contacts", "Unlink this computer"] {
+            assert!(has(&labels(&mut app, back), back), "{back}");
+        }
+        let unlinked = || crate::backend::Event::Link(LinkStatus::LoggedOut);
+        app.apply_backend_event(unlinked(), true);
+        assert_eq!(app.page, Page::Chats);
+        // One opened there stays when the link reports itself again.
+        app.page = Page::Settings;
+        app.apply_backend_event(unlinked(), true);
+        assert_eq!(app.page, Page::Settings);
     }
 
     /// Where fastframe-titlebar draws the caption buttons for a footprint
