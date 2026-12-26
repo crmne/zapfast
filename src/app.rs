@@ -9078,6 +9078,15 @@ impl App {
         self.backend.send(Command::CheckForUpdates);
     }
 
+    /// Whether the last contact was saved on the phone too starts the next
+    /// one, new or renamed.
+    fn remember_to_phone(&mut self, to_phone: bool) {
+        if to_phone != self.account().settings.save_contacts_to_phone {
+            self.account_mut().settings.save_contacts_to_phone = to_phone;
+            self.account_mut().mark_settings_dirty();
+        }
+    }
+
     fn inspect_update(&mut self) {
         if self.update_support.is_none() && !self.update_inspecting {
             self.update_inspecting = true;
@@ -11627,20 +11636,27 @@ impl App {
                 self.refocus_composer(ctx);
             }
             Action::EditContact { id, name } => {
+                self.new_contact_to_phone = self.account().settings.save_contacts_to_phone;
                 let first = self.contacts.get(&id).and_then(Contact::first_name);
                 self.contact_edit = Some(crate::util::editor_names(&name, first));
             }
-            Action::SaveContact { id, first, last } => {
+            Action::SaveContact {
+                id,
+                first,
+                last,
+                to_phone,
+            } => {
                 self.contact_edit = None;
                 let (full_name, first_name) = compose_name(&first, &last);
                 let Some(full_name) = full_name else {
                     return;
                 };
+                self.remember_to_phone(to_phone);
                 self.backend.send(Command::SaveContact {
                     id,
                     full_name,
                     first_name,
-                    to_phone: self.account().settings.save_contacts_to_phone,
+                    to_phone,
                 });
             }
             Action::NewContact {
@@ -11668,13 +11684,10 @@ impl App {
                 self.new_contact_dialog_request =
                     matches!(self.dialog, Some(Dialog::NewContact)).then_some(request);
                 let (full_name, first_name) = compose_name(&first, &last);
-                // The dialog's choice starts the next one.
                 if let Some(to_phone) = to_phone
                     && full_name.is_some()
-                    && to_phone != self.account().settings.save_contacts_to_phone
                 {
-                    self.account_mut().settings.save_contacts_to_phone = to_phone;
-                    self.account_mut().mark_settings_dirty();
+                    self.remember_to_phone(to_phone);
                 }
                 self.backend.send(Command::NewContact {
                     request,
@@ -21071,6 +21084,46 @@ mod tests {
         // A shared contact's Add follows the last choice.
         app.apply(add(None, "Bob"), &ctx);
         assert!(!to_phone(&mut commands));
+    }
+
+    /// Renaming shows where the name goes, starting from the last choice, and
+    /// follows the box (#1716).
+    #[test]
+    fn a_rename_goes_to_the_phone_when_its_box_says_so() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.account_mut().settings.save_contacts_to_phone = false;
+        let ctx = egui::Context::default();
+        let id = "15550002222@s.whatsapp.net";
+        let edit = || Action::EditContact {
+            id: id.into(),
+            name: "Ada".into(),
+        };
+        let mut save = |app: &mut App, to_phone| {
+            app.apply(
+                Action::SaveContact {
+                    id: id.into(),
+                    first: "Ada".into(),
+                    last: "King".into(),
+                    to_phone,
+                },
+                &ctx,
+            );
+            std::iter::from_fn(|| commands.try_recv().ok()).find_map(|command| match command {
+                Command::SaveContact { to_phone, .. } => Some(to_phone),
+                _ => None,
+            })
+        };
+        app.new_contact_to_phone = true;
+        app.apply(edit(), &ctx);
+        assert!(!app.new_contact_to_phone, "the box shows the last choice");
+        assert_eq!(save(&mut app, true), Some(true), "the box decides");
+        assert!(app.account().settings.save_contacts_to_phone);
+        app.apply(edit(), &ctx);
+        assert!(app.new_contact_to_phone, "and starts the next rename");
+        assert_eq!(save(&mut app, false), Some(false));
+        assert!(!app.account().settings.save_contacts_to_phone);
     }
 
     #[test]

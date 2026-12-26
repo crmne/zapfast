@@ -358,7 +358,7 @@ change; earlier downloads stay where they are), and this run's log.
 Some choices are made where they are used and remembered in `settings.json`:
 the shortcut hints bar under the composer (its × hides it, and **Show shortcut
 hints under the message box** in the Keyboard shortcuts dialog brings it back),
-**Also save to your phone's contacts** in the new-contact dialog, voice
+**Also save to your phone's contacts** where you add or rename a contact, voice
 playback speed, and the chat list and search pane widths.
 
 Development builds also remember the window's size, position, and maximized

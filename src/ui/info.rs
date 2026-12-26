@@ -540,6 +540,17 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                     submit = true;
                 }
             });
+            // The same choice as for a new contact, starting from the last
+            // one: without it, nothing said where a new name goes (#1716).
+            let to_phone = crate::i18n::gettext(locale, "Also save to your phone's contacts");
+            ui.add_space(2.0);
+            super::mirror::in_place(ui, |ui| {
+                ui.add(egui::Checkbox::new(
+                    &mut app.new_contact_to_phone,
+                    crate::bidi::atom(&*to_phone),
+                ))
+            })
+            .bidi_name(&to_phone);
             if submit && !(first.trim().is_empty() && last.trim().is_empty()) {
                 saved = Some((first.trim().to_owned(), last.trim().to_owned()));
             }
@@ -707,6 +718,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             id: id.to_owned(),
             first,
             last,
+            to_phone: app.new_contact_to_phone,
         });
     }
     app.contact_edit = editing;

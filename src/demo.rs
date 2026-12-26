@@ -3883,7 +3883,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.typing.clear();
                 info_sample(app, "491701111111@s.whatsapp.net", InfoView::Overview);
             }
-            "info" | "info-media" | "info-docs" | "info-links" => {
+            "info" | "info-rename" | "info-media" | "info-docs" | "info-links" => {
                 let view = match part {
                     "info-media" => InfoView::Media(MediaTab::Media),
                     "info-docs" => InfoView::Media(MediaTab::Docs),
@@ -3892,6 +3892,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 };
                 if let Some(chat) = app.open_chat.clone() {
                     info_sample(app, &chat, view);
+                }
+                if part == "info-rename" {
+                    app.contact_edit = Some(("Ada".into(), "Lovelace".into()));
                 }
             }
             "group-admin"
@@ -12099,6 +12102,7 @@ mod tests {
             "about",
             "failed",
             "info",
+            "info-rename",
             "mention-info",
             "info-media",
             "info-docs",
@@ -13241,6 +13245,27 @@ mod tests {
             );
         }
         render(app, ctx);
+    }
+
+    /// A contact's name editor has the box that says whether the name goes to
+    /// the phone, and a click on it keeps the editor open (#1716).
+    #[test]
+    fn renaming_a_contact_shows_whether_it_goes_to_the_phone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("info-rename"));
+        render(&mut app, &ctx);
+        assert!(app.new_contact_to_phone);
+        press_labelled(
+            &mut app,
+            &ctx,
+            "Also save to your phone's contacts",
+            egui::accesskit::Role::CheckBox,
+        );
+        assert!(!app.new_contact_to_phone);
+        assert!(app.contact_edit.is_some(), "the name is still being edited");
     }
 
     /// Clicks the accessible node labelled `label` with the role `role`.

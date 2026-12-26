@@ -4350,11 +4350,13 @@ pub enum Action {
         name: String,
     },
     /// Saves a contact through WhatsApp contact sync. `first` is the short
-    /// display name and `last` completes the full name.
+    /// display name and `last` completes the full name. `to_phone` is the
+    /// editor's "Also save to your phone's contacts" box.
     SaveContact {
         id: String,
         first: String,
         last: String,
+        to_phone: bool,
     },
     /// Checks a number, optionally saves it, and opens its chat.
     /// `to_phone` is the dialog's "Save to phone" choice; `None` uses the
