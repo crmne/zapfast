@@ -52,13 +52,13 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         };
         let question_hint = crate::i18n::gettext(locale, "Ask a question");
         ui.add(
-            egui::TextEdit::singleline(&mut app.poll_draft.question)
+            widgets::one_line(&mut app.poll_draft.question)
                 .id_salt("poll-question")
                 .bidi_hint_text(ui, &*question_hint, theme::regular(14.0))
                 .char_limit(255)
                 .font(theme::regular(14.0))
                 .desired_width(f32::INFINITY)
-                .align(egui::Align2([question_align, egui::Align::TOP]))
+                .align(egui::Align2([question_align, egui::Align::Center]))
                 .layouter(&mut layouter),
         )
         .bidi_hint(&question_hint);
@@ -91,13 +91,13 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         let answer_hint = crate::i18n::gettext(locale, "Answer {index}")
                             .replace("{index}", &(index + 1).to_string());
                         ui.add(
-                            egui::TextEdit::singleline(answer)
+                            widgets::one_line(answer)
                                 .id_salt(("poll-answer", index))
                                 .bidi_hint_text(ui, answer_hint.as_str(), theme::regular(14.0))
                                 .char_limit(100)
                                 .font(theme::regular(14.0))
                                 .desired_width(width)
-                                .align(egui::Align2([answer_align, egui::Align::TOP]))
+                                .align(egui::Align2([answer_align, egui::Align::Center]))
                                 .layouter(&mut answer_layouter),
                         )
                         .bidi_hint(&answer_hint);

@@ -36,7 +36,7 @@ pub fn send(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     ui.add_space(8.0);
     let hint = crate::i18n::gettext(app.locale, "Paste a map link or coordinates");
     ui.add(
-        egui::TextEdit::singleline(&mut app.location_draft)
+        super::widgets::one_line(&mut app.location_draft)
             .id_salt("send-location")
             .bidi_hint_text(ui, hint.as_ref(), theme::regular(14.0))
             .char_limit(2048)

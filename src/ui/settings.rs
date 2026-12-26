@@ -601,7 +601,7 @@ fn sections(app: &App) -> Vec<Section> {
             let hint = crate::i18n::gettext(app.locale, "Secret code");
             let response = ui
                 .add(
-                    egui::TextEdit::singleline(&mut code)
+                    widgets::one_line(&mut code)
                         .font(theme::regular(13.0))
                         .text_color(palette.text)
                         .desired_width(220.0)
@@ -916,7 +916,7 @@ fn sections(app: &App) -> Vec<Section> {
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| app.settings.proxy.clone());
         let response = ui.add(
-            egui::TextEdit::singleline(&mut draft)
+            widgets::one_line(&mut draft)
                 .bidi_hint_text(ui, "socks5h://127.0.0.1:9050", theme::regular(13.0))
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
@@ -944,7 +944,7 @@ fn sections(app: &App) -> Vec<Section> {
         },
         move |ui, app| {
             let response = ui.add(
-                egui::TextEdit::singleline(&mut app.settings.giphy_key)
+                widgets::one_line(&mut app.settings.giphy_key)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
                     .desired_width(220.0),
@@ -1210,7 +1210,7 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
         let response = ui
             .add_enabled(
                 !busy,
-                egui::TextEdit::singleline(text)
+                widgets::one_line(text)
                     .id(id)
                     .password(true)
                     .bidi_hint_text(ui, &*hint, theme::regular(13.0))
@@ -2043,7 +2043,7 @@ fn profile_field(
 ) -> bool {
     theme::text(ui, label, theme::medium(12.5), palette.secondary);
     let response = ui.add(
-        egui::TextEdit::singleline(value)
+        widgets::one_line(value)
             .font(theme::regular(14.0))
             .text_color(palette.text)
             .char_limit(limit)

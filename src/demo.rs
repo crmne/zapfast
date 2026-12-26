@@ -12378,6 +12378,24 @@ mod tests {
         }
     }
 
+    /// egui starts a one-line field's text at the top of its box.
+    #[test]
+    fn a_one_line_field_has_its_text_in_the_middle() {
+        let (ctx, drawn) = painted_texts("new-contact");
+        for (salt, hint) in [
+            ("new-contact-phone", "+1 555 123 4567"),
+            ("new-contact-first", "First name"),
+        ] {
+            let field = ctx.read_response(egui::Id::unique(salt)).unwrap().rect;
+            let (_, text) = drawn
+                .iter()
+                .find(|(text, at)| text == hint && field.contains(at.center()))
+                .unwrap_or_else(|| panic!("no {hint} in {field:?}"));
+            let off = text.center().y - field.center().y;
+            assert!(off.abs() < 1.0, "{hint} is {off} off the middle");
+        }
+    }
+
     /// The linking screen's gear opens Settings with what works without an
     /// account, the proxy above all, and Back returns to the code. Unlinking
     /// from Settings goes to the linking screen instead of staying (#1705).

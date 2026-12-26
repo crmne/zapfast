@@ -495,7 +495,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                         .inner_margin(Margin::symmetric(10, 5))
                         .show(ui, |ui| {
                             ui.add(
-                                egui::TextEdit::singleline(buffer)
+                                widgets::one_line(buffer)
                                     .id(egui::Id::unique(salt))
                                     .bidi_hint_text(
                                         ui,
@@ -2785,7 +2785,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
             .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.add(
-                    egui::TextEdit::singleline(draft)
+                    widgets::one_line(draft)
                         .id(group_name_field_id())
                         .bidi_hint_text(
                             ui,
@@ -2800,7 +2800,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
                         // WhatsApp refuses longer names.
                         .char_limit(crate::model::GROUP_NAME_LIMIT)
                         .desired_width(width - 20.0)
-                        .align(egui::Align2([align, egui::Align::TOP]))
+                        .align(egui::Align2([align, egui::Align::Center]))
                         .layouter(&mut layouter),
                 )
                 .bidi_hint(&hint)
