@@ -115,7 +115,7 @@ jobs:
       - uses: ruby/setup-ruby@7f797815d8adceb1c412e7abefdd1ab4abc47a5f # v1.335.0
         if: runner.os == 'Windows'
         with:
-          ruby-version: '4.0'
+          ruby-version: '4.1'
       - name: Install native-packages
         if: runner.os == 'Windows'
         run: gem install native-packages --version 0.17.0 --no-document
@@ -238,7 +238,7 @@ jobs:
 
       - uses: ruby/setup-ruby@a0102e0972be65f351c307e2d64b9314a57c8073 # v1
         with:
-          ruby-version: '4.0'
+          ruby-version: '4.1'
       - name: Install native packaging
         run: gem install native-packages --version 0.17.0 --no-document
 
@@ -326,7 +326,7 @@ jobs:
           merge-multiple: true
       - uses: ruby/setup-ruby@a0102e0972be65f351c307e2d64b9314a57c8073 # v1
         with:
-          ruby-version: '4.0'
+          ruby-version: '4.1'
       - name: Sign update manifest
         uses: crmne/native-packages/.github/actions/sign-release@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
         with:
