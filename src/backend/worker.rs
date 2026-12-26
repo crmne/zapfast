@@ -8939,7 +8939,8 @@ impl Worker {
                 from,
                 until,
                 limit,
-            } => self.search_chat_messages(chat, query, from, until, limit),
+                request,
+            } => self.search_chat_messages(chat, query, (from, until), limit, request),
             Command::LoadStarred => self.emit_starred(),
             Command::SetStar {
                 chat,
@@ -13310,9 +13311,9 @@ impl Worker {
         &mut self,
         chat: ChatId,
         query: String,
-        from: Option<i64>,
-        until: Option<i64>,
+        (from, until): (Option<i64>, Option<i64>),
         limit: usize,
+        request: u64,
     ) {
         match self
             .archive
@@ -13331,7 +13332,7 @@ impl Worker {
                     query,
                     from,
                     until,
-                    limit,
+                    request,
                     messages,
                     truncated,
                 });
@@ -13341,13 +13342,7 @@ impl Worker {
                     crate::i18n::gettext(self.locale, "Could not search: {error}")
                         .replace("{error}", &error.to_string()),
                 ));
-                self.emit(Event::ChatSearchFailed {
-                    chat,
-                    query,
-                    from,
-                    until,
-                    limit,
-                });
+                self.emit(Event::ChatSearchFailed(request));
             }
         }
     }
@@ -33832,7 +33827,7 @@ mod older_history_tests {
         worker.apply_history(chat_removal_tests::history(CHAT, &[10, 20, 30]), false);
         drain(&events);
         let mut search = |limit| {
-            worker.search_chat_messages(CHAT.to_owned(), "sent".into(), None, None, limit);
+            worker.search_chat_messages(CHAT.to_owned(), "sent".into(), (None, None), limit, 1);
             drain(&events)
                 .into_iter()
                 .find_map(|event| match event {
@@ -33864,17 +33859,17 @@ mod older_history_tests {
             .archive
             .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
         drain(&events);
-        worker.search_chat_messages(CHAT.to_owned(), "sent".into(), None, None, 160);
+        worker.search_chat_messages(CHAT.to_owned(), "sent".into(), (None, None), 160, 7);
         let answers = drain(&events);
         assert!(
             answers.iter().any(|event| matches!(event, Event::Error(_))),
             "the reader is told"
         );
-        assert!(answers.iter().any(|event| matches!(
-            event,
-            Event::ChatSearchFailed { chat, query, from: None, until: None, limit: 160 }
-                if chat == CHAT && query == "sent"
-        )));
+        assert!(
+            answers
+                .iter()
+                .any(|event| matches!(event, Event::ChatSearchFailed(7)))
+        );
     }
 
     /// The bug the ids fix: a background request times out, the reader asks
