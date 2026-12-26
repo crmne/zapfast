@@ -3786,9 +3786,11 @@ impl Archive {
 
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
-        self.connection.execute_batch(
+        let batch = Batch::begin(&self.connection)?;
+        batch.execute_batch(
             "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM hidden_call_entries; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
-        )
+        )?;
+        batch.commit()
     }
 }
 
@@ -7014,6 +7016,51 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn unlink_archive_clear_rolls_back_if_call_removals_cannot_be_deleted() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "kept", 200, true), None)
+            .unwrap();
+        archive.set_meta("me_pn", "fixture-account").unwrap();
+        archive
+            .connection
+            .execute_batch(
+                "INSERT INTO cleared_calls (chat, id) VALUES ('fixture', 'cleared');
+             INSERT INTO hidden_call_entries (chat, id) VALUES ('fixture', 'hidden');
+             CREATE TRIGGER refuse_unlink BEFORE DELETE ON hidden_call_entries
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+            )
+            .unwrap();
+        let count = |sql| {
+            archive
+                .connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+
+        assert!(archive.clear().is_err());
+        assert_eq!(count("SELECT COUNT(*) FROM cleared_calls"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM hidden_call_entries"), 1);
+        assert!(archive.message(chat, "kept").unwrap().is_some());
+        assert_eq!(
+            archive.meta("me_pn").unwrap().as_deref(),
+            Some("fixture-account")
+        );
+
+        archive
+            .connection
+            .execute_batch("DROP TRIGGER refuse_unlink;")
+            .unwrap();
+        archive.clear().unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM cleared_calls"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM hidden_call_entries"), 0);
+        assert!(archive.message(chat, "kept").unwrap().is_none());
+        assert!(archive.meta("me_pn").unwrap().is_none());
     }
 
     /// Failed unlink cleanup cannot make old requests recoverable by another account.

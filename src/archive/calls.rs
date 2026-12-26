@@ -108,8 +108,8 @@ impl Archive {
         chats.collect()
     }
 
-    /// A call entry moves from chat `from` to chat `to`: hidden from the
-    /// Calls page there, it stays hidden here.
+    /// A call entry moves from chat `from` to chat `to`: cleared from the
+    /// Calls page there, it stays cleared here.
     pub fn keep_call_cleared(&self, id: &str, from: &str, to: &str) -> Result<()> {
         let transaction = Batch::begin(&self.connection)?;
         transaction.execute(

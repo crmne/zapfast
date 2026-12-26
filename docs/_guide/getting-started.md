@@ -71,6 +71,10 @@ ZapFast links as a companion device, like WhatsApp Web. Start it and either:
 The link survives restarts. Your phone does not need to stay on the same
 network or be online to read messages already stored in ZapFast.
 
+If desktop cleanup fails during unlinking, ZapFast won't open a new link
+until it finishes removing the previous link's local data. Choose **Try again**
+on the connection screen to retry. This does not delete history from your phone.
+
 Several numbers can stay linked in one window. Click your own picture at the
 bottom of the rail beside the chat list to switch between them or to add
 another (**Settings >

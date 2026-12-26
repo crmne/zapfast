@@ -1275,8 +1275,15 @@ pub async fn run(
     // Likewise the window's other settings, handed to the worker first.
     let mut locked_settings = VecDeque::new();
     let archive = loop {
-        let path = dirs.archive_db();
-        let opened = tokio::task::spawn_blocking(move || Archive::open(&path)).await;
+        let account = dirs.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            let archive = Archive::open(&account.archive_db())?;
+            // Do not read or emit the old account's archive after a restart
+            // interrupted its unlink.
+            finish_pending_unlink(&account, &archive)?;
+            Ok(archive)
+        })
+        .await;
         match opened {
             Ok(Ok(archive)) => break archive,
             result => {
@@ -1423,6 +1430,7 @@ pub async fn run(
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
         call_log_refresh_pending: false,
+        unlink_cleanup_pending: false,
         locale,
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
@@ -1825,6 +1833,65 @@ async fn presence_target(client: &Client, jid: Jid) -> Jid {
     }
 }
 
+fn unlink_marker(dirs: &AccountDirs) -> PathBuf {
+    dirs.state.join("unlink.pending")
+}
+
+fn mark_pending_unlink(dirs: &AccountDirs) -> io::Result<()> {
+    let marker = unlink_marker(dirs);
+    if marker.is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dirs.state)?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(marker)?
+        .sync_all()
+}
+
+fn finish_pending_unlink(dirs: &AccountDirs, archive: &Archive) -> anyhow::Result<bool> {
+    use anyhow::Context as _;
+
+    fn absent_ok(result: io::Result<()>) -> io::Result<()> {
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    let marker = unlink_marker(dirs);
+    if !marker
+        .try_exists()
+        .context("Could not check pending unlink")?
+    {
+        return Ok(false);
+    }
+    archive
+        .clear()
+        .context("Could not clear the unlinked archive")?;
+    let session = dirs.session_db();
+    // Remove SQLite side files before the database so a failed attempt can
+    // retry all of them before any new device store is opened.
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let mut path = session.clone().into_os_string();
+        path.push(suffix);
+        absent_ok(std::fs::remove_file(path))
+            .context("Could not remove the unlinked device store")?;
+    }
+    for path in [
+        dirs.avatar_cache_dir(),
+        dirs.media_cache_dir(),
+        dirs.sticker_cache_dir(),
+    ] {
+        absent_ok(std::fs::remove_dir_all(path))
+            .context("Could not clear the unlinked account cache")?;
+    }
+    std::fs::remove_file(marker).context("Could not finish the pending unlink")?;
+    Ok(true)
+}
+
 /// Renames an archive whose key is gone, with its SQLite side files, and
 /// removes the linked session so the next link replays history into a new
 /// archive. Nothing is deleted from the archive: restoring the original
@@ -2033,6 +2100,8 @@ struct Worker {
     cache_drops_after_commit: std::sync::Mutex<Vec<std::path::PathBuf>>,
     /// A Calls snapshot requested while archive writes could still roll back.
     call_log_refresh_pending: bool,
+    /// Remembers a logout even if its durable marker could not yet be written.
+    unlink_cleanup_pending: bool,
     /// The language of the words the worker itself shows the person: file
     /// dialog titles and failure texts. The interface's, sent at start and
     /// whenever the setting changes.
@@ -3987,18 +4056,15 @@ impl Worker {
     }
 
     async fn start_bot(&mut self) {
+        if let Err(error) = self.finish_unlink_cleanup() {
+            self.report_unlink_failure(&error);
+            return;
+        }
         let path = self.dirs.session_db();
         if matches!(path.try_exists(), Ok(false))
             && let Err(error) = self.archive.reset_call_log_state()
         {
             log::warn!("[CALL] could not reset the Calls view for a fresh link: {error}");
-            self.set_status(LinkStatus::Failed(
-                crate::i18n::gettext(self.locale, "Couldn't clear call history.").into_owned(),
-            ));
-            return;
-        }
-        if let Err(error) = self.archive.reconcile_call_removals() {
-            log::warn!("[CALL] could not reset individual Calls removals: {error}");
             self.set_status(LinkStatus::Failed(
                 crate::i18n::gettext(self.locale, "Couldn't clear call history.").into_owned(),
             ));
@@ -5761,7 +5827,35 @@ impl Worker {
         self.emit(self.me_event());
     }
 
+    fn report_unlink_failure(&mut self, error: &anyhow::Error) {
+        log::warn!("could not finish unlinking: {error:#}");
+        self.set_status(LinkStatus::Failed(
+            crate::i18n::gettext(
+                self.locale,
+                "Couldn't finish unlinking. Retry to clear this desktop's data.",
+            )
+            .into_owned(),
+        ));
+    }
+
+    fn finish_unlink_cleanup(&mut self) -> anyhow::Result<()> {
+        if self.unlink_cleanup_pending {
+            mark_pending_unlink(&self.dirs)?;
+        }
+        if finish_pending_unlink(&self.dirs, &self.archive)? {
+            let _ = self
+                .archive
+                .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
+        }
+        self.unlink_cleanup_pending = false;
+        Ok(())
+    }
+
     async fn on_logged_out(&mut self) {
+        self.unlink_cleanup_pending = true;
+        if let Err(error) = mark_pending_unlink(&self.dirs) {
+            log::warn!("could not record pending unlink: {error}");
+        }
         self.stop_chat_export().await;
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
@@ -5785,12 +5879,7 @@ impl Worker {
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
         self.stop_bot().await;
-        if let Err(error) = self.archive.clear() {
-            log::warn!("could not clear the archive: {error}");
-        }
-        let _ = self
-            .archive
-            .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
+
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
@@ -5841,19 +5930,9 @@ impl Worker {
         self.pair_code = None;
         self.pairing_phone = None;
         self.set_syncing(false);
-        let session = self.dirs.session_db();
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut path = session.clone().into_os_string();
-            path.push(suffix);
-            let _ = std::fs::remove_file(path);
-        }
-        let _ = std::fs::remove_dir_all(self.dirs.avatar_cache_dir());
-        let _ = std::fs::remove_dir_all(self.dirs.media_cache_dir());
-        let _ = std::fs::remove_dir_all(self.dirs.sticker_cache_dir());
-        self.emit_stickers();
         self.emit(Event::Chats(Vec::new()));
-        self.emit_labels();
-        self.emit_communities();
+        self.emit(Event::Labels(Vec::new()));
+        self.emit(Event::Communities(Vec::new()));
         self.emit(Event::Drafts(Vec::new()));
         self.privacy_ready = false;
         self.privacy_confirmed = false;
@@ -5876,7 +5955,12 @@ impl Worker {
         self.privacy_recovering = false;
         self.privacy_retry = Instant::now();
         self.set_status(LinkStatus::LoggedOut);
-        // Recreate the store so the next connection starts linking.
+        if let Err(error) = self.finish_unlink_cleanup() {
+            self.report_unlink_failure(&error);
+            return;
+        }
+        self.emit_stickers();
+        // Recreate the store only after the previous link's data is gone.
         self.start_bot().await;
     }
 
@@ -8584,6 +8668,22 @@ impl Worker {
 
     /// Applies a UI or task command after checking current send permissions.
     async fn handle_command(&mut self, command: Command) {
+        // A failed unlink can leave the previous archive intact. Until
+        // cleanup succeeds, queued view requests must not reopen its data.
+        if self.unlink_cleanup_pending
+            && !matches!(
+                &command,
+                Command::Reconnect
+                    | Command::Relink
+                    | Command::Unlink
+                    | Command::RemoveAccount
+                    | Command::SetLocale(_)
+                    | Command::SetPreferredDevices(_)
+                    | Command::Shutdown
+            )
+        {
+            return;
+        }
         let destination = match &command {
             Command::SendText { chat, .. }
             | Command::ReplyInteractive { chat, .. }
@@ -10721,6 +10821,17 @@ impl Worker {
                 }
             },
             Command::Unlink => {
+                if let Err(error) = mark_pending_unlink(&self.dirs) {
+                    log::warn!("could not record pending unlink: {error}");
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Couldn't start unlinking. Please try again.",
+                        )
+                        .into_owned(),
+                    ));
+                    return;
+                }
                 let answered = if let Some(client) = self.client.clone() {
                     // The logged-out event clears this side either way; a
                     // phone that never confirmed may still list the device.
@@ -24826,6 +24937,7 @@ mod receipt_tests {
         let worker = Worker {
             cache_drops_after_commit: Default::default(),
             call_log_refresh_pending: false,
+            unlink_cleanup_pending: false,
             locale: crate::i18n::Locale::default(),
             privacy_ready: true,
             privacy_confirmed: true,
@@ -28806,6 +28918,50 @@ mod receipt_tests {
             "registered session must enter Connecting, got {:?}",
             worker.status
         );
+        assert_eq!(
+            worker.archive.meta("call_removals_current_link").unwrap(),
+            None,
+            "opening an existing link must not require writing Calls preferences"
+        );
+        worker.stop_bot().await;
+    }
+
+    #[test]
+    fn a_persisted_unlink_marker_resumes_cleanup_before_startup() {
+        let (worker, _events, _commands, _wa) = worker();
+        let session = worker.dirs.session_db();
+        mark_pending_unlink(&worker.dirs).unwrap();
+        std::fs::write(&session, b"old session").unwrap();
+        worker.archive.set_meta("me_pn", "old-account").unwrap();
+
+        assert!(finish_pending_unlink(&worker.dirs, &worker.archive).unwrap());
+        assert!(!session.exists());
+        assert!(worker.archive.meta("me_pn").unwrap().is_none());
+        assert!(!finish_pending_unlink(&worker.dirs, &worker.archive).unwrap());
+    }
+
+    #[tokio::test]
+    async fn unlink_cleanup_failure_blocks_relink_until_retry() {
+        let (mut worker, _events, _commands, _wa) = worker();
+        let session = worker.dirs.session_db();
+        // An unexpected directory at the session path makes file removal
+        // fail consistently, without relying on platform permission defaults.
+        std::fs::create_dir_all(&session).unwrap();
+        worker.on_logged_out().await;
+
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert!(worker.client.is_none());
+        assert!(worker.unlink_cleanup_pending);
+        assert!(unlink_marker(&worker.dirs).is_file());
+        worker.handle_command(Command::Reconnect).await;
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert!(worker.client.is_none());
+
+        std::fs::remove_dir(&session).unwrap();
+        worker.handle_command(Command::Reconnect).await;
+        assert!(matches!(worker.status, LinkStatus::Unlinked { .. }));
+        assert!(!worker.unlink_cleanup_pending);
+        assert!(!unlink_marker(&worker.dirs).exists());
         worker.stop_bot().await;
     }
 
