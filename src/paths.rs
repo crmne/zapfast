@@ -19,7 +19,13 @@ pub struct AppDirs {
 }
 
 impl AppDirs {
+    /// The platform's folders, or the ones `ZAPFAST_CONFIG_DIR`,
+    /// `ZAPFAST_STATE_DIR` and `ZAPFAST_CACHE_DIR` name (#1147).
     pub fn discover() -> Self {
+        Self::platform().with_overrides(|key| std::env::var_os(key))
+    }
+
+    fn platform() -> Self {
         match Self::of("zapfast") {
             Some(dirs) => dirs,
             None => {
@@ -32,6 +38,28 @@ impl AppDirs {
                 }
             }
         }
+    }
+
+    /// Each variable is the folder itself, as an absolute path: a relative one
+    /// would name another folder with every place ZapFast starts from.
+    fn with_overrides(mut self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let mut moved = false;
+        for (key, dir) in [
+            ("ZAPFAST_CONFIG_DIR", &mut self.config),
+            ("ZAPFAST_STATE_DIR", &mut self.state),
+            ("ZAPFAST_CACHE_DIR", &mut self.cache),
+        ] {
+            if let Some(path) = lookup(key).map(PathBuf::from).filter(|p| p.is_absolute()) {
+                *dir = path;
+                moved = true;
+            }
+        }
+        // Both keep a `stickers` folder: the saved ones and the phone's,
+        // which may be deleted.
+        if moved && self.cache == self.state {
+            self.cache.push("cache");
+        }
+        self
     }
 
     /// Standard platform directories for the app.
@@ -55,21 +83,27 @@ impl AppDirs {
         // Only the app's own directories move. eframe's `app.ron` stays where
         // it is: ZapFast keeps its window in the settings and builds no eframe
         // storage to read that file (#874).
+        let platform = Self::platform();
         for name in ["fastsapp", "fastwhatsapp"] {
             if let Some(old) = Self::of(name) {
-                self.adopt(&old)?;
+                self.adopt(&old, &platform)?;
             }
         }
         Ok(())
     }
 
-    fn adopt(&self, old: &Self) -> std::io::Result<()> {
-        for (from, to) in [
-            (&old.config, &self.config),
-            (&old.state, &self.state),
-            (&old.cache, &self.cache),
+    /// Moves `old`'s folders to the platform's. One that a variable moved
+    /// away stays as the person set it up: it may be on another disk, or
+    /// belong to a second profile.
+    fn adopt(&self, old: &Self, platform: &Self) -> std::io::Result<()> {
+        for (from, usual, to) in [
+            (&old.config, &platform.config, &self.config),
+            (&old.state, &platform.state, &self.state),
+            (&old.cache, &platform.cache, &self.cache),
         ] {
-            adopt_directory(from, to)?;
+            if to == usual {
+                adopt_directory(from, to)?;
+            }
         }
         Ok(())
     }
@@ -516,8 +550,8 @@ mod tests {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, b"preserved").unwrap();
             }
-            new.adopt(&old).unwrap();
-            new.adopt(&old).unwrap(); // A second launch is a no-op.
+            new.adopt(&old, &new).unwrap();
+            new.adopt(&old, &new).unwrap(); // A second launch is a no-op.
             for path in [
                 new.settings_file(),
                 new.session_db(),
@@ -549,8 +583,8 @@ mod tests {
         std::fs::write(recent.settings_file(), b"old settings").unwrap();
         std::fs::write(recent.archive_db(), b"recent archive").unwrap();
         std::fs::write(oldest.archive_db(), b"oldest archive").unwrap();
-        new.adopt(&recent).unwrap();
-        new.adopt(&oldest).unwrap();
+        new.adopt(&recent, &new).unwrap();
+        new.adopt(&oldest, &new).unwrap();
         assert_eq!(std::fs::read(new.settings_file()).unwrap(), b"new settings");
         assert_eq!(
             std::fs::read(recent.settings_file()).unwrap(),
@@ -581,9 +615,71 @@ mod tests {
         };
         old.ensure().unwrap();
         std::fs::write(old.session_db(), b"session").unwrap();
-        new.adopt(&old).unwrap();
+        new.adopt(&old, &new).unwrap();
         assert_eq!(std::fs::read(new.session_db()).unwrap(), b"session");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Each variable moves its own folder and nothing else; an empty or
+    /// relative one changes nothing (#1147).
+    #[test]
+    fn the_folder_variables_move_one_folder_each() {
+        let root = tempfile::tempdir().unwrap();
+        let usual = AppDirs::under(root.path());
+        let custom = root.path().join("my files");
+        let folders = |dirs: &AppDirs| {
+            [&dirs.config, &dirs.state, &dirs.cache, &dirs.runtime].map(PathBuf::clone)
+        };
+        for (index, key) in [
+            "ZAPFAST_CONFIG_DIR",
+            "ZAPFAST_STATE_DIR",
+            "ZAPFAST_CACHE_DIR",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let with = |value: std::ffi::OsString| {
+                folders(
+                    &usual
+                        .clone()
+                        .with_overrides(|asked| (asked == key).then(|| value.clone())),
+                )
+            };
+            let mut expected = folders(&usual);
+            assert_eq!(with("".into()), expected);
+            assert_eq!(with("my files".into()), expected);
+            expected[index] = custom.clone();
+            assert_eq!(with(custom.clone().into()), expected);
+        }
+    }
+
+    /// The saved stickers are never in a folder that counts as cache.
+    #[test]
+    fn a_shared_state_and_cache_folder_keeps_the_saved_stickers_apart() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("zap");
+        let dirs = AppDirs::under(root.path())
+            .with_overrides(|key| (key != "ZAPFAST_CONFIG_DIR").then(|| shared.clone().into()));
+        assert_eq!(dirs.state, shared);
+        assert_eq!(dirs.cache, shared.join("cache"));
+        let account = dirs.account(&AccountId::first());
+        assert_ne!(account.saved_sticker_dir(), account.sticker_cache_dir());
+    }
+
+    #[test]
+    fn a_folder_moved_by_a_variable_never_receives_an_earlier_names_files() {
+        let root = tempfile::tempdir().unwrap();
+        let old = AppDirs::under(&root.path().join("fastsapp"));
+        let usual = AppDirs::under(&root.path().join("zapfast"));
+        old.ensure().unwrap();
+        std::fs::write(old.session_db(), b"session").unwrap();
+        std::fs::write(old.settings_file(), b"settings").unwrap();
+        let mut moved = usual.clone();
+        moved.state = root.path().join("other disk");
+        moved.adopt(&old, &usual).unwrap();
+        assert!(!moved.state.exists());
+        assert_eq!(std::fs::read(old.session_db()).unwrap(), b"session");
+        assert_eq!(std::fs::read(usual.settings_file()).unwrap(), b"settings");
     }
 
     #[test]
@@ -594,10 +690,10 @@ mod tests {
         old.ensure().unwrap();
         std::fs::write(old.session_db(), b"session").unwrap();
         std::fs::write(root.join("blocked"), b"not a directory").unwrap();
-        assert!(new.adopt(&old).is_err());
+        assert!(new.adopt(&old, &new).is_err());
         assert_eq!(std::fs::read(old.session_db()).unwrap(), b"session");
         std::fs::remove_file(root.join("blocked")).unwrap();
-        new.adopt(&old).unwrap();
+        new.adopt(&old, &new).unwrap();
         assert_eq!(std::fs::read(new.session_db()).unwrap(), b"session");
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -26,6 +26,15 @@ On Linux:
 | The run before's log | `~/.local/state/zapfast/zapfast.previous.log` | Kept for one more start |
 | Crash log | `~/.local/state/zapfast/panic.log` | Safe to delete |
 
+Three environment variables put these folders somewhere else, each an absolute
+path to the folder itself: `ZAPFAST_CONFIG_DIR` for the settings and the
+account list, `ZAPFAST_STATE_DIR` for the numbers' folders and the logs, and
+`ZAPFAST_CACHE_DIR` for the cache. An empty or relative path is ignored. Set
+them before you link: ZapFast does not move existing files, and an archive moved
+by hand cannot be opened, because its key in the keyring belongs to the folder
+it was made in. For a second set of numbers, change all three. Only one ZapFast
+runs at a time, whatever its folders.
+
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.
