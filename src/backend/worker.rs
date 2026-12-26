@@ -9865,6 +9865,23 @@ impl Worker {
             Command::PicturePreviewReady { target, image } => {
                 self.emit(Event::PicturePreviewReady { target, image });
             }
+            Command::PrepareHeicPreview { target, path } => {
+                let commands = self.commands.clone();
+                tokio::spawn(async move {
+                    if let image @ Some(_) = super::heic::preview(path).await {
+                        let _ = commands.send(Command::PicturePreviewReady { target, image });
+                    }
+                });
+            }
+            Command::InspectPicture { target, path }
+                if crate::app::Pending::is_heic_file(&path) =>
+            {
+                let commands = self.commands.clone();
+                tokio::spawn(async move {
+                    let result = super::heic::inspect(path).await;
+                    let _ = commands.send(Command::PictureInspected { target, result });
+                });
+            }
             Command::InspectPicture { target, path } => {
                 let commands = self.commands.clone();
                 tokio::task::spawn_blocking(move || {
@@ -14242,12 +14259,7 @@ impl Worker {
 
             tokio::spawn(async move {
                 let outcome = async {
-                    let bytes = tokio::fs::read(&path)
-                        .await
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
-                    let mime = mime_guess2::from_path(&path)
-                        .first_or_octet_stream()
-                        .to_string();
+                    let (bytes, mime) = file_to_send(&path, documents, view_once).await?;
                     let file_name = path
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned());
@@ -16966,6 +16978,33 @@ async fn prepare_photo(
         mime,
         file_name: None,
     })
+}
+
+/// The bytes an attached file goes out as, and their type. A HEIC photo
+/// becomes a picture WhatsApp shows, unless it goes as a document or cannot be
+/// converted. One meant to be seen once is refused then, never sent as a file.
+async fn file_to_send(
+    path: &Path,
+    documents: bool,
+    view_once: bool,
+) -> Result<(Vec<u8>, String), String> {
+    let mime = |path: &Path| {
+        mime_guess2::from_path(path)
+            .first_or_octet_stream()
+            .to_string()
+    };
+    if !documents && crate::app::Pending::is_heic_file(path) {
+        if let Some(photo) = super::heic::convert(path.to_owned()).await {
+            return Ok((photo.bytes, mime(&path.with_extension(photo.extension))));
+        }
+        if view_once {
+            return Err("View once is only available for photos".to_owned());
+        }
+    }
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((bytes, mime(path)))
 }
 
 /// Uploads a file and builds its message.
@@ -23635,6 +23674,27 @@ mod tests {
             let small =
                 image::load_from_memory_with_format(&thumbnail, image::ImageFormat::Jpeg).unwrap();
             assert!(small.width() <= THUMBNAIL_SIDE && small.height() <= THUMBNAIL_SIDE);
+        }
+    }
+
+    /// A HEIC photo is converted on the way out. Picked as a document, or
+    /// unreadable, it goes as it is, unless it is to be seen once.
+    #[tokio::test]
+    async fn a_heic_photo_goes_out_as_a_jpeg_unless_it_is_a_document() {
+        let heic = include_bytes!("../../tests/fixtures/heic/rotated.heic");
+        let root = tempfile::tempdir().unwrap();
+        let photo = root.path().join("IMG_0001.HEIC");
+        std::fs::write(&photo, heic).unwrap();
+        let (bytes, mime) = file_to_send(&photo, false, true).await.unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let sent = InlinePhoto::from_file(bytes.clone()).unwrap();
+        assert_eq!((sent.bytes, sent.width, sent.height), (bytes, 64, 96));
+        let original = |bytes: &[u8]| Ok((bytes.to_vec(), "image/heic".to_owned()));
+        assert_eq!(file_to_send(&photo, true, false).await, original(heic));
+        for broken in [&heic[..500], b"\x89PNG\r\n\x1a\n"] {
+            std::fs::write(&photo, broken).unwrap();
+            assert_eq!(file_to_send(&photo, false, false).await, original(broken));
+            assert!(file_to_send(&photo, false, true).await.is_err());
         }
     }
 
@@ -30378,6 +30438,71 @@ mod receipt_tests {
         assert!(events.try_iter().any(|event| matches!(event,
             Event::SendRefused { unsent: Unsent::Image { view_once: true, caption: Some(caption), .. }, reason: Refusal::Offline, .. }
                 if caption == "Pasted fixture")));
+    }
+
+    /// A staged HEIC photo gets a preview, and opens in the editor as the JPEG
+    /// it would be sent as. An unreadable one gets no preview. Neither leaves a
+    /// file behind.
+    #[tokio::test]
+    async fn a_staged_heic_photo_is_previewed_and_edited_from_memory() {
+        let (mut worker, events, mut commands, _wa) = worker();
+        let root = tempfile::tempdir().unwrap();
+        let [unreadable, photo] = [
+            &b"not a photo"[..],
+            include_bytes!("../../tests/fixtures/heic/rotated.heic"),
+        ]
+        .map(|bytes| {
+            let path = root.path().join(format!("{}.heic", bytes.len()));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        });
+        for command in [
+            Command::PrepareHeicPreview {
+                target: 1,
+                path: unreadable,
+            },
+            Command::PrepareHeicPreview {
+                target: 2,
+                path: photo.clone(),
+            },
+            Command::InspectPicture {
+                target: 3,
+                path: photo,
+            },
+        ] {
+            worker.handle_command(command).await;
+        }
+        for _ in 0..2 {
+            let answer = tokio::time::timeout(Duration::from_secs(30), commands.recv())
+                .await
+                .expect("an answer")
+                .expect("the worker listens");
+            worker.handle_command(answer).await;
+        }
+        let (mut previewed, mut inspected) = (false, false);
+        for event in events.try_iter() {
+            match event {
+                Event::PicturePreviewReady {
+                    target: 2,
+                    image: Some(image),
+                } => previewed = image.resolution() == [64, 96],
+                Event::PictureInspected {
+                    target: 3,
+                    result: Ok(picture),
+                } => {
+                    inspected = (picture.width, picture.height) == (64, 96)
+                        && image::guess_format(&picture.file.bytes).unwrap()
+                            == image::ImageFormat::Jpeg;
+                }
+                _ => panic!("no other event"),
+            }
+        }
+        assert!(previewed && inspected);
+        assert!(!worker.dirs.media_cache_dir().join("edited").exists());
+        // Every sender but the worker's own is gone, so nothing is left to
+        // answer.
+        drop(worker);
+        assert!(commands.recv().await.is_none());
     }
 
     /// Enumerates synthetic send commands and matching unsent payloads with a shared quote target.

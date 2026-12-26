@@ -434,7 +434,7 @@ fn turned_and_cropped(
 
 /// Writes the picture as a PNG when any of it is see-through, so the crop
 /// keeps its transparency, and as a JPEG otherwise.
-fn encode(picture: &image::RgbaImage) -> Result<Edited, String> {
+pub(super) fn encode(picture: &image::RgbaImage) -> Result<Edited, String> {
     use image::ImageEncoder;
     let (width, height) = picture.dimensions();
     let mut bytes = Vec::new();
@@ -452,14 +452,9 @@ fn encode(picture: &image::RgbaImage) -> Result<Edited, String> {
             extension: "png",
         });
     }
-    let opaque = image::DynamicImage::ImageRgba8(picture.clone()).to_rgb8();
+    // Straight from these pixels: a copy of a 48-megapixel photo is 200 MB.
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, QUALITY)
-        .write_image(
-            opaque.as_raw(),
-            width,
-            height,
-            image::ExtendedColorType::Rgb8,
-        )
+        .encode_image(picture)
         .map_err(|error| format!("Could not write the picture: {error}"))?;
     Ok(Edited {
         bytes,

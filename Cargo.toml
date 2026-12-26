@@ -58,6 +58,9 @@ egui_extras = { version = "0.38.0", features = ["file", "image", "svg", "webp", 
 skrifa = "0.49"
 # Decodes JPEG, PNG, WebP, and GIF images.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+# Decodes the HEIC photos iPhones shoot, to send them as JPEG. Pure Rust, so it
+# works the same on every platform with no library to build or install.
+heifer = { version = "=1.11.0", default-features = false, features = ["heic"] }
 # Draws the picture editor's marks with anti-aliasing. The lottie sticker
 # renderer already brings this version.
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }

@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::paths::AccountDirs;
 
+pub(crate) mod heic;
 pub(crate) mod picture_edit;
 
 // Re-exported so the picker can detect pasted Signal pack links.
@@ -1027,6 +1028,13 @@ pub enum Command {
     PicturePreviewReady {
         target: crate::app::AttachmentId,
         image: Option<egui::ColorImage>,
+    },
+    /// Draws the preview of a staged HEIC photo, which nothing in the window
+    /// can, answered by `PicturePreviewReady`. One that cannot be read gets no
+    /// answer and keeps showing as a file.
+    PrepareHeicPreview {
+        target: crate::app::AttachmentId,
+        path: PathBuf,
     },
     /// Reads a staged picture's size, so the cropper can open on it.
     InspectPicture {
