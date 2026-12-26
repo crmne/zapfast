@@ -1368,6 +1368,7 @@ fn write_speaker(
         }
     };
     let mut playback = Playback::new(sink.layout());
+    let mut level = chain::VoiceLevel::new();
     let mut last_position = Duration::ZERO;
     let mut quiet_since: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
@@ -1381,7 +1382,10 @@ fn write_speaker(
         }
         // Silencing reaches what the player already holds too, not only the frames still to come.
         sink.set_silenced(muted.load(Ordering::Relaxed));
-        sink.append(playback.convert(&frame));
+        let voice = level.process(&frame);
+        if !voice.is_empty() {
+            sink.append(playback.convert(&voice));
+        }
         accepted.store(true, Ordering::Relaxed);
         if sink.failed() {
             // Reopened the way a stalled stream is.
@@ -1951,6 +1955,75 @@ mod tests {
         assert!(samples[2 * ramp / 2] > 0.4 && samples[2 * ramp / 2] < 0.6);
         assert!(samples[2 * ramp..].iter().all(|sample| *sample == 1.0));
         assert!(samples.windows(2).all(|pair| pair[1] >= pair[0]));
+    }
+
+    /// Part of a chunk waits for the rest, and a full-scale voice stays whole once the limiter has
+    /// caught it: it turns the voice down rather than cutting its peaks off.
+    #[test]
+    fn the_voice_level_carries_partial_chunks_and_limits_a_loud_voice() {
+        let mut level = chain::VoiceLevel::new();
+        assert!(level.process(&[1_000; 100]).is_empty());
+        assert_eq!(level.process(&[1_000; 220]).len(), 320);
+
+        let tone: Vec<i16> = (0..RATE as usize * 2)
+            .map(|at| {
+                let turn = std::f32::consts::TAU * 200.0 * at as f32 / RATE as f32;
+                (turn.sin() * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        let mut level = chain::VoiceLevel::new();
+        let out: Vec<i16> = tone
+            .chunks(FRAME_SAMPLES)
+            .flat_map(|frame| level.process(frame))
+            .collect();
+        let flat = out[RATE as usize..]
+            .windows(3)
+            .filter(|three| three.iter().all(|s| s.unsigned_abs() >= i16::MAX as u16))
+            .count();
+        assert_eq!(flat, 0, "peaks cut off");
+        let loudness = |samples: &[i16]| {
+            let sum: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+            (sum / samples.len() as f64).sqrt()
+        };
+        let kept = loudness(&out[RATE as usize..]) / loudness(&tone);
+        assert!((0.7..=1.2).contains(&kept), "kept {kept} of the voice");
+    }
+
+    /// A quiet, speech-like voice comes out louder once the level has settled, without being
+    /// raised past the leveller's ceiling.
+    #[test]
+    fn the_voice_level_raises_quiet_speech() {
+        // Harmonics of 150 Hz at about -25 dBFS RMS, swelling in 4 Hz syllables.
+        let speech: Vec<i16> = (0..RATE as usize * 4)
+            .map(|at| {
+                let t = at as f32 / RATE as f32;
+                let syllable = 0.5 - 0.5 * (std::f32::consts::TAU * 4.0 * t).cos();
+                let voice: f32 = (1..=12)
+                    .map(|harmonic| {
+                        (std::f32::consts::TAU * 150.0 * harmonic as f32 * t).sin()
+                            / harmonic as f32
+                    })
+                    .sum();
+                (voice * syllable * 0.06 * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        let mut level = chain::VoiceLevel::new();
+        let out: Vec<f32> = speech
+            .chunks(FRAME_SAMPLES)
+            .flat_map(|frame| level.process(frame))
+            .map(|sample| f32::from(sample) / f32::from(i16::MAX))
+            .collect();
+        let rms = |samples: &[f32]| {
+            (samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / samples.len() as f64)
+                .sqrt()
+        };
+        let half = out.len() / 2;
+        let input: Vec<f32> = speech[speech.len() - (out.len() - half)..]
+            .iter()
+            .map(|sample| f32::from(*sample) / f32::from(i16::MAX))
+            .collect();
+        let gain_db = 20.0 * (rms(&out[half..]) / rms(&input)).log10();
+        assert!((6.0..=18.5).contains(&gain_db), "gain {gain_db} dB");
     }
 
     #[test]
