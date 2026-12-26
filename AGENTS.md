@@ -751,8 +751,9 @@ protocol. These notes are for coding agents and new contributors.
   attempts per page on silence. A reply identified as late cannot complete a
   newer request. With no usable request id, a pending recovery retry gives
   the first nonempty page to an earlier timed-out recovery for that chat.
-  The rows appear without advancing the retry. Clearing the chat ends
-  recovery on both sides.
+  The rows appear immediately. If no clearer answer arrives by the retry's
+  deadline, it gets credit only for rows before its own archive anchor.
+  Clearing the chat ends recovery on both sides.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps
   edited snapshots under the protocol target id, even when the outer envelope

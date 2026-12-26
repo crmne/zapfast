@@ -1492,6 +1492,9 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OlderOutcome {
     Delivered,
+    /// A page already shown as late advanced the retry's archive anchor
+    /// and was its only answer by the deadline.
+    DeliveredAtDeadline,
     Empty,
     TimedOut,
     Failed,

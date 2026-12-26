@@ -2447,8 +2447,9 @@ struct OlderRequest {
     /// An untagged empty page may belong to this request or a previous one.
     /// Give a matching page the rest of the wait before settling as empty.
     ambiguous_empty: bool,
-    /// A possible prefetch reply, used only if no clearer answer arrives.
-    prefetch_fallback: Option<bool>,
+    /// Whether a possible prefetch or recovery reply has more pages. Used only
+    /// if no clearer answer arrives before the original deadline.
+    fallback_more: Option<bool>,
     /// The oldest archived message when it was asked.
     before: super::PageKey,
     purpose: HistoryPurpose,
@@ -8403,7 +8404,7 @@ impl Worker {
                 // If the foreground request never answers this may be the
                 // prefetch's only reply. Give a matching id precedence until
                 // the deadline, then settle the turn without a timeout.
-                pending.prefetch_fallback = Some(count > 0 && more);
+                pending.fallback_more = Some(count > 0 && more);
                 return AnswerOwner::Late(index);
             }
             // A retry can share its predecessor's anchor. Without an id,
@@ -8416,6 +8417,9 @@ impl Worker {
                     .iter()
                     .position(|late| late.chat == chat && late.purpose == HistoryPurpose::Recovery)
             {
+                // The older request may never answer. Keep this page as
+                // evidence for the retry if it is the only reply we get.
+                pending.fallback_more = Some(more);
                 return AnswerOwner::Late(index);
             }
             // An empty reply could belong to any previous request for this chat.
@@ -8466,11 +8470,29 @@ impl Worker {
             let Some(request) = self.pending_older.remove(&chat) else {
                 continue;
             };
-            if request.purpose == HistoryPurpose::Prefetch
-                && let Some(more) = request.prefetch_fallback
-            {
-                self.prefetch.finish_history(&chat, more, now);
-                self.remember_late(chat, request);
+            if let Some(more) = request.fallback_more {
+                if request.purpose == HistoryPurpose::Prefetch {
+                    self.prefetch.finish_history(&chat, more, now);
+                    self.remember_late(chat, request);
+                } else {
+                    // The ambiguous page was already displayed. Check for
+                    // progress relative to the retry's own archive anchor,
+                    // which may be older than its predecessor's.
+                    let (time, id) = request.before;
+                    let outcome = match self.archive.messages(&chat, Some((time, &id)), 1) {
+                        Ok(rows) if rows.is_empty() => OlderOutcome::Empty,
+                        Ok(_) => OlderOutcome::DeliveredAtDeadline,
+                        Err(error) => {
+                            log::warn!("could not check older history: {error}");
+                            OlderOutcome::Failed
+                        }
+                    };
+                    self.emit(Event::OlderFetched {
+                        chat,
+                        more,
+                        outcome,
+                    });
+                }
                 continue;
             }
             if request.ambiguous_empty {
@@ -8535,6 +8557,7 @@ impl Worker {
         if let Some(request) = self.pending_older.get_mut(&chat) {
             if request.purpose == HistoryPurpose::Prefetch && purpose != HistoryPurpose::Prefetch {
                 self.prefetch.promote(&chat);
+                request.fallback_more = None;
                 request.purpose = purpose;
             } else if request.purpose == HistoryPurpose::Automatic && purpose.explicit() {
                 request.purpose = purpose;
@@ -8623,7 +8646,7 @@ impl Worker {
             OlderRequest {
                 asked: Instant::now(),
                 ambiguous_empty: false,
-                prefetch_fallback: None,
+                fallback_more: None,
                 patience: if purpose == HistoryPurpose::Recovery {
                     self.history_patience(&chat)
                 } else {
@@ -34210,7 +34233,7 @@ mod older_history_tests {
             OlderRequest {
                 asked: Instant::now(),
                 ambiguous_empty: false,
-                prefetch_fallback: None,
+                fallback_more: None,
                 patience: worker.history_patience(CHAT),
                 before: (100, "m100".into()),
                 purpose: if background {
@@ -34451,6 +34474,34 @@ mod older_history_tests {
             worker.answer_older(filed, session.map(|_| "retry"));
             assert_eq!(silences(&drain(&events)), [false]);
             assert!(worker.pending_older.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_untagged_recovery_reply_can_be_the_retrys_only_answer() {
+        for (timestamp, expected) in [
+            (50, OlderOutcome::DeliveredAtDeadline),
+            (100, OlderOutcome::Empty),
+        ] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
+            waiting(&mut worker, true);
+            worker.expire_older_requests();
+            drain(&events);
+            asked(&mut worker, true, false, 2, Some("retry"));
+            let filed =
+                worker.apply_history(chat_removal_tests::history(CHAT, &[timestamp]), false);
+            worker.answer_older(filed, None);
+            assert_eq!(silences(&drain(&events)), [true]);
+            worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+            worker.expire_older_requests();
+            let completed = drain(&events);
+            assert!(
+                matches!(completed.as_slice(), [Event::OlderFetched { outcome, .. }] if *outcome == expected)
+            );
+            assert!(worker.pending_older.is_empty());
+            assert!(worker.late_older.is_empty());
+            assert!(worker.older_timeouts.is_empty());
         }
     }
 

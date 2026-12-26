@@ -6147,7 +6147,10 @@ impl App {
                 conversation.phone_explicit = false;
                 conversation.phone_exhausted |= !more;
                 conversation.phone_answered = Some(Instant::now());
-                let delivered = outcome == OlderOutcome::Delivered;
+                let delivered = matches!(
+                    outcome,
+                    OlderOutcome::Delivered | OlderOutcome::DeliveredAtDeadline
+                );
                 conversation.phone_quiet = !delivered;
                 if delivered {
                     conversation.phone_misses = 0;
@@ -6164,7 +6167,8 @@ impl App {
                     .messages
                     .first()
                     .map(|m| (m.timestamp, m.id.clone()));
-                let advanced = delivered && oldest != conversation.recovery_oldest;
+                let advanced = outcome == OlderOutcome::DeliveredAtDeadline
+                    || (delivered && oldest != conversation.recovery_oldest);
                 if advanced {
                     conversation.recovered_pages += 1;
                     conversation.recovery_oldest = oldest;
@@ -21087,6 +21091,32 @@ mod tests {
             !std::iter::from_fn(|| commands.try_recv().ok())
                 .any(|cmd| matches!(cmd, Command::RecoverHistory(_)))
         );
+    }
+
+    #[test]
+    fn history_recovery_credits_an_already_displayed_page_at_the_deadline() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.messages.push(message(chat, "shown", 50));
+        conversation.recovery_oldest = Some((50, "shown".into()));
+        conversation.recovering_history = true;
+        conversation.fetching_phone = true;
+        conversation.recovery_timeouts = 4;
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                outcome: OlderOutcome::DeliveredAtDeadline,
+            })
+            .unwrap();
+        app.handle_events();
+        assert_eq!(app.conversations[chat].recovered_pages, 1);
+        assert_eq!(app.conversations[chat].recovery_timeouts, 0);
+        assert!(matches!(commands.try_recv(), Ok(Command::RecoverHistory(id)) if id == chat));
     }
 
     #[test]
