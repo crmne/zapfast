@@ -6116,6 +6116,14 @@ impl App {
                         conversation.recovering_history = false;
                         conversation.phone_exhausted = true;
                     }
+                    // A late page may already have moved the transcript.
+                    // A retry repeating it must make progress of its own.
+                    if conversation.recovering_history {
+                        conversation.recovery_oldest = conversation
+                            .messages
+                            .first()
+                            .map(|m| (m.timestamp, m.id.clone()));
+                    }
                     // A background page is not an answer to a request the
                     // reader made: it must not clear the spinner of a
                     // request still in flight, and it must not count
@@ -21034,6 +21042,51 @@ mod tests {
             assert_eq!(app.conversations[chat].recovering_history, attempt < 5);
             assert_eq!(app.conversations[chat].recovery_timeouts, attempt);
         }
+    }
+
+    #[test]
+    fn history_recovery_does_not_credit_a_duplicate_retry_for_a_late_page() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.messages.push(message(chat, "anchor", 100));
+        conversation.recovery_oldest = Some((100, "anchor".into()));
+        conversation.recovering_history = true;
+        conversation.fetching_phone = true;
+        conversation.recovery_timeouts = 1;
+        for outcome in [OlderOutcome::Silent, OlderOutcome::Delivered] {
+            events
+                .send(Event::Messages {
+                    chat: chat.into(),
+                    messages: vec![message(chat, "late", 50)],
+                    older: true,
+                    complete: false,
+                })
+                .unwrap();
+            events
+                .send(Event::OlderFetched {
+                    chat: chat.into(),
+                    more: true,
+                    outcome,
+                })
+                .unwrap();
+            app.handle_events();
+            assert_eq!(
+                app.conversations[chat].fetching_phone,
+                outcome == OlderOutcome::Silent
+            );
+        }
+        let conversation = &app.conversations[chat];
+        assert!(!conversation.recovering_history);
+        assert_eq!(conversation.recovered_pages, 0);
+        assert_eq!(conversation.recovery_timeouts, 1);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|cmd| matches!(cmd, Command::RecoverHistory(_)))
+        );
     }
 
     #[test]
