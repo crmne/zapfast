@@ -177,5 +177,14 @@ jobs:
           restore-prefixes-first-match: nix-${{ matrix.system }}-
       - name: Check flake outputs
         run: nix flake check --no-build
+      # Release builds abort on panic, so the package's checkPhase
+      # (`cargo test --release`) rebuilds every dependency with unwinding:
+      # about 17 of this job's 32 minutes. Pull requests build the package
+      # without it, since the test job runs the same suite; main keeps it.
       - name: Build package
-        run: nix build .#default
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            nix build --impure --expr "(builtins.getFlake (toString ./.)).packages.${{ matrix.system }}.default.overrideAttrs (_: { doCheck = false; })"
+          else
+            nix build .#default
+          fi
