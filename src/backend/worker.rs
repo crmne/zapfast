@@ -8473,13 +8473,12 @@ impl Worker {
             if let Some(more) = request.fallback_more {
                 if request.purpose == HistoryPurpose::Prefetch {
                     self.prefetch.finish_history(&chat, more, now);
-                    self.remember_late(chat, request);
                 } else {
                     // The ambiguous page was already displayed. Check for
                     // progress relative to the retry's own archive anchor,
                     // which may be older than its predecessor's.
-                    let (time, id) = request.before;
-                    let outcome = match self.archive.messages(&chat, Some((time, &id)), 1) {
+                    let (time, ref id) = request.before;
+                    let outcome = match self.archive.messages(&chat, Some((time, id)), 1) {
                         Ok(rows) if rows.is_empty() => OlderOutcome::Empty,
                         Ok(_) => OlderOutcome::DeliveredAtDeadline,
                         Err(error) => {
@@ -8488,11 +8487,14 @@ impl Worker {
                         }
                     };
                     self.emit(Event::OlderFetched {
-                        chat,
+                        chat: chat.clone(),
                         more,
                         outcome,
                     });
                 }
+                // Progress at the deadline does not identify the sender of
+                // the page. The outstanding request may still answer later.
+                self.remember_late(chat, request);
                 continue;
             }
             if request.ambiguous_empty {
@@ -34500,8 +34502,25 @@ mod older_history_tests {
                 matches!(completed.as_slice(), [Event::OlderFetched { outcome, .. }] if *outcome == expected)
             );
             assert!(worker.pending_older.is_empty());
-            assert!(worker.late_older.is_empty());
+            assert_eq!(worker.late_older.len(), 1);
+            assert_eq!(worker.late_older[0].serial, 2);
             assert!(worker.older_timeouts.is_empty());
+
+            // The credited page could have come from the first attempt.
+            // The retry's duplicate must not settle the next page.
+            if expected == OlderOutcome::DeliveredAtDeadline {
+                asked(&mut worker, true, false, 3, Some("next"));
+                worker.pending_older.get_mut(CHAT).unwrap().before = (50, "m50".into());
+                let duplicate =
+                    worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+                worker.answer_older(duplicate, None);
+                assert_eq!(silences(&drain(&events)), [true]);
+                assert_eq!(worker.pending_older[CHAT].serial, 3);
+                let next = worker.apply_history(chat_removal_tests::history(CHAT, &[40]), false);
+                worker.answer_older(next, None);
+                assert_eq!(silences(&drain(&events)), [false]);
+                assert!(worker.pending_older.is_empty());
+            }
         }
     }
 
