@@ -749,8 +749,9 @@ protocol. These notes are for coding agents and new contributors.
   automatic requests. Only the reader's history link starts `RecoverHistory`
   past that marker. Each advancing page requests another, with up to five
   attempts per page on silence. A reply identified as late cannot complete a
-  newer request. Without a usable request id, a nonempty reply matched by
-  chat can satisfy a newer foreground request. Clearing the chat ends
+  newer request. With no usable request id, a pending recovery retry gives
+  the first nonempty page to an earlier timed-out recovery for that chat.
+  The rows appear without advancing the retry. Clearing the chat ends
   recovery on both sides.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps

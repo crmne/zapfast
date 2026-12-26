@@ -8406,8 +8406,19 @@ impl Worker {
                 pending.prefetch_fallback = Some(count > 0 && more);
                 return AnswerOwner::Late(index);
             }
-            // A nonempty page can still advance the reader's view. An empty
-            // reply could belong to any previous request for this chat.
+            // A retry can share its predecessor's anchor. Without an id,
+            // display the first page as late so it cannot start another
+            // request while the retry is still waiting for its own answer.
+            if count > 0
+                && pending.purpose == HistoryPurpose::Recovery
+                && let Some(index) = self
+                    .late_older
+                    .iter()
+                    .position(|late| late.chat == chat && late.purpose == HistoryPurpose::Recovery)
+            {
+                return AnswerOwner::Late(index);
+            }
+            // An empty reply could belong to any previous request for this chat.
             if count == 0
                 && pending.purpose != HistoryPurpose::Prefetch
                 && let Some(index) = self.late_older.iter().position(|late| late.chat == chat)
@@ -34418,20 +34429,29 @@ mod older_history_tests {
 
     #[test]
     fn late_recovery_rows_reach_the_view_without_settling_the_retry() {
-        let (mut worker, events, _, _) = receipt_tests::worker();
-        waiting(&mut worker, true);
-        worker.expire_older_requests();
-        drain(&events);
-        asked(&mut worker, true, false, 2, Some("retry"));
-        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
-        worker.answer_older(filed, Some("sent"));
-        let late = drain(&events);
-        assert!(late.iter().any(|event| matches!(event,
-            Event::Messages { messages, older: true, .. }
-                if messages.iter().any(|m| m.id == "m50")
-        )));
-        assert_eq!(silences(&late), [true]);
-        assert_eq!(worker.pending_older[CHAT].serial, 2);
+        for session in [Some("sent"), None] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            waiting(&mut worker, true);
+            worker.expire_older_requests();
+            drain(&events);
+            asked(&mut worker, true, false, 2, Some("retry"));
+            let deadline = worker.pending_older[CHAT].deadline();
+            let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+            worker.answer_older(filed, session);
+            let late = drain(&events);
+            assert!(late.iter().any(|event| matches!(event,
+                Event::Messages { messages, older: true, .. }
+                    if messages.iter().any(|m| m.id == "m50")
+            )));
+            assert_eq!(silences(&late), [true]);
+            assert_eq!(worker.pending_older[CHAT].serial, 2);
+            assert_eq!(worker.pending_older[CHAT].deadline(), deadline);
+
+            let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[40]), false);
+            worker.answer_older(filed, session.map(|_| "retry"));
+            assert_eq!(silences(&drain(&events)), [false]);
+            assert!(worker.pending_older.is_empty());
+        }
     }
 
     #[test]
