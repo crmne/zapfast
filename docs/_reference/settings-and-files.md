@@ -184,6 +184,9 @@ name or description, in the interface language or in English.
 - **Download files automatically**: attachments up to 64 MiB download as they
   come into view. When off, click one to download it. Visible stickers still
   download automatically. Larger attachments download only when clicked.
+- **Scroll down to a message you send**: on by default. Sending from further
+  up a chat brings it down to the newest message. When off, the chat stays
+  where you were unless you were already at the newest message.
 - **Fetch older history**: off by default, and set for
   each number. When on, ZapFast asks the phone for older messages without you
   scrolling: the open chat first, then pinned chats and the ten most recently
