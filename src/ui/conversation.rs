@@ -276,6 +276,42 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     }
 }
 
+/// Where a jump to a message keeps the message and the frame it jumped in,
+/// to check where it landed.
+fn reaim_key() -> egui::Id {
+    egui::Id::unique("jump-reaim")
+}
+
+/// Frames a jump's scroll is given to play out before it is checked.
+const REAIM_AFTER: u64 = 20;
+/// How far from the middle a jumped-to message may rest.
+const REAIM_SLACK: f32 = 60.0;
+
+/// Aims a jump again, once, if its message rests far from the middle of the
+/// view after the scroll played out: the rows passed on the way were only
+/// guessed at when it was aimed.
+fn reaim(ui: &egui::Ui, message: &str, rect: Rect) {
+    let Some((id, frame)) = ui
+        .ctx()
+        .data(|data| data.get_temp::<(String, u64)>(reaim_key()))
+    else {
+        return;
+    };
+    if id != message {
+        return;
+    }
+    let now = ui.ctx().cumulative_frame_nr();
+    if now < frame + REAIM_AFTER {
+        ui.ctx().request_repaint();
+        return;
+    }
+    ui.ctx()
+        .data_mut(|data| data.remove::<(String, u64)>(reaim_key()));
+    if (rect.center().y - ui.clip_rect().center().y).abs() > REAIM_SLACK {
+        ui.scroll_to_rect(rect, Some(Align::Center));
+    }
+}
+
 /// Where the pin line keeps the id of the pin it shows, per chat.
 fn pin_cursor_id(chat: &str) -> egui::Id {
     egui::Id::unique(("pin-cursor", chat))
@@ -4338,11 +4374,21 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         );
                                     }
                                 }
-                                if let Some(response) = response
+                                if let Some(response) = &response
                                     && row_is_anchor
                                 {
                                     response.scroll_to_me(Some(Align::Center));
                                     anchored = true;
+                                    // Rows laid out for the first time on the
+                                    // way (pictures, long texts) change height,
+                                    // so a far jump can land short: it is
+                                    // checked once the scroll has played out.
+                                    let jumped =
+                                        (message.id.clone(), ui.ctx().cumulative_frame_nr());
+                                    ui.ctx()
+                                        .data_mut(|data| data.insert_temp(reaim_key(), jumped));
+                                } else if let Some(response) = &response {
+                                    reaim(ui, &message.id, response.rect);
                                 }
                                 ui.unique_id()
                             },
