@@ -1504,6 +1504,7 @@ pub async fn run(
         older_warned: HashSet::new(),
         phone_silence_shown: false,
         older_timeouts: HashMap::new(),
+        history_generations: HashMap::new(),
         pending_avatars: HashMap::new(),
         avatar_lookups: HashMap::new(),
         avatar_lookups_started: 0,
@@ -2265,6 +2266,8 @@ struct Worker {
     phone_silence_shown: bool,
     /// Consecutive unanswered requests per chat, capped at the longest timeout.
     older_timeouts: HashMap<ChatId, u32>,
+    /// Count each ChatCleared or ChatRemoved sent to this account.
+    history_generations: HashMap<ChatId, u64>,
     /// Deferred profile-picture requests and how to retry them.
     pending_avatars: HashMap<(String, bool), PendingAvatar>,
     /// Profile-picture lookups in flight, each with its number. An answer with
@@ -2933,6 +2936,7 @@ impl Worker {
                     self.drop_cached_media(&removed.media);
                 }
                 if removed.existed {
+                    *self.history_generations.entry(chat.to_owned()).or_default() += 1;
                     if self.archive.chat(chat).ok().flatten().is_none() {
                         self.cancel_archive(chat);
                         log::info!("chat removal: deleted cached chat");
@@ -2983,6 +2987,7 @@ impl Worker {
                     self.drop_cached_media(&removed.media);
                 }
                 if removed.existed {
+                    *self.history_generations.entry(chat.to_owned()).or_default() += 1;
                     self.emit(Event::ChatCleared {
                         chat: chat.to_owned(),
                         through,
@@ -4881,6 +4886,7 @@ impl Worker {
                 .is_ok_and(|removed| removed.existed)
             {
                 self.cancel_archive(&chat.id);
+                *self.history_generations.entry(chat.id.clone()).or_default() += 1;
                 self.emit(Event::ChatRemoved { chat: chat.id });
             }
         }
@@ -8556,7 +8562,18 @@ impl Worker {
     /// A late answer can reach the archive while a retry is queued, even
     /// when reading that answer for display failed. Bridge the gap from
     /// the transcript before advancing to the archive's oldest message.
-    fn recover_history(&mut self, chat: ChatId, before: Option<super::PageKey>) {
+    fn recover_history(&mut self, chat: ChatId, generation: u64, before: Option<super::PageKey>) {
+        // The clear event resets the spinner. A previously queued command
+        // must neither occupy the request slot nor settle a newer request.
+        if generation
+            != self
+                .history_generations
+                .get(&chat)
+                .copied()
+                .unwrap_or_default()
+        {
+            return;
+        }
         let boundary = before.as_ref().map(|(time, id)| (*time, id.as_str()));
         match self.archive.messages(&chat, boundary, PAGE) {
             Ok(mut messages) if !messages.is_empty() => {
@@ -8574,7 +8591,7 @@ impl Worker {
                     self.emit(Event::OlderFetched {
                         chat,
                         more: true,
-                        outcome: OlderOutcome::Delivered,
+                        outcome: OlderOutcome::ArchivePage,
                     });
                     return;
                 }
@@ -9206,7 +9223,11 @@ impl Worker {
                     },
                 );
             }
-            Command::RecoverHistory { chat, before } => self.recover_history(chat, before),
+            Command::RecoverHistory {
+                chat,
+                generation,
+                before,
+            } => self.recover_history(chat, generation, before),
             Command::ReloadHistory { chat, message } => self.reload_history(chat, message),
             Command::SetHistoryPrefetch { on, focused } => {
                 self.prefetch.configure(on, focused);
@@ -25481,6 +25502,7 @@ mod receipt_tests {
             older_warned: HashSet::new(),
             phone_silence_shown: false,
             older_timeouts: HashMap::new(),
+            history_generations: HashMap::new(),
             pending_avatars: HashMap::new(),
             avatar_lookups: HashMap::new(),
             avatar_lookups_started: 0,
@@ -34491,6 +34513,36 @@ mod older_history_tests {
     }
 
     #[test]
+    fn a_clear_invalidates_queued_recovery_even_with_a_surviving_anchor() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(chat_removal_tests::history(CHAT, &[50, 100]), false);
+        assert!(worker.empty_chat(CHAT, 50, false, true));
+        drain(&events);
+        worker.recover_history(CHAT.into(), 0, Some((100, "m100".into())));
+        assert!(drain(&events).is_empty());
+        assert!(!worker.pending_older.contains_key(CHAT));
+        worker.recover_history(CHAT.into(), 1, None);
+        assert!(
+            matches!(drain(&events).first(), Some(Event::Messages { messages, .. })
+            if messages.len() == 1 && messages[0].id == "m100")
+        );
+    }
+
+    #[test]
+    fn a_full_archive_page_asks_for_a_fresh_transcript_cursor() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        let timestamps = (1..=PAGE as i64).collect::<Vec<_>>();
+        worker.apply_history(chat_removal_tests::history(CHAT, &timestamps), false);
+        drain(&events);
+        worker.recover_history(CHAT.into(), 0, None);
+        assert!(
+            matches!(drain(&events).as_slice(), [Event::Messages { messages, .. },
+            Event::OlderFetched { outcome: OlderOutcome::ArchivePage, more: true, .. }]
+            if messages.len() == PAGE)
+        );
+    }
+
+    #[test]
     fn recovery_replays_a_late_page_after_a_failed_read() {
         let (mut worker, events, _, _) = receipt_tests::worker();
         worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
@@ -34506,7 +34558,7 @@ mod older_history_tests {
         worker
             .archive
             .execute_for_tests("ALTER TABLE unavailable RENAME TO messages");
-        worker.recover_history(CHAT.into(), Some((100, "m100".into())));
+        worker.recover_history(CHAT.into(), 0, Some((100, "m100".into())));
         assert!(
             matches!(drain(&events).first(), Some(Event::Messages { messages, older: true, .. })
             if messages.len() == 1 && messages[0].id == "m50")

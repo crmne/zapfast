@@ -755,7 +755,9 @@ protocol. These notes are for coding agents and new contributors.
   deadline, it gets credit only for rows before its own archive anchor.
   Each recovery command carries the transcript's oldest row so the worker
   can display any intervening archive rows before asking the phone again.
-  Clearing the chat ends recovery on both sides.
+  Full local pages continue only if the transcript moved from the submitted
+  cursor. Both sides count each ChatCleared and ChatRemoved per chat so a
+  queued recovery command from before a clear cannot restart it.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps
   edited snapshots under the protocol target id, even when the outer envelope

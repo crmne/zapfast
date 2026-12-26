@@ -382,6 +382,8 @@ pub enum Command {
     /// One page of a reader-started recovery, even past a saved stop.
     RecoverHistory {
         chat: ChatId,
+        /// Number of clear/removal events the interface has seen for this chat.
+        generation: u64,
         /// Oldest row displayed when the reader requested this page.
         before: Option<PageKey>,
     },
@@ -1492,13 +1494,16 @@ pub enum Command {
     },
 }
 
-/// Outcome of one phone history request, independent of local archive pages.
+/// Outcome of a history request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OlderOutcome {
     Delivered,
     /// A page already shown as late advanced the retry's archive anchor
     /// and was its only answer by the deadline.
     DeliveredAtDeadline,
+    /// A full local page precedes the cursor sent by the interface. Continue
+    /// from its current cursor even if a late reply already showed those rows.
+    ArchivePage,
     Empty,
     TimedOut,
     Failed,

@@ -287,6 +287,9 @@ pub struct Conversation {
     pub recovered_pages: usize,
     pub recovery_timeouts: u32,
     pub recovery_oldest: Option<(i64, String)>,
+    /// Cursor sent to the worker. Unlike recovery_oldest this stays fixed
+    /// while a late reply moves the transcript under a queued retry.
+    pub recovery_cursor: Option<(i64, String)>,
     /// Whether the active phone request is the reader's own (see
     /// [`Command::FetchOlder`]).
     pub phone_explicit: bool,
@@ -5962,6 +5965,7 @@ impl App {
                 self.forget_star(&chat, &id);
             }
             Event::ChatRemoved { chat } => {
+                *self.history_generations.entry(chat.clone()).or_default() += 1;
                 self.forget_chat(&chat);
                 self.stars.remove(&chat);
                 self.reload_lists();
@@ -5972,6 +5976,7 @@ impl App {
                 delete_starred,
                 kept_starred,
             } => {
+                *self.history_generations.entry(chat.clone()).or_default() += 1;
                 self.handle_chat_cleared(&chat, through, delete_starred, kept_starred, live);
                 if delete_starred {
                     self.stars.remove(&chat);
@@ -6149,7 +6154,9 @@ impl App {
                 conversation.phone_answered = Some(Instant::now());
                 let delivered = matches!(
                     outcome,
-                    OlderOutcome::Delivered | OlderOutcome::DeliveredAtDeadline
+                    OlderOutcome::Delivered
+                        | OlderOutcome::DeliveredAtDeadline
+                        | OlderOutcome::ArchivePage
                 );
                 conversation.phone_quiet = !delivered;
                 if delivered {
@@ -6167,8 +6174,12 @@ impl App {
                     .messages
                     .first()
                     .map(|m| (m.timestamp, m.id.clone()));
-                let advanced = outcome == OlderOutcome::DeliveredAtDeadline
-                    || (delivered && oldest != conversation.recovery_oldest);
+                let advanced = match outcome {
+                    OlderOutcome::DeliveredAtDeadline => true,
+                    OlderOutcome::ArchivePage => oldest != conversation.recovery_cursor,
+                    OlderOutcome::Delivered => oldest != conversation.recovery_oldest,
+                    _ => false,
+                };
                 if advanced {
                     conversation.recovered_pages += 1;
                     conversation.recovery_oldest = oldest;
@@ -6189,7 +6200,17 @@ impl App {
                             conversation.messages.first().map(|m| m.id.clone());
                     }
                     let before = conversation.recovery_oldest.clone();
-                    self.backend.send(Command::RecoverHistory { chat, before });
+                    conversation.recovery_cursor = before.clone();
+                    let generation = self
+                        .history_generations
+                        .get(&chat)
+                        .copied()
+                        .unwrap_or_default();
+                    self.backend.send(Command::RecoverHistory {
+                        chat,
+                        generation,
+                        before,
+                    });
                 } else if live && connected && outcome == OlderOutcome::TimedOut {
                     self.toast(crate::i18n::gettext(
                         self.locale,
@@ -7189,6 +7210,7 @@ impl App {
             conversation.phone_explicit = false;
             conversation.recovering_history = false;
             conversation.recovery_oldest = None;
+            conversation.recovery_cursor = None;
             conversation.recovered_pages = 0;
             conversation.recovery_timeouts = 0;
             conversation.messages.retain(kept);
@@ -8116,8 +8138,14 @@ impl App {
             .first()
             .map(|oldest| oldest.id.clone());
         account.backend.send(if conversation.recovering_history {
+            conversation.recovery_cursor = conversation.recovery_oldest.clone();
             Command::RecoverHistory {
                 chat: chat.to_owned(),
+                generation: account
+                    .history_generations
+                    .get(chat)
+                    .copied()
+                    .unwrap_or_default(),
                 before: conversation.recovery_oldest.clone(),
             }
         } else {
@@ -21119,31 +21147,46 @@ mod tests {
     }
 
     #[test]
-    fn history_recovery_credits_an_already_displayed_page_at_the_deadline() {
-        let mut app = app();
-        app.link = LinkStatus::Connected;
-        let (backend, mut commands, events) = Backend::recording_with_events();
-        app.backend = backend;
-        let chat = "peer@s.whatsapp.net";
-        let conversation = app.conversations.entry(chat.into()).or_default();
-        conversation.messages.push(message(chat, "shown", 50));
-        conversation.recovery_oldest = Some((50, "shown".into()));
-        conversation.recovering_history = true;
-        conversation.fetching_phone = true;
-        conversation.recovery_timeouts = 4;
-        events
-            .send(Event::OlderFetched {
-                chat: chat.into(),
-                more: true,
-                outcome: OlderOutcome::DeliveredAtDeadline,
-            })
-            .unwrap();
-        app.handle_events();
-        assert_eq!(app.conversations[chat].recovered_pages, 1);
-        assert_eq!(app.conversations[chat].recovery_timeouts, 0);
-        assert!(
-            matches!(commands.try_recv(), Ok(Command::RecoverHistory { chat: id, .. }) if id == chat)
-        );
+    fn history_recovery_credits_an_already_displayed_page_at_the_deadline_or_from_the_archive() {
+        for outcome in [OlderOutcome::DeliveredAtDeadline, OlderOutcome::ArchivePage] {
+            let mut app = app();
+            app.link = LinkStatus::Connected;
+            let (backend, mut commands, events) = Backend::recording_with_events();
+            app.backend = backend;
+            let chat = "peer@s.whatsapp.net";
+            let conversation = app.conversations.entry(chat.into()).or_default();
+            conversation.messages.push(message(chat, "shown", 50));
+            conversation.recovery_oldest = Some((50, "shown".into()));
+            conversation.recovery_cursor = Some((100, "original".into()));
+            conversation.recovering_history = true;
+            conversation.fetching_phone = true;
+            conversation.recovery_timeouts = 4;
+            events
+                .send(Event::OlderFetched {
+                    chat: chat.into(),
+                    more: true,
+                    outcome,
+                })
+                .unwrap();
+            app.handle_events();
+            assert_eq!(app.conversations[chat].recovered_pages, 1);
+            assert_eq!(app.conversations[chat].recovery_timeouts, 0);
+            assert!(
+                matches!(commands.try_recv(), Ok(Command::RecoverHistory { chat: id, before: Some((50, cursor)), .. }) if id == chat && cursor == "shown")
+            );
+            // A local page that fails to move even the submitted cursor
+            // must not cause another request for that same archive page.
+            events
+                .send(Event::OlderFetched {
+                    chat: chat.into(),
+                    more: true,
+                    outcome: OlderOutcome::ArchivePage,
+                })
+                .unwrap();
+            app.handle_events();
+            assert!(!app.conversations[chat].recovering_history);
+            assert!(commands.try_recv().is_err());
+        }
     }
 
     #[test]

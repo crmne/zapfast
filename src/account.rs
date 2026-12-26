@@ -45,6 +45,8 @@ pub struct Account {
     pub chats: Vec<Chat>,
     pub contacts: HashMap<String, Contact>,
     pub conversations: HashMap<ChatId, Conversation>,
+    /// Counts ChatCleared and ChatRemoved events, even for closed chats.
+    pub history_generations: HashMap<ChatId, u64>,
     pub open_chat: Option<ChatId>,
     /// The background-history state last sent to this account's worker: the
     /// switch and the chat on screen.
@@ -276,6 +278,7 @@ impl Account {
             chats: Vec::new(),
             contacts: HashMap::new(),
             conversations: HashMap::new(),
+            history_generations: HashMap::new(),
             open_chat,
             prefetch_sent: None,
             scroll_chat_into_view: None,
