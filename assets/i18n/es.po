@@ -794,7 +794,7 @@ msgstr "Aún no hay chats"
 
 #: src/ui/chats.rs:1354
 msgid "Use New chat to message a contact or yourself."
-msgstr "Usa Nuevo chat para escribir a un contacto o a ti mismo."
+msgstr "Usa Nuevo chat para escribir a un contacto o enviarte un mensaje."
 
 #: src/ui/chats.rs:1531
 msgid "No locked chats"
@@ -1334,8 +1334,8 @@ msgid ""
 "This message could not be sent, and ZapFast will not retry it. Send it again "
 "yourself."
 msgstr ""
-"No se pudo enviar este mensaje y ZapFast no volverá a intentarlo. Envíalo de "
-"nuevo tú mismo."
+"No se pudo enviar este mensaje y ZapFast no volverá a intentarlo. Tendrás "
+"que enviarlo de nuevo."
 
 #: src/ui/conversation.rs:7715 src/ui/conversation.rs:8268
 #: src/ui/conversation.rs:8933 src/ui/message_info.rs:19
@@ -3228,7 +3228,7 @@ msgstr "Publicar"
 
 #: src/ui/updates.rs:1038
 msgid "Caption"
-msgstr "Título"
+msgstr "Descripción"
 
 #: src/ui/updates.rs:1053
 msgid "Type a status"
@@ -3969,7 +3969,7 @@ msgstr[1] "Se añadieron {count} personas al grupo"
 
 #: src/app.rs:12646
 msgid "For safety, open this file yourself from its folder"
-msgstr "Por seguridad, abre este archivo tú mismo desde su carpeta"
+msgstr "Por seguridad, abre este archivo directamente desde su carpeta"
 
 #: src/app.rs:13040
 msgid "Allow ZapFast in System Settings, under Login Items."
@@ -5461,7 +5461,7 @@ msgstr "Conéctate a WhatsApp para eliminar este mensaje"
 
 #: src/backend/worker.rs:13326
 msgid "Could not clear the pending deletion"
-msgstr "No se pudo borrar la eliminación pendiente"
+msgstr "No se pudo descartar la eliminación pendiente"
 
 #: src/backend/worker.rs:13334
 msgid "Could not read the message to delete"
