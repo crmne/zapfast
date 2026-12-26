@@ -99,7 +99,7 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 # the call stack: signaling, the sans-IO media engine with MLOW and libopus
 # codecs, and the native UDP relay transport.
 whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "voip", "ring"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util", "signal"] }
 # Queue between the call's audio streams and the engine.
 async-channel = "2.5"
 # Opens the WhatsApp WebSocket through a proxy. Both crates are already

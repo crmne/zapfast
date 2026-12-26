@@ -1,0 +1,165 @@
+//! Graceful shutdown on SIGTERM/SIGINT (Unix only).
+//!
+//! A small Tokio task awaits the first SIGTERM or SIGINT, records the
+//! request in an atomic flag, and wakes the shell. The app polls
+//! [`requested`] at the top of every background frame and then takes
+//! the ordinary quit path (`quit_requested` plus viewport close), so
+//! the existing `App::shutdown` teardown (settings flush, draft
+//! flush, backend stop with a bounded wait, file flush) runs exactly
+//! as for a tray quit. As with tray Quit, shutdown is bounded and
+//! best-effort: exit status 0 indicates that the ordinary quit path
+//! finished, not a hard guarantee that every asynchronous backend
+//! write completed before the deadline.
+//!
+//! A second SIGTERM or SIGINT exits the process at once, without
+//! cleanup, so an instance whose main thread has stalled can still
+//! be stopped from a terminal or session manager.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::backend::Waker;
+
+static REQUESTED: AtomicBool = AtomicBool::new(false);
+static INSTALLED: std::sync::Once = std::sync::Once::new();
+
+/// Whether SIGTERM or SIGINT has been received since install.
+pub fn requested() -> bool {
+    REQUESTED.load(Ordering::SeqCst)
+}
+
+/// Await the next SIGTERM or SIGINT on either stream.
+async fn next_signal(
+    terminate: &mut tokio::signal::unix::Signal,
+    interrupt: &mut tokio::signal::unix::Signal,
+) {
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+}
+
+/// Install SIGTERM/SIGINT handling on a dedicated Tokio runtime
+/// thread and wake the shell when a signal arrives. Idempotent;
+/// intended to be called once from `main` before the shell starts.
+/// If setup fails, the OS default signal behaviour is kept and a
+/// warning is logged.
+pub fn install(waker: Waker) {
+    INSTALLED.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("zapfast-signals".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        log::warn!(
+                            "could not start shutdown signal runtime ({error}); \
+                             keeping default SIGTERM/SIGINT"
+                        );
+                        return;
+                    }
+                };
+                runtime.block_on(async move {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    let mut terminate = match signal(SignalKind::terminate()) {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            log::warn!(
+                                "could not listen for SIGTERM ({error}); \
+                                 keeping default SIGTERM/SIGINT"
+                            );
+                            return;
+                        }
+                    };
+                    let mut interrupt = match signal(SignalKind::interrupt()) {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            log::warn!(
+                                "could not listen for SIGINT ({error}); \
+                                 keeping default SIGTERM/SIGINT"
+                            );
+                            return;
+                        }
+                    };
+                    // First signal: record the request and wake the
+                    // shell so the ordinary quit path runs.
+                    next_signal(&mut terminate, &mut interrupt).await;
+                    REQUESTED.store(true, Ordering::SeqCst);
+                    waker.wake();
+                    // Second signal: exit at once. This is the escape
+                    // hatch for a main thread too stalled to poll the
+                    // flag, so no cleanup is attempted here.
+                    next_signal(&mut terminate, &mut interrupt).await;
+                    std::process::exit(0);
+                });
+            });
+        if let Err(error) = spawned {
+            log::warn!(
+                "could not spawn shutdown signal thread ({error}); \
+                 keeping default SIGTERM/SIGINT"
+            );
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    /// A real SIGTERM delivered to a child process that installed
+    /// the handlers records the request there. The child signals
+    /// readiness on stdout first so the parent's kill cannot race
+    /// handler installation.
+    #[test]
+    fn sigterm_records_request_in_child_process() {
+        const CHILD_ENV: &str = "ZAPFAST_TEST_SIGTERM_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            install(Waker::default());
+            println!("ready");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !requested() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::process::exit(if requested() { 0 } else { 3 });
+        }
+        let exe = std::env::current_exe().expect("current test binary");
+        let mut child = Command::new(exe)
+            .env(CHILD_ENV, "1")
+            .args([
+                "--exact",
+                "signal_shutdown::tests::sigterm_records_request_in_child_process",
+                "--nocapture",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn SIGTERM child test");
+        let mut reader = BufReader::new(child.stdout.take().expect("child stdout"));
+        let mut ready = false;
+        let mut seen = Vec::new();
+        for line in (&mut reader).lines() {
+            match line {
+                Ok(line) if line.starts_with("ready") => {
+                    ready = true;
+                    break;
+                }
+                Ok(line) => seen.push(line),
+                Err(_) => break,
+            }
+        }
+        assert!(ready, "child test did not signal readiness: {seen:?}");
+        let killed = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(killed, "could not send SIGTERM to child test");
+        let status = child.wait().expect("wait for SIGTERM child test");
+        drop(reader);
+        assert!(status.success(), "child test exited with {status}");
+    }
+}
