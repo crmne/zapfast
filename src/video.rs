@@ -1462,6 +1462,20 @@ struct Planes<'a> {
     size: (usize, usize),
 }
 
+/// Returns `true` when `plane` covers `rows` rows of `cols` bytes spaced `stride` bytes apart.
+fn plane_fits(plane: &[u8], rows: usize, cols: usize, stride: usize) -> bool {
+    if rows == 0 || cols == 0 {
+        return true;
+    }
+    if stride < cols {
+        return false;
+    }
+    (rows - 1)
+        .checked_mul(stride)
+        .and_then(|last_row| last_row.checked_add(cols))
+        .is_some_and(|needed| plane.len() >= needed)
+}
+
 /// Converts limited-range BT.601 YUV to RGB at `out` size, turned clockwise
 /// by `turns` quarter turns. Scaling happens during the conversion, one
 /// sample per output pixel, so a large video costs about as much as a small
@@ -1470,46 +1484,420 @@ struct Planes<'a> {
 fn convert(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> ColorImage {
     let (width, height) = planes.size;
     let (out_width, out_height) = out;
+    let turns = turns & 3;
     let turned = if turns % 2 == 1 {
         [out_height, out_width]
     } else {
         [out_width, out_height]
     };
-    let scaling = out != planes.size;
-    let mut pixels = vec![egui::Color32::BLACK; out_width * out_height];
-    for oy in 0..out_height {
-        let sy = (oy * height / out_height).min(height - 1);
-        let below = if scaling {
-            (sy + 1).min(height - 1)
-        } else {
-            sy
-        };
-        let luma = &planes.y[sy * planes.strides.0..];
-        let luma_below = &planes.y[below * planes.strides.0..];
-        let u = &planes.u[sy / 2 * planes.strides.1..];
-        let v = &planes.v[sy / 2 * planes.strides.2..];
-        for ox in 0..out_width {
-            let sx = (ox * width / out_width).min(width - 1);
-            let right = if scaling { (sx + 1).min(width - 1) } else { sx };
-            let y = (u32::from(luma[sx])
-                + u32::from(luma[right])
-                + u32::from(luma_below[sx])
-                + u32::from(luma_below[right])
-                + 2)
-                / 4;
-            let (tx, ty) = match turns {
-                1 => (out_height - 1 - oy, ox),
-                2 => (out_width - 1 - ox, out_height - 1 - oy),
-                3 => (oy, out_width - 1 - ox),
-                _ => (ox, oy),
-            };
-            pixels[ty * turned[0] + tx] = rgb(y as i32, i32::from(u[sx / 2]), i32::from(v[sx / 2]));
-        }
+    if out_width == 0 || out_height == 0 {
+        return ColorImage::new(turned, Vec::new());
     }
+    if out_width.checked_mul(out_height).is_none() {
+        return ColorImage::new([0, 0], Vec::new());
+    }
+    if width == 0 || height == 0 {
+        return ColorImage::filled(turned, egui::Color32::BLACK);
+    }
+    let chroma_w = width.div_ceil(2);
+    let chroma_h = height.div_ceil(2);
+    if !plane_fits(planes.y, height, width, planes.strides.0)
+        || !plane_fits(planes.u, chroma_h, chroma_w, planes.strides.1)
+        || !plane_fits(planes.v, chroma_h, chroma_w, planes.strides.2)
+    {
+        return ColorImage::filled(turned, egui::Color32::BLACK);
+    }
+    let pixels = if out == planes.size {
+        convert_unscaled(planes, turns)
+    } else {
+        convert_scaled(planes, out, turns)
+    };
     ColorImage::new(turned, pixels)
 }
 
+fn unscaled_row_planes<'a>(
+    planes: &'a Planes<'a>,
+    oy: usize,
+    width: usize,
+    chroma_w: usize,
+) -> (&'a [u8], &'a [u8], &'a [u8]) {
+    let luma = &planes.y[oy * planes.strides.0..oy * planes.strides.0 + width];
+    let chroma_row = oy / 2;
+    let u = &planes.u[chroma_row * planes.strides.1..chroma_row * planes.strides.1 + chroma_w];
+    let v = &planes.v[chroma_row * planes.strides.2..chroma_row * planes.strides.2 + chroma_w];
+    (luma, u, v)
+}
+
+fn convert_unscaled(planes: &Planes<'_>, turns: u8) -> Vec<egui::Color32> {
+    let (width, height) = planes.size;
+    let chroma_w = width.div_ceil(2);
+    match turns {
+        1 => {
+            let mut pixels = vec![egui::Color32::TRANSPARENT; width * height];
+            for oy in 0..height {
+                let (luma, u, v) = unscaled_row_planes(planes, oy, width, chroma_w);
+                let col = height - 1 - oy;
+                let (luma_pairs, luma_rem) = luma.as_chunks::<2>();
+                for (pair_idx, ((&[y0, y1], &u_val), &v_val)) in
+                    luma_pairs.iter().zip(u).zip(v).enumerate()
+                {
+                    let (r_uv, g_uv, b_uv) = chroma_offsets(u_val, v_val);
+                    let ox = pair_idx * 2;
+                    pixels[ox * height + col] = rgb_from_offsets(i32::from(y0), r_uv, g_uv, b_uv);
+                    pixels[(ox + 1) * height + col] =
+                        rgb_from_offsets(i32::from(y1), r_uv, g_uv, b_uv);
+                }
+                if let Some(&y_last) = luma_rem.first() {
+                    let idx = luma_pairs.len();
+                    let (r_uv, g_uv, b_uv) = chroma_offsets(u[idx], v[idx]);
+                    pixels[(width - 1) * height + col] =
+                        rgb_from_offsets(i32::from(y_last), r_uv, g_uv, b_uv);
+                }
+            }
+            pixels
+        }
+        2 => {
+            let mut pixels = Vec::with_capacity(width * height);
+            for oy in (0..height).rev() {
+                let (luma, u, v) = unscaled_row_planes(planes, oy, width, chroma_w);
+                let (luma_pairs, luma_rem) = luma.as_chunks::<2>();
+                if let Some(&y_last) = luma_rem.first() {
+                    let idx = luma_pairs.len();
+                    let (r_uv, g_uv, b_uv) = chroma_offsets(u[idx], v[idx]);
+                    pixels.push(rgb_from_offsets(i32::from(y_last), r_uv, g_uv, b_uv));
+                }
+                for ((&[y0, y1], &u_val), &v_val) in luma_pairs
+                    .iter()
+                    .zip(&u[..luma_pairs.len()])
+                    .zip(&v[..luma_pairs.len()])
+                    .rev()
+                {
+                    let (r_uv, g_uv, b_uv) = chroma_offsets(u_val, v_val);
+                    pixels.push(rgb_from_offsets(i32::from(y1), r_uv, g_uv, b_uv));
+                    pixels.push(rgb_from_offsets(i32::from(y0), r_uv, g_uv, b_uv));
+                }
+            }
+            pixels
+        }
+        3 => {
+            let mut pixels = vec![egui::Color32::TRANSPARENT; width * height];
+            for oy in 0..height {
+                let (luma, u, v) = unscaled_row_planes(planes, oy, width, chroma_w);
+                let (luma_pairs, luma_rem) = luma.as_chunks::<2>();
+                for (pair_idx, ((&[y0, y1], &u_val), &v_val)) in
+                    luma_pairs.iter().zip(u).zip(v).enumerate()
+                {
+                    let (r_uv, g_uv, b_uv) = chroma_offsets(u_val, v_val);
+                    let ox = pair_idx * 2;
+                    pixels[(width - 1 - ox) * height + oy] =
+                        rgb_from_offsets(i32::from(y0), r_uv, g_uv, b_uv);
+                    pixels[(width - 2 - ox) * height + oy] =
+                        rgb_from_offsets(i32::from(y1), r_uv, g_uv, b_uv);
+                }
+                if let Some(&y_last) = luma_rem.first() {
+                    let idx = luma_pairs.len();
+                    let (r_uv, g_uv, b_uv) = chroma_offsets(u[idx], v[idx]);
+                    pixels[oy] = rgb_from_offsets(i32::from(y_last), r_uv, g_uv, b_uv);
+                }
+            }
+            pixels
+        }
+        _ => {
+            let mut pixels = Vec::with_capacity(width * height);
+            for oy in 0..height {
+                let (luma, u, v) = unscaled_row_planes(planes, oy, width, chroma_w);
+                convert_row_unscaled(luma, u, v, &mut pixels);
+            }
+            pixels
+        }
+    }
+}
+
+fn convert_row_unscaled(luma: &[u8], u: &[u8], v: &[u8], dst: &mut Vec<egui::Color32>) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        convert_row_unscaled_neon(luma, u, v, dst);
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        convert_row_unscaled_scalar(luma, u, v, dst);
+    }
+}
+
+fn convert_row_unscaled_scalar(luma: &[u8], u: &[u8], v: &[u8], dst: &mut Vec<egui::Color32>) {
+    let (luma_pairs, luma_rem) = luma.as_chunks::<2>();
+    for ((&[y0, y1], &u_val), &v_val) in luma_pairs.iter().zip(u).zip(v) {
+        let (r_uv, g_uv, b_uv) = chroma_offsets(u_val, v_val);
+        dst.push(rgb_from_offsets(i32::from(y0), r_uv, g_uv, b_uv));
+        dst.push(rgb_from_offsets(i32::from(y1), r_uv, g_uv, b_uv));
+    }
+    if let Some(&y_last) = luma_rem.first() {
+        let idx = luma_pairs.len();
+        let (r_uv, g_uv, b_uv) = chroma_offsets(u[idx], v[idx]);
+        dst.push(rgb_from_offsets(i32::from(y_last), r_uv, g_uv, b_uv));
+    }
+}
+
+/// Converts one unscaled BT.601 YUV 4:2:0 row to RGBA using AArch64 NEON, matching the scalar
+/// fixed-point arithmetic bit-for-bit (`vqrshrn_n_s32::<8>` performs `(x + 128) >> 8` and
+/// `vqmovun_s16` saturates to `0..=255`).
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn convert_row_unscaled_neon(luma: &[u8], u: &[u8], v: &[u8], dst: &mut Vec<egui::Color32>) {
+    use std::arch::aarch64::{
+        uint8x16x4_t, vaddq_s32, vcombine_s16, vcombine_u8, vdup_n_s16, vdupq_n_s16, vdupq_n_u8,
+        vget_high_s16, vget_high_u8, vget_low_s16, vget_low_u8, vld1_u8, vld1q_u8, vmlal_s16,
+        vmovl_u8, vmull_s16, vqmovun_s16, vqrshrn_n_s32, vreinterpretq_s16_u16, vst4q_u8,
+        vsubq_s16, vzip1q_s32, vzip2q_s32,
+    };
+
+    const {
+        assert!(std::mem::size_of::<egui::Color32>() == 4);
+        assert!(std::mem::align_of::<egui::Color32>() == 4);
+        // SAFETY: size (4) and alignment (4) checked above; `[u8; 4]` has no invalid bit patterns.
+        let sample: [u8; 4] = unsafe {
+            std::mem::transmute::<egui::Color32, [u8; 4]>(egui::Color32::from_rgb(0x11, 0x22, 0x33))
+        };
+        assert!(sample[0] == 0x11 && sample[1] == 0x22 && sample[2] == 0x33 && sample[3] == 0xFF);
+    }
+
+    let width = luma.len();
+    let chunks = width / 16;
+    let simd_w = chunks * 16;
+    if chunks > 0 {
+        let chroma_w = chunks * 8;
+        assert!(u.len() >= chroma_w);
+        assert!(v.len() >= chroma_w);
+        dst.reserve(width);
+        let old_len = dst.len();
+        let spare = dst.spare_capacity_mut();
+        assert!(spare.len() >= simd_w);
+
+        let mut y_ptr = luma.as_ptr();
+        let mut u_ptr = u.as_ptr();
+        let mut v_ptr = v.as_ptr();
+        let mut dst_ptr = spare.as_mut_ptr().cast::<u8>();
+
+        // SAFETY: `luma` holds at least `chunks * 16` readable bytes, `u` and `v` each hold at
+        // least `chunks * 8` readable bytes, and `spare` holds at least `chunks * 16` writable
+        // `MaybeUninit<Color32>` slots (`chunks * 64` bytes). `Color32` is a `#[repr(C)]` wrapper
+        // over `[u8; 4]` in `[r, g, b, a]` order (verified above), so storing opaque RGBA bytes
+        // via `vst4q_u8` initializes `simd_w` valid `Color32` elements before `set_len`.
+        unsafe {
+            let c16 = vdupq_n_s16(16);
+            let c128 = vdupq_n_s16(128);
+            let k_y = vdup_n_s16(298);
+            let k_rv = vdup_n_s16(409);
+            let k_gu = vdup_n_s16(-100);
+            let k_gv = vdup_n_s16(-208);
+            let k_bu = vdup_n_s16(516);
+            let alpha = vdupq_n_u8(255);
+
+            for _ in 0..chunks {
+                let y16 = vld1q_u8(y_ptr);
+                let u8v = vld1_u8(u_ptr);
+                let v8v = vld1_u8(v_ptr);
+
+                let y_lo = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(y16))), c16);
+                let y_hi = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(y16))), c16);
+                let d = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(u8v)), c128);
+                let e = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(v8v)), c128);
+
+                let d_lo = vget_low_s16(d);
+                let d_hi = vget_high_s16(d);
+                let e_lo = vget_low_s16(e);
+                let e_hi = vget_high_s16(e);
+
+                // Compute chroma contributions once per 4:2:0 pair, then duplicate with vzip.
+                let rv_lo = vmull_s16(e_lo, k_rv);
+                let rv_hi = vmull_s16(e_hi, k_rv);
+                let gv_lo = vmlal_s16(vmull_s16(d_lo, k_gu), e_lo, k_gv);
+                let gv_hi = vmlal_s16(vmull_s16(d_hi, k_gu), e_hi, k_gv);
+                let bu_lo = vmull_s16(d_lo, k_bu);
+                let bu_hi = vmull_s16(d_hi, k_bu);
+
+                let c0 = vmull_s16(vget_low_s16(y_lo), k_y);
+                let c1 = vmull_s16(vget_high_s16(y_lo), k_y);
+                let c2 = vmull_s16(vget_low_s16(y_hi), k_y);
+                let c3 = vmull_s16(vget_high_s16(y_hi), k_y);
+
+                let r0 = vqrshrn_n_s32::<8>(vaddq_s32(c0, vzip1q_s32(rv_lo, rv_lo)));
+                let r1 = vqrshrn_n_s32::<8>(vaddq_s32(c1, vzip2q_s32(rv_lo, rv_lo)));
+                let r2 = vqrshrn_n_s32::<8>(vaddq_s32(c2, vzip1q_s32(rv_hi, rv_hi)));
+                let r3 = vqrshrn_n_s32::<8>(vaddq_s32(c3, vzip2q_s32(rv_hi, rv_hi)));
+
+                let g0 = vqrshrn_n_s32::<8>(vaddq_s32(c0, vzip1q_s32(gv_lo, gv_lo)));
+                let g1 = vqrshrn_n_s32::<8>(vaddq_s32(c1, vzip2q_s32(gv_lo, gv_lo)));
+                let g2 = vqrshrn_n_s32::<8>(vaddq_s32(c2, vzip1q_s32(gv_hi, gv_hi)));
+                let g3 = vqrshrn_n_s32::<8>(vaddq_s32(c3, vzip2q_s32(gv_hi, gv_hi)));
+
+                let b0 = vqrshrn_n_s32::<8>(vaddq_s32(c0, vzip1q_s32(bu_lo, bu_lo)));
+                let b1 = vqrshrn_n_s32::<8>(vaddq_s32(c1, vzip2q_s32(bu_lo, bu_lo)));
+                let b2 = vqrshrn_n_s32::<8>(vaddq_s32(c2, vzip1q_s32(bu_hi, bu_hi)));
+                let b3 = vqrshrn_n_s32::<8>(vaddq_s32(c3, vzip2q_s32(bu_hi, bu_hi)));
+
+                let r = vcombine_u8(
+                    vqmovun_s16(vcombine_s16(r0, r1)),
+                    vqmovun_s16(vcombine_s16(r2, r3)),
+                );
+                let g = vcombine_u8(
+                    vqmovun_s16(vcombine_s16(g0, g1)),
+                    vqmovun_s16(vcombine_s16(g2, g3)),
+                );
+                let b = vcombine_u8(
+                    vqmovun_s16(vcombine_s16(b0, b1)),
+                    vqmovun_s16(vcombine_s16(b2, b3)),
+                );
+
+                vst4q_u8(dst_ptr, uint8x16x4_t(r, g, b, alpha));
+
+                y_ptr = y_ptr.add(16);
+                u_ptr = u_ptr.add(8);
+                v_ptr = v_ptr.add(8);
+                dst_ptr = dst_ptr.add(64);
+            }
+            dst.set_len(old_len + simd_w);
+        }
+    }
+    if simd_w < width {
+        convert_row_unscaled_scalar(&luma[simd_w..], &u[chunks * 8..], &v[chunks * 8..], dst);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScaleCol {
+    sx: u32,
+    right: u32,
+    cx: u32,
+}
+
+fn with_scale_cols<R>(width: usize, out_width: usize, f: impl FnOnce(&[ScaleCol]) -> R) -> R {
+    const STACK_COLS: usize = 2048;
+    let make = |ox: usize| {
+        let sx = (ox * width / out_width).min(width - 1);
+        ScaleCol {
+            sx: sx as u32,
+            right: (sx + 1).min(width - 1) as u32,
+            cx: (sx / 2) as u32,
+        }
+    };
+    if out_width <= STACK_COLS {
+        let mut stack = [ScaleCol {
+            sx: 0,
+            right: 0,
+            cx: 0,
+        }; STACK_COLS];
+        for (ox, col) in stack[..out_width].iter_mut().enumerate() {
+            *col = make(ox);
+        }
+        f(&stack[..out_width])
+    } else {
+        let cols: Vec<ScaleCol> = (0..out_width).map(make).collect();
+        f(&cols)
+    }
+}
+
+fn scaled_row_planes<'a>(
+    planes: &'a Planes<'a>,
+    out_height: usize,
+    oy: usize,
+    chroma_w: usize,
+) -> (&'a [u8], &'a [u8], &'a [u8], &'a [u8]) {
+    let (width, height) = planes.size;
+    let sy = (oy * height / out_height).min(height - 1);
+    let below = (sy + 1).min(height - 1);
+    let luma = &planes.y[sy * planes.strides.0..sy * planes.strides.0 + width];
+    let luma_below = &planes.y[below * planes.strides.0..below * planes.strides.0 + width];
+    let chroma_row = sy / 2;
+    let u = &planes.u[chroma_row * planes.strides.1..chroma_row * planes.strides.1 + chroma_w];
+    let v = &planes.v[chroma_row * planes.strides.2..chroma_row * planes.strides.2 + chroma_w];
+    (luma, luma_below, u, v)
+}
+
+fn convert_scaled(planes: &Planes<'_>, out: (usize, usize), turns: u8) -> Vec<egui::Color32> {
+    let (width, _) = planes.size;
+    let (out_width, out_height) = out;
+    let chroma_w = width.div_ceil(2);
+    let sample_pixel = |col: ScaleCol, luma: &[u8], luma_below: &[u8], u: &[u8], v: &[u8]| {
+        let sx = col.sx as usize;
+        let right = col.right as usize;
+        let cx = col.cx as usize;
+        let y = (u32::from(luma[sx])
+            + u32::from(luma[right])
+            + u32::from(luma_below[sx])
+            + u32::from(luma_below[right])
+            + 2)
+            >> 2;
+        let (r_uv, g_uv, b_uv) = chroma_offsets(u[cx], v[cx]);
+        rgb_from_offsets(y as i32, r_uv, g_uv, b_uv)
+    };
+    with_scale_cols(width, out_width, |cols| match turns {
+        1 => {
+            let mut pixels = vec![egui::Color32::TRANSPARENT; out_width * out_height];
+            for oy in 0..out_height {
+                let (luma, luma_below, u, v) = scaled_row_planes(planes, out_height, oy, chroma_w);
+                let col_dst = out_height - 1 - oy;
+                for (ox, &col) in cols.iter().enumerate() {
+                    pixels[ox * out_height + col_dst] = sample_pixel(col, luma, luma_below, u, v);
+                }
+            }
+            pixels
+        }
+        2 => {
+            let mut pixels = Vec::with_capacity(out_width * out_height);
+            for oy in (0..out_height).rev() {
+                let (luma, luma_below, u, v) = scaled_row_planes(planes, out_height, oy, chroma_w);
+                pixels.extend(
+                    cols.iter()
+                        .rev()
+                        .map(|&col| sample_pixel(col, luma, luma_below, u, v)),
+                );
+            }
+            pixels
+        }
+        3 => {
+            let mut pixels = vec![egui::Color32::TRANSPARENT; out_width * out_height];
+            for oy in 0..out_height {
+                let (luma, luma_below, u, v) = scaled_row_planes(planes, out_height, oy, chroma_w);
+                for (ox, &col) in cols.iter().enumerate() {
+                    pixels[(out_width - 1 - ox) * out_height + oy] =
+                        sample_pixel(col, luma, luma_below, u, v);
+                }
+            }
+            pixels
+        }
+        _ => {
+            let mut pixels = Vec::with_capacity(out_width * out_height);
+            for oy in 0..out_height {
+                let (luma, luma_below, u, v) = scaled_row_planes(planes, out_height, oy, chroma_w);
+                pixels.extend(
+                    cols.iter()
+                        .map(|&col| sample_pixel(col, luma, luma_below, u, v)),
+                );
+            }
+            pixels
+        }
+    })
+}
+
+#[inline(always)]
+fn chroma_offsets(u: u8, v: u8) -> (i32, i32, i32) {
+    let d = i32::from(u) - 128;
+    let e = i32::from(v) - 128;
+    (409 * e + 128, -100 * d - 208 * e + 128, 516 * d + 128)
+}
+
+#[inline(always)]
+fn rgb_from_offsets(y: i32, r_uv: i32, g_uv: i32, b_uv: i32) -> egui::Color32 {
+    let c = 298 * (y - 16);
+    egui::Color32::from_rgb(
+        ((c + r_uv) >> 8).clamp(0, 255) as u8,
+        ((c + g_uv) >> 8).clamp(0, 255) as u8,
+        ((c + b_uv) >> 8).clamp(0, 255) as u8,
+    )
+}
+
 /// One limited-range BT.601 pixel in RGB.
+#[cfg(test)]
 fn rgb(y: i32, u: i32, v: i32) -> egui::Color32 {
     let (c, d, e) = (298 * (y - 16), u - 128, v - 128);
     let channel = |value: i32| ((value + 128) >> 8).clamp(0, 255) as u8;
@@ -2208,5 +2596,336 @@ mod tests {
             (missing - 1.0).abs() < 0.05,
             "a second in left {missing} s less"
         );
+    }
+
+    #[test]
+    fn unscaled_conversion_matches_scalar_across_widths_heights_strides_and_boundaries() {
+        let boundaries: &[u8] = &[0, 16, 128, 235, 240, 255];
+
+        // Direct row-level parity between SIMD/dispatch and scalar across all 216 boundary triples.
+        let mut row_y = Vec::new();
+        let mut row_u = Vec::new();
+        let mut row_v = Vec::new();
+        for &y_val in boundaries {
+            for &u_val in boundaries {
+                for &v_val in boundaries {
+                    row_y.push(y_val);
+                    row_y.push(y_val.wrapping_add(1));
+                    row_u.push(u_val);
+                    row_v.push(v_val);
+                }
+            }
+        }
+        let mut fast = Vec::with_capacity(row_y.len());
+        let mut scalar = Vec::with_capacity(row_y.len());
+        convert_row_unscaled(&row_y, &row_u, &row_v, &mut fast);
+        convert_row_unscaled_scalar(&row_y, &row_u, &row_v, &mut scalar);
+        assert_eq!(fast, scalar);
+
+        // Full convert() parity across odd/SIMD-boundary widths, odd/even heights, and padded strides.
+        for width in [1usize, 2, 3, 15, 16, 17, 31, 32, 33, 47, 64, 65] {
+            for height in [1usize, 3, 4] {
+                let y_stride = width + 7;
+                let chroma_w = width.div_ceil(2);
+                let c_stride = chroma_w + 5;
+                let chroma_h = height.div_ceil(2);
+                let mut y = vec![0xA5u8; y_stride * height];
+                let mut u = vec![0x5Au8; c_stride * chroma_h];
+                let mut v = vec![0x3Cu8; c_stride * chroma_h];
+                for row in 0..height {
+                    for col in 0..width {
+                        let idx = row * width + col;
+                        y[row * y_stride + col] = if idx < boundaries.len() {
+                            boundaries[idx]
+                        } else {
+                            ((row * 17 + col * 11) & 0xFF) as u8
+                        };
+                    }
+                }
+                for crow in 0..chroma_h {
+                    for ccol in 0..chroma_w {
+                        let idx = crow * chroma_w + ccol;
+                        u[crow * c_stride + ccol] = if idx < boundaries.len() {
+                            boundaries[idx]
+                        } else {
+                            ((crow * 29 + ccol * 13 + 31) & 0xFF) as u8
+                        };
+                        v[crow * c_stride + ccol] = if idx < boundaries.len() {
+                            boundaries[(idx + 2) % boundaries.len()]
+                        } else {
+                            ((crow * 19 + ccol * 23 + 97) & 0xFF) as u8
+                        };
+                    }
+                }
+                let planes = Planes {
+                    y: &y,
+                    u: &u,
+                    v: &v,
+                    strides: (y_stride, c_stride, c_stride),
+                    size: (width, height),
+                };
+                let image = convert(&planes, (width, height), 0);
+                assert_eq!(image.resolution(), [width, height]);
+                let pixels = image.pixels();
+                for row in 0..height {
+                    let crow = row / 2;
+                    for col in 0..width {
+                        let expected = rgb(
+                            i32::from(y[row * y_stride + col]),
+                            i32::from(u[crow * c_stride + col / 2]),
+                            i32::from(v[crow * c_stride + col / 2]),
+                        );
+                        assert_eq!(
+                            pixels[row * width + col],
+                            expected,
+                            "mismatch at ({col}, {row}) for {width}x{height}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_and_scaled_conversions_match_reference() {
+        let (width, height) = (17usize, 5usize);
+        let (y_stride, c_stride) = (24usize, 12usize);
+        let chroma_w = width.div_ceil(2);
+        let chroma_h = height.div_ceil(2);
+        let mut y = vec![0u8; y_stride * height];
+        let mut u = vec![0u8; c_stride * chroma_h];
+        let mut v = vec![0u8; c_stride * chroma_h];
+        for row in 0..height {
+            for col in 0..width {
+                y[row * y_stride + col] = ((row * 31 + col * 13 + 16) & 0xFF) as u8;
+            }
+        }
+        for crow in 0..chroma_h {
+            for ccol in 0..chroma_w {
+                u[crow * c_stride + ccol] = ((crow * 43 + ccol * 17 + 40) & 0xFF) as u8;
+                v[crow * c_stride + ccol] = ((crow * 23 + ccol * 29 + 90) & 0xFF) as u8;
+            }
+        }
+        let planes = Planes {
+            y: &y,
+            u: &u,
+            v: &v,
+            strides: (y_stride, c_stride, c_stride),
+            size: (width, height),
+        };
+        // Unscaled, downscaled, and upscaled across all 4 quarter turns (plus wraparound).
+        for out in [(width, height), (7, 4), (25, 9)] {
+            let (out_w, out_h) = out;
+            let scaling = out != (width, height);
+            for turns in 0..6u8 {
+                let image = convert(&planes, out, turns);
+                let norm = turns & 3;
+                let turned = if norm % 2 == 1 {
+                    [out_h, out_w]
+                } else {
+                    [out_w, out_h]
+                };
+                assert_eq!(image.resolution(), turned);
+                let mut expected = vec![egui::Color32::BLACK; out_w * out_h];
+                for oy in 0..out_h {
+                    let sy = if scaling {
+                        (oy * height / out_h).min(height - 1)
+                    } else {
+                        oy
+                    };
+                    let below = (sy + 1).min(height - 1);
+                    for ox in 0..out_w {
+                        let sx = if scaling {
+                            (ox * width / out_w).min(width - 1)
+                        } else {
+                            ox
+                        };
+                        let y_val = if scaling {
+                            let right = (sx + 1).min(width - 1);
+                            ((u32::from(y[sy * y_stride + sx])
+                                + u32::from(y[sy * y_stride + right])
+                                + u32::from(y[below * y_stride + sx])
+                                + u32::from(y[below * y_stride + right])
+                                + 2)
+                                / 4) as i32
+                        } else {
+                            i32::from(y[sy * y_stride + sx])
+                        };
+                        let (tx, ty) = match norm {
+                            1 => (out_h - 1 - oy, ox),
+                            2 => (out_w - 1 - ox, out_h - 1 - oy),
+                            3 => (oy, out_w - 1 - ox),
+                            _ => (ox, oy),
+                        };
+                        expected[ty * turned[0] + tx] = rgb(
+                            y_val,
+                            i32::from(u[sy / 2 * c_stride + sx / 2]),
+                            i32::from(v[sy / 2 * c_stride + sx / 2]),
+                        );
+                    }
+                }
+                assert_eq!(
+                    image.pixels(),
+                    expected.as_slice(),
+                    "mismatch for out={out:?} turns={turns}"
+                );
+            }
+        }
+
+        // Degenerate zero-sized inputs return empty/black cleanly without panicking.
+        assert_eq!(convert(&planes, (0, 4), 0).resolution(), [0, 4]);
+        let empty = Planes {
+            y: &[],
+            u: &[],
+            v: &[],
+            strides: (0, 0, 0),
+            size: (0, 0),
+        };
+        let black = convert(&empty, (2, 2), 1);
+        assert_eq!(black.resolution(), [2, 2]);
+        assert!(black.pixels().iter().all(|&p| p == egui::Color32::BLACK));
+    }
+
+    #[test]
+    fn convert_rejects_short_planes_invalid_strides_and_overflow_without_panicking() {
+        let y = [100u8; 16];
+        let u = [128u8; 4];
+        let v = [128u8; 4];
+
+        let bad_cases = [
+            // Short Y, U, and V slices.
+            Planes {
+                y: &y[..15],
+                u: &u,
+                v: &v,
+                strides: (4, 2, 2),
+                size: (4, 4),
+            },
+            Planes {
+                y: &y,
+                u: &u[..3],
+                v: &v,
+                strides: (4, 2, 2),
+                size: (4, 4),
+            },
+            Planes {
+                y: &y,
+                u: &u,
+                v: &v[..3],
+                strides: (4, 2, 2),
+                size: (4, 4),
+            },
+            // Stride narrower than width / chroma width.
+            Planes {
+                y: &y,
+                u: &u,
+                v: &v,
+                strides: (3, 2, 2),
+                size: (4, 4),
+            },
+            Planes {
+                y: &y,
+                u: &u,
+                v: &v,
+                strides: (4, 1, 2),
+                size: (4, 4),
+            },
+            Planes {
+                y: &y,
+                u: &u,
+                v: &v,
+                strides: (4, 2, 1),
+                size: (4, 4),
+            },
+            // Overflowing strides.
+            Planes {
+                y: &y,
+                u: &u,
+                v: &v,
+                strides: (usize::MAX, 2, 2),
+                size: (4, 4),
+            },
+            Planes {
+                y: &y,
+                u: &u,
+                v: &v,
+                strides: (4, usize::MAX, 2),
+                size: (4, 4),
+            },
+            Planes {
+                y: &y,
+                u: &u,
+                v: &v,
+                strides: (4, 2, usize::MAX),
+                size: (4, 4),
+            },
+        ];
+
+        for planes in bad_cases {
+            for out in [(4usize, 4usize), (2, 2)] {
+                for turns in 0..4u8 {
+                    let image = convert(&planes, out, turns);
+                    let expected_res = if turns % 2 == 1 {
+                        [out.1, out.0]
+                    } else {
+                        [out.0, out.1]
+                    };
+                    assert_eq!(image.resolution(), expected_res);
+                    assert!(image.pixels().iter().all(|&p| p == egui::Color32::BLACK));
+                }
+            }
+        }
+
+        // Overflowing output dimensions return an empty image without panicking.
+        let valid = Planes {
+            y: &y,
+            u: &u,
+            v: &v,
+            strides: (4, 2, 2),
+            size: (4, 4),
+        };
+        let overflow = convert(&valid, (usize::MAX, 2), 0);
+        assert_eq!(overflow.resolution(), [0, 0]);
+        assert!(overflow.pixels().is_empty());
+    }
+
+    #[test]
+    fn scaled_conversion_handles_widths_beyond_stack_column_table() {
+        // Exercises the >2048 heap fallback in `with_scale_cols`.
+        let (width, height) = (2052usize, 2usize);
+        let (out_w, out_h) = (2050usize, 2usize);
+        let chroma_w = width / 2;
+        let y: Vec<u8> = (0..width * height)
+            .map(|i| ((i * 13 + 16) & 0xFF) as u8)
+            .collect();
+        let u: Vec<u8> = (0..chroma_w).map(|c| ((c * 7 + 40) & 0xFF) as u8).collect();
+        let v: Vec<u8> = (0..chroma_w)
+            .map(|c| ((c * 11 + 90) & 0xFF) as u8)
+            .collect();
+        let planes = Planes {
+            y: &y,
+            u: &u,
+            v: &v,
+            strides: (width, chroma_w, chroma_w),
+            size: (width, height),
+        };
+        let image = convert(&planes, (out_w, out_h), 0);
+        assert_eq!(image.resolution(), [out_w, out_h]);
+        for oy in 0..out_h {
+            let sy = (oy * height / out_h).min(height - 1);
+            let below = (sy + 1).min(height - 1);
+            for ox in [0, 1, 1024, 2048, 2049] {
+                let sx = (ox * width / out_w).min(width - 1);
+                let right = (sx + 1).min(width - 1);
+                let y_val = ((u32::from(y[sy * width + sx])
+                    + u32::from(y[sy * width + right])
+                    + u32::from(y[below * width + sx])
+                    + u32::from(y[below * width + right])
+                    + 2)
+                    / 4) as i32;
+                let expected = rgb(y_val, i32::from(u[sx / 2]), i32::from(v[sx / 2]));
+                assert_eq!(image.pixels()[oy * out_w + ox], expected);
+            }
+        }
     }
 }
