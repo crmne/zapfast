@@ -767,7 +767,9 @@ call** and a hang-up button, and you can read and write in any chat meanwhile.
 Clicking the banner itself (the peer and duration area, not the hang-up
 button) also returns to the call.
 Escape does the same, and leaves full screen first. Only hanging up ends a
-call; closing the window to the tray keeps it running. A call you hang up or
+call; closing the window to the tray keeps it running. The computer does not go
+to sleep by itself during a call, and the screen stays on in a video call.
+Closing the lid or choosing to suspend still puts it to sleep. A call you hang up or
 decline leaves the screen at once; one the other side ends, declines, or
 misses, or one that could not connect, says so for a second and a half.
 
