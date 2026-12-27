@@ -1550,7 +1550,7 @@ pub async fn run(
         older_serial: 0,
         late_older: VecDeque::new(),
         cleared_older: BTreeMap::new(),
-        expired_clears: HashSet::new(),
+        expired_clears: HashMap::new(),
         older_ids_match: false,
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
@@ -2153,9 +2153,9 @@ struct Worker {
     /// Keep identities across a clear only through the send and answer
     /// windows. Untagged replies consume the oldest serial first.
     cleared_older: BTreeMap<u64, ClearedOlder>,
-    /// After the id window closes, coalesce unanswered clears to one
-    /// ambiguous turn per chat. Exact matches still take priority.
-    expired_clears: HashSet<ChatId>,
+    /// Once send callbacks have expired, keep only the number of replies
+    /// still possible per chat. Exact matches always take priority.
+    expired_clears: HashMap<ChatId, usize>,
     /// Whether an answer has carried the id of the request it answers. Until
     /// one has, an answer with an unknown id is still matched by its chat.
     older_ids_match: bool,
@@ -8342,37 +8342,46 @@ impl Worker {
                         });
                         continue;
                     }
-                    let outcome = self.show_older_page(&chat, request.before, count);
+                    let mut outcome = self.show_older_page(&chat, request.before, count);
+                    if outcome == OlderOutcome::Delivered
+                        && request.purpose == HistoryPurpose::Recovery
+                        && session.is_some()
+                        && request.request.as_deref() == session
+                    {
+                        outcome = OlderOutcome::DeliveredFromCursor;
+                    }
                     self.emit(Event::OlderFetched {
                         chat,
                         more,
                         outcome,
                     });
                 }
-                AnswerOwner::Cleared => continue,
-                AnswerOwner::PossiblyCleared => {
-                    // A matching id still takes precedence until the deadline.
-                    // Without one, even an empty page could be the current
-                    // request's only answer, regardless of queue eviction.
-                    let Some(pending) = self.pending_older.get_mut(&chat) else {
-                        continue;
-                    };
-                    if count == 0 {
-                        pending.defer_until_deadline = true;
-                        continue;
+                AnswerOwner::Cleared | AnswerOwner::PossiblyCleared => {
+                    // Only an ambiguous page can be evidence for a pending
+                    // request. Any surviving rows invalidate local paging,
+                    // even if nobody is waiting for the phone anymore.
+                    if owner == AnswerOwner::PossiblyCleared
+                        && let Some(pending) = self.pending_older.get_mut(&chat)
+                    {
+                        if count == 0 {
+                            pending.defer_until_deadline = true;
+                        } else {
+                            pending.fallback_more = Some(more);
+                            if pending.purpose == HistoryPurpose::Prefetch {
+                                pending.defer_until_deadline = true;
+                            } else {
+                                let before = pending.before.clone();
+                                self.show_older_page(&chat, before, count);
+                            }
+                        }
                     }
-                    pending.fallback_more = Some(more);
-                    if pending.purpose == HistoryPurpose::Prefetch {
-                        pending.defer_until_deadline = true;
-                    } else {
-                        let before = pending.before.clone();
-                        self.show_older_page(&chat, before, count);
+                    if count > 0 {
+                        self.emit(Event::OlderFetched {
+                            chat,
+                            more: true,
+                            outcome: OlderOutcome::Silent,
+                        });
                     }
-                    self.emit(Event::OlderFetched {
-                        chat,
-                        more: true,
-                        outcome: OlderOutcome::Silent,
-                    });
                 }
                 AnswerOwner::Late(index) => {
                     if let Some(late) = self.late_older.remove(index) {
@@ -8456,7 +8465,11 @@ impl Worker {
             self.cleared_older.remove(&serial);
             return AnswerOwner::PossiblyCleared;
         }
-        if self.expired_clears.remove(chat) {
+        if let Some(remaining) = self.expired_clears.get_mut(chat) {
+            *remaining -= 1;
+            if *remaining == 0 {
+                self.expired_clears.remove(chat);
+            }
             return AnswerOwner::PossiblyCleared;
         }
         if let Some(pending) = self.pending_older.get_mut(chat) {
@@ -8564,7 +8577,7 @@ impl Worker {
             if old.expires > now {
                 return true;
             }
-            self.expired_clears.insert(old.chat.clone());
+            *self.expired_clears.entry(old.chat.clone()).or_default() += 1;
             false
         });
     }
@@ -8723,7 +8736,7 @@ impl Worker {
                     self.emit(Event::OlderFetched {
                         chat,
                         more: true,
-                        outcome: OlderOutcome::ArchivePage,
+                        outcome: OlderOutcome::DeliveredFromCursor,
                     });
                     return;
                 }
@@ -25684,7 +25697,7 @@ mod receipt_tests {
             older_serial: 0,
             late_older: VecDeque::new(),
             cleared_older: BTreeMap::new(),
-            expired_clears: HashSet::new(),
+            expired_clears: HashMap::new(),
             older_ids_match: false,
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
@@ -34673,7 +34686,7 @@ mod older_history_tests {
         worker.older_timeouts.insert(CHAT.into(), 2);
         asked(&mut worker, true, false, 2, Some("fresh"));
         worker.answer_older(vec![(CHAT.into(), 1, Some(false))], Some("old"));
-        assert!(drain(&events).is_empty());
+        assert_eq!(silences(&drain(&events)), [true]);
         assert_eq!(worker.older_timeouts[CHAT], 2);
         assert_eq!(worker.pending_older[CHAT].serial, 2);
         worker.answer_older(vec![(CHAT.into(), 1, Some(true))], Some("fresh"));
@@ -34727,6 +34740,51 @@ mod older_history_tests {
         assert!(worker.pending_older[CHAT].defer_until_deadline);
         worker.fetch_older(CHAT.into(), HistoryPurpose::Recovery);
         assert!(!worker.pending_older[CHAT].defer_until_deadline);
+    }
+
+    #[test]
+    fn multiple_expired_clears_protect_each_reply_and_invalidate_local_paging() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        for serial in 1..=3 {
+            asked(&mut worker, true, false, serial, Some("old"));
+            worker.retire_chat_history(CHAT);
+        }
+        for old in worker.cleared_older.values_mut() {
+            old.expires = Instant::now();
+        }
+        worker.answer_older(vec![(CHAT.into(), 1, Some(false))], None);
+        let saved = drain(&events);
+        assert_eq!(silences(&saved), [true]);
+        assert_eq!(fetched(&saved), Some(true));
+        asked(&mut worker, true, false, 4, Some("fresh"));
+        for _ in 0..2 {
+            worker.answer_older(vec![(CHAT.into(), 0, None)], None);
+            assert_eq!(worker.pending_older[CHAT].serial, 4);
+        }
+        assert!(worker.expired_clears.is_empty());
+        worker.answer_older(vec![(CHAT.into(), 0, None)], Some("fresh"));
+        assert!(worker.pending_older.is_empty());
+    }
+
+    #[test]
+    fn a_tagged_retry_credits_its_own_cursor_after_a_late_duplicate() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        waiting(&mut worker, true);
+        worker.expire_older_requests();
+        asked(&mut worker, true, false, 2, Some("retry"));
+        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        worker.answer_older(filed, Some("sent"));
+        drain(&events);
+        let repeat = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        worker.answer_older(repeat, Some("retry"));
+        assert!(drain(&events).iter().any(|event| matches!(
+            event,
+            Event::OlderFetched {
+                outcome: OlderOutcome::DeliveredFromCursor,
+                more: true,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -34911,7 +34969,7 @@ mod older_history_tests {
         worker.recover_history(CHAT.into(), 0, None);
         assert!(
             matches!(drain(&events).as_slice(), [Event::Messages { messages, .. },
-            Event::OlderFetched { outcome: OlderOutcome::ArchivePage, more: true, .. }]
+            Event::OlderFetched { outcome: OlderOutcome::DeliveredFromCursor, more: true, .. }]
             if messages.len() == PAGE)
         );
     }

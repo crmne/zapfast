@@ -6156,7 +6156,7 @@ impl App {
                     outcome,
                     OlderOutcome::Delivered
                         | OlderOutcome::DeliveredAtDeadline
-                        | OlderOutcome::ArchivePage
+                        | OlderOutcome::DeliveredFromCursor
                 );
                 conversation.phone_quiet = !delivered;
                 if delivered {
@@ -6176,7 +6176,7 @@ impl App {
                     .map(|m| (m.timestamp, m.id.clone()));
                 let advanced = match outcome {
                     OlderOutcome::DeliveredAtDeadline => true,
-                    OlderOutcome::ArchivePage => oldest != conversation.recovery_cursor,
+                    OlderOutcome::DeliveredFromCursor => oldest != conversation.recovery_cursor,
                     OlderOutcome::Delivered => oldest != conversation.recovery_oldest,
                     _ => false,
                 };
@@ -21148,7 +21148,10 @@ mod tests {
 
     #[test]
     fn history_recovery_credits_an_already_displayed_page_at_the_deadline_or_from_the_archive() {
-        for outcome in [OlderOutcome::DeliveredAtDeadline, OlderOutcome::ArchivePage] {
+        for outcome in [
+            OlderOutcome::DeliveredAtDeadline,
+            OlderOutcome::DeliveredFromCursor,
+        ] {
             let mut app = app();
             app.link = LinkStatus::Connected;
             let (backend, mut commands, events) = Backend::recording_with_events();
@@ -21180,7 +21183,7 @@ mod tests {
                 .send(Event::OlderFetched {
                     chat: chat.into(),
                     more: true,
-                    outcome: OlderOutcome::ArchivePage,
+                    outcome: OlderOutcome::DeliveredFromCursor,
                 })
                 .unwrap();
             app.handle_events();

@@ -1501,9 +1501,9 @@ pub enum OlderOutcome {
     /// A page already shown as late advanced the retry's archive anchor
     /// and was its only answer by the deadline.
     DeliveredAtDeadline,
-    /// A full local page precedes the cursor sent by the interface. Continue
-    /// from its current cursor even if a late reply already showed those rows.
-    ArchivePage,
+    /// A full local page or identified recovery reply advanced the submitted
+    /// cursor, even if a late reply already showed those rows.
+    DeliveredFromCursor,
     Empty,
     TimedOut,
     Failed,
