@@ -742,6 +742,8 @@ pub enum Command {
         session: u64,
         id: String,
         liking: bool,
+        /// The emoji the like carried, empty for WhatsApp's own.
+        emoji: String,
         error: Option<String>,
     },
     /// Internal: the like on `id` left with stanza `sent`, or `sent` says why
@@ -750,6 +752,8 @@ pub enum Command {
         session: u64,
         id: String,
         liking: bool,
+        /// The emoji the like carried, empty for WhatsApp's own.
+        emoji: String,
         sent: Result<String, String>,
     },
     /// Internal: our post `id` was deleted for everyone, or `error` says why
@@ -2026,15 +2030,17 @@ pub enum Event {
         attempt: u64,
         error: String,
     },
-    /// A status the person liked or unliked, so the heart shows the truth.
+    /// A status the person liked or unliked, so the heart shows the truth,
+    /// and the emoji it went out with, empty for WhatsApp's own.
     StatusLiked {
         id: String,
         liking: bool,
+        emoji: String,
     },
-    /// The statuses this device has liked, read when the feed loads, so the
-    /// hearts are filled again after a restart.
+    /// The statuses this device has liked, each with its emoji, read when the
+    /// feed loads, so the hearts are filled again after a restart.
     StatusLikes {
-        ids: Vec<String>,
+        likes: Vec<(String, String)>,
     },
     /// The picture picked for a status post, under the pick that asked, or
     /// none when the picker closed.

@@ -221,7 +221,9 @@ pub struct Account {
     /// field and a picked sticker goes to that poster.
     pub status_reply_picker: Option<ChatId>,
     /// The statuses liked from this window, so their hearts stay filled.
-    pub status_likes: std::collections::HashSet<String>,
+    /// The statuses this device has liked, each with the emoji it sent
+    /// (empty for WhatsApp's own), so the viewer can show what was sent.
+    pub status_likes: std::collections::HashMap<String, String>,
     /// A message shared to the status composer whose picture is still
     /// downloading: the composer opens when it lands.
     pub share_after_download: Option<(ChatId, String)>,
@@ -409,7 +411,7 @@ impl Account {
             status_reply_id: None,
             status_reply_pick: false,
             status_reply_picker: None,
-            status_likes: std::collections::HashSet::new(),
+            status_likes: std::collections::HashMap::new(),
             share_after_download: None,
             repost_after_download: None,
             status_background: crate::ui::updates::BACKGROUNDS[0],

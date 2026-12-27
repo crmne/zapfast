@@ -140,8 +140,8 @@ impl Worker {
     pub(super) fn emit_statuses(&mut self) {
         // The hearts this device has filled, so they are filled again
         // when the app opens.
-        if let Ok(liked) = self.archive.liked_statuses() {
-            self.emit(Event::StatusLikes { ids: liked });
+        if let Ok(likes) = self.archive.liked_statuses() {
+            self.emit(Event::StatusLikes { likes });
         }
         let before = if self.status_keep.keep {
             crate::util::now() - self.status_keep.retention_secs()
@@ -553,6 +553,9 @@ impl Worker {
                 proto.participant = Some(participant);
                 proto
             };
+            // What he chose, kept for the record: an empty one is WhatsApp's
+            // own, which its apps draw green.
+            let chosen = emoji.clone();
             // An empty reaction is how WhatsApp takes a like back. A like he
             // has not changed sends WhatsApp's own, which its apps draw green.
             let reaction = if liking {
@@ -571,6 +574,9 @@ impl Worker {
                 session,
                 id,
                 liking,
+                // The emoji as the person chose it, empty for WhatsApp's own,
+                // so the app remembers what it sent rather than what it drew.
+                emoji: chosen,
                 sent,
             });
         });
@@ -584,7 +590,7 @@ impl Worker {
         let stale: Vec<String> = self
             .status_like_acks
             .iter()
-            .filter(|(_, (_, at, _))| now - *at >= STATUS_LIKE_WAIT)
+            .filter(|(_, (_, at, _, _))| now - *at >= STATUS_LIKE_WAIT)
             .map(|(stanza, _)| stanza.clone())
             .collect();
         for stanza in stale {
@@ -601,16 +607,22 @@ impl Worker {
     /// Records a like or an unlike the server took, or says why it did not.
     /// A like is remembered on this device, so the heart is filled again when
     /// the app opens.
-    pub(super) fn status_liked(&mut self, id: String, liking: bool, error: Option<String>) {
+    pub(super) fn status_liked(
+        &mut self,
+        id: String,
+        liking: bool,
+        emoji: String,
+        error: Option<String>,
+    ) {
         match error {
             Some(error) => self.emit(Event::Error(error)),
             None => {
                 if liking {
-                    let _ = self.archive.like_status(&id, crate::util::now());
+                    let _ = self.archive.like_status(&id, crate::util::now(), &emoji);
                 } else {
                     let _ = self.archive.unlike_status(&id);
                 }
-                self.emit(Event::StatusLiked { id, liking });
+                self.emit(Event::StatusLiked { id, liking, emoji });
             }
         }
     }

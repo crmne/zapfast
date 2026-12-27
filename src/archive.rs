@@ -203,7 +203,9 @@ CREATE INDEX IF NOT EXISTS statuses_by_sender_time ON statuses (sender, timestam
 -- heart is filled again when it opens.
 CREATE TABLE IF NOT EXISTS status_likes (
     id TEXT PRIMARY KEY,
-    at INTEGER NOT NULL
+    at INTEGER NOT NULL,
+    -- The emoji the like went out with, empty for WhatsApp's own.
+    emoji TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -409,6 +411,7 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("contacts", "saved", "INTEGER NOT NULL DEFAULT 0"),
     // Set while a contact is deleted: history from before still names them.
     ("contacts", "removed", "INTEGER NOT NULL DEFAULT 0"),
+    ("status_likes", "emoji", "TEXT NOT NULL DEFAULT ''"),
     // A status's own protobuf, so its picture can be downloaded again, and
     // whether the last download failed.
     ("statuses", "raw", "BLOB"),
@@ -3966,11 +3969,12 @@ impl Archive {
         Ok(())
     }
 
-    /// Remembers that this device liked status `id`.
-    pub fn like_status(&self, id: &str, when: i64) -> Result<()> {
+    /// Remembers that this device liked status `id`, and the emoji it sent,
+    /// which is empty for WhatsApp's own.
+    pub fn like_status(&self, id: &str, when: i64, emoji: &str) -> Result<()> {
         self.connection.execute(
-            "INSERT OR REPLACE INTO status_likes (id, at) VALUES (?1, ?2)",
-            params![id, when],
+            "INSERT OR REPLACE INTO status_likes (id, at, emoji) VALUES (?1, ?2, ?3)",
+            params![id, when, emoji],
         )?;
         Ok(())
     }
@@ -3982,10 +3986,12 @@ impl Archive {
         Ok(())
     }
 
-    /// The statuses this device has liked.
-    pub fn liked_statuses(&self) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare("SELECT id FROM status_likes")?;
-        let rows = statement.query_map([], |row| row.get(0))?;
+    /// The statuses this device has liked, each with the emoji it sent.
+    pub fn liked_statuses(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, emoji FROM status_likes")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect()
     }
 

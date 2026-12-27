@@ -977,6 +977,9 @@ pub struct App {
     pub sticker_pack_name: String,
     /// What has been typed into the status-like field and not set yet.
     pub status_like_draft: String,
+    /// The status the emoji picker is open for, to react to it with any
+    /// emoji rather than the one Settings holds: its sender and its id.
+    pub status_like_picker: Option<(String, String)>,
     /// The picture being made into a sticker.
     pub sticker_draft: Option<crate::model::StickerDraft>,
     /// The camera, while it is open to take a photo.
@@ -2180,6 +2183,7 @@ impl App {
             sticker_emojis: std::collections::HashMap::new(),
             sticker_pack_name: String::new(),
             status_like_draft: String::new(),
+            status_like_picker: None,
             sticker_pack_created: None,
             sticker_preview: None,
             sticker_preview_pending: false,
@@ -4011,6 +4015,7 @@ impl App {
         self.status_reply_id = None;
         self.status_reply_pick = false;
         self.status_reply_picker = None;
+        self.status_like_picker = None;
     }
 
     /// The id of the status the viewer shows, if any.
@@ -5383,19 +5388,19 @@ impl App {
                     self.status_index = position;
                 }
             }
-            Event::StatusLiked { id, liking } => {
+            Event::StatusLiked { id, liking, emoji } => {
                 if liking {
                     // The pop is for a like WhatsApp took, not for the tap.
                     if self.settings.like_sound {
                         crate::notify::play_like_sound();
                     }
-                    self.status_likes.insert(id);
+                    self.status_likes.insert(id, emoji);
                 } else {
                     self.status_likes.remove(&id);
                 }
             }
-            Event::StatusLikes { ids } => {
-                self.status_likes = ids.into_iter().collect();
+            Event::StatusLikes { likes } => {
+                self.status_likes = likes.into_iter().collect();
             }
             Event::StatusPosted { attempt } => {
                 if let Some((posting, draft)) = &self.status_posting
@@ -11598,8 +11603,9 @@ impl App {
                 if self.picker == Some(tab) {
                     self.picker = None;
                     // A picker the reply bar opened answers a status only
-                    // while it is open.
+                    // while it is open, and one the heart opened is done.
                     self.status_reply_picker = None;
+                    self.status_like_picker = None;
                     self.refocus_composer(ctx);
                 } else {
                     self.picker = Some(tab);
@@ -11639,6 +11645,7 @@ impl App {
             }
             Action::ClosePicker => {
                 self.status_reply_picker = None;
+                self.status_like_picker = None;
                 let was_reaction = self.reaction_target.is_some();
                 if let Some((chat, message)) = &self.reaction_target {
                     egui::Popup::close_id(
@@ -11691,7 +11698,20 @@ impl App {
                 self.emoji_jump = None;
             }
             Action::InsertEmoji(emoji) => {
-                if self.status_reply_picker.is_some() {
+                if let Some((sender, id)) = self.status_like_picker.take() {
+                    // Picked from the status's own reaction picker: it goes to
+                    // WhatsApp as that status's reaction, and the picker has
+                    // done its one job. The viewer keeps the focus, so the
+                    // reply field is not disturbed.
+                    self.picker = None;
+                    self.emoji_jump = None;
+                    self.actions.push(Action::LikeStatus {
+                        id,
+                        sender,
+                        liking: true,
+                        emoji,
+                    });
+                } else if self.status_reply_picker.is_some() {
                     // Picked from the reply bar: it fills the reply the person
                     // is writing, not the composer behind the viewer.
                     self.status_reply.push_str(&emoji);
