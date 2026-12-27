@@ -6,6 +6,7 @@ src/util.rs
 src/ui/chats.rs
 src/ui/conversation.rs
 src/ui/dialogs.rs
+src/ui/format_bar.rs
 src/ui/locations.rs
 src/ui/settings.rs
 src/ui/updates.rs
