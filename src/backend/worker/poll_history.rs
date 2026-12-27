@@ -49,6 +49,10 @@ impl Requests {
             }
             return;
         }
+        // The reader's stands for both, and this one goes on after an error.
+        if let Some(automatic) = self.asked.get_mut(&key) {
+            *automatic = true;
+        }
         if self.state(chat, poll).0 || self.queue.len() >= 64 {
             return;
         }
@@ -213,10 +217,10 @@ mod tests {
     fn asking_for_a_poll_that_recovers_on_its_own_does_not_end_that() {
         let now = Instant::now();
         let later = now + Duration::from_secs(60);
-        for sent in [false, true] {
+        for (sent, reader_first) in [(false, false), (true, false), (true, true)] {
             let mut requests = Requests::default();
-            requests.request("chat", "one", false, now);
-            requests.request("chat", "one", true, now);
+            requests.request("chat", "one", reader_first, now);
+            requests.request("chat", "one", !reader_first, now);
             assert!(requests.next(now).is_some());
             if sent {
                 let expired = requests.expire(now + Duration::from_secs(30), true);
