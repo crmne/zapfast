@@ -852,7 +852,13 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
         .tracks()
         .values()
         .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
-    let (width, height) = (u32::from(track.width()), u32::from(track.height()));
+    let (mut width, mut height) = (u32::from(track.width()), u32::from(track.height()));
+    // Phones store an upright video lying down, with a note of how to turn it.
+    let matrix = &track.trak.tkhd.matrix;
+    let turns = crate::video::quarter_turns(matrix.a, matrix.b, matrix.c, matrix.d);
+    if turns % 2 == 1 {
+        std::mem::swap(&mut width, &mut height);
+    }
     let seconds = mp4.duration().as_secs_f64().round() as u32;
     // A second in, within what a sixty-frame clip costs to decode.
     let frames = (track.frame_rate().round() as usize).clamp(1, 60);
@@ -869,6 +875,12 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
                 })
                 .collect();
             image::RgbImage::from_raw(frame_width as u32, frame_height as u32, rgb)
+        })
+        .map(|picture| match turns {
+            1 => image::imageops::rotate90(&picture),
+            2 => image::imageops::rotate180(&picture),
+            3 => image::imageops::rotate270(&picture),
+            _ => picture,
         });
     (width > 0 && height > 0).then_some(Poster {
         picture,
@@ -1409,6 +1421,26 @@ mod tests {
         let last = picture.get_pixel(picture.width() - 4, picture.height() / 2);
         assert_ne!(first, last);
         assert!(super::poster(b"not a video").is_none());
+    }
+
+    /// A phone stores an upright video on its side and says how to turn it; the thumbnail and the
+    /// size sent with the message are upright.
+    #[test]
+    fn a_video_stored_on_its_side_gets_an_upright_thumbnail() {
+        let bytes = include_bytes!("../tests/fixtures/video/sample.mp4");
+        let level = poster(bytes).unwrap().picture.unwrap();
+        let mut turned = bytes.to_vec();
+        let header = turned.windows(4).position(|name| name == b"tkhd").unwrap();
+        // The matrix [a b u; c d v; x y w], for a quarter turn clockwise.
+        let matrix: Vec<u8> = [0, 0x10000, 0, -0x10000, 0, 0]
+            .into_iter()
+            .flat_map(i32::to_be_bytes)
+            .collect();
+        turned[header + 44..header + 44 + matrix.len()].copy_from_slice(&matrix);
+        let poster = poster(&turned).expect("an MP4");
+        assert_eq!((poster.width, poster.height), (180, 320));
+        let upright = poster.picture.expect("it decodes");
+        assert_eq!(upright, image::imageops::rotate90(&level));
     }
 
     /// Some encoders put the pixel aspect box before the decoder's
