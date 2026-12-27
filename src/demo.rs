@@ -5992,24 +5992,26 @@ mod tests {
                 _ => {}
             }
         }
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        super::app_lock_sample(&mut app);
-        app.app_lock.forgetting = crate::app_lock::Forgetting::Unlinking;
-        app.apply_backend_event(crate::backend::Event::UnlinkRefused, true);
-        let mut shapes = Vec::new();
-        for _ in 0..3 {
-            shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        let failed = crate::backend::LinkStatus::Failed("unreadable".into());
+        let key_lost = crate::backend::LinkStatus::KeyLost("no key".into());
+        for (link, helps) in [(failed, "Quit ZapFast"), (key_lost, "original keyring")] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            super::app_lock_sample(&mut app);
+            app.link = link;
+            app.app_lock.forgetting = crate::app_lock::Forgetting::Unlinking;
+            app.apply_backend_event(crate::backend::Event::UnlinkRefused, true);
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            }
+            let mut drawn = Vec::new();
+            for clipped in &shapes {
+                texts(&clipped.shape, &mut drawn);
+            }
+            assert!(drawn.iter().any(|text| text.contains(helps)), "{drawn:?}");
         }
-        let mut drawn = Vec::new();
-        for clipped in &shapes {
-            texts(&clipped.shape, &mut drawn);
-        }
-        assert!(
-            drawn.iter().any(|text| text.contains("cannot clear it")),
-            "{drawn:?}"
-        );
     }
 
     /// Two contacts typing in the open group keep the window drawing ten

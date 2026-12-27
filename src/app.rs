@@ -6546,7 +6546,7 @@ impl App {
                 if self.app_lock.is_locked() {
                     self.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
                 } else {
-                    self.toast_error(crate::ui::lock::unlink_refused(self.locale));
+                    self.toast_error(crate::ui::lock::unlink_refused(self));
                 }
             }
             Event::GroupSaving { chat, saving } => {

@@ -28,10 +28,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-/// Why this computer was not unlinked.
-pub fn unlink_refused(locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+/// Why this computer was not unlinked, and what helps.
+pub fn unlink_refused(app: &App) -> std::borrow::Cow<'static, str> {
+    let key_lost = app
+        .accounts
+        .iter()
+        .any(|account| matches!(account.link, crate::backend::LinkStatus::KeyLost(_)));
+    if key_lost {
+        return gettext(
+            app.locale,
+            "The key to ZapFast's message archive is missing, so it cannot be cleared. Restore the original keyring, start ZapFast again, and unlink then",
+        );
+    }
     gettext(
-        locale,
+        app.locale,
         "ZapFast cannot read its message archive, so it cannot clear it. Quit ZapFast, start it again, and unlink then",
     )
 }
@@ -118,7 +128,7 @@ fn password(app: &mut App, ui: &mut egui::Ui) {
     if app.app_lock.forgetting == Forgetting::Refused {
         theme::paragraph(
             ui,
-            unlink_refused(locale),
+            unlink_refused(app),
             theme::regular(13.0),
             palette.danger,
         );
