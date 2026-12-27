@@ -2715,6 +2715,48 @@ fn communities_sample(app: &mut App) {
     }
 }
 
+/// Two more communities beside the sample one: the first pinned with unread
+/// messages, the second collapsed.
+fn organized_communities_sample(app: &mut App) {
+    communities_sample(app);
+    let mut add = |number: usize, name: &str, group: &str, unread: u32| {
+        let id = format!("12036305556668800{number}@g.us");
+        let mut subgroups = Vec::new();
+        for (index, group) in ["Announcements", group].into_iter().enumerate() {
+            let subgroup = format!("1203630555666990{number}{index}@g.us");
+            let mut chat = Chat::new(subgroup.clone(), group.into());
+            chat.parent_group_jid = Some(id.clone());
+            chat.is_default_sub_group = index == 0;
+            chat.last_activity = crate::util::now() - 3600 * (24 * number + index) as i64;
+            if index == 1 {
+                chat.unread = unread;
+            }
+            app.chats.push(chat);
+            subgroups.push(crate::model::CommunitySubgroup {
+                id: subgroup,
+                name: group.into(),
+                participant_count: Some(31),
+                is_default_sub_group: index == 0,
+                is_general_chat: false,
+                is_hidden_group: false,
+            });
+        }
+        app.communities.push(crate::model::CommunityInfo {
+            id: id.clone(),
+            name: name.into(),
+            description: None,
+            participant_count: Some(31),
+            subgroups,
+        });
+        id
+    };
+    let pinned = add(1, "Allotment Friends", "Watering rota", 12);
+    let collapsed = add(2, "Running Club", "Sunday long run", 3);
+    let settings = &mut app.account_mut().settings;
+    settings.pinned_communities = vec![pinned];
+    settings.collapsed_communities = vec![collapsed];
+}
+
 /// A synthetic dusk gradient as the wallpaper image, shown at once. The file
 /// is never written: the sample hands the decoded image over directly.
 /// Sets the demo password ("demo-password") and locks.
@@ -5120,6 +5162,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     "communities-chat" => app.open_chat = Some(SAMPLES[1].id.to_owned()),
                     _ => {}
                 }
+            }
+            // Several communities in the list, one pinned and one collapsed.
+            "communities-pinned" => {
+                organized_communities_sample(app);
+                app.page = Page::Communities;
+                app.open_chat = None;
             }
             // A community's group in the chat list and open, with its info
             // panel (`community-chat`) or without (`community-badges`).
@@ -12415,6 +12463,8 @@ mod tests {
             "communities,light",
             "communities-list",
             "communities-chat",
+            "communities-pinned",
+            "communities-pinned,light",
             "community-badges",
             "community-chat",
             "community-chat,light",

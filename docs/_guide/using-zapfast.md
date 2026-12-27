@@ -1325,11 +1325,16 @@ account's archive; the refresh button in the list's header reads them again.
 - Click **Announcements** or a group to open its chat beside the list, or a
   group you have not joined to join it. Click a community to see its
   description and every group, with **Join** beside the ones you are not in.
-- Right-click a community in the list to **Pin community** (and move pinned
-  communities up or down) or **Collapse** / **Expand** its groups, or click the
-  chevron on the community row to collapse or expand it directly. Pinned and
-  collapsed state is kept locally per account; searching temporarily expands
-  collapsed communities to show matching groups.
+- Communities are listed by the latest activity in their groups. Right-click
+  one, or press `Shift+F10` on its row, and choose **Pin community** to keep it
+  at the top with a pin on its row. **Move up** and **Move down** in the same
+  menu order the pinned ones.
+- Click the arrow at the end of a community's row, or choose **Collapse** in
+  its menu, to fold its groups away, and **Expand** to show them again. A
+  search shows matching groups in collapsed communities too.
+- Pins and collapsed communities are kept on this computer only, for each
+  account. They do not sync with your phone, and unlinking the account forgets
+  them.
 - In a group or Announcements chat of a community, the **Community** button
   in the chat's header switches between its groups or opens the community,
   and **Group info** (or **Community info**) shows a **Community** card.

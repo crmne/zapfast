@@ -3876,6 +3876,7 @@ impl App {
             .iter()
             .any(|id| id == community_id)
     }
+
     /// Total unread chats inside a community (Announcements + joined subgroups).
     pub fn community_unread(&self, community: &crate::model::CommunityInfo) -> usize {
         community
@@ -16558,6 +16559,32 @@ mod tests {
                 "hidden account event erased active undo"
             );
         }
+    }
+
+    /// Unlinking an account forgets the communities pinned and collapsed in
+    /// it, and only in it.
+    #[test]
+    fn unlinking_forgets_the_accounts_pinned_and_collapsed_communities() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        for account in &mut app.accounts {
+            account.settings.pinned_communities = vec!["pinned@g.us".into()];
+            account.settings.collapsed_communities = vec!["collapsed@g.us".into()];
+        }
+        let (backend, events) = Backend::detached();
+        app.accounts[1].backend = backend;
+        events.send(Event::Link(LinkStatus::LoggedOut)).unwrap();
+        app.handle_events();
+        let kept = |account: usize| {
+            let settings = &app.accounts[account].settings;
+            (
+                settings.pinned_communities.len(),
+                settings.collapsed_communities.len(),
+            )
+        };
+        assert_eq!(kept(1), (0, 0), "the unlinked account's are forgotten");
+        assert_eq!(kept(0), (1, 1), "the other account keeps its own");
+        assert!(app.accounts[1].settings_dirty, "and that is saved");
     }
 
     #[test]
