@@ -7000,7 +7000,8 @@ mod tests {
     }
 
     /// What "Message info" draws for `content`, which mentions Grace Hopper
-    /// by a privacy id.
+    /// by a privacy id. The chat behind the dialog is drawn too, so look for
+    /// the summary with its label ("Photo: …"), which only the dialog shows.
     fn message_info_text(app: &mut App, content: Content) -> Vec<String> {
         apply_flags(app, Some("message-info"));
         let Some(Dialog::MessageInfo { chat, message }) = app.dialog.clone() else {
@@ -7065,9 +7066,13 @@ mod tests {
                 ..Contact::default()
             },
         );
-        let text = format!("@987654321012345 see https://example.com/@{ada}");
-        let drawn = message_info_text(&mut app, Content::text(text));
-        let expected = format!("@{ada} see https://example.com/@{ada}");
+        let photo = Content::Image {
+            motion: None,
+            caption: Some(format!("@987654321012345 see https://example.com/@{ada}")),
+            media: media("image/jpeg", 100, None, None),
+        };
+        let drawn = message_info_text(&mut app, photo);
+        let expected = format!("Photo: @{ada} see https://example.com/@{ada}");
         assert!(drawn.contains(&expected), "{expected:?} in {drawn:?}");
 
         let name = format!("*final* @{ada}.pdf");
