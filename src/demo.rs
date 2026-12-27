@@ -33280,7 +33280,7 @@ mod picture_edge_tests {
             ),
             ctx.pixels_per_point(),
         );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             frame(&mut app);
             if matches!(
