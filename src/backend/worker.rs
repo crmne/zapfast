@@ -2418,7 +2418,7 @@ struct PreparedForward {
 enum ForwardBatch {
     Standalone(String),
     /// Complete protocol album members in source order.
-    Album(Vec<String>),
+    Album(Arc<[String]>),
 }
 
 /// Pure queue behind a serial forward. `T` is one job's payload.
@@ -3752,6 +3752,7 @@ impl Worker {
         };
         let started = Instant::now();
         let mut updated = 0;
+        let mut failed = false;
         for (chat, id, raw) in rows {
             let Ok(message) = wa::Message::decode_from_slice(&raw) else {
                 continue;
@@ -3760,8 +3761,14 @@ impl Worker {
             let Some(mut content) = classify(&message) else {
                 continue;
             };
-            let Ok(Some(existing)) = self.archive.message(&chat, &id) else {
-                continue;
+            let existing = match self.archive.message(&chat, &id) {
+                Ok(Some(existing)) => existing,
+                Ok(None) => continue,
+                Err(error) => {
+                    log::warn!("could not read an archived message for re-deriving: {error}");
+                    failed = true;
+                    continue;
+                }
             };
             if matches!(existing.content, Content::Revoked) {
                 continue;
@@ -3774,22 +3781,26 @@ impl Worker {
             content.keep_local_paths(&existing.content);
             let mentions = self.mentions_of(&recorded_mention_ids(base));
             let thumbnail = thumbnail_of(base);
-            if self
-                .archive
-                .set_derived(
-                    &chat,
-                    &id,
-                    &content,
-                    &mentions,
-                    thumbnail.as_deref(),
-                    forwarded_of(base),
-                )
-                .is_ok()
-            {
-                updated += 1;
+            match self.archive.set_derived(
+                &chat,
+                &id,
+                &content,
+                &mentions,
+                thumbnail.as_deref(),
+                forwarded_of(base),
+            ) {
+                Ok(()) => updated += 1,
+                Err(error) => {
+                    log::warn!("could not re-derive an archived message: {error}");
+                    failed = true;
+                }
             }
         }
-        let _ = self.archive.set_meta("derived", VERSION);
+        if failed {
+            log::warn!("could not re-derive every archived message; will retry on startup");
+        } else {
+            let _ = self.archive.set_meta("derived", VERSION);
+        }
         if updated > 0 {
             log::info!(
                 "re-derived {updated} archived messages in {:.1?}",
@@ -12184,20 +12195,22 @@ impl Worker {
         Some(row.into_iter().map(|member| member.id).collect())
     }
 
-    /// Maps each selected album member id to its full source album row.
+    /// Maps each selected album member id to its shared source album row,
+    /// stored once per album rather than cloned for every member.
     fn forward_album_memberships(
         &self,
         from_chat: &str,
         selected: &[String],
-    ) -> HashMap<String, Vec<String>> {
-        let mut memberships = HashMap::new();
+    ) -> HashMap<String, Arc<[String]>> {
+        let mut memberships: HashMap<String, Arc<[String]>> = HashMap::new();
         for id in selected {
             if memberships.contains_key(id) {
                 continue;
             }
             if let Some(members) = self.forward_album_members(from_chat, id) {
-                for member in &members {
-                    memberships.insert(member.clone(), members.clone());
+                let members: Arc<[String]> = members.into();
+                for member in members.iter() {
+                    memberships.insert(member.clone(), Arc::clone(&members));
                 }
             }
         }
@@ -12242,7 +12255,7 @@ impl Worker {
                     let parent_id = client.generate_message_id().into_string();
                     let mut prepared = Vec::with_capacity(source_ids.len());
                     let mut failed = false;
-                    for source_id in &source_ids {
+                    for source_id in source_ids.iter() {
                         match self.prepare_forward(
                             client,
                             from_chat,
@@ -12286,7 +12299,7 @@ impl Worker {
                     let parent_key = album_parent_key(jid, &parent_id);
                     for item in prepared {
                         let id = item.row.id.clone();
-                        let raw = item.message.encode_to_vec();
+                        let raw = stored_album_child_raw(&item.message, &parent_key);
                         let message = whatsapp_rust::proto_helpers::wrap_as_album_child(
                             item.message,
                             parent_key.clone(),
@@ -13963,11 +13976,19 @@ impl Worker {
             PAGE + 1,
         ) {
             Ok(mut messages) => {
-                let complete = messages.len() <= PAGE;
+                let mut complete = messages.len() <= PAGE;
                 if !complete {
                     messages.remove(0);
                 }
                 self.complete_page_albums(chat, &mut messages);
+                // Restoring an album member removed at the oldest edge may
+                // make this the whole local history after all.
+                if !complete && let Some(first) = messages.first() {
+                    complete = self
+                        .archive
+                        .messages(chat, Some((first.timestamp, first.id.as_str())), 1)
+                        .is_ok_and(|older| older.is_empty());
+                }
                 for message in &mut messages {
                     self.polish(message);
                 }
@@ -15479,7 +15500,7 @@ impl Worker {
 /// appear contiguously in the selection, in source order.
 fn forward_batches(
     selected: &[String],
-    album_members: &HashMap<String, Vec<String>>,
+    album_members: &HashMap<String, Arc<[String]>>,
 ) -> Vec<ForwardBatch> {
     let mut batches = Vec::new();
     let mut index = 0;
@@ -15487,9 +15508,9 @@ fn forward_batches(
         let id = &selected[index];
         if let Some(members) = album_members.get(id)
             && members.len() > 1
-            && selected.get(index..index + members.len()) == Some(members.as_slice())
+            && selected.get(index..index + members.len()) == Some(members.as_ref())
         {
-            batches.push(ForwardBatch::Album(members.clone()));
+            batches.push(ForwardBatch::Album(Arc::clone(members)));
             index += members.len();
             continue;
         }
@@ -15546,6 +15567,23 @@ fn album_parent_key(jid: &Jid, parent: &str) -> wa::MessageKey {
     key.from_me = Some(true);
     key.id = Some(parent.to_owned());
     key
+}
+
+/// The stored raw form of an outgoing album child: its media body with the
+/// album association kept directly on it rather than on a wrapper, so an
+/// older build's derived backfill and this one's classify both recover its
+/// parent id from the archive.
+fn stored_album_child_raw(message: &wa::Message, parent_key: &wa::MessageKey) -> Vec<u8> {
+    let mut stored = message.clone();
+    let mut context = stored.message_context_info.take().unwrap_or_default();
+    context.message_association = MessageField::some({
+        let mut association = wa::MessageAssociation::default();
+        association.association_type = Some(wa::message_association::AssociationType::MEDIA_ALBUM);
+        association.parent_message_key = MessageField::some(parent_key.clone());
+        association
+    });
+    stored.message_context_info = MessageField::some(context);
+    stored.encode_to_vec()
 }
 
 /// Prepares `original` for another chat. Audio and Lottie stickers keep their
@@ -16744,6 +16782,8 @@ fn album_child_message(message: &wa::Message) -> Option<&wa::Message> {
         .as_option()?;
     // A motion photo's clip and an HD copy keep their paired-media role even
     // when the outer association says MEDIA_ALBUM; they are not album members.
+    // Check the existing helpers before unwrapping: once unwrapped they lose
+    // the enclosing associated_child_message that recognizes them.
     let paired = child
         .image_message
         .as_option()
@@ -16755,15 +16795,18 @@ fn album_child_message(message: &wa::Message) -> Option<&wa::Message> {
                 .and_then(|video| video.context_info.as_option())
         })
         .and_then(|context| context.paired_media_type);
-    if matches!(
-        paired,
-        Some(
-            wa::context_info::PairedMediaType::MOTION_PHOTO_CHILD
-                | wa::context_info::PairedMediaType::HD_IMAGE_CHILD
-                | wa::context_info::PairedMediaType::HD_VIDEO_CHILD
-                | wa::context_info::PairedMediaType::HEVC_VIDEO_CHILD
+    if motion_photo_child(message)
+        || hd_copy(message)
+        || matches!(
+            paired,
+            Some(
+                wa::context_info::PairedMediaType::MOTION_PHOTO_CHILD
+                    | wa::context_info::PairedMediaType::HD_IMAGE_CHILD
+                    | wa::context_info::PairedMediaType::HD_VIDEO_CHILD
+                    | wa::context_info::PairedMediaType::HEVC_VIDEO_CHILD
+            )
         )
-    ) {
+    {
         return None;
     }
     Some(child)
@@ -19821,6 +19864,65 @@ mod tests {
         assert!(decoded.base_message().image_message.is_set());
     }
 
+    /// A failed derived write while recovering an archived album child leaves
+    /// the version unrecorded so the next startup retries it.
+    #[test]
+    fn failed_derived_album_recovery_keeps_the_backfill_retryable() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "album-recovery@g.us";
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let inner = {
+            let mut message = wa::Message::default();
+            message.image_message = MessageField::some({
+                let mut image = wa::message::ImageMessage::default();
+                image.mimetype = Some("image/png".into());
+                image.file_length = Some(1_234);
+                image.width = Some(640);
+                image.height = Some(480);
+                image.media_key = Some(vec![5; 32]);
+                image.url = Some("https://mmg.whatsapp.net/recovered-album".into());
+                image
+            });
+            message
+        };
+        let mut key = wa::MessageKey::default();
+        key.id = Some("album-parent".into());
+        key.remote_jid = Some(PEER.into());
+        key.from_me = Some(true);
+        let wrapped = whatsapp_rust::proto_helpers::wrap_as_album_child(inner, key);
+        let mut row = crate::archive::tests::message(chat, "child", 100, false);
+        row.content = Content::Unsupported {
+            what: "message".into(),
+        };
+        worker
+            .archive
+            .insert_message(&row, Some(&wrapped.encode_to_vec()))
+            .unwrap();
+        worker.archive.set_meta("derived", "4").unwrap();
+
+        crate::archive::tests::set_derived_update_failure(&worker.archive, true);
+        worker.backfill();
+        assert_eq!(
+            worker.archive.meta("derived").unwrap().as_deref(),
+            Some("4"),
+            "a failed write must not finish the recovery"
+        );
+        crate::archive::tests::set_derived_update_failure(&worker.archive, false);
+        worker.backfill();
+        assert_eq!(
+            worker.archive.meta("derived").unwrap().as_deref(),
+            Some("5")
+        );
+        let stored = worker.archive.message(chat, "child").unwrap().unwrap();
+        assert!(
+            matches!(
+                stored.content,
+                Content::Image { media, .. } if media.album.as_deref() == Some("album-parent")
+            ),
+            "the retried recovery restores the album child"
+        );
+    }
+
     /// A failed derived-row write keeps the album backfill retryable and preserves local paths.
     #[test]
     fn failed_album_backfill_retries_without_losing_downloaded_media() {
@@ -21891,6 +21993,58 @@ mod tests {
     }
 
     #[test]
+    fn an_album_wrapper_keeps_association_only_paired_children() {
+        use wa::message_association::AssociationType;
+        let child = |association_type| {
+            let mut child = wa::Message::default();
+            child.video_message = MessageField::some({
+                let mut video = wa::message::VideoMessage::default();
+                video.mimetype = Some("video/mp4".into());
+                video
+            });
+            child.message_context_info = MessageField::some({
+                let mut context = wa::MessageContextInfo::default();
+                context.message_association = MessageField::some({
+                    let mut association = wa::MessageAssociation::default();
+                    association.association_type = Some(association_type);
+                    association.parent_message_key = MessageField::some({
+                        let mut key = wa::MessageKey::default();
+                        key.id = Some("paired-parent".into());
+                        key
+                    });
+                    association
+                });
+                context
+            });
+            child
+        };
+        let wrapped = |association_type| {
+            let mut outer = album_member("album-parent");
+            outer.associated_child_message = MessageField::some({
+                let mut wrapper = wa::message::FutureProofMessage::default();
+                wrapper.message = MessageField::some(child(association_type));
+                wrapper
+            });
+            outer
+        };
+        let motion = wrapped(AssociationType::MOTION_PHOTO);
+        assert!(motion_photo_child(&motion));
+        assert!(motion_clip(&motion).is_some());
+        assert_eq!(classify(&motion), None);
+        assert!(std::ptr::eq(motion.base_message(), &motion));
+        for association_type in [
+            AssociationType::HD_IMAGE_DUAL_UPLOAD,
+            AssociationType::HD_VIDEO_DUAL_UPLOAD,
+            AssociationType::HEVC_VIDEO_DUAL_UPLOAD,
+        ] {
+            let copy = wrapped(association_type);
+            assert!(hd_copy(&copy), "{association_type:?}");
+            assert_eq!(classify(&copy), None, "{association_type:?}");
+            assert!(std::ptr::eq(copy.base_message(), &copy));
+        }
+    }
+
+    #[test]
     fn a_page_completes_a_protocol_album_at_its_oldest_edge() {
         let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
         worker.archive.ensure_chat(PEER, "Fixture").unwrap();
@@ -21913,14 +22067,15 @@ mod tests {
             worker.archive.insert_message(&row, None).unwrap();
         }
         worker.send_page(&PEER.to_owned(), None);
-        let messages = events
+        let (messages, complete) = events
             .try_iter()
             .find_map(|event| match event {
                 Event::Messages {
                     messages,
                     older: false,
+                    complete,
                     ..
-                } => Some(messages),
+                } => Some((messages, complete)),
                 _ => None,
             })
             .expect("page");
@@ -21933,6 +22088,50 @@ mod tests {
             ["m0", "m1", "m2", "m3"]
         );
         assert_eq!(messages.len(), 62, "the cut album row is completed");
+        assert!(complete, "restoring the oldest album row finished history");
+    }
+
+    #[test]
+    fn a_page_stays_incomplete_when_older_messages_precede_a_completed_album() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        for index in 0..63 {
+            let mut row = crate::archive::tests::message(
+                PEER,
+                &format!("m{index}"),
+                1_000 + index as i64,
+                false,
+            );
+            if (1..5).contains(&index) {
+                let mut attachment = media(None, Some(1), Some(640), Some(480));
+                attachment.album = Some("page-album".into());
+                row.content = Content::Image {
+                    motion: None,
+                    caption: None,
+                    media: attachment,
+                };
+            }
+            worker.archive.insert_message(&row, None).unwrap();
+        }
+        worker.send_page(&PEER.to_owned(), None);
+        let (messages, complete) = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Messages {
+                    messages,
+                    older: false,
+                    complete,
+                    ..
+                } => Some((messages, complete)),
+                _ => None,
+            })
+            .expect("page");
+        assert_eq!(
+            messages.first().map(|message| message.id.as_str()),
+            Some("m1")
+        );
+        assert_eq!(messages.len(), 62, "the album row is completed");
+        assert!(!complete, "m0 is still older than the page");
     }
 
     /// Someone mentioning the group in their status sends the group a notice
@@ -25239,6 +25438,95 @@ mod tests {
         worker.archive.insert_message(row, Some(raw)).unwrap();
     }
 
+    #[test]
+    fn album_memberships_share_one_member_list_per_album() {
+        let (worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker.archive.ensure_chat(PEER, "Source").unwrap();
+        for index in 0..4 {
+            let mut row = crate::archive::tests::message(
+                PEER,
+                &format!("shared{index}"),
+                1_000 + index,
+                false,
+            );
+            let mut attachment = media(None, Some(1), Some(640), Some(480));
+            attachment.album = Some("shared-album".into());
+            row.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: attachment,
+            };
+            worker.archive.insert_message(&row, None).unwrap();
+        }
+        let memberships = worker.forward_album_memberships(PEER, &["shared0".to_owned()]);
+        assert_eq!(memberships.len(), 4);
+        let first = memberships.get("shared0").unwrap();
+        for id in ["shared0", "shared1", "shared2", "shared3"] {
+            assert!(
+                Arc::ptr_eq(first, memberships.get(id).unwrap()),
+                "{id} shares the album row instead of cloning it"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_album_child_keeps_its_parent_for_later_backfills() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let directory = tempfile::tempdir().unwrap();
+        let client = offline_client(&directory).await;
+        worker.client = Some(client.clone());
+        let from = PEER.to_owned();
+        let to = "15550009991@s.whatsapp.net".to_owned();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(to.clone(), "Destination".into()))
+            .unwrap();
+        let base = 1_700_000_000;
+        for index in 0..2 {
+            let id = format!("rollback{index}");
+            let (row, raw) = album_source(
+                &from,
+                &id,
+                Some("source-album"),
+                "alice@s.whatsapp.net",
+                false,
+                base + index as i64,
+                AlbumSourceKind::Image {
+                    mime: "image/jpeg",
+                    caption: None,
+                },
+            );
+            insert_source(&worker, &from, &row, &raw);
+        }
+        let jobs = worker.forward_jobs(
+            client.as_ref(),
+            &from,
+            vec!["rollback0".into(), "rollback1".into()],
+            &to,
+            &Jid::pn(&to),
+        );
+        assert_eq!(jobs.len(), 3);
+        let parent = jobs[0].0.clone();
+        let child = jobs[1].0.clone();
+        worker.archive.set_meta("derived", "4").unwrap();
+        worker.backfill();
+        let row = worker.archive.message(&to, &child).unwrap().unwrap();
+        assert_eq!(
+            row.content.media().unwrap().album.as_deref(),
+            Some(parent.as_str()),
+            "re-deriving reconstructs the album from stored raw"
+        );
+        let raw = worker.archive.raw(&to, &child).unwrap().unwrap();
+        let decoded = wa::Message::decode_from_slice(&raw).unwrap();
+        assert_eq!(
+            album_media(decoded.base_message(), media(None, None, None, None))
+                .album
+                .as_deref(),
+            Some(parent.as_str()),
+            "an older build reads the parent from the bare media"
+        );
+    }
+
     const PEER: &str = receipt_tests::PEER;
 
     fn album_job_children(job: &ForwardJob) -> &wa::Message {
@@ -25430,15 +25718,18 @@ mod tests {
             );
             let stored_raw = worker.archive.raw(&to, id).unwrap().expect("raw");
             let stored = wa::Message::decode_from_slice(&stored_raw).unwrap();
-            assert_eq!(
-                stored
-                    .message_context_info
-                    .as_option()
-                    .and_then(|context| context.message_association.as_option()),
-                None,
+            assert!(
+                !stored.associated_child_message.is_set(),
                 "the archived child stays unwrapped for re-forwarding"
             );
-            assert_eq!(stored.encode_to_vec(), inner.encode_to_vec());
+            assert_eq!(
+                album_parent_id(&stored).as_deref(),
+                Some(parent_id.as_str()),
+                "the stored proto keeps its album parent for later backfills"
+            );
+            let mut body = stored.clone();
+            body.message_context_info = MessageField::none();
+            assert_eq!(body.encode_to_vec(), inner.encode_to_vec());
             assert_eq!(job.expiration, Some(86_400));
             match index {
                 0 => {
