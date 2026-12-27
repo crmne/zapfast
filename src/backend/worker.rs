@@ -9005,7 +9005,6 @@ impl Worker {
                 text,
                 media,
             } => self.reply_to_status(id, sender, text, media),
-            }
             Command::LikeStatus {
                 id,
                 sender,
