@@ -2763,6 +2763,7 @@ impl App {
         }
         self.save_roster();
         self.report_presence();
+        self.forget_app_lock_with_last();
         if let Some(error) = state_error.or(cache_error) {
             let message =
                 crate::i18n::gettext(self.locale, "Could not delete the removed account's files");
@@ -6540,6 +6541,13 @@ impl App {
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
             Event::EditRefused { chat, id, text } => self.edit_refused(chat, id, text),
+            Event::ChatsKept(kept) => {
+                self.chats_kept = kept;
+                if kept && self.app_lock.is_locked() {
+                    self.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+                }
+                self.forget_app_lock_with_last();
+            }
             Event::UnlinkRefused => {
                 // The lock screen waits for an unlink that does not come. It
                 // stays locked, and nothing but the lock is drawn over it.
@@ -13630,11 +13638,11 @@ impl App {
         if self.app_lock.forget_with_last
             && !self.any_linked()
             && self.accounts.iter().all(|account| {
-                account.emptied
-                    || matches!(
-                        account.link,
-                        LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
-                    )
+                let unlinked = matches!(
+                    account.link,
+                    LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+                );
+                !account.chats_kept && (account.emptied || unlinked)
             })
         {
             self.forget_app_lock();
@@ -13644,6 +13652,7 @@ impl App {
     /// Forgets the app lock password and lifts the lock: after unlinking,
     /// when nothing is left behind it.
     fn forget_app_lock(&mut self) {
+        self.app_lock.forget_with_last = false;
         self.app_lock.form = None;
         self.app_lock.deferred.clear();
         self.app_lock.release();
@@ -36271,6 +36280,45 @@ mod app_lock_tests {
             app.handle_link(linked, false);
             assert!(!app.emptied);
         }
+    }
+
+    /// They would be there without the password as ZapFast starts again.
+    #[test]
+    fn chats_that_could_not_be_deleted_keep_the_lock() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.link = LinkStatus::Connected;
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::ChatsKept(true), true);
+        app.handle_link(LinkStatus::LoggedOut, true);
+        assert!(app.app_lock.is_locked());
+        assert_eq!(
+            app.app_lock.forgetting,
+            crate::app_lock::Forgetting::Refused
+        );
+        app.apply_backend_event(Event::ChatsKept(false), true);
+        assert!(!app.app_lock.is_locked());
+        assert_eq!(app.settings.app_lock_hash, None);
+    }
+
+    #[test]
+    fn unlocking_does_not_keep_a_password_that_goes_with_the_last_account() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.app_lock.unlocked(true);
+        assert!(app.settings.app_lock_hash.is_some());
+        app.finish_removed(1);
+        assert_eq!(app.accounts.len(), 1);
+        assert_eq!(app.settings.app_lock_hash, None);
     }
 
     #[test]

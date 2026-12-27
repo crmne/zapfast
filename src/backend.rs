@@ -1970,6 +1970,9 @@ pub enum Event {
     /// Unlinking was refused: the archive cannot be read, so it could not be
     /// cleared either.
     UnlinkRefused,
+    /// Sent before `LinkStatus::LoggedOut`: whether the chats of the number
+    /// that was unlinked are still in the archive, which could not be cleared.
+    ChatsKept(bool),
     /// An edit was not sent. It returns the new text in wire form, so the
     /// reader does not type it again; [`Event::Error`] says why.
     EditRefused {

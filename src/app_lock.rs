@@ -348,7 +348,6 @@ impl AppLock {
     /// after unlinking or when it was turned off.
     pub fn release(&mut self) {
         self.locked = false;
-        self.forget_with_last = false;
         self.entry.clear();
         self.wrong = false;
         self.forgetting = Forgetting::No;

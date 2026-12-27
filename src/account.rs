@@ -34,6 +34,8 @@ pub struct Account {
     /// Its number was unlinked and its chats are gone, until one is linked
     /// again. A link that cannot start meanwhile does not change that.
     pub emptied: bool,
+    /// The chats of a number that was unlinked could not be deleted.
+    pub chats_kept: bool,
     pub syncing: bool,
     pub sync_percent: Option<u32>,
     pub me: Option<String>,
@@ -269,6 +271,7 @@ impl Account {
             backend,
             link: LinkStatus::Starting,
             emptied: false,
+            chats_kept: false,
             syncing: false,
             sync_percent: None,
             me: None,
