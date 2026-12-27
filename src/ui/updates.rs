@@ -769,18 +769,15 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     body(&palette, ui, |ui| {
         progress(ui, &palette, group.statuses.len(), index);
         ui.add_space(GAP);
-        let room = if replyable {
-            // A reply can run to a few lines: each one needs its own room
-            // under the post.
+        // A reply can run to a few lines: the bar grows upwards over the
+        // post's bottom edge, so the card keeps the room the pane gives it.
+        let reply_height = if replyable {
             let lines = app.status_reply.lines().count().clamp(1, REPLY_LINES);
-            REPLY + GAP + (lines.saturating_sub(1) as f32) * REPLY_LINE
+            REPLY + (lines.saturating_sub(1) as f32) * REPLY_LINE
         } else {
             0.0
         };
-        let size = vec2(
-            ui.available_width(),
-            (ui.available_height() - room).max(1.0),
-        );
+        let size = vec2(ui.available_width(), ui.available_height().max(1.0));
         let (card, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.ctx()
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
@@ -852,8 +849,12 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
             }
         }
         if replyable {
-            ui.add_space(GAP);
-            reply_bar(app, ui, &status);
+            let bar = Rect::from_min_max(
+                pos2(card.left() + GAP, card.bottom() - GAP - reply_height),
+                pos2(card.right() - GAP, card.bottom() - GAP),
+            );
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+            reply_bar(app, &mut bar_ui, &status);
         }
     });
     // Arrow keys step through the run while no field holds the keyboard.
