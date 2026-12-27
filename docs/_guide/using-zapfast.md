@@ -988,6 +988,10 @@ trunk prefix (the `0` or `8` dialled before an area code) or only it can be a
 mobile number; otherwise it stays international. A `+` and the country code
 always settle it.
 
+Some Mexican accounts still have a 1 after +52. ZapFast shows that digit
+separately from the area code, as in `+52 1 55 1234 5678` or
+`+52 1 222 123 4567`. Numbers without that 1 keep their usual format.
+
 To make a group, open **New chat** and choose **New group**. Each contact gets a
 check box: search for a name, check the person, and search for the next; the
 people you pick appear above the list, and clicking one there takes them off
