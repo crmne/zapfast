@@ -2281,6 +2281,9 @@ fn disappearing_summary(locale: crate::i18n::Locale, seconds: u32) -> String {
         .unwrap_or_else(|| crate::i18n::gettext(locale, "Disappearing messages").into_owned())
 }
 
+/// The kind a placeholder is filed as while its message could not be opened.
+pub const WAITING_FOR_MESSAGE: &str = "Waiting for this message. Open WhatsApp on your phone";
+
 /// What stands in for a message this device could not open, said in `locale`.
 /// The worker files the kind as a word, or a placeholder as its whole
 /// sentence; a word a later build files is shown as it is.
@@ -3599,6 +3602,16 @@ pub enum InfoView {
 pub struct InfoPanel {
     pub chat: ChatId,
     pub view: InfoView,
+    /// Set while the panel shows a member opened from a group's members list,
+    /// so Back returns there; `None` when there is no list to return to.
+    pub back_to: Option<MembersReturn>,
+}
+
+/// The members list a member's info was opened from, as the reader left it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MembersReturn {
+    pub group: ChatId,
+    pub search: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -4012,7 +4025,12 @@ pub enum Action {
     /// Opens the info panel beside the conversation for a chat or a group
     /// member, on its overview.
     OpenInfo(ChatId),
+    /// Opens a member's info from a row of the panel's members, so Back can
+    /// return to the Members page when the row was there.
+    OpenMember(ChatId),
     CloseInfo,
+    /// Returns from a member's info to the group's members list.
+    BackToMembers,
     /// Moves the open info panel between its overview and its media view.
     ShowInfo(InfoView),
     /// Asks the worker again for the panel's listing after it failed.
@@ -4493,6 +4511,15 @@ pub enum Action {
     SelectCommunity(Option<ChatId>),
     /// Opens the Communities tab focused on a specific community.
     OpenCommunity(ChatId),
+    /// Pins or unpins a community at the top of the Communities tab (stored locally per account).
+    TogglePinCommunity(ChatId),
+    /// Moves a pinned community up or down within the pinned order.
+    MovePinnedCommunity {
+        community: ChatId,
+        up: bool,
+    },
+    /// Collapses or expands a community's subgroup list in the Communities tab.
+    ToggleCollapseCommunity(ChatId),
     /// Joins a subgroup inside a community.
     JoinCommunitySubgroup {
         community: ChatId,

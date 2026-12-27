@@ -877,6 +877,39 @@ pub fn menu_item_response(
     menu_item_named(ui, palette, icon, label, label, enabled)
 }
 
+/// A greyed row that says why at its end, in a word or two.
+pub fn menu_item_off(ui: &mut Ui, palette: &Palette, icon: Icon, label: &str, reason: &str) {
+    let accessible = format!("{label}, {reason}");
+    let rect = menu_item_named(ui, palette, Some(icon), label, &accessible, false).rect;
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::mirrored(ui, rtl, |ui| {
+        let job = egui::text::LayoutJob::simple_singleline(
+            reason.to_owned(),
+            theme::regular(MENU_REASON_SIZE),
+            palette.dim,
+        );
+        let galley = crate::bidi::layout_job(ui, job);
+        let at = pos2(
+            rect.right() - 10.0 - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(at, galley, palette.dim);
+    });
+}
+
+/// Width a [`menu_item_off`] row needs.
+pub fn menu_off_width(ui: &Ui, label: &str, reason: &str) -> f32 {
+    let reason = ui.painter().bidi_layout_no_wrap(
+        reason.to_owned(),
+        theme::regular(MENU_REASON_SIZE),
+        Color32::PLACEHOLDER,
+    );
+    menu_width(ui, &[label], true) + 16.0 + reason.size().x
+}
+
+/// Size of the reason at the end of a greyed menu row.
+const MENU_REASON_SIZE: f32 = 12.0;
+
 /// As [`menu_item_response`], with a screen reader name that differs from the
 /// visible `label`, for a row whose unavailability needs explaining.
 pub fn menu_item_named(

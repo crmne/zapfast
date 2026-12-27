@@ -113,7 +113,7 @@ mod tests {
                     action.starred = Some(true);
                     action
                 }))
-                .from_full_sync(true)
+                .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
                 .build(),
         );
         assert!(

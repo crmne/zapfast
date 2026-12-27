@@ -378,6 +378,22 @@ pub fn plain(text: &str, mentions: &[Mention]) -> String {
         .collect()
 }
 
+/// `text` as it was written, its marks (`*bold*`, `- item`) kept and only
+/// its mentions named: what a copied message pastes with its formatting.
+pub fn source(text: &str, mentions: &[Mention]) -> String {
+    if mentions.is_empty() {
+        return text.to_owned();
+    }
+    let whole = Span {
+        text: text.to_owned(),
+        ..Default::default()
+    };
+    link_and_mention(whole, mentions)
+        .into_iter()
+        .map(|span| span.text)
+        .collect()
+}
+
 /// Replaces mention ids with names without parsing other markup.
 pub fn name_mentions(text: &str, mentions: &[Mention]) -> String {
     if mentions.is_empty() {
@@ -1454,6 +1470,18 @@ mod tests {
             .into_iter()
             .map(|span| (span.text, span.bold, span.italic, span.strike, span.mono))
             .collect()
+    }
+
+    /// A copied message keeps its marks; only its mentions are named.
+    #[test]
+    fn a_source_keeps_marks_and_names_mentions() {
+        let mentions = [Mention {
+            user: "12345".into(),
+            name: "Ada".into(),
+        }];
+        let text = "*Hi @12345*, see https://example.com/a_b_c\n- _one_\n> `two` 🎉";
+        assert_eq!(source(text, &[]), text);
+        assert_eq!(source(text, &mentions), text.replace("12345", "Ada"));
     }
 
     #[test]

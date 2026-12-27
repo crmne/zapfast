@@ -131,7 +131,8 @@ admins can post, too. A reaction shows at once; if WhatsApp does not get it,
 the one you had before comes back and ZapFast says so.
 Editing uses the composer, for your own text messages and the captions of
 photos, videos, and documents within 15 minutes of sending (media sent without
-a caption cannot gain one). Press Escape to cancel. What you were writing
+a caption cannot gain one). After that, **Edit** stays in the message's menu,
+greyed out as **Too late**. Press Escape to cancel. What you were writing
 before, and the message it replies to, come back when the edit ends. If an edit
 can't be sent, the message keeps its earlier text and the edit opens again with
 your new one. If you are in another chat or have started writing something else
@@ -358,13 +359,15 @@ press Escape to remove all staged files. If emoji or mention suggestions are
 open, Escape closes those first. Press Escape again to remove the files. Any
 text, mentions and reply quote stay in the composer.
 
-With exactly one supported photo (JPEG, PNG, or WebP) staged, select
-the **View once** icon (a 1 inside a dashed circle) beside the caption. It lights
-up when enabled, and sends the photo as a WhatsApp view-once message. You can still
-add a caption. The sent message appears as a view-once placeholder in ZapFast;
-the recipient opens it on their phone. You can reply to a view-once message
-like any other. This option is not available for
-documents or batches of attachments.
+With exactly one supported photo (JPEG, PNG, or WebP) or one MP4 video staged,
+select the **View once** icon (a 1 inside a dashed circle) beside the caption. It
+lights up when enabled, and sends the photo or video as a WhatsApp view-once
+message. You can still add a caption. The sent message appears as a view-once
+placeholder in ZapFast; the recipient opens it on their phone. You can reply to
+a view-once message like any other. This option is not available for GIFs,
+documents, videos in other formats (which go as documents), or batches of
+attachments. **Development builds** can send videos this way; 0.23.0-beta.2 and
+earlier send only photos.
 If you add more attachments, or a refused send returns to a draft with other
 attachments, remove the extras or turn off **View once** before sending.
 ZapFast keeps this choice until you switch it off, send, or clear the draft.
@@ -460,10 +463,11 @@ Otherwise only
 items with the same protocol album identity, sender and local calendar date
 are grouped. A reply shared by several items appears once above the grid;
 different reply targets keep their own previews. If only some items carry
-the quoted text, the preview uses one of those copies.
+the quoted text, the preview uses one of those copies. The pictures fill the
+grid: when their number is odd, the first one takes the whole width.
 With automatic downloads on, each item up to 64 MiB downloads as it comes
 into view, as a single attachment does.
-**Download all** downloads every item that is not on this
+Under the grid, **Download all** downloads every item that is not on this
 computer yet, whatever its size, as clicking each one would, and shows
 individual failures; **Save all…** copies downloaded files to a folder
 without replacing existing files, named by kind and send time as **Save as…**
@@ -930,7 +934,9 @@ even if some have scrolled off-screen. Attachments contribute a text label and
 any caption; their files are not copied. Copying keeps the selection open.
 
 **Copy text** in a message's right-click menu copies the whole message, or only
-the words you had selected in it.
+the words you had selected in it. A whole message is copied with the marks it
+was written with, such as `*bold*` or `- item`, so it keeps its formatting when
+you paste it into another chat.
 
 On Wayland, copied text stays on the clipboard after the window closes to the
 tray, so it can be pasted into other apps while ZapFast keeps running in the
@@ -1060,6 +1066,13 @@ checked at most once every 15 minutes, so reopening chats does not keep asking.
 Pictures are asked for a few at a time, and all of them wait a while when
 WhatsApp asks to slow down.
 
+A chat with an AI bot takes its name from the bot's profile. Muse has no
+profile picture to ask for, and often no name in its profile: ZapFast takes
+both from the profile WhatsApp sends for Muse on each connection, as WhatsApp
+Web does, and downloads the picture from the address given there, through your
+proxy if one is set. When that profile has not arrived yet, Muse's chat keeps
+its earlier name and picture, and they are asked for again later.
+
 The contact or group details, opened from the chat header or by right-clicking
 a chat in the list, show a chat's disappearing-messages timer, or **Off** once
 it has been turned off. Click the timer to choose **Off**, **24 hours**,
@@ -1157,7 +1170,8 @@ accept an incoming invitation. Once an invitation expires, the card says
 
 A group's details list its first ten members; when it has more, **View all**
 opens a page with every member and a search by name or number. Click a
-member to see their details.
+member to see their details; from there, the back arrow or Escape returns to
+that page with your search still in it.
 
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
@@ -1331,6 +1345,16 @@ account's archive; the refresh button in the list's header reads them again.
 - Click **Announcements** or a group to open its chat beside the list, or a
   group you have not joined to join it. Click a community to see its
   description and every group, with **Join** beside the ones you are not in.
+- Communities are listed by the latest activity in their groups. Right-click
+  one, or press `Shift+F10` on its row, and choose **Pin community** to keep it
+  at the top with a pin on its row. **Move up** and **Move down** in the same
+  menu order the pinned ones.
+- Click the arrow at the end of a community's row, or choose **Collapse** in
+  its menu, to fold its groups away, and **Expand** to show them again. A
+  search shows matching groups in collapsed communities too.
+- Pins and collapsed communities are kept on this computer only, for each
+  account. They do not sync with your phone, and unlinking the account forgets
+  them.
 - In a group or Announcements chat of a community, the **Community** button
   in the chat's header switches between its groups or opens the community,
   and **Group info** (or **Community info**) shows a **Community** card.

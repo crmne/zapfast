@@ -95,6 +95,8 @@ pub(crate) fn selected_text_id() -> egui::Id {
 pub struct Row {
     pub header: String,
     pub body: String,
+    /// The body with the marks it was written with, for a copy of all of it.
+    pub source: Option<String>,
     pub placements: Vec<String>,
     /// Non-text message description:
     /// "\[photo\]", "\[video\]", "\[document: notes.pdf\]", and so on.
@@ -125,8 +127,14 @@ impl Row {
         line
     }
 
-    /// Returns the body from `start` with emoji placeholders restored.
+    /// Returns the body from `start` with emoji placeholders restored, or,
+    /// where that is all of it, as it was written.
     fn restored(&self, start: usize, segment: &str) -> String {
+        if segment.len() == self.body.len()
+            && let Some(source) = &self.source
+        {
+            return source.clone();
+        }
         if self.placements.is_empty() {
             return segment.to_owned();
         }
@@ -156,7 +164,15 @@ pub fn refine(copied: &str, rows: &[Row]) -> Option<String> {
     if let Some(annotated) = annotate(copied, rows) {
         return Some(annotated);
     }
-    // Single-message selections only need emoji restored.
+    // All of one message is copied as it was written.
+    if let Some(source) = rows
+        .iter()
+        .filter(|row| row.body == copied)
+        .find_map(|row| row.source.as_ref())
+    {
+        return Some(source.clone());
+    }
+    // Part of one only needs emoji restored.
     if !copied.contains(crate::emoji::PLACEHOLDER) {
         return None;
     }
@@ -266,6 +282,27 @@ mod tests {
             ),
             row("[18:27, 8/30/2026] Carmine: ", "Sure I'll take a look"),
         ]
+    }
+
+    /// All of a message is copied with its marks, so it pastes formatted;
+    /// part of one is copied as it reads.
+    #[test]
+    fn a_whole_message_keeps_its_marks() {
+        let mut rows = rows();
+        rows[1].source = Some("*Hello* from France!\nSee you _soon_".to_owned());
+        assert_eq!(
+            refine("Hello from France!\nSee you soon", &rows).as_deref(),
+            Some("*Hello* from France!\nSee you _soon_")
+        );
+        assert_eq!(refine("Hello from", &rows), None);
+        assert_eq!(
+            refine("good\nHello from France!\nSee you soon\nSure", &rows).as_deref(),
+            Some(
+                "[22:41, 8/18/2026] Carmine: good\n\
+                 [18:21, 8/30/2026] Ada: *Hello* from France!\nSee you _soon_\n\
+                 [18:27, 8/30/2026] Carmine: Sure"
+            )
+        );
     }
 
     #[test]

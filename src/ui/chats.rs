@@ -2438,7 +2438,7 @@ fn paint_row_head(
 
     // Leave room for badges beside the latest-message preview. The last one
     // ends where the time above it does.
-    const BADGE_GAP: f32 = 6.0;
+    use row_layout::BADGE_GAP;
     let mut badge_right = right;
     let line_y = rect.top() + row_layout::LINE_TOP;
     let badge_y = line_y + 8.0;
@@ -2457,13 +2457,11 @@ fn paint_row_head(
         let width = widgets::mention_badge(ui, palette, pos2(badge_right - 10.0, badge_y));
         badge_right -= width + BADGE_GAP;
     }
-    for (shown, icon, size) in [(muted, Icon::VolumeX, 15.0), (head.pinned, Icon::Pin, 14.0)] {
-        if shown {
-            let icon_rect =
-                Rect::from_center_size(pos2(badge_right - size / 2.0, badge_y), Vec2::splat(size));
-            icon.image(palette.dim, size).paint_at(ui, icon_rect);
-            badge_right -= size + BADGE_GAP;
-        }
+    if muted {
+        badge_right = row_mark(ui, palette, Icon::VolumeX, 15.0, pos2(badge_right, badge_y));
+    }
+    if head.pinned {
+        badge_right = pin_mark(ui, palette, pos2(badge_right, badge_y));
     }
     let preview_color = if unread && !muted {
         palette.secondary
@@ -2476,6 +2474,20 @@ fn paint_row_head(
         badge_right,
         preview_color,
     }
+}
+
+/// Paints one of the small icons beside a row's badges with its right end at
+/// `at`, and returns where the badge left of it ends.
+fn row_mark(ui: &egui::Ui, palette: &Palette, icon: Icon, size: f32, at: egui::Pos2) -> f32 {
+    let rect = Rect::from_center_size(at - vec2(size / 2.0, 0.0), Vec2::splat(size));
+    icon.image(palette.dim, size).paint_at(ui, rect);
+    at.x - size - row_layout::BADGE_GAP
+}
+
+/// The pin on a pinned chat's row, and on a pinned community's: a
+/// [`row_mark`].
+pub(super) fn pin_mark(ui: &egui::Ui, palette: &Palette, at: egui::Pos2) -> f32 {
+    row_mark(ui, palette, Icon::Pin, 14.0, at)
 }
 
 /// A chat row's avatar, centred in the row's height.
@@ -2500,6 +2512,8 @@ pub(crate) mod row_layout {
     pub const TEXT_LEFT: f32 = 76.0;
     /// The room right of the time and the badges.
     pub const RIGHT_INSET: f32 = 14.0;
+    /// The room between two badges, and between the last one and the line.
+    pub const BADGE_GAP: f32 = 6.0;
     /// The top of the name, and of the line under it.
     pub const NAME_TOP: f32 = 14.0;
     pub const LINE_TOP: f32 = 38.0;

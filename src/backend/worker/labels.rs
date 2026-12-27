@@ -270,7 +270,7 @@ impl Worker {
             }
             return;
         }
-        if self.label_sync.reading && update.from_full_sync {
+        if self.label_sync.reading && update.sync_origin.is_full_sync() {
             self.label_sync.snapshot_served = true;
         }
         let deleted = update.action.deleted.unwrap_or(false);
@@ -344,7 +344,7 @@ impl Worker {
             }
             return;
         }
-        if self.label_sync.reading && update.from_full_sync {
+        if self.label_sync.reading && update.sync_origin.is_full_sync() {
             self.label_sync.snapshot_served = true;
         }
         let chat = self.canonical_sync_chat(&update.chat_jid).await;
@@ -888,7 +888,7 @@ mod tests {
             .timestamp(ts.unwrap_or_else(|| whatsapp_rust::wacore::time::from_millis_or_now(0)))
             .maybe_action_timestamp(ts)
             .action(Box::new(action))
-            .from_full_sync(false)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
             .build()
     }
 
@@ -907,7 +907,7 @@ mod tests {
             .timestamp(ts.unwrap_or_else(|| whatsapp_rust::wacore::time::from_millis_or_now(0)))
             .maybe_action_timestamp(ts)
             .action(Box::new(action))
-            .from_full_sync(false)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
             .build()
     }
 
