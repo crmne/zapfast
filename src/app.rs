@@ -14,8 +14,8 @@ use crate::i18n::Locale;
 use crate::image_preview::PreviewState;
 use crate::model::{
     AccountId, Action, Chat, ChatFilter, ChatId, ChatMedia, Contact, Content, Delivery, Dialog,
-    Gif, GifError, InfoPanel, InfoView, Label, Media, MediaState, Message, Page, PickerTab, Scroll,
-    SidebarDisplayMode, StickerPack, StickerShelf, Toast, ToastKind,
+    Gif, GifError, InfoPanel, InfoView, Label, Media, MediaState, MembersReturn, Message, Page,
+    PickerTab, Scroll, SidebarDisplayMode, StickerPack, StickerShelf, Toast, ToastKind,
 };
 use crate::nav::{History, Location};
 use crate::paths::AppDirs;
@@ -7219,6 +7219,14 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         if self.info.as_ref().is_none_or(|info| info.chat != chat) {
+            // Read before the search is cleared below.
+            let back_to = match &self.info {
+                Some(info) if info.view == InfoView::Members => Some(MembersReturn {
+                    group: info.chat.clone(),
+                    search: self.info_member_search.clone(),
+                }),
+                _ => None,
+            };
             // The listing asked for the chat shown before is not this
             // chat's: its answer is refused and nothing stays due, even
             // when this chat cannot be asked for yet.
@@ -7231,6 +7239,7 @@ impl App {
             self.info = Some(InfoPanel {
                 chat,
                 view: InfoView::Overview,
+                back_to,
             });
             self.request_info_media();
         } else if let Some(info) = self.info.as_mut() {
@@ -7274,6 +7283,20 @@ impl App {
         self.contact_edit = None;
         self.group_name_edit = None;
         self.group_description_edit = None;
+    }
+
+    /// Returns from a member's info to the members list it was opened from,
+    /// with the search it had.
+    fn back_to_members(&mut self) {
+        let Some(back) = self.info.as_ref().and_then(|info| info.back_to.clone()) else {
+            return;
+        };
+        self.open_info(back.group);
+        self.info_member_search = back.search;
+        self.info_focus = Some(InfoFocus::Back);
+        if let Some(info) = self.info.as_mut() {
+            info.view = InfoView::Members;
+        }
     }
 
     /// Drops the listing and invalidates the request still out for it: an
@@ -12135,6 +12158,7 @@ impl App {
                 self.close_info();
                 self.refocus_composer(ctx);
             }
+            Action::BackToMembers => self.back_to_members(),
             Action::ShowInfo(view) => {
                 if let Some(info) = self.info.as_mut() {
                     // The keyboard follows the view: Back after the media row
@@ -26418,6 +26442,7 @@ mod tests {
         app.info = Some(InfoPanel {
             chat: chat.into(),
             view: InfoView::Overview,
+            back_to: None,
         });
         app.dialog = Some(Dialog::ConfirmClearChat(chat.into()));
 
@@ -31308,6 +31333,7 @@ mod tests {
             Some(InfoPanel {
                 chat: chat.into(),
                 view: InfoView::Overview,
+                back_to: None,
             })
         );
         assert!(app.info_visible());

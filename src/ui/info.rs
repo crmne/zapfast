@@ -339,12 +339,26 @@ fn overview(app: &mut App, ui: &mut egui::Ui, id: &str, overlay: bool) {
         crate::i18n::gettext(app.locale, "Contact info")
     };
     // As a page of its own, the panel goes back to the chat it covers.
-    let (icon, close) = if overlay {
-        (Icon::ChevronLeft, crate::i18n::gettext(app.locale, "Back"))
+    let (icon, close, action) = if app.info.as_ref().is_some_and(|info| info.back_to.is_some()) {
+        (
+            Icon::ChevronLeft,
+            crate::i18n::gettext(app.locale, "Back"),
+            Action::BackToMembers,
+        )
+    } else if overlay {
+        (
+            Icon::ChevronLeft,
+            crate::i18n::gettext(app.locale, "Back"),
+            Action::CloseInfo,
+        )
     } else {
-        (Icon::X, crate::i18n::gettext(app.locale, "Close"))
+        (
+            Icon::X,
+            crate::i18n::gettext(app.locale, "Close"),
+            Action::CloseInfo,
+        )
     };
-    header(app, ui, icon, &close, &title, Action::CloseInfo, false);
+    header(app, ui, icon, &close, &title, action, false);
     egui::ScrollArea::vertical()
         .id_salt(("chat-info", id))
         .auto_shrink([false, false])

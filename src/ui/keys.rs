@@ -463,14 +463,18 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             actions.push(Action::CloseContactEdit);
         } else if app.info_visible() {
             // After what the composer was in the middle of: the media view
-            // and the members page go back to the overview, and the
+            // and the members page go back to the overview, a member's
+            // overview to the members list it was opened from, and any other
             // overview closes the panel.
             let media = matches!(
                 app.info.as_ref().map(|info| info.view),
                 Some(InfoView::Media(_) | InfoView::Members)
             );
+            let from_members = app.info.as_ref().is_some_and(|info| info.back_to.is_some());
             actions.push(if media {
                 Action::ShowInfo(InfoView::Overview)
+            } else if from_members {
+                Action::BackToMembers
             } else {
                 Action::CloseInfo
             });
@@ -2490,6 +2494,7 @@ mod tests {
         app.info = Some(InfoPanel {
             chat: "fixture".into(),
             view: InfoView::Media(MediaTab::Links),
+            back_to: None,
         });
         let ctx = egui::Context::default();
         escape(&mut app, &ctx);
@@ -2578,6 +2583,7 @@ mod tests {
         app.info = Some(InfoPanel {
             chat: "fixture".into(),
             view: InfoView::Overview,
+            back_to: None,
         });
         let ctx = egui::Context::default();
         app.reply_to = Some("reply".into());
@@ -2631,6 +2637,7 @@ mod tests {
         app.info = Some(InfoPanel {
             chat: "fixture".into(),
             view: InfoView::Overview,
+            back_to: None,
         });
         app.contact_edit = Some(("Ada".into(), String::new()));
         let ctx = egui::Context::default();

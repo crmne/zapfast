@@ -3547,6 +3547,16 @@ pub enum InfoView {
 pub struct InfoPanel {
     pub chat: ChatId,
     pub view: InfoView,
+    /// Set while the panel shows a member opened from a group's members list,
+    /// so Back returns there; `None` when there is no list to return to.
+    pub back_to: Option<MembersReturn>,
+}
+
+/// The members list a member's info was opened from, as the reader left it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MembersReturn {
+    pub group: ChatId,
+    pub search: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3959,6 +3969,8 @@ pub enum Action {
     /// member, on its overview.
     OpenInfo(ChatId),
     CloseInfo,
+    /// Returns from a member's info to the group's members list.
+    BackToMembers,
     /// Moves the open info panel between its overview and its media view.
     ShowInfo(InfoView),
     /// Asks the worker again for the panel's listing after it failed.
