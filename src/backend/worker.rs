@@ -7923,10 +7923,9 @@ impl Worker {
                 self.request_group_info(&id, false);
             }
             let mut page_inserts = HashSet::new();
-            let track_inserts = self
-                .pending_older
-                .get(&id)
-                .is_some_and(|request| request.purpose != HistoryPurpose::Prefetch);
+            // A background request can become the reader's request before
+            // its deadline. Track inserts from the original send onward.
+            let track_inserts = self.pending_older.contains_key(&id);
             let count = chat.messages.len();
             let mut added = 0;
             let mut repeated = 0;
@@ -8528,6 +8527,9 @@ impl Worker {
                 // prefetch's only reply. Give a matching id precedence until
                 // the deadline, then settle the turn without a timeout.
                 pending.fallback_more = Some(count > 0 && more);
+                pending
+                    .fallback_inserts
+                    .extend(pending.page_inserts.drain());
                 return AnswerOwner::Late(index);
             }
             // A retry can share its predecessor's anchor. Without an id,
@@ -8822,7 +8824,8 @@ impl Worker {
             if promote {
                 if request.purpose == HistoryPurpose::Prefetch {
                     self.prefetch.promote(&chat);
-                    request.fallback_more = None;
+                    // Drop the background scheduling deferral only. The
+                    // same phone request still owns any fallback page.
                     request.defer_until_deadline = false;
                 }
                 if let Some(patience) = recovery_patience {
@@ -34830,6 +34833,35 @@ mod older_history_tests {
                 assert!(pending.asked >= takeover);
                 assert_eq!(pending.deadline(), Some(pending.asked + pending.patience));
             }
+        }
+    }
+
+    #[test]
+    fn promoting_a_prefetch_credits_its_received_rows_at_the_manual_deadline() {
+        for (more, expected) in [
+            (true, OlderOutcome::DeliveredAtDeadline),
+            (false, OlderOutcome::UnconfirmedEnd),
+        ] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
+            asked(&mut worker, true, false, 1, Some("old"));
+            worker.retire_chat_history(CHAT);
+            prefetching(&mut worker);
+            asked(&mut worker, false, true, 2, Some("background"));
+            let mut history = chat_removal_tests::history(CHAT, &[50]);
+            history.chats[0].more_on_phone = Some(more);
+            let filed = worker.apply_history(history, false);
+            worker.answer_older(filed, None);
+            drain(&events);
+            worker.recover_history(CHAT.into(), 0, Some((100, "m100".into())));
+            assert_eq!(pages(&drain(&events)), 1);
+            assert_eq!(worker.pending_older[CHAT].serial, 2);
+            worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+            worker.expire_older_requests();
+            assert!(
+                matches!(drain(&events).as_slice(), [Event::OlderFetched { outcome, .. }] if *outcome == expected)
+            );
+            assert!(worker.older_timeouts.is_empty());
         }
     }
 
