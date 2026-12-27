@@ -1967,6 +1967,9 @@ pub enum Event {
         unsent: Unsent,
         reason: Refusal,
     },
+    /// Unlinking was refused: the archive cannot be read, so it could not be
+    /// cleared either.
+    UnlinkRefused,
     /// An edit was not sent. It returns the new text in wire form, so the
     /// reader does not type it again; [`Event::Error`] says why.
     EditRefused {

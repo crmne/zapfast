@@ -405,8 +405,11 @@ Voice messages and videos stop, and a recording in progress is discarded.
 
 Wrong passwords make the next try wait, up to half a minute. **Forgot
 password? Unlink this computer** is the only way back in without it: it
-unlinks this computer and deletes the chats stored here. Any unlink, including
-one from your phone, turns the app lock off.
+unlinks this computer and deletes the chats stored here. The app lock turns
+off once no account is left here, also when you unlink from your phone. If the
+message archive of an account does not open, ZapFast cannot delete its chats:
+the app lock stays on and the lock screen says so. Start ZapFast again and
+unlink then.
 
 The app lock keeps people using this computer out of your chats; it encrypts
 nothing beyond the archive, and someone who can edit your files can remove it

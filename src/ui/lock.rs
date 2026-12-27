@@ -18,7 +18,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let tagline = gettext(app.locale, "ZapFast is locked");
     super::login::card(app, ui, "lock", &tagline, |app, ui| {
         match app.app_lock.forgetting {
-            Forgetting::No => password(app, ui),
+            Forgetting::No | Forgetting::Refused => password(app, ui),
             Forgetting::Confirming => confirm_unlink(app, ui),
             Forgetting::Unlinking => {
                 let label = gettext(app.locale, "Unlinking this computer…");
@@ -26,6 +26,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
+}
+
+/// Why this computer was not unlinked.
+pub fn unlink_refused(locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+    gettext(
+        locale,
+        "ZapFast cannot read its message archive, so it cannot clear it. Close it, start it again, and unlink then",
+    )
 }
 
 /// Only quitting and closing the window work while locked; every other
@@ -107,6 +115,14 @@ fn password(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::UnlockApp);
     }
     ui.add_space(10.0);
+    if app.app_lock.forgetting == Forgetting::Refused {
+        theme::paragraph(
+            ui,
+            unlink_refused(locale),
+            theme::regular(13.0),
+            palette.danger,
+        );
+    }
     if theme::link(
         ui,
         gettext(locale, "Forgot password? Unlink this computer"),

@@ -6540,6 +6540,15 @@ impl App {
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
             Event::EditRefused { chat, id, text } => self.edit_refused(chat, id, text),
+            Event::UnlinkRefused => {
+                // The lock screen waits for an unlink that does not come. It
+                // stays locked, and nothing but the lock is drawn over it.
+                if self.app_lock.is_locked() {
+                    self.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+                } else {
+                    self.toast_error(crate::ui::lock::unlink_refused(self.locale));
+                }
+            }
             Event::GroupSaving { chat, saving } => {
                 if saving {
                     self.group_saving.insert(chat);
@@ -6887,11 +6896,8 @@ impl App {
                     self.viewer_media_state.clear();
                 }
                 self.link = status;
-                // The password guarded chats that are gone now; a forgotten
-                // one is recovered exactly this way, once no number remains.
-                if !self.any_linked() {
-                    self.forget_app_lock();
-                }
+                self.app_lock.forget_with_last = true;
+                self.forget_app_lock_with_last();
                 self.toast_error(crate::i18n::gettext(
                     self.locale,
                     "This device was unlinked from your phone",
@@ -6904,6 +6910,7 @@ impl App {
             _ => {}
         }
         self.link = status;
+        self.forget_app_lock_with_last();
     }
 
     fn handle_chat_updated(&mut self, chat: Chat, live: bool) {
@@ -13607,6 +13614,23 @@ impl App {
                 self.save_settings();
                 self.toast(crate::i18n::gettext(self.locale, "App lock turned off"));
             }
+        }
+    }
+
+    /// The password guarded chats that are gone once no number remains; a
+    /// forgotten one is recovered exactly this way. An account that is still
+    /// starting, or whose archive does not open, may have its chats yet.
+    fn forget_app_lock_with_last(&mut self) {
+        if self.app_lock.forget_with_last
+            && !self.any_linked()
+            && self.accounts.iter().all(|account| {
+                matches!(
+                    account.link,
+                    LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+                )
+            })
+        {
+            self.forget_app_lock();
         }
     }
 
@@ -36190,6 +36214,57 @@ mod app_lock_tests {
     }
 
     #[test]
+    fn another_accounts_logout_keeps_the_lock_over_one_that_refused() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.link = LinkStatus::Failed("archive".into());
+        app.chats.clear();
+        let (mut second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        second.link = LinkStatus::Connected;
+        app.accounts.push(second);
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::UnlinkRefused, true);
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(Event::Link(LinkStatus::LoggedOut), false);
+        assert!(app.app_lock.is_locked());
+        assert!(app.settings.app_lock_hash.is_some());
+    }
+
+    /// Its archive may take longer to open than another number to unlink.
+    #[test]
+    fn a_logout_keeps_the_lock_until_a_starting_account_has_opened() {
+        let unlinked = || LinkStatus::Unlinked {
+            qr: None,
+            pair_code: None,
+            pairing_phone: None,
+        };
+        for (status, locked) in [(LinkStatus::Connected, true), (unlinked(), false)] {
+            let mut app = app_with(settings(Some(PASSWORD)));
+            let (second, _events) = Account::detached(
+                &app.dirs,
+                AccountId::parse("2").unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            app.accounts.push(second);
+            app.link = LinkStatus::Connecting;
+            app.handle_link(LinkStatus::LoggedOut, true);
+            assert!(app.app_lock.is_locked());
+            app.active = 1;
+            app.handle_link(status, false);
+            assert_eq!(app.app_lock.is_locked(), locked);
+            assert_eq!(app.settings.app_lock_hash.is_some(), locked);
+        }
+    }
+
+    #[test]
     fn incoming_message_waits_for_read_sync_before_notifying() {
         let mut app = unlocked_app();
         let message = incoming(&mut app);
@@ -36982,5 +37057,19 @@ mod app_lock_tests {
         assert!(!actions.contains(&Action::FocusComposer));
         let mut app = app_with(settings(None));
         assert!(!press(&mut app).contains(&Action::LockApp));
+    }
+
+    #[test]
+    fn a_refused_unlink_returns_to_the_locked_screen() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::UnlinkRefused, true);
+        assert!(app.app_lock.is_locked());
+        assert_eq!(
+            app.app_lock.forgetting,
+            crate::app_lock::Forgetting::Refused
+        );
     }
 }
