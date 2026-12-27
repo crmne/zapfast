@@ -105,31 +105,28 @@ setting from your phone.
 
 Right-click a message to reply, react with any emoji, edit, forward, delete, or
 check when it was sent, delivered, and read. Empty space beside a bubble opens
-that message's menu too. Only the chat background outside message rows, such
-as the space above the first message, offers **Close chat**, which returns to
-the chat list as Escape does. Right-click a web or email link
-inside a message, or its link preview card, and choose **Copy link** to copy
-just that address. The reaction row has a **+** that
-opens the full emoji picker. Hover over a reaction to see who added it; in
-released builds, clicking it adds that reaction or removes your own. When
-someone reacts to one of your messages, the chat moves to the top of the list.
+that message's menu too. Only the chat background outside message rows, such as
+the space above the first message, offers **Close chat**, which returns to the
+chat list as Escape does. Right-click a web or email link inside a message, or
+its link preview card, and choose **Copy link** to copy just that address. The
+reaction row has a **+** that opens the full emoji picker. When someone reacts
+to one of your messages, the chat moves to the top of the list.
 
 A sticker or round video message sent as a reply stays free of a bubble, as
 WhatsApp draws it: the quote sits on a small card of its own just above it.
 
-**Development builds** show a small picture of the photo, video, GIF or sticker
-you are answering, both above the message field and in the quote once sent.
+A reply shows a small picture of the photo, video, GIF or sticker you are
+answering, both above the message field and in the quote once sent.
 
-**Development builds** show a compact badge with the three most-used reaction
-emojis and the total count. Hover for a quick list, or click the badge to see
-every person grouped by emoji, each with their emoji at the right when people
-chose different ones. In a chat you can send to, click an emoji in the
-summary at the top of that list to react with the same emoji (yours is
-ringed, and clicking it takes your reaction back), or click **You** in the
-list to remove your reaction. Members can react in groups where only
-admins can post, too. A reaction shows at once; if WhatsApp does not get it,
-the one you had before comes back and ZapFast says so.
-Editing uses the composer, for your own text messages and the captions of
+A compact badge shows the three most-used reaction emojis and the total count.
+Hover for a quick list, or click the badge to see every person grouped by
+emoji, each with their emoji at the right when people chose different ones. In
+a chat you can send to, click an emoji in the summary at the top of that list
+to react with the same emoji (yours is ringed, and clicking it takes your
+reaction back), or click **You** in the list to remove your reaction. Members
+can react in groups where only admins can post, too. A reaction shows at once;
+if WhatsApp does not get it, the one you had before comes back and ZapFast says
+so. Editing uses the composer, for your own text messages and the captions of
 photos, videos, and documents within 15 minutes of sending (media sent without
 a caption cannot gain one). After that, **Edit** stays in the message's menu,
 greyed out as **Too late**. Press Escape to cancel. What you were writing
@@ -138,8 +135,8 @@ can't be sent, the message keeps its earlier text and the edit opens again with
 your new one. If you are in another chat or have started writing something else
 by then, choose **Edit** on that message again to find it.
 
-**Development builds** also show when your message was delivered and read when
-you click its time or ticks, as on WhatsApp.
+Click your message's time or ticks to see when it was delivered and read, as on
+WhatsApp.
 
 Forwarding opens a recipient picker. Its search finds chats by name or number,
 ignoring case and accents. Select up to five writable chats, as on
@@ -163,20 +160,19 @@ private-reply recovery, including refusals arriving after deletion.
 Double-click beside a message, or on its edge, to reply to it. A double-click
 on its text still selects the word.
 
-Deleting a message asks which copies to remove. **Delete for everyone**
-revokes it through WhatsApp. It is offered for your own messages and, in a
-group you administer, for the other members' messages too, within the same
-time limit; WhatsApp checks that you are still an admin. In **0.19.0**, **Delete for me** removes only this
-computer's copy, and individual deletions do not sync to or from your phone.
+Deleting a message asks which copies to remove. **Delete for everyone** revokes
+it through WhatsApp. It is offered for your own messages and, in a group you
+administer, for the other members' messages too, within the same time limit;
+WhatsApp checks that you are still an admin.
 
-**Development builds** now sync **Delete for me** with your phone and linked
-devices; other people keep their copy. This needs a connection, and the local
-copy disappears only after WhatsApp accepts the deletion. Phone deletions sync
-here too, and history replay cannot restore deleted messages. Interrupted
-requests remain saved for that account and retry when it reconnects, including
-when an acknowledgement was lost. Unlinking clears those requests. Confirmed
-deletions whose local cleanup failed are repaired on restart or reconnect
-without another network request. Neither deletion can be undone.
+**Delete for me** syncs with your phone and linked devices; other people keep
+their copy. This needs a connection, and the local copy disappears only after
+WhatsApp accepts the deletion. Phone deletions sync here too, and history
+replay cannot restore deleted messages. Interrupted requests remain saved for
+that account and retry when it reconnects, including when an acknowledgement
+was lost. Unlinking clears those requests. Confirmed deletions whose local
+cleanup failed are repaired on restart or reconnect without another network
+request. Neither deletion can be undone.
 
 To delete several messages at once, select them (see
 [Selecting messages](#selecting-messages)) and choose **Delete…** in the bar
@@ -185,24 +181,23 @@ offered only when every selected message can still be revoked. The
 confirmation shows how many messages it deletes, and each is deleted as it
 would be on its own.
 
-**Delete chat** and **Clear chat** already sync in 0.19.0, as described under
+**Delete chat** and **Clear chat** sync too, as described under
 [Chats](#chats).
 
-**Development builds** place a message you send at the time WhatsApp's
-server acknowledged it, so a reply no longer sorts above it when this
-computer's clock runs ahead. Until the server answers, and for a poll, the
-message keeps this computer's time.
+ZapFast places a message you send at the time WhatsApp's server acknowledged
+it, so a reply no longer sorts above it when this computer's clock runs ahead.
+Until the server answers, and for a poll, the message keeps this computer's
+time.
 
-**Development builds** preserve edited replies and the phone's order for
-messages sent within the same second when loading history. If an earlier
-build missed a message or put nearby messages in the wrong order, right-click
-a message just after the affected area and choose **Reload earlier messages**.
-This asks your phone for up to 50 messages before that point and merges them
-into the archive. Edited history snapshots restore the reply even when the
-original version was never stored on this computer. Keep your phone online.
-Availability depends on what the phone sends; messages deleted for you stay
-deleted. This action does not require unlinking your account or clearing the
-archive.
+ZapFast preserves edited replies and the phone's order for messages sent within
+the same second when loading history. If an earlier build missed a message or
+put nearby messages in the wrong order, right-click a message just after the
+affected area and choose **Reload earlier messages**. This asks your phone for
+up to 50 messages before that point and merges them into the archive. Edited
+history snapshots restore the reply even when the original version was never
+stored on this computer. Keep your phone online. Availability depends on what
+the phone sends; messages deleted for you stay deleted. This action does not
+require unlinking your account or clearing the archive.
 
 ## Selecting messages
 
@@ -228,34 +223,33 @@ by sender, time, and a short summary.
 
 ## Starred messages
 
-**Development builds** can star messages. Right-click a message and choose
-**Star**; once WhatsApp confirms it, a small star shows beside the message's
-time. Stars made on your phone or another linked device show up here too, and
-the other way round. Stars made before your copy of ZapFast followed them are
-read from the phone once, the next time it connects. The star near the foot of the rail on the left of the chat list, above
-**Archived** and **Settings**, opens
-**Starred**, which lists every starred message, newest star first, with its
-chat's name and when it was sent. Text shows as written; a photo, video,
-document, or voice message shows the same label the chat list uses. Clicking a
-row opens the chat at that message, and right-clicking it offers the chat's own
-menu, including **Unstar**. Messages from locked chats stay out of the list.
-Click **Chats** in the rail, or press Escape, to go back to the chats.
+To star a message, right-click it and choose **Star**; once WhatsApp confirms
+it, a small star shows beside the message's time. Stars made on your phone or
+another linked device show up here too, and the other way round. Stars made
+before your copy of ZapFast followed them are read from the phone once, the
+next time it connects. The star near the foot of the rail on the left of the
+chat list, above **Archived** and **Settings**, opens **Starred**, which lists
+every starred message, newest star first, with its chat's name and when it was
+sent. Text shows as written; a photo, video, document, or voice message shows
+the same label the chat list uses. Clicking a row opens the chat at that
+message, and right-clicking it offers the chat's own menu, including
+**Unstar**. Messages from locked chats stay out of the list. Click **Chats** in
+the rail, or press Escape, to go back to the chats.
 
 ## Pinned messages
 
-**Development builds** can pin a message for everyone in the chat. Choose
-**Pin message** in a message's menu and pick how long it stays pinned: **24
-hours**, **7 days**, or **30 days**. A
-chat holds three pins at a time, and ZapFast refuses a fourth instead of
-quietly replacing one. A line under the chat's header shows the newest pin,
-with a small bar at its left marking how many pins there are and which one is
-shown. Click the line to open that message; the line then moves on to the next
-pin, so repeated clicks walk through them all.
-A pinned message carries a pin beside its time, and the chat shows a notice
-where the pin was made, naming who made it when known. ZapFast also restores
-pins included in the history your phone shares when you link. A pin leaves
-when it expires. Deleting a message here or for everyone removes its pin,
-even if that pin arrives again later.
+You can pin a message for everyone in the chat. Choose **Pin message** in a
+message's menu and pick how long it stays pinned: **24 hours**, **7 days**, or
+**30 days**. A chat holds three pins at a time, and ZapFast refuses a fourth
+instead of quietly replacing one. A line under the chat's header shows the
+newest pin, with a small bar at its left marking how many pins there are and
+which one is shown. Click the line to open that message; the line then moves on
+to the next pin, so repeated clicks walk through them all. A pinned message
+carries a pin beside its time, and the chat shows a notice where the pin was
+made, naming who made it when known. ZapFast also restores pins included in the
+history your phone shares when you link. A pin leaves when it expires. Deleting
+a message here or for everyone removes its pin, even if that pin arrives again
+later.
 
 ## Stickers
 
@@ -339,10 +333,10 @@ just as a held one does. Other text fields, such as search, paste only text,
 and nothing is staged while a menu, the picker, a recording, or a full-size
 video is open.
 
-**Development builds** can take files you are dragging to another chat, on
-Linux, macOS and Windows: hold them over that chat in the list, and it opens
-after a moment, ready for the drop. It is marked as read, as when you click it.
-While you edit a message, record, or select messages, the open chat stays.
+You can take files you are dragging to another chat: hold them over that chat
+in the list, and it opens after a moment, ready for the drop. It is marked as
+read, as when you click it. While you edit a message, record, or select
+messages, the open chat stays.
 
 Staged files open a review area below the chat header. The selected photo
 is shown large and fitted whole; other files show their name and size. A
@@ -360,17 +354,16 @@ open, Escape closes those first. Press Escape again to remove the files. Any
 text, mentions and reply quote stay in the composer.
 
 With exactly one supported photo (JPEG, PNG, or WebP) or one MP4 video staged,
-select the **View once** icon (a 1 inside a dashed circle) beside the caption. It
-lights up when enabled, and sends the photo or video as a WhatsApp view-once
+select the **View once** icon (a 1 inside a dashed circle) beside the caption.
+It lights up when enabled, and sends the photo or video as a WhatsApp view-once
 message. You can still add a caption. The sent message appears as a view-once
 placeholder in ZapFast; the recipient opens it on their phone. You can reply to
 a view-once message like any other. This option is not available for GIFs,
 documents, videos in other formats (which go as documents), or batches of
-attachments. **Development builds** can send videos this way; 0.23.0-beta.2 and
-earlier send only photos.
-If you add more attachments, or a refused send returns to a draft with other
-attachments, remove the extras or turn off **View once** before sending.
-ZapFast keeps this choice until you switch it off, send, or clear the draft.
+attachments. If you add more attachments, or a refused send returns to a draft
+with other attachments, remove the extras or turn off **View once** before
+sending. ZapFast keeps this choice until you switch it off, send, or clear the
+draft.
 
 Pictures sent this way become photos, which WhatsApp shows inline. ZapFast
 sends a JPEG file as it is, including any metadata in it, such as the place
@@ -1216,10 +1209,9 @@ such as **3 groups in common**: click one to open it. The first five show
 at first, and **View all** shows the rest. Groups you left and locked chats
 are not listed.
 
-**Development builds** also show a group's description in the panel. You can
-select and copy its text, and a long description shows its first six lines
-and **Read more** for the rest. To change the
-description, use your phone.
+The panel also shows a group's description. You can select and copy its text,
+and a long description shows its first six lines and **Read more** for the
+rest. To change the description, use your phone.
 
 ## Links
 
