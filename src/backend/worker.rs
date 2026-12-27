@@ -8811,13 +8811,26 @@ impl Worker {
     /// Asks the phone for messages before the archive's earliest one.
     /// Only a recovery button click bypasses a saved end of history.
     fn fetch_older(&mut self, chat: ChatId, purpose: HistoryPurpose) -> bool {
+        let recovery_patience =
+            (purpose == HistoryPurpose::Recovery).then(|| self.history_patience(&chat));
         if let Some(request) = self.pending_older.get_mut(&chat) {
-            if request.purpose == HistoryPurpose::Prefetch && purpose != HistoryPurpose::Prefetch {
-                self.prefetch.promote(&chat);
-                request.fallback_more = None;
-                request.defer_until_deadline = false;
-                request.purpose = purpose;
-            } else if request.purpose == HistoryPurpose::Automatic && purpose.explicit() {
+            let promote = match request.purpose {
+                HistoryPurpose::Prefetch => purpose != HistoryPurpose::Prefetch,
+                HistoryPurpose::Automatic => purpose.explicit(),
+                _ => false,
+            };
+            if promote {
+                if request.purpose == HistoryPurpose::Prefetch {
+                    self.prefetch.promote(&chat);
+                    request.fallback_more = None;
+                    request.defer_until_deadline = false;
+                }
+                if let Some(patience) = recovery_patience {
+                    // Give the reader a full recovery window from takeover.
+                    // If still sending, older_sent starts it on success.
+                    request.asked = Instant::now();
+                    request.patience = patience;
+                }
                 request.purpose = purpose;
             }
             return false;
@@ -34792,6 +34805,31 @@ mod older_history_tests {
             let shown = drain(&events);
             assert_eq!(silences(&shown), vec![true; count]);
             assert_eq!(pages(&shown), 0);
+        }
+    }
+
+    #[test]
+    fn promoted_recovery_uses_manual_patience_from_takeover_or_send_success() {
+        for background in [true, false] {
+            for sent in [true, false] {
+                let (mut worker, _, _, _) = receipt_tests::worker();
+                worker.older_timeouts.insert(CHAT.into(), 1);
+                asked(&mut worker, false, background, 1, sent.then_some("id"));
+                let pending = worker.pending_older.get_mut(CHAT).unwrap();
+                pending.patience = PHONE_PATIENCE;
+                pending.asked -= Duration::from_secs(10);
+                let takeover = Instant::now();
+                assert!(!worker.fetch_older(CHAT.into(), HistoryPurpose::Recovery));
+                if !sent {
+                    assert!(worker.pending_older[CHAT].deadline().is_none());
+                    worker.older_sent(CHAT.into(), 1, "id".into());
+                }
+                let pending = &worker.pending_older[CHAT];
+                assert!(pending.purpose == HistoryPurpose::Recovery);
+                assert_eq!(pending.patience, Duration::from_secs(4));
+                assert!(pending.asked >= takeover);
+                assert_eq!(pending.deadline(), Some(pending.asked + pending.patience));
+            }
         }
     }
 
