@@ -975,6 +975,8 @@ pub struct App {
     pub sticker_emojis: std::collections::HashMap<PathBuf, Vec<String>>,
     /// Text in the "New pack" field.
     pub sticker_pack_name: String,
+    /// What has been typed into the status-like field and not set yet.
+    pub status_like_draft: String,
     /// The picture being made into a sticker.
     pub sticker_draft: Option<crate::model::StickerDraft>,
     /// The camera, while it is open to take a photo.
@@ -2177,6 +2179,7 @@ impl App {
             sticker_search: String::new(),
             sticker_emojis: std::collections::HashMap::new(),
             sticker_pack_name: String::new(),
+            status_like_draft: String::new(),
             sticker_pack_created: None,
             sticker_preview: None,
             sticker_preview_pending: false,
@@ -10248,6 +10251,9 @@ impl App {
             }
             Action::SetStatusLike(emoji) => {
                 self.settings.status_like = emoji;
+                // The field is a place to type the next one, not a second
+                // copy of what is already set.
+                self.status_like_draft.clear();
                 self.actions.push(Action::SettingsChanged);
             }
             Action::ShareToStatus { chat, message } => self.share_to_status(chat, message),

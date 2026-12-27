@@ -129,6 +129,8 @@ enum Control {
     AccountToggle(fn(&mut crate::settings::AccountSettings) -> &mut bool),
     /// Something that lays itself out, like the account card.
     Block(Draw),
+    /// A row whose control is a set of choices, drawn under the words.
+    Stacked(Draw),
 }
 
 /// A titled card of settings, drawn only when the search leaves a row in it.
@@ -157,6 +159,22 @@ impl Section {
             keywords: Vec::new(),
         };
         self.entries.push((row, Control::Row(Box::new(control))));
+    }
+
+    /// A row whose control is drawn under its words rather than beside them,
+    /// for a control that needs the width: a set of chips, an emoji field.
+    fn stacked_row(
+        &mut self,
+        title: impl Into<Text>,
+        description: impl Into<Text>,
+        control: impl FnOnce(&mut egui::Ui, &mut App) + 'static,
+    ) {
+        let row = Row {
+            title: title.into(),
+            description: description.into(),
+            keywords: Vec::new(),
+        };
+        self.entries.push((row, Control::Stacked(Box::new(control))));
     }
 
     fn toggle(
@@ -228,12 +246,27 @@ impl Section {
                     Control::AccountToggle(field) => {
                         account_toggle(ui, app, &row.title.shown, &row.description.shown, field);
                     }
+                    Control::Stacked(control) => widgets::setting_row_stacked(
+                        ui,
+                        &palette,
+                        &row.title.shown,
+                        &row.description.shown,
+                        |ui| control(ui, app),
+                    ),
                     Control::Block(draw) => draw(ui, app),
                 }
             }
         });
         true
     }
+}
+
+/// The one emoji in `text`: the first character as a person sees it, so a
+/// paste of several still sets a single like.
+fn one_emoji(text: &str) -> Option<String> {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    let first = text.trim().graphemes(true).next()?;
+    (!first.trim().is_empty()).then(|| first.to_owned())
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -824,7 +857,9 @@ fn sections(app: &App) -> Vec<Section> {
         ("🔥", "🔥"),
         ("🎉", "🎉"),
     ];
-    privacy.row(
+    // The words take the row's width and the choices sit under them, wrapped:
+    // seven chips and a pill beside the note could only fit by running over it.
+    privacy.stacked_row(
         translated(locale, "Status like"),
         translated(
             locale,
@@ -832,14 +867,80 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         move |ui, app| {
             let palette = app.palette;
-            ui.horizontal(|ui| {
+            let chosen = app.settings.status_like.clone();
+            // His own emoji, when it is not one of the seven, is drawn with
+            // them and lit, so a choice made by typing is never invisible.
+            let own = (!chosen.is_empty()
+                && !like_choices.iter().any(|(_, value)| *value == chosen))
+                .then(|| chosen.clone());
+            ui.horizontal_wrapped(|ui| {
                 for (label, value) in like_choices {
-                    let chosen = app.settings.status_like == value;
-                    if theme::soft_button(ui, &palette, None, label, chosen).clicked() {
+                    let active = chosen == value;
+                    if theme::soft_button(ui, &palette, None, label, active).clicked() {
                         app.actions.push(Action::SetStatusLike(value.to_owned()));
                     }
                 }
+                if let Some(own) = &own {
+                    let _ = theme::soft_button(ui, &palette, None, own, true);
+                }
             });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let field = Frame::new()
+                    .fill(palette.surface)
+                    .corner_radius(CornerRadius::same(theme::RADIUS))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.status_like_draft)
+                                .id(egui::Id::unique("status-like"))
+                                .hint_text(
+                                    egui::RichText::new(crate::i18n::gettext(
+                                        app.locale,
+                                        "Type or paste an emoji",
+                                    ))
+                                    .color(palette.dim)
+                                    .font(theme::regular(13.0)),
+                                )
+                                .font(theme::regular(13.0))
+                                .text_color(palette.text)
+                                .frame(Frame::NONE)
+                                .desired_width(140.0),
+                        )
+                    });
+                theme::focus_outline(
+                    ui,
+                    field.inner.id,
+                    field.response.rect,
+                    f32::from(theme::RADIUS),
+                );
+                let typed = one_emoji(&app.status_like_draft);
+                let entered =
+                    field.inner.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if theme::soft_button(
+                    ui,
+                    &palette,
+                    Some(Icon::Check),
+                    &crate::i18n::gettext(app.locale, "Set"),
+                    false,
+                )
+                .clicked()
+                    || entered
+                {
+                    if let Some(emoji) = typed {
+                        app.actions.push(Action::SetStatusLike(emoji));
+                    }
+                }
+            });
+            theme::paragraph(
+                ui,
+                crate::i18n::gettext(
+                    app.locale,
+                    "Any emoji works, including one you paste. One character is taken.",
+                ),
+                theme::regular(12.0),
+                palette.dim,
+            );
         },
     );
     privacy.account_toggle(
