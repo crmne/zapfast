@@ -1259,10 +1259,11 @@ fn decode(
     frames: &SyncSender<Delivery>,
     waker: &Waker,
 ) -> Result<(), String> {
-    decode_with(path, from, side, frames, waker, true)
+    decode_with(path, from, side, frames, waker, true).map(|_| ())
 }
 
-/// As [`decode`], on the video chip where there is one unless `chip` says not to.
+/// As [`decode`], on the video chip where there is one unless `chip` says not to. Answers whether
+/// the chip played it.
 fn decode_with(
     path: &Path,
     from: Duration,
@@ -1270,7 +1271,7 @@ fn decode_with(
     frames: &SyncSender<Delivery>,
     waker: &Waker,
     chip: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let _ = chip;
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let size = file.metadata().map_err(|error| error.to_string())?.len();
@@ -1304,7 +1305,7 @@ fn decode_with(
         )
     };
     if frames.send(Delivery::Length(mp4.duration())).is_err() {
-        return Ok(());
+        return Ok(false);
     }
     waker.wake();
     #[cfg(target_os = "macos")]
@@ -1314,11 +1315,12 @@ fn decode_with(
             turns,
             side,
             held: None,
+            sent: false,
             frames,
             waker,
         };
         match decode_on_chip(&mut mp4, track_id, count, &timeline, (&sps, &pps), output) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(true),
             Err(reason) => log::info!("playing this video on the processor: {reason}"),
         }
     }
@@ -1341,6 +1343,7 @@ fn decode_with(
         turns,
         side,
         held: None,
+        sent: false,
         frames,
         waker,
     };
@@ -1354,7 +1357,7 @@ fn decode_with(
         if let Ok(Some(yuv)) = decoder.decode(&annex_b) {
             let at = timeline.time(order.pop().unwrap_or_default());
             if !output.frame(at, &yuv) {
-                return Ok(());
+                return Ok(false);
             }
         }
     }
@@ -1364,21 +1367,26 @@ fn decode_with(
     for yuv in &rest {
         let at = timeline.time(order.pop().unwrap_or_default());
         if !output.frame(at, yuv) {
-            return Ok(());
+            return Ok(false);
         }
     }
     output.finish();
-    Ok(())
+    Ok(false)
 }
 
-/// Pixels a second above which a video that covers the window shows every second picture: between
-/// 4K at 30 and at 60 pictures a second.
+/// Pixels a second above which a video that covers the window is shown a little smaller: more than
+/// 4K at 30 pictures a second, such as a recording of a whole Retina screen.
 #[cfg(target_os = "macos")]
-const HEAVY: f64 = 400e6;
+const LARGE: f64 = 250e6;
 
 /// The longest side such a video is shown at.
 #[cfg(target_os = "macos")]
-const HEAVY_SIDE: u32 = 1440;
+const LARGE_SIDE: u32 = 1600;
+
+/// Pixels a second above which only every second picture is shown: between 4K at 30 and at 60
+/// pictures a second.
+#[cfg(target_os = "macos")]
+const HEAVY: f64 = 400e6;
 
 /// Plays the video on the Mac's video chip. An error means nothing was shown yet, so the processor
 /// can take over from the start.
@@ -1398,21 +1406,34 @@ fn decode_on_chip(
     if width == 0 || height == 0 {
         return Err("no picture size".to_owned());
     }
-    // Shrinking and copying a picture costs more than decoding it, and 4K at 60 a second leaves no
-    // time for that at the size of the window. Every second picture, a little smaller, still looks
-    // smooth and sharp.
+    // Shrinking and copying a picture costs more than decoding it, and there is no time for that at
+    // the size of the window in a large video. A little smaller, and for 4K at 60 a second every
+    // second picture, it keeps up with its sound and still looks sharp.
     let seconds = mp4.duration().as_secs_f64().max(0.001);
     let load = f64::from(width) * f64::from(height) * f64::from(count) / seconds;
-    let skips = output.side > MAX_SIDE && load > HEAVY;
-    if skips {
-        output.side = output.side.min(HEAVY_SIDE);
+    let covers = output.side == EXPANDED_SIDE;
+    let skips = covers && load > HEAVY;
+    if covers && load > LARGE {
+        output.side = LARGE_SIDE;
     }
     let decoder = chip::Decoder::new(sps, pps, fitted(width, height, output.side))
         .ok_or("the video chip does not take it")?;
     // The chip returns each picture with its sample, so B-frames come out of order. A picture is
-    // due once no later sample can show before it: none shows before it decodes.
+    // due once no later sample can show before it: none shows before it decodes, or, in files that
+    // say so, this much earlier.
+    let early = mp4.tracks()[&track_id]
+        .trak
+        .mdia
+        .minf
+        .stbl
+        .ctts
+        .iter()
+        .flat_map(|ctts| &ctts.entries)
+        .map(|entry| i64::from(entry.sample_offset))
+        .min()
+        .unwrap_or(0)
+        .min(0);
     let mut waiting: std::collections::BTreeMap<i64, ColorImage> = Default::default();
-    let mut shown = false;
     for sample_id in timeline.first_sample(output.from)..=count {
         let Ok(Some(sample)) = mp4.read_sample(track_id, sample_id) else {
             break;
@@ -1420,12 +1441,11 @@ fn decode_on_chip(
         let decoded_at = sample.start_time as i64;
         let ticks = decoded_at + i64::from(sample.rendering_offset);
         while let Some(first) = waiting.first_entry()
-            && (*first.key() <= decoded_at || waiting.len() > 16)
+            && (*first.key() <= decoded_at + early || waiting.len() > 16)
         {
             let Some((ticks, image)) = waiting.pop_first() else {
                 break;
             };
-            shown = true;
             if !output.image(timeline.time(ticks), || Some(image)) {
                 return Ok(());
             }
@@ -1436,12 +1456,14 @@ fn decode_on_chip(
                 waiting.insert(ticks, image);
             }
             Ok(None) => {}
-            Err(status) if !shown => return Err(format!("the video chip gave up ({status})")),
+            Err(status) if !output.sent => {
+                return Err(format!("the video chip gave up ({status})"));
+            }
             // One damaged picture: the next keyframe repairs it.
             Err(_) => {}
         }
     }
-    if !shown && waiting.is_empty() {
+    if !output.sent && output.held.is_none() && waiting.is_empty() {
         return Err("no picture came out".to_owned());
     }
     for (ticks, image) in waiting {
@@ -1466,6 +1488,8 @@ struct Output<'a> {
     /// The newest frame before `from`, which shows at `from` until the next
     /// frame is due.
     held: Option<ColorImage>,
+    /// Whether a picture has gone out, so another decoder can no longer start over.
+    sent: bool,
     frames: &'a SyncSender<Delivery>,
     waker: &'a Waker,
 }
@@ -1495,14 +1519,17 @@ impl Output<'_> {
         }
         if let Some(image) = self.held.take()
             && at > self.from
-            && self.frames.send(Delivery::Frame(self.from, image)).is_err()
         {
-            return false;
+            if self.frames.send(Delivery::Frame(self.from, image)).is_err() {
+                return false;
+            }
+            self.sent = true;
         }
         let Some(image) = make() else {
             return true;
         };
         let sent = self.frames.send(Delivery::Frame(at, image)).is_ok();
+        self.sent |= sent;
         self.waker.wake();
         sent
     }
@@ -1652,47 +1679,77 @@ mod tests {
         "/tests/fixtures/video/sample.mp4"
     );
 
-    /// The chip shows the pictures the processor does, at the same times.
+    /// Plays all of `path` from `from` at its own size, as the two decoders scale differently.
+    /// Answers whether the chip played it, and the pictures.
+    #[cfg(target_os = "macos")]
+    fn play_all(path: &Path, from: Duration, chip: bool) -> (bool, Vec<(Duration, ColorImage)>) {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1000);
+        let on_chip = decode_with(path, from, 320, &sender, &Waker::default(), chip).unwrap();
+        drop(sender);
+        let frames = receiver.iter().filter_map(|delivery| match delivery {
+            Delivery::Frame(at, image) => Some((at, image)),
+            _ => None,
+        });
+        (on_chip, frames.collect())
+    }
+
+    /// The chip shows the pictures the processor does, at the same times, also in a file whose
+    /// pictures can show before they decode.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_chip_plays_what_the_processor_plays() {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/video/sample.mp4"
-        ));
-        let play = |chip: bool, from: Duration| {
-            let (sender, receiver) = std::sync::mpsc::sync_channel(1000);
-            let waker = Waker::default();
-            // Its own size: the two scale differently.
-            decode_with(path, from, 320, &sender, &waker, chip).unwrap();
-            drop(sender);
-            receiver
-                .iter()
-                .filter_map(|delivery| match delivery {
-                    Delivery::Frame(at, image) => Some((at, image)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        for from in [Duration::ZERO, Duration::from_millis(700)] {
-            let (chip, processor) = (play(true, from), play(false, from));
-            let times = |frames: &[(Duration, ColorImage)]| {
-                frames.iter().map(|(at, _)| *at).collect::<Vec<_>>()
-            };
-            assert_eq!(times(&chip), times(&processor), "from {from:?}");
-            assert!(times(&chip).is_sorted());
-            for ((at, chip), (_, processor)) in chip.iter().zip(&processor) {
-                assert_eq!(chip.resolution(), processor.resolution());
-                let apart: u64 = chip
-                    .pixels()
-                    .iter()
-                    .zip(processor.pixels())
-                    .flat_map(|(a, b)| (0..3).map(move |c| u64::from(a[c].abs_diff(b[c]))))
-                    .sum();
-                let average = apart / (chip.pixels().len() as u64 * 3);
-                assert!(average < 6, "{average} apart at {at:?}");
+        let sample = std::fs::read(SAMPLE).unwrap();
+        let mut early = sample.clone();
+        let table = early.windows(4).position(|name| name == b"ctts").unwrap() + 4;
+        early[table] = 1;
+        let word =
+            |bytes: &[u8], at: usize| i32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        for entry in 0..word(&early, table + 4) as usize {
+            let at = table + 12 + entry * 8;
+            let offset = word(&early, at) - 2048;
+            early[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("clip.mp4");
+        for bytes in [&sample, &early] {
+            std::fs::write(&path, bytes).unwrap();
+            for from in [Duration::ZERO, Duration::from_millis(700)] {
+                let (on_chip, chip) = play_all(&path, from, true);
+                assert!(on_chip, "the processor stood in for the chip");
+                let (on_chip, processor) = play_all(&path, from, false);
+                assert!(!on_chip);
+                let times = |frames: &[(Duration, ColorImage)]| {
+                    frames.iter().map(|(at, _)| *at).collect::<Vec<_>>()
+                };
+                assert_eq!(times(&chip), times(&processor), "from {from:?}");
+                assert!(times(&chip).is_sorted());
+                for ((at, chip), (_, processor)) in chip.iter().zip(&processor) {
+                    assert_eq!(chip.resolution(), processor.resolution());
+                    let apart: u64 = chip
+                        .pixels()
+                        .iter()
+                        .zip(processor.pixels())
+                        .flat_map(|(a, b)| (0..3).map(move |c| u64::from(a[c].abs_diff(b[c]))))
+                        .sum();
+                    let average = apart / (chip.pixels().len() as u64 * 3);
+                    assert!(average < 6, "{average} apart at {at:?}");
+                }
             }
         }
+    }
+
+    /// The processor takes over when the chip fails before a picture has gone out.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_video_the_chip_gives_up_on_goes_to_the_processor() {
+        let mut damaged = std::fs::read(SAMPLE).unwrap();
+        let media = damaged.windows(4).position(|name| name == b"mdat").unwrap();
+        let size = u32::from_be_bytes(damaged[media - 4..media].try_into().unwrap()) as usize;
+        damaged[media + 4..media - 4 + size].fill(0xff);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("clip.mp4");
+        std::fs::write(&path, damaged).unwrap();
+        assert!(!play_all(&path, Duration::ZERO, true).0);
     }
 
     fn collect(path: &Path, from: Duration) -> Vec<Delivery> {

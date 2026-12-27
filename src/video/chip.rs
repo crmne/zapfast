@@ -152,6 +152,12 @@ impl Drop for Decoder {
     }
 }
 
+/// Where [`finished`] leaves the picture of one [`Decoder::decode`], or why there is none.
+struct Slot {
+    turns: u8,
+    picture: Result<Option<egui::ColorImage>, i32>,
+}
+
 /// Copies the finished picture out, upright, while the chip's buffer is locked.
 extern "C" fn finished(
     _: *mut c_void,
@@ -162,13 +168,20 @@ extern "C" fn finished(
     _: Time,
     _: Time,
 ) {
-    if status != 0 || buffer.is_null() || frame.is_null() {
+    if frame.is_null() {
         return;
     }
     // SAFETY: `frame` is the slot `decode` passed for this call, which outlives it because the
     // decode is synchronous. The buffer is live for the callback and locked while it is read.
     unsafe {
-        let (turns, slot) = &mut *frame.cast::<(u8, Option<egui::ColorImage>)>();
+        let Slot { turns, picture } = &mut *frame.cast::<Slot>();
+        if status != 0 {
+            *picture = Err(status);
+            return;
+        }
+        if buffer.is_null() {
+            return;
+        }
         if CVPixelBufferLockBaseAddress(buffer, READ_ONLY) != 0 {
             return;
         }
@@ -180,7 +193,7 @@ extern "C" fn finished(
         );
         if !base.is_null() && size.0 > 0 && size.1 > 0 && stride >= size.0 * 4 {
             let bytes = std::slice::from_raw_parts(base, stride * (size.1 - 1) + size.0 * 4);
-            *slot = Some(upright(bytes, stride, size, *turns));
+            *picture = Ok(Some(upright(bytes, stride, size, *turns)));
         }
         CVPixelBufferUnlockBaseAddress(buffer, READ_ONLY);
     }
@@ -296,7 +309,10 @@ impl Decoder {
         wanted: bool,
         turns: u8,
     ) -> Result<Option<egui::ColorImage>, i32> {
-        let mut slot: (u8, Option<egui::ColorImage>) = (turns, None);
+        let mut slot = Slot {
+            turns,
+            picture: Ok(None),
+        };
         // SAFETY: The block buffer borrows `sample` without freeing it, and the decode is
         // synchronous, so the sample and the slot outlive every use. The format is live.
         unsafe {
@@ -349,6 +365,6 @@ impl Decoder {
                 return Err(status);
             }
         }
-        Ok(slot.1)
+        slot.picture
     }
 }
