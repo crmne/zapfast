@@ -690,6 +690,9 @@ pub struct App {
     /// active with nothing shown (one letter, or no match), and then Escape
     /// and Tab keep their usual meaning.
     pub emoji_list_shown: bool,
+    /// The composer selection Escape put the formatting bar away for, until
+    /// the selection changes.
+    pub format_bar_closed: Option<(usize, usize)>,
     /// Keyboard-highlighted emoji in suggestions or the full picker.
     pub emoji_selected: usize,
     /// Byte offset of the `@` starting the active mention query.
@@ -2005,6 +2008,7 @@ impl App {
             preview_staged: false,
             emoji_start: None,
             emoji_list_shown: false,
+            format_bar_closed: None,
             emoji_selected: 0,
             mention_start: None,
             mention_selected: 0,
@@ -11333,6 +11337,11 @@ impl App {
             }
             Action::FormatComposer { format, start, end } => {
                 self.format_composer(ctx, format, start, end);
+            }
+            Action::CloseFormatBar => {
+                self.format_bar_closed = crate::ui::format_bar::selection(ctx);
+                // egui let go of the field on the same Escape.
+                self.focus_composer = true;
             }
             Action::CopyComposer { start, end } => {
                 self.copy_composer(ctx, start, end);

@@ -1971,6 +1971,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 } else {
                                     crate::i18n::gettext(app.locale, "Add a caption")
                                 };
+                                let let_go = super::format_bar::keep_focus(ui.ctx());
                                 let mut output = egui::TextEdit::multiline(&mut app.composer)
                                     .id(id)
                                     .frame(Frame::NONE.inner_margin(margin))
@@ -1993,6 +1994,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     })
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                super::format_bar::restore_focus(ui.ctx(), let_go);
                                 // egui scrolls a moved caret's line box into view,
                                 // which leaves out the margin the line's marks and
                                 // descenders draw into. Scroll to the line with its
@@ -2210,6 +2212,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     app.focus_composer = false;
                                     response.request_focus();
                                 }
+                                super::format_bar::show(
+                                    app,
+                                    ui,
+                                    &output.galley,
+                                    output.galley_pos,
+                                );
                             });
                         ui.add_space(bottom - f32::from(margin.bottom));
                         });

@@ -4586,6 +4586,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 .join("\n");
                 app.focus_composer = true;
             }
+            // A selected word with the formatting bar over it, just made bold.
+            "composer-format" => {
+                app.open_chat = Some(SAMPLES[0].id.to_owned());
+                app.composer = "Dinner moved to eight, not seven 🍝".to_owned();
+                app.actions.push(crate::model::Action::FormatComposer {
+                    format: crate::model::ComposerFormat::Bold,
+                    start: 16,
+                    end: 21,
+                });
+            }
             // The strips above the composer: a reply, an edit, and a voice
             // message WhatsApp refused.
             "reply" => {
@@ -12264,6 +12274,8 @@ mod tests {
             "composer-markup",
             "composer-markup-rtl",
             "composer-markup,light",
+            "composer-format",
+            "composer-format,light",
             "reply",
             "reply-text",
             "reply-photo",
@@ -20220,6 +20232,187 @@ mod tests {
                 assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
                 assert_eq!(app.composer, "Hi *👋 café*!");
             }
+        }
+    }
+
+    /// The formatting bar's buttons, by their names, with their centres.
+    fn format_bar(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        let names = [
+            format!("Bold ({})", crate::ui::keys::label("Ctrl+B")),
+            format!("Italic ({})", crate::ui::keys::label("Ctrl+I")),
+            "Strikethrough".to_owned(),
+            "Monospace".to_owned(),
+        ];
+        let nodes = accessible_nodes(app, ctx, vec![]);
+        // The context menu has items of the same names.
+        if !crate::ui::format_bar::shown(ctx) {
+            return Vec::new();
+        }
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let node = nodes.iter().find(|(label, _, _)| *label == name)?;
+                Some((name, node.2))
+            })
+            .collect()
+    }
+
+    /// An open chat with a draft, `selection` of which is selected.
+    fn selected_draft(mut app: App, selection: (usize, usize)) -> (App, egui::Context, egui::Id) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        app.composer = "Hi 👋 café!".into();
+        render(&mut app, &ctx);
+        let id = egui::Id::unique("composer-text");
+        select_draft(&ctx, selection);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        render(&mut app, &ctx);
+        (app, ctx, id)
+    }
+
+    fn select_draft(ctx: &egui::Context, selection: (usize, usize)) {
+        let id = egui::Id::unique("composer-text");
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(selection.0),
+                egui::text::CCursor::new(selection.1),
+            )));
+        egui::TextEdit::store_state(ctx, id, state);
+    }
+
+    /// Each button formats the selected text as the menu does, and a press on
+    /// it never takes the keyboard or the selection from the composer.
+    #[test]
+    fn composer_format_bar_formats_the_selection_and_keeps_focus() {
+        let formatted = [
+            "Hi *👋 café*!",
+            "Hi _👋 café_!",
+            "Hi ~👋 café~!",
+            "Hi ```👋 café```!",
+        ];
+        for (index, formatted) in formatted.into_iter().enumerate() {
+            // Swept from the end, a selection counts the same.
+            let selection = if index % 2 == 0 { (3, 9) } else { (9, 3) };
+            let (mut app, ctx, id) = selected_draft(app(), selection);
+            let bar = format_bar(&mut app, &ctx);
+            assert_eq!(bar.len(), 4, "{bar:?}");
+            let at = bar[index].1;
+            let selected = crate::ui::format_bar::selection(&ctx);
+            assert_eq!(selected, Some((3, 9)));
+            for events in [
+                vec![egui::Event::PointerMoved(at)],
+                vec![primary(at, true)],
+                vec![],
+            ] {
+                frame_sized(&mut app, &ctx, 780.0, events);
+                assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
+                assert_eq!(crate::ui::format_bar::selection(&ctx), selected);
+                assert!(crate::ui::format_bar::shown(&ctx), "held on the bar");
+            }
+            frame_sized(&mut app, &ctx, 780.0, vec![primary(at, false)]);
+            assert_eq!(app.composer, formatted);
+            render(&mut app, &ctx);
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
+            // The text stays selected, so the same button takes it off again.
+            let at = format_bar(&mut app, &ctx)[index].1;
+            frame_sized(&mut app, &ctx, 780.0, vec![egui::Event::PointerMoved(at)]);
+            frame_sized(&mut app, &ctx, 780.0, vec![primary(at, true)]);
+            frame_sized(&mut app, &ctx, 780.0, vec![primary(at, false)]);
+            assert_eq!(app.composer, "Hi 👋 café!");
+        }
+    }
+
+    /// The bar waits for the mouse to finish selecting, and goes with the
+    /// selection, the context menu, and the sent message.
+    #[test]
+    fn composer_format_bar_shows_only_for_a_finished_selection() {
+        let (mut app, ctx, id) = selected_draft(app(), (4, 4));
+        assert!(format_bar(&mut app, &ctx).is_empty(), "nothing selected");
+
+        let field = ctx.read_response(id).unwrap().rect;
+        let from = field.left_center() + egui::vec2(1.0, 0.0);
+        let to = from + egui::vec2(60.0, 0.0);
+        frame_sized(&mut app, &ctx, 780.0, vec![egui::Event::PointerMoved(from)]);
+        frame_sized(&mut app, &ctx, 780.0, vec![primary(from, true)]);
+        frame_sized(&mut app, &ctx, 780.0, vec![egui::Event::PointerMoved(to)]);
+        assert!(crate::ui::format_bar::selection(&ctx).is_some());
+        assert!(format_bar(&mut app, &ctx).is_empty(), "still selecting");
+        frame_sized(&mut app, &ctx, 780.0, vec![primary(to, false)]);
+        render(&mut app, &ctx);
+        let bar = format_bar(&mut app, &ctx);
+        assert_eq!(bar.len(), 4);
+        assert!(bar.iter().all(|(_, at)| at.y < field.top()), "{bar:?}");
+
+        frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
+        );
+        render(&mut app, &ctx);
+        assert!(format_bar(&mut app, &ctx).is_empty(), "the menu is open");
+
+        let (mut app, ctx, _) = selected_draft(self::app(), (3, 9));
+        assert_eq!(format_bar(&mut app, &ctx).len(), 4);
+        frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+        assert_eq!(app.composer, "");
+        assert!(format_bar(&mut app, &ctx).is_empty(), "sent");
+    }
+
+    /// Escape puts the bar away first, and only the next one closes the chat.
+    #[test]
+    fn escape_closes_the_format_bar_before_the_chat() {
+        let (mut app, ctx, id) = selected_draft(app(), (3, 9));
+        let escape = || vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+        frame_sized(&mut app, &ctx, 780.0, escape());
+        render(&mut app, &ctx);
+        assert!(format_bar(&mut app, &ctx).is_empty());
+        assert!(app.open_chat.is_some());
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
+        assert_eq!(crate::ui::format_bar::selection(&ctx), Some((3, 9)));
+
+        // Another selection brings it back.
+        select_draft(&ctx, (0, 2));
+        render(&mut app, &ctx);
+        assert_eq!(format_bar(&mut app, &ctx).len(), 4);
+
+        frame_sized(&mut app, &ctx, 780.0, escape());
+        render(&mut app, &ctx);
+        frame_sized(&mut app, &ctx, 780.0, escape());
+        assert!(app.open_chat.is_none());
+    }
+
+    /// The buttons follow the interface's reading direction.
+    #[test]
+    fn composer_format_bar_is_mirrored_in_a_right_to_left_language() {
+        for rtl in [false, true] {
+            let mut app = app();
+            if rtl {
+                app.locale = crate::i18n::Locale::Hebrew;
+            }
+            let (mut app, ctx, _) = selected_draft(app, (3, 9));
+            // The shortcuts are the same in every language.
+            let centre = |nodes: &[(String, egui::accesskit::Role, egui::Pos2)], keys: &str| {
+                let keys = crate::ui::keys::label(keys);
+                nodes
+                    .iter()
+                    .find(|(label, _, at)| label.ends_with(&format!("({keys})")) && at.y > 400.0)
+                    .unwrap_or_else(|| panic!("no {keys} button, rtl={rtl}"))
+                    .2
+            };
+            let nodes = accessible_nodes(&mut app, &ctx, vec![]);
+            let bold = centre(&nodes, "Ctrl+B");
+            let italic = centre(&nodes, "Ctrl+I");
+            assert_eq!(bold.x > italic.x, rtl);
         }
     }
 
