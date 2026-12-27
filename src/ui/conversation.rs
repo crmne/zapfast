@@ -1594,7 +1594,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 .inner_margin(Margin {
                     left: 8,
                     right: 8,
-                    top: 0,
+                    top: COMPOSER_TOP,
                     bottom: 8,
                 }),
         )
@@ -2358,6 +2358,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
     ui.ctx()
         .data_mut(|data| data.insert_temp(super::composer_rect_id(), shown.response.rect));
 }
+
+/// Room above the composer and the strips over it. Their lit edge is a point
+/// higher than they are, and the panel would cut it off (and with it the round
+/// of the corners), more so where a point is not a whole number of pixels.
+const COMPOSER_TOP: i8 = 2;
 
 /// Corner radius of the composer's rounded field.
 const COMPOSER_RADIUS: u8 = 24;

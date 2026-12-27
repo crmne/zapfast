@@ -11865,6 +11865,21 @@ mod tests {
         );
     }
 
+    /// The reply bar's lit edge is a point above it: the composer's panel
+    /// leaves it that much room, or the bar looks cut off along its top.
+    #[test]
+    fn the_panel_does_not_cut_the_top_of_the_reply_bar() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("reply-text"));
+        render(&mut app, &ctx);
+        let rect = |part: egui::Id| ctx.data(|data| data.get_temp::<egui::Rect>(part));
+        let strip = rect(crate::ui::conversation::reply_strip_id()).expect("the reply bar");
+        let panel = rect(crate::ui::composer_rect_id()).expect("the composer's panel");
+        assert!(strip.top() - panel.top() > 1.5, "{strip:?} in {panel:?}");
+    }
+
     /// The editor's controls stay inside the window and clear of each other,
     /// from the smallest window ZapFast allows to a wide one, with the inks
     /// shown and without them.
