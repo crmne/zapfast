@@ -1496,7 +1496,7 @@ mod tests {
             .archive
             .insert_message(&edited_placeholder, Some(&raw))
             .unwrap();
-        worker.archive.set_meta("derived", "4").unwrap();
+        worker.archive.set_meta("derived", "5").unwrap();
         worker.backfill();
         worker.backfill_interactive();
         let recovered = worker

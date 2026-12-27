@@ -153,7 +153,8 @@ batch. Switching accounts discards the open forwarding selection.
 An album forwarded from the chat goes as one WhatsApp album: hover Forward on
 any tile, right-click any tile and choose Forward, or press F on an album
 member. The recipient sees one Forwarded album, and the forwarded items draw
-as one album here too. The menu's other actions still act on the tile under the
+as one album here too; items from your own previously unforwarded album are not
+marked Forwarded, as on a single forward. The menu's other actions still act on the tile under the
 pointer. In a selection, an album goes as one only when every member of its
 album row is selected; a partial or mixed selection forwards only the chosen
 messages separately, in order, and two complete albums stay separate albums.
@@ -489,7 +490,8 @@ without replacing existing files, named by kind and send time as **Save as…**
 names them, with a number added to items sent in the same second. Open an
 item to view it individually, and
 right-click it to reply to, react to or delete that item alone; Forward on any
-tile forwards the whole album. A download that fails marks only its own item;
+tile of a protocol album forwards the whole album, while in a loose photo grid
+it forwards only that photo. A download that fails marks only its own item;
 click it to retry.
 
 A document shows its name on up to two lines, so files whose long names start
