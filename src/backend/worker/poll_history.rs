@@ -37,12 +37,15 @@ impl Requests {
     pub fn request(&mut self, chat: &str, poll: &str, asked: bool, now: Instant) {
         let key = (chat.to_owned(), poll.to_owned());
         if asked {
-            // One already waiting its turn after a failure goes out now.
-            for (_, due) in self.queue.iter_mut().filter(|(queued, _)| *queued == key) {
-                *due = now;
-            }
+            // It goes out next, ahead of the automatic ones and whatever
+            // their number.
+            self.queue.retain(|(queued, _)| *queued != key);
             self.tried.insert(key.clone(), 0);
             self.asked.insert(key.clone());
+            if !self.state(chat, poll).0 {
+                self.queue.push_front((key, now));
+            }
+            return;
         }
         if self.state(chat, poll).0 || self.queue.len() >= 64 {
             return;
@@ -178,6 +181,22 @@ mod tests {
         assert!(requests.next(expired).is_some());
         requests.fail("chat", "two", expired, expired);
         assert!(requests.next(expired + Duration::from_secs(30)).is_some());
+    }
+
+    #[test]
+    fn a_request_the_reader_made_goes_before_a_full_queue() {
+        let mut requests = Requests::default();
+        let now = Instant::now();
+        for n in 0..70 {
+            requests.request("chat", &n.to_string(), false, now);
+        }
+        assert!(!requests.state("chat", "69").0, "there is no room for it");
+        for poll in ["69", "3"] {
+            requests.request("chat", poll, true, now);
+            assert_eq!(requests.next(now), Some(("chat".into(), poll.into())));
+            requests.finish("chat", poll);
+        }
+        assert_eq!(requests.next(now), Some(("chat".into(), "0".into())));
     }
 
     /// The reader hears how it went, and asks again if they want to.
