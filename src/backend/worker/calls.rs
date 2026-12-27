@@ -1092,6 +1092,10 @@ impl Worker {
     /// message). The entry is local: an id of ZapFast's own, never sent, never
     /// unread.
     pub(super) fn file_call_entry(&mut self, entry: CallEntry) {
+        self.file_call_entry_with_source(entry, false);
+    }
+
+    fn file_call_entry_with_source(&mut self, entry: CallEntry, backfill: bool) {
         if entry.chat.is_empty() || entry.call_id.is_empty() || entry.timestamp <= 0 {
             return;
         }
@@ -1105,10 +1109,26 @@ impl Worker {
         if self.settle_group_call_entry(&entry, &id) {
             return;
         }
-        match self
-            .archive
-            .call_entry_near(&entry.chat, entry.timestamp, entry.from_me, &id)
-        {
+        // The call log also lists calls from before a chat was deleted, on the
+        // phone or here: filing one would bring the chat back (#896).
+        // A group's call has left its caller's own chat by now all the same.
+        if self.predates_removal(&entry.chat, entry.timestamp) {
+            log::debug!("[CALL] not filing a call from before its chat was deleted");
+            // Its notice may still come, naming only who rang.
+            if entry.group
+                && let Err(error) = self.archive.remember_unfiled_group_call(&entry.chat, &id)
+            {
+                log::warn!("[CALL] a deleted group's call may be listed as its caller's: {error}");
+            }
+            return;
+        }
+        match self.archive.call_entry_near(
+            &entry.chat,
+            entry.timestamp,
+            entry.from_me,
+            &id,
+            backfill,
+        ) {
             Ok(true) => return,
             Ok(false) => {}
             Err(error) => {
@@ -1150,7 +1170,10 @@ impl Worker {
             forwarded: false,
             thumbnail: None,
         };
-        if let Err(error) = self.archive.insert_message(&message, None) {
+        if let Err(error) = self
+            .archive
+            .insert_with_call_log_state(&message, None, backfill)
+        {
             log::warn!("[CALL] a call entry could not be filed: {error}");
             return;
         }
@@ -1172,7 +1195,8 @@ impl Worker {
     /// notice names only who rang, so it is filed as that person's call; the
     /// phone's call log names the group for the same call id (#1471). The
     /// group's entry takes the notice back, whichever comes first. Whether
-    /// `entry` is such a notice for a call its group already has.
+    /// `entry` is such a notice for a call its group already has, or had
+    /// before the call or the group was deleted.
     fn settle_group_call_entry(&mut self, entry: &CallEntry, id: &str) -> bool {
         let elsewhere = match self.archive.call_entry_elsewhere(id, &entry.chat) {
             Ok(elsewhere) => elsewhere,
@@ -1182,9 +1206,17 @@ impl Worker {
             }
         };
         if !entry.group {
-            return elsewhere.iter().any(|(_, group)| *group);
+            return elsewhere.iter().any(|(_, group)| *group)
+                || self.archive.group_call_removed(id).unwrap_or_else(|error| {
+                    log::warn!("[CALL] the deleted group calls could not be read: {error}");
+                    false
+                });
         }
+        let mut moved = false;
         for (chat, _) in elsewhere.into_iter().filter(|(_, group)| !group) {
+            if let Err(error) = self.archive.keep_call_cleared(id, &chat, &entry.chat) {
+                log::warn!("[CALL] a cleared call may be listed again: {error}");
+            }
             match self.archive.delete_message(&chat, id) {
                 Ok(_) => {
                     self.emit(Event::MessageDeleted {
@@ -1192,9 +1224,14 @@ impl Worker {
                         id: id.to_owned(),
                     });
                     self.emit_chat(&chat);
+                    moved = true;
                 }
                 Err(error) => log::warn!("[CALL] a group call's notice stays: {error}"),
             }
+        }
+        // The Calls page may be open, and a deleted group's entry is not filed.
+        if moved {
+            self.emit_call_log();
         }
         false
     }
@@ -1242,17 +1279,18 @@ impl Worker {
         {
             return;
         }
-        let twins =
-            match self
-                .archive
-                .local_call_twins(&message.chat, message.timestamp, message.from_me)
-            {
-                Ok(twins) => twins,
-                Err(error) => {
-                    log::warn!("[CALL] the chat's call entries could not be read: {error}");
-                    return;
-                }
-            };
+        let twins = match self.archive.local_call_twins(
+            &message.chat,
+            message.timestamp,
+            message.from_me,
+            &message.id,
+        ) {
+            Ok(twins) => twins,
+            Err(error) => {
+                log::warn!("[CALL] the chat's call entries could not be read: {error}");
+                return;
+            }
+        };
         for id in twins {
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
@@ -1345,6 +1383,7 @@ impl Worker {
         creator: Option<&Jid>,
         from_me: Option<bool>,
         record: &wa::CallLogRecord,
+        backfill: bool,
     ) {
         use wa::call_log_record::CallResult;
         let Some(from_me) = from_me else {
@@ -1392,7 +1431,7 @@ impl Worker {
                 account_was_on_call(status),
             )
         });
-        self.file_call_entry(CallEntry {
+        let entry = CallEntry {
             chat,
             caller,
             call_id: call_id.to_owned(),
@@ -1403,13 +1442,32 @@ impl Worker {
             duration: record.duration.unwrap_or(0).max(0) as u64,
             group: group.is_some(),
             participants: participants.flatten(),
-        });
+        };
+        self.file_call_entry_with_source(entry, backfill);
+    }
+
+    pub(super) fn clear_call_log(&mut self, through: i64) {
+        match self.archive.clear_call_log(through) {
+            // The transaction marks every stored call. No separate read can
+            // fail between persistence and telling the UI what just happened.
+            Ok(()) => self.emit(Event::CallLog {
+                entries: Vec::new(),
+                session: self.account_session,
+            }),
+            Err(error) => {
+                log::warn!("[CALL] the call log could not be cleared: {error}");
+                self.emit(Event::CallLogClearFailed);
+            }
+        }
     }
 
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
-            Ok(entries) => self.emit(Event::CallLog(entries)),
+            Ok(entries) => self.emit(Event::CallLog {
+                entries,
+                session: self.account_session,
+            }),
             Err(error) => log::warn!("[CALL] the call log could not be read: {error}"),
         }
     }
@@ -2077,7 +2135,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(event, Event::CallLog(_)))
+                .any(|event| matches!(event, Event::CallLog { .. }))
         );
         assert!(
             !events
@@ -2109,6 +2167,133 @@ mod tests {
         assert!(!callable_chat("12345-67890@g.us"));
         assert!(!callable_chat("1234567890@broadcast"));
         assert!(!callable_chat("1234567890@newsletter"));
+    }
+
+    #[tokio::test]
+    async fn clear_call_log_command_refreshes_the_view_without_changing_the_chat() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        worker.file_call_entry(CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "old-call".into(),
+            from_me: false,
+            timestamp: 90,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let mut calls = worker.archive.call_log(10).unwrap();
+        assert_eq!(calls.len(), 1);
+        let id = calls.pop().unwrap().id;
+        let _ = events.try_iter().count();
+
+        worker
+            .handle_command(Command::ClearCallLog {
+                through: 100,
+                session: 0,
+            })
+            .await;
+
+        let events = events.try_iter().collect::<Vec<_>>();
+        assert!(
+            matches!(events.as_slice(), [Event::CallLog { entries, session: 0 }] if entries.is_empty())
+        );
+        assert!(worker.archive.message(chat, &id).unwrap().is_some());
+
+        worker.file_call_entry(CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "different-call".into(),
+            from_me: false,
+            timestamp: 101,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let calls = worker.archive.call_log(10).unwrap();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the nearby cleared call cannot suppress the new one"
+        );
+
+        // The phone later sends the *old* call. Its archived copy stays
+        // hidden, and retirement must not delete the distinct newer call.
+        let mut phone = worker.archive.message(chat, &id).unwrap().unwrap();
+        phone.chat = chat.into();
+        phone.id = "old-call".into();
+        worker
+            .archive
+            .insert_with_call_log_state(&phone, None, true)
+            .unwrap();
+        worker.retire_local_call_twins(&phone);
+        let log = worker.archive.call_log(10).unwrap();
+        let new_id = format!("{}different-call", crate::model::CALL_ENTRY_PREFIX);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].id, new_id);
+        assert!(worker.archive.message(chat, &new_id).unwrap().is_some());
+        assert!(worker.archive.message(chat, "old-call").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn queued_clear_does_not_apply_to_a_successor_phone_link() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        worker.account_session = 1;
+        worker
+            .handle_command(Command::ClearCallLog {
+                through: 100,
+                session: 0,
+            })
+            .await;
+        let entry = CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "fresh-link-history".into(),
+            from_me: false,
+            timestamp: 90,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry_with_source(entry, true);
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_call_from_phone_history_is_not_a_twin_of_a_cleared_call() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        let entry = |id: &str, timestamp| CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: id.into(),
+            from_me: false,
+            timestamp,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry(entry("old-call", 90));
+        worker.clear_call_log(100);
+
+        // The phone history may be the desktop's first copy of a newer call.
+        worker.file_call_entry_with_source(entry("same-second", 100), true);
+        let log = worker.archive.call_log(10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0].id,
+            format!("{}same-second", crate::model::CALL_ENTRY_PREFIX)
+        );
     }
 
     #[test]
@@ -2326,7 +2511,7 @@ mod tests {
             person("4917000000001:9@s.whatsapp.net", CallResult::CONNECTED),
             person("4917000000002@s.whatsapp.net", CallResult::REJECTED),
         ];
-        worker.call_log_entry("CALLGROUP1", None, Some(true), &record);
+        worker.call_log_entry("CALLGROUP1", None, Some(true), &record, false);
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0].chat, group);
@@ -2381,12 +2566,14 @@ mod tests {
             None,
             Some(true),
             &record(&["4917000000001:9@s.whatsapp.net", peer]),
+            false,
         );
         worker.call_log_entry(
             "CALLOWN2",
             None,
             Some(true),
             &record(&["200000000000009@lid", me]),
+            false,
         );
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1, "{filed:?}");
@@ -2421,7 +2608,7 @@ mod tests {
             if notice_first {
                 worker.missed_call_entry(&missed("CALLGROUP"));
             }
-            worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record);
+            worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
             if !notice_first {
                 worker.missed_call_entry(&missed("CALLGROUP"));
             }
@@ -2445,6 +2632,87 @@ mod tests {
                 "notice first: {notice_first}"
             );
         }
+    }
+
+    /// The phone's record of a call in a group deleted since keeps the call
+    /// out of its caller's own chat and off an open Calls page, in either
+    /// order, without bringing the group back (#896).
+    #[tokio::test]
+    async fn a_deleted_groups_call_still_leaves_its_callers_own_chat() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let missed = |id: &str| {
+            whatsapp_rust::types::call::MissedCall::new(
+                caller.clone(),
+                id.to_owned(),
+                whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+                whatsapp_rust::types::call::MissedReason::Offline,
+            )
+        };
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        for notice_first in [true, false] {
+            let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+            worker.ensure_chat(group, None);
+            worker
+                .archive
+                .remove_chat_through(group, at + 10, true)
+                .unwrap();
+            if notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+                assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+            }
+            let _ = events.try_iter().count();
+            worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+            let listed = events.try_iter().filter_map(|event| match event {
+                Event::CallLog { entries, .. } => Some(entries.len()),
+                _ => None,
+            });
+            // Only a call that was listed has to leave the page.
+            let expected: &[usize] = if notice_first { &[0] } else { &[] };
+            assert_eq!(listed.collect::<Vec<_>>(), expected);
+            if !notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+            }
+            assert!(
+                worker.archive.call_log(10).unwrap().is_empty(),
+                "notice first: {notice_first}"
+            );
+            assert!(worker.archive.chat(group).unwrap().is_none());
+            // A call from the same person alone is still theirs.
+            worker.missed_call_entry(&missed("CALLALONE"));
+            assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+        }
+    }
+
+    /// A missed group call cleared from the Calls page while it stood in its
+    /// caller's chat does not come back when it moves to its group.
+    #[tokio::test]
+    async fn a_cleared_group_call_stays_cleared_when_it_moves_to_its_group() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        worker.missed_call_entry(&whatsapp_rust::types::call::MissedCall::new(
+            caller.clone(),
+            "CALLGROUP".to_owned(),
+            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            whatsapp_rust::types::call::MissedReason::Offline,
+        ));
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+        worker.clear_call_log(at + 10);
+
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+        assert!(worker.archive.call_log(10).unwrap().is_empty());
+        let id = format!("{}CALLGROUP", crate::model::CALL_ENTRY_PREFIX);
+        assert!(worker.archive.message(group, &id).unwrap().is_some());
     }
 
     /// Call entries an earlier version filed under our own chat are removed

@@ -20,7 +20,7 @@ native-packages build --release v1.2.3 --target linux-amd64 --target linux-arm64
 
 Replace `v1.2.3` with an existing stable application release. Local use also
 requires nFPM 2.47.0, `bsdtar`, `readelf` and, for the AppImage,
-`mksquashfs` (squashfs-tools); AUR generation needs `makepkg`
+`mksquashfs` (squashfs-tools) and `zsyncmake` (zsync); AUR generation needs `makepkg`
 or Docker. CI installs its tooling. To package local release archives, put
 every configured input and recipe asset under `dist/`, then run
 `native-packages build --version 1.2.3 --target linux-amd64 --target linux-arm64`. Outputs go to
@@ -72,6 +72,13 @@ straight into the R2 bucket `pkgs` behind the site, one folder per repository,
 under a lock so apps can release at the same time, and keeps the newest 5
 versions of each package. The AppImage is attached to the release only, and
 the AUR recipes are separate and unchanged.
+
+Each AppImage carries update information
+(`gh-releases-zsync|crmne|zapfast|latest|zapfast-*-x86_64.AppImage.zsync`, and
+the same for `aarch64`), and its `.zsync` file is attached beside it, so
+AppImageUpdate and similar tools find the newest stable release and download
+only what changed. A prerelease's AppImage points at the newest stable release
+too.
 
 The shared workflow publishes them right after attaching the packages to the
 release, only while the repository variable `PUBLISH_HOSTED` is `true`: a

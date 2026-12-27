@@ -482,6 +482,60 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_ends_lets_go_of_its_samples_and_keeps_its_length() {
+        use crate::audio::{Loaded, Player, State};
+
+        let (mut mix, slot) = Mix::new(None);
+        mix.configure(48_000, 2);
+        let mixer = slot.take().expect("a mixer");
+        let sink = rodio::Player::connect_new(&mixer);
+        sink.append(tone(4_800));
+        let samples = Arc::new(vec![0.5; 48_000]);
+        let double = Arc::new(vec![0.5; 24_000]);
+        let mut player = Player::new(crate::backend::Waker::default());
+        player.loaded = Some(Loaded {
+            message: "clip".to_owned(),
+            samples: Arc::clone(&samples),
+            buffer: Arc::clone(&double),
+            factor: 2.0,
+            base: Duration::ZERO,
+            paused: false,
+        });
+        player.stretches.push((2.0, Arc::clone(&double)));
+        player.output = Some((
+            Output {
+                mixer,
+                generation: 0,
+                current: Arc::new(AtomicU64::new(0)),
+                _wake: None,
+            },
+            sink,
+        ));
+        player.poll().unwrap();
+        assert!(player.is_playing(), "it has not ended yet");
+        let mut out = [0.0_f32; 9_600];
+        for _ in 0..4 {
+            mix.render(&mut out);
+        }
+        player.poll().unwrap();
+        assert!(player.output.is_none());
+        assert_eq!(Arc::strong_count(&samples), 1, "only the test holds them");
+        assert_eq!(Arc::strong_count(&double), 1, "the faster copy goes too");
+        assert_eq!(player.take_finished().as_deref(), Some("clip"));
+        assert_eq!(player.current(), None);
+        let ended = player.status("clip");
+        assert_eq!(ended.state, State::Idle);
+        assert_eq!(ended.position, Duration::ZERO);
+        assert_eq!(ended.total, Duration::from_secs(1));
+        // Played or sought again, it decodes its file again.
+        let missing = std::path::Path::new("no-such-clip.ogg");
+        player.toggle("clip", missing).unwrap();
+        assert_eq!(player.status("clip").state, State::Loading);
+        player.seek("clip", missing, 0.5).unwrap();
+        assert_eq!(player.decoding.as_ref().map(|job| job.start), Some(0.5));
+    }
+
+    #[test]
     fn pausing_a_clip_releases_the_mix_and_keeps_its_position() {
         use crate::audio::{Loaded, Player, State};
 
@@ -499,7 +553,6 @@ mod tests {
             factor: 2.0,
             base: Duration::from_secs(1),
             paused: false,
-            done: false,
         });
         player.output = Some((
             Output {

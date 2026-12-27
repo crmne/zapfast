@@ -23,6 +23,7 @@ pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
+pub(crate) use worker::whatsapp_video_mime;
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
@@ -52,6 +53,9 @@ pub enum LinkStatus {
     /// Device unlinked by the phone.
     LoggedOut,
     Failed(String),
+    /// The archive's key is gone for good, rather than the keyring being
+    /// locked or unavailable, which trying again can fix.
+    KeyLost(String),
 }
 
 impl LinkStatus {
@@ -69,6 +73,7 @@ impl LinkStatus {
             Self::Disconnected { .. } => "disconnected",
             Self::LoggedOut => "logged out",
             Self::Failed(_) => "failed",
+            Self::KeyLost(_) => "archive key lost",
         }
     }
 }
@@ -175,6 +180,8 @@ pub struct PreparedSticker {
     pub animated: bool,
     pub width: u32,
     pub height: u32,
+    /// A favorite's sound, uploaded and attached with the sticker.
+    pub sound: Option<crate::backend::sticker_store::SavedSound>,
 }
 
 /// A sticker as clicked: its chat, id, time, quote and place in the chat's
@@ -190,6 +197,22 @@ pub struct StickerPick {
     )>,
     pub turn: SendTurn,
     pub previous: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+/// An audio sticker's sound a favorite is downloading before it can be saved.
+#[derive(Debug)]
+pub struct PendingFavorite {
+    /// The picture the person favorited.
+    pub source: PathBuf,
+    /// Its content hash, the identity of the favorite the download serves.
+    pub hash: String,
+    /// This request's claim on that favorite. A later change or request
+    /// replaces it, so a download that finishes late is discarded.
+    pub token: Arc<()>,
+    pub mime: String,
+    pub seconds: Option<u32>,
+    /// When the person asked for the favorite, in Unix milliseconds.
+    pub requested_at: i64,
 }
 
 #[derive(Debug)]
@@ -262,6 +285,12 @@ pub enum Command {
         latitude: f64,
         longitude: f64,
         quoting: Option<crate::model::ReplyTarget>,
+    },
+    /// Sends a contact card for `contact`, named `name`, to `chat`.
+    SendContact {
+        chat: ChatId,
+        contact: ChatId,
+        name: String,
     },
     ReplyInteractive {
         chat: ChatId,
@@ -403,12 +432,16 @@ pub enum Command {
     SearchMessages {
         query: String,
     },
-    /// Searches one chat, optionally inside a Unix-second day range.
+    /// Searches one chat, optionally inside a Unix-second day range, for at
+    /// most `limit` of its newest matches.
     SearchChatMessages {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        limit: usize,
+        /// Comes back with the answer, so a late one is told apart.
+        request: u64,
     },
     /// Stars or unstars one archived message.
     SetStar {
@@ -484,6 +517,8 @@ pub enum Command {
         /// Orders edits sent from here, so a late answer to an older one
         /// cannot replace a newer one.
         generation: u64,
+        /// The new text as it was typed, to hand back if it is refused.
+        text: String,
         accepted: Result<(crate::model::Content, Vec<crate::model::MentionRef>), String>,
     },
     Revoke {
@@ -529,7 +564,8 @@ pub enum Command {
         /// Sends every file as a document with its original bytes, instead
         /// of turning pictures, videos and audio into media messages.
         documents: bool,
-        /// Sends the one supported photo as a WhatsApp view-once message.
+        /// Sends the one supported photo or video as a WhatsApp view-once
+        /// message.
         view_once: bool,
         caption: Option<String>,
         mentions: Vec<String>,
@@ -617,6 +653,11 @@ pub enum Command {
     RefreshCallDevices,
     /// Reads the account's call entries for the Calls page.
     LoadCallLog,
+    /// Clears this account’s Calls page on this computer, not its chat entries.
+    ClearCallLog {
+        through: i64,
+        session: u64,
+    },
     /// Reads the account's status updates for the Updates page.
     LoadStatuses,
     /// Posts a text status, painted on `background` (0xAARRGGBB). `attempt`
@@ -712,6 +753,13 @@ pub enum Command {
         names: Vec<(String, String)>,
         failed: bool,
     },
+    /// Internal: Muse's name from its A/B prop, for its chat while unnamed;
+    /// `None` when the prop did not come, to be asked again.
+    MuseName {
+        generation: u64,
+        id: String,
+        name: Option<String>,
+    },
     /// Internal: the one-time replay of the phone's stars, for those made
     /// before ZapFast followed them, finished.
     StarsRecovered {
@@ -726,6 +774,8 @@ pub enum Command {
     /// Internal: a favorite from the phone finished downloading.
     FavoriteFetched {
         hash: String,
+        /// The account the download belongs to.
+        session: u64,
         result: Result<PathBuf, String>,
     },
     /// Takes a sticker out of Recent here and on the phone.
@@ -742,10 +792,26 @@ pub enum Command {
     },
     /// Selects and imports a .wastickers or zip archive.
     PickStickerArchive,
-    /// Asks for an audio file to use as a notification sound.
+    /// Asks for an audio file to use as a notification sound, copied under
+    /// `root` (`sounds::settings_root`, in the app's state folder).
     PickNotificationSound {
         mention: bool,
+        root: std::path::PathBuf,
     },
+    /// Copies a message (`false`) or mention (`true`) sound that names a
+    /// file of the person's own under `root`, answered with
+    /// `Event::SoundAdopted`.
+    AdoptSound {
+        mention: bool,
+        from: std::path::PathBuf,
+        root: std::path::PathBuf,
+    },
+    /// Copies the chats' own sounds that name a file of the person's own,
+    /// once at startup and off its path.
+    AdoptChatSounds,
+    /// The copies `AdoptChatSounds` made: the chat, the file it named, and
+    /// the copy.
+    ChatSoundsAdopted(Vec<(ChatId, std::path::PathBuf, std::path::PathBuf)>),
     /// Stores a chat's own notification sound.
     SetChatSound {
         chat: ChatId,
@@ -862,8 +928,10 @@ pub enum Command {
         session: u64,
         result: Result<(), String>,
     },
-    /// Internal: the server accepted a profile change.
+    /// Internal: the server accepted a profile change. `session` is the
+    /// account session it was sent under; a departed session's is discarded.
     ProfileSaved {
+        session: u64,
         name: Option<String>,
         about: Option<String>,
         picture: bool,
@@ -1021,6 +1089,14 @@ pub enum Command {
         first_name: Option<String>,
         to_phone: bool,
     },
+    /// Deletes a contact here and on the phone.
+    RemoveContact(String),
+    /// Internal contact-deletion result.
+    ContactDeleted {
+        generation: u64,
+        id: String,
+        error: Option<String>,
+    },
     /// Internal contact-save result.
     ContactSaved {
         generation: u64,
@@ -1107,16 +1183,17 @@ pub enum Command {
     },
     SetPinned(ChatId, bool),
     /// Pins or unpins one message for everyone in the chat.
+    /// `Some(duration)` pins for that length; `None` unpins.
     SetMessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
     },
     /// Result of a pin or unpin request.
     MessagePinned {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
         /// When the click was made. An older answer cannot overwrite a newer one.
         at: i64,
         /// Which attempt this answer belongs to.
@@ -1171,10 +1248,12 @@ pub enum Command {
         id: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal motion-clip download result.
+    /// Internal motion-clip or audio-sticker sound download result.
     MotionDownloaded {
         chat: ChatId,
         id: String,
+        /// The account the download belongs to.
+        session: u64,
         result: Result<PathBuf, String>,
     },
     /// Internal recent-sticker download result.
@@ -1182,24 +1261,31 @@ pub enum Command {
         hash: String,
         result: Result<PathBuf, String>,
     },
-    /// Internal profile-picture result.
+    /// Internal profile-picture result: the picture's bytes, or none.
     AvatarFetched {
+        /// Which lookup answers, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
-        path: Option<PathBuf>,
-        /// Whether the file on disk changed.
-        changed: bool,
+        force: bool,
+        attempt: u32,
+        picture: Option<Vec<u8>>,
     },
     /// Internal retryable profile-picture failure.
     AvatarFailed {
+        /// Which lookup failed, as a newer one may have replaced it.
+        lookup: u64,
         id: String,
         full: bool,
         force: bool,
         /// The failed attempt's number, which the retry counts.
         attempt: u32,
+        /// WhatsApp refused it for asking too fast.
+        limited: bool,
     },
-    /// Internal account about-text result.
+    /// Internal account about-text result, for the account session that asked.
     MeInfo {
+        session: u64,
         about: Option<String>,
     },
     /// Internal GIPHY result.
@@ -1269,6 +1355,23 @@ pub enum Command {
         recipients: Vec<String>,
         lids: Vec<(String, String)>,
         stored: tokio::sync::mpsc::UnboundedSender<bool>,
+    },
+    /// Internal protocol fallback, scoped to the connection that requested it.
+    ResolveMessageSecret {
+        session: u64,
+        chat: ChatId,
+        sender: String,
+        message: String,
+        reply: tokio::sync::oneshot::Sender<
+            Option<whatsapp_rust::wacore::msg_secret::ResolvedMessageSecret>,
+        >,
+    },
+    /// Whether WhatsApp took the reaction being sent to a message.
+    ReactionSent {
+        session: u64,
+        chat: ChatId,
+        message: String,
+        succeeded: bool,
     },
     /// Internal group metadata result.
     GroupInfo {
@@ -1376,12 +1479,15 @@ pub enum Command {
     /// could not be read.
     ChannelPictures(Option<Vec<(ChatId, ChannelPicture)>>),
     /// Looks up the group behind an invite code without joining.
-    PreviewInvite(String),
+    PreviewInvite(crate::model::InviteTarget),
     /// Joins the group behind an invite code.
-    JoinInvite(String),
+    JoinInvite(crate::model::InviteTarget),
     /// Internal result of joining through an invite.
     InviteJoined {
-        code: String,
+        /// The account session that asked, so an answer that comes after a
+        /// logout files no group in the account linked next.
+        session: u64,
+        target: crate::model::InviteTarget,
         result: Result<(ChatId, bool), String>,
     },
     /// Ask GitHub whether a newer release exists.
@@ -1479,17 +1585,21 @@ pub enum Event {
     /// The starred messages, newest star first.
     StarredList(Vec<crate::archive::Starred>),
     /// Messages in one chat matching a search, newest first, echoing the
-    /// query and range asked for so a stale answer can be told apart.
+    /// query, range and request so a stale answer can be told apart.
     ChatHits {
         chat: ChatId,
         query: String,
         from: Option<i64>,
         until: Option<i64>,
+        request: u64,
         messages: Vec<Message>,
         /// Whether the archive held more matches than `messages` carries, so
         /// the pane can say so instead of dropping them silently.
         truncated: bool,
     },
+    /// The archive could not answer the in-chat search of this `request`. The
+    /// reason comes as an `Error`.
+    ChatSearchFailed(u64),
     /// One chat's media, documents and links, newest first, for the info
     /// panel, or why they could not be listed.
     ChatShared {
@@ -1517,7 +1627,7 @@ pub enum Event {
     PinChanged {
         chat: ChatId,
         message: String,
-        pinned: bool,
+        duration: Option<crate::model::PinDuration>,
     },
     /// Chat messages in ascending order. `older` prepends them; `complete`
     /// means the archive has no earlier rows.
@@ -1567,6 +1677,15 @@ pub enum Event {
         /// during history sync.
         notify: bool,
     },
+    /// Live read or played receipts from another of our devices, so a desktop
+    /// notification still waiting for read sync can be cancelled without waiting
+    /// for the whole chat to become read.
+    ReadElsewhere {
+        chat: ChatId,
+        ids: Vec<String>,
+        /// Timestamp of the newest known message named in `ids`, when archived.
+        read_through: Option<i64>,
+    },
     Contacts(Vec<Contact>),
     /// Message search results with their query, newest first.
     SearchHits {
@@ -1603,6 +1722,8 @@ pub enum Event {
     ChatCleared {
         chat: ChatId,
         through: i64,
+        delete_starred: bool,
+        kept_starred: bool,
     },
     /// GIF search results or failure.
     Gifs {
@@ -1725,29 +1846,38 @@ pub enum Event {
     /// The followed message's receipts, sent when following starts and
     /// whenever one arrives.
     Receipts(crate::model::MessageReceipts),
-    /// An audio file chosen for one chat's notifications.
+    /// ZapFast's copy of an audio file chosen for one chat's notifications,
+    /// or why it could not be used.
     ChatSoundPicked {
         chat: ChatId,
-        path: std::path::PathBuf,
+        result: Result<std::path::PathBuf, String>,
     },
     /// A folder chosen for new downloads.
     DownloadFolderPicked(std::path::PathBuf),
     /// The copy of a chosen wallpaper image, or why it could not be used.
     WallpaperImagePicked(Result<std::path::PathBuf, String>),
-    /// An audio file chosen as a notification sound.
+    /// ZapFast's copy of an audio file chosen as a notification sound, or why
+    /// it could not be used.
     NotificationSoundPicked {
         mention: bool,
-        path: std::path::PathBuf,
+        result: Result<std::path::PathBuf, String>,
+    },
+    /// A copy of a message or mention sound that named a file of the
+    /// person's own, stored only while the sound still names `from`.
+    SoundAdopted {
+        mention: bool,
+        from: std::path::PathBuf,
+        to: std::path::PathBuf,
     },
     /// The group behind an invite link.
     InvitePreview {
-        code: String,
+        target: crate::model::InviteTarget,
         result: Result<crate::model::InviteInfo, String>,
     },
     /// Joining through an invite finished; `pending` means admins must
     /// approve first.
     InviteJoined {
-        code: String,
+        target: crate::model::InviteTarget,
         result: Result<(ChatId, bool), String>,
     },
     /// A picture picked for a group being created, staged as a JPEG.
@@ -1802,7 +1932,11 @@ pub enum Event {
     /// The devices the call screen can offer.
     CallDevices(Box<crate::calls::DeviceList>),
     /// The account's call entries, newest first, for the Calls page.
-    CallLog(Vec<Message>),
+    CallLog {
+        entries: Vec<Message>,
+        session: u64,
+    },
+    CallLogClearFailed,
     /// The account's status updates, newest first, for the Updates page.
     Statuses(Vec<StatusUpdate>),
     /// Our status post `attempt` went out: its draft can go.
@@ -1832,11 +1966,9 @@ pub enum Event {
     Info(String),
     /// A decoded image ready to be written to the clipboard on the interface thread.
     ClipboardImage(Result<crate::model::DecodedImage, String>),
-    /// A newer release than this build exists.
-    UpdateAvailable {
-        version: String,
-        url: String,
-    },
+    /// A check for a newer release than this build ended: the release if
+    /// there is one, or why GitHub could not be asked.
+    UpdateChecked(Result<Option<crate::updates::Release>, String>),
     UpdateSupport(Result<crate::updates::Installation, String>),
     UpdateProgress {
         received: u64,
@@ -1851,6 +1983,19 @@ pub enum Event {
         quoting: Option<crate::model::ReplyTarget>,
         unsent: Unsent,
         reason: Refusal,
+    },
+    /// Unlinking was refused: the archive cannot be read, so it could not be
+    /// cleared either.
+    UnlinkRefused,
+    /// Sent before `LinkStatus::LoggedOut`: whether the chats of the number
+    /// that was unlinked are still in the archive, which could not be cleared.
+    ChatsKept(bool),
+    /// An edit was not sent. It returns the new text in wire form, so the
+    /// reader does not type it again; [`Event::Error`] says why.
+    EditRefused {
+        chat: ChatId,
+        id: String,
+        text: String,
     },
     /// The account folders were deleted after RemoveAccount.
     AccountRemoved,
@@ -1977,7 +2122,7 @@ pub enum Refusal {
     /// message is quoted from its row, without one). Sending anyway
     /// would deliver the reply without its quote.
     QuoteUnavailable,
-    /// View-once sends must be one photo, not a document or batch.
+    /// View-once sends must be one photo or video, not a document or batch.
     UnsupportedViewOnce,
 }
 

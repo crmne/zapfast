@@ -167,6 +167,8 @@ pub enum Forgetting {
     Confirming,
     /// Unlinking was asked for; the lock lifts once WhatsApp confirms it.
     Unlinking,
+    /// It could not be done, and the lock screen says why.
+    Refused,
 }
 
 /// What the checking thread worked out.
@@ -244,6 +246,9 @@ pub struct AppLock {
     /// The last try was wrong.
     pub wrong: bool,
     pub forgetting: Forgetting,
+    /// A number was unlinked, and the password goes with the last one: once
+    /// every account has said that nothing is left behind it.
+    pub forget_with_last: bool,
     /// What was asked for from outside while locked, in the order it
     /// arrived, replayed once unlocked: a clicked notification's message, a
     /// chat a link named, or a group invite. Each names something the lock
@@ -277,6 +282,7 @@ impl AppLock {
             entry: String::new(),
             wrong: false,
             forgetting: Forgetting::No,
+            forget_with_last: false,
             deferred: Vec::new(),
             form: None,
         }

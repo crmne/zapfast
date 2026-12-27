@@ -148,7 +148,10 @@ attach through the system's file picker. {{ app }} is not on Flathub yet.
 
 Make it executable and run it. It needs FUSE; without FUSE, start it with
 `--appimage-extract-and-run`. It does not update itself: download the new
-file when {{ app }} says a release is out.
+file when {{ app }} says a release is out, or use a tool such as
+[AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate), which
+downloads only what changed. That works for releases after 0.22.2; replace an
+older file by hand once.
 
 ### Other distributions
 

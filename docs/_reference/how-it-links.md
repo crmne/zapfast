@@ -48,5 +48,7 @@ telemetry. It also asks
 `api.github.com` once a day whether a newer release exists; you can turn this
 off in Settings. Downloading an update fetches release files from GitHub.
 
+[Privacy](/privacy/) says the same in one place, with how to delete everything.
+
 Unlinking from Settings tells the phone to forget the device and deletes
 the local archive and caches.

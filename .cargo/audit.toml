@@ -1,0 +1,8 @@
+[advisories]
+ignore = [
+    # zbus before 6.9.0 loses its D-Bus connection to a malformed message from
+    # a program on the same computer; no data is at risk. fastframe, ksni,
+    # accesskit and secret-service still need zbus 5. Review by 2027-03-31 and
+    # remove this once they have moved to zbus 6.
+    "RUSTSEC-2026-0724",
+]

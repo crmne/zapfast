@@ -7,6 +7,7 @@ pull_requests:
     - src/ui/**
     - src/theme.rs
     - assets/icons/**
+    - assets/pointers/**
 
 report_bots:
   - honeybadger[bot]

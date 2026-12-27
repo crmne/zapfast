@@ -163,8 +163,9 @@ impl Worker {
 
     pub(super) fn pump_poll_history(&mut self) {
         let now = Instant::now();
-        if let Some((chat, id)) = self.poll_history.expire(now) {
-            log::info!("poll recovery: phone history timed out; retry scheduled");
+        let retry = self.prefetch.on;
+        if let Some((chat, id)) = self.poll_history.expire(now, retry) {
+            log::info!("poll recovery: phone history timed out; retry={retry}");
             self.emit_message(&chat, &id);
         }
         if !self.status.is_connected() || !self.pending_older.is_empty() {
@@ -1027,7 +1028,7 @@ mod tests {
         assert!(
             worker
                 .poll_history
-                .expire(now + Duration::from_secs(30))
+                .expire(now + Duration::from_secs(30), true)
                 .is_some()
         );
         assert!(

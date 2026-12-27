@@ -76,7 +76,8 @@ impl Archive {
     /// an unpin so that time is not forgotten. A message that is gone, deleted
     /// here or revoked for everyone, takes no pin at all: its row went with
     /// it, and a replayed pin would otherwise come back and hold one of the
-    /// chat's three slots with nothing to show for it.
+    /// chat's three slots with nothing to show for it. The same goes for a pin
+    /// made before its chat was cleared, whose message went with the clear.
     pub fn set_pin(
         &self,
         chat: &str,
@@ -86,7 +87,15 @@ impl Archive {
         expires_at: i64,
         by: &Pinner,
     ) -> Result<bool> {
-        if pinned && self.pin_target_gone(chat, id)? {
+        if pinned && self.message_gone(chat, id)? {
+            return Ok(false);
+        }
+        if pinned
+            && self
+                .removal_point(chat)?
+                .is_some_and(|through| at <= through)
+            && self.message(chat, id)?.is_none()
+        {
             return Ok(false);
         }
         let changed = self.connection.execute(
@@ -135,9 +144,9 @@ impl Archive {
         Ok(())
     }
 
-    /// Whether a message can no longer carry a pin: the archive keeps a
-    /// deletion barrier for it, or it was revoked for everyone.
-    fn pin_target_gone(&self, chat: &str, id: &str) -> Result<bool> {
+    /// Whether a message can no longer carry a pin or a clip: the archive
+    /// keeps a deletion barrier for it, or it was revoked for everyone.
+    pub(super) fn message_gone(&self, chat: &str, id: &str) -> Result<bool> {
         if self.message_removed(chat, id)? {
             return Ok(true);
         }
@@ -159,7 +168,7 @@ impl Archive {
         let mut ids = HashSet::new();
         for row in rows {
             let id = row?;
-            if ids.len() < MAX_ACTIVE && !self.pin_target_gone(chat, &id)? {
+            if ids.len() < MAX_ACTIVE && !self.message_gone(chat, &id)? {
                 ids.insert(id);
             }
         }

@@ -1,0 +1,6838 @@
+# Czech translation of ZapFast.
+# Distributed under the same MIT license as ZapFast.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: ZapFast\n"
+"Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?"
+"template=translation.yml\n"
+"POT-Creation-Date: 2026-12-24 18:54+0100\n"
+"PO-Revision-Date: 2026-11-06 00:00+0100\n"
+"Last-Translator: ZapFast contributors\n"
+"Language-Team: Czech\n"
+"Language: cs\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : (n==2 || n==3 || n==4) ? 1 : "
+"2);\n"
+
+#. Translators: one word, no spaces. The word after @ that mentions everyone.
+#: src/mentions.rs:80
+msgctxt "mention"
+msgid "all"
+msgstr "všichni"
+
+#: src/macos.rs:54
+msgid "About ZapFast"
+msgstr "O aplikaci ZapFast"
+
+#: src/macos.rs:58
+msgid "Settings…"
+msgstr "Nastavení…"
+
+#: src/macos.rs:64
+msgid "Hide ZapFast"
+msgstr "Skrýt ZapFast"
+
+#: src/macos.rs:70
+msgid "Quit ZapFast"
+msgstr "Ukončit ZapFast"
+
+#: src/macos.rs:74
+msgid "File"
+msgstr "Soubor"
+
+#: src/macos.rs:78
+msgid "New Chat…"
+msgstr "Nový chat…"
+
+#: src/macos.rs:84
+msgid "Close Window"
+msgstr "Zavřít okno"
+
+#: src/macos.rs:90
+msgctxt "application menu"
+msgid "Edit"
+msgstr "Úpravy"
+
+#: src/macos.rs:94 src/ui/image_editor.rs:283
+msgid "Undo"
+msgstr "Zpět"
+
+#: src/macos.rs:97 src/ui/image_editor.rs:277
+msgid "Redo"
+msgstr "Znovu"
+
+#: src/macos.rs:101 src/ui/conversation.rs:2101
+msgid "Cut"
+msgstr "Vyjmout"
+
+#: src/macos.rs:102 src/ui/conversation.rs:2102
+msgid "Copy"
+msgstr "Kopírovat"
+
+#: src/macos.rs:105 src/ui/conversation.rs:2104
+msgid "Paste"
+msgstr "Vložit"
+
+#: src/macos.rs:110
+msgid "Select All"
+msgstr "Vybrat vše"
+
+#: src/macos.rs:116
+msgid "Find…"
+msgstr "Najít…"
+
+#: src/macos.rs:120
+msgid "View"
+msgstr "Zobrazení"
+
+#: src/macos.rs:124
+msgid "Toggle Sidebar"
+msgstr "Zobrazit nebo skrýt postranní panel"
+
+#: src/macos.rs:130
+msgid "Zoom In"
+msgstr "Přiblížit"
+
+#: src/macos.rs:135
+msgid "Zoom Out"
+msgstr "Oddálit"
+
+#: src/macos.rs:140
+msgid "Actual Size"
+msgstr "Skutečná velikost"
+
+#: src/macos.rs:146
+msgid "Window"
+msgstr "Okno"
+
+#: src/macos.rs:150
+msgctxt "application menu"
+msgid "Zoom"
+msgstr "Zoom"
+
+#: src/macos.rs:154
+msgid "Show ZapFast"
+msgstr "Zobrazit ZapFast"
+
+#: src/macos.rs:158
+msgid "Help"
+msgstr "Nápověda"
+
+#: src/macos.rs:162
+msgid "Keyboard Shortcuts"
+msgstr "Klávesové zkratky"
+
+#: src/macos.rs:165
+msgid "ZapFast Help"
+msgstr "Nápověda ZapFast"
+
+#: src/new_group.rs:191 src/ui/new_group.rs:347
+msgid "Enter a name for the group."
+msgstr "Zadejte název skupiny."
+
+#: src/new_group.rs:193
+#, rust-format
+msgid "A group name can have at most {count} characters."
+msgstr "Název skupiny může mít nejvýše {count} znaků."
+
+#: src/new_group.rs:197
+msgid "Choose at least one person for the group."
+msgstr "Vyberte alespoň jednu osobu do skupiny."
+
+#: src/new_group.rs:199
+msgid "Connect to WhatsApp to create a group."
+msgstr "Pro vytvoření skupiny se připojte k WhatsAppu."
+
+#: src/new_group.rs:202
+msgid ""
+"WhatsApp did not answer in time. If the group does not appear shortly, try "
+"again."
+msgstr ""
+"WhatsApp včas neodpověděl. Pokud se skupina brzy neobjeví, zkuste to znovu."
+
+#: src/new_group.rs:207
+msgid "WhatsApp does not allow this account to create groups right now."
+msgstr "WhatsApp tomuto účtu momentálně nedovoluje vytvářet skupiny."
+
+#: src/new_group.rs:212
+msgid "You have created too many groups recently. Try again later."
+msgstr "V poslední době jste vytvořili příliš mnoho skupin. Zkuste to později."
+
+#: src/new_group.rs:217
+msgid "WhatsApp did not accept this group's name or members."
+msgstr "WhatsApp nepřijal název skupiny nebo její členy."
+
+#: src/new_group.rs:220
+msgid "Could not create the group. Try again."
+msgstr "Skupinu se nepodařilo vytvořit. Zkuste to znovu."
+
+#: src/new_group.rs:259
+#, rust-format
+msgid ""
+"{names} could not be added to the group. Their privacy settings may not "
+"allow it."
+msgstr ""
+"{names} se nepodařilo přidat do skupiny. Jejich nastavení soukromí to možná "
+"neumožňuje."
+
+#: src/model.rs:234 src/model.rs:271
+msgid "All"
+msgstr "Vše"
+
+#: src/model.rs:235 src/a11y.rs:724
+msgid "Unread"
+msgstr "Nepřečtené"
+
+#: src/model.rs:236
+msgid "Private"
+msgstr "Soukromé"
+
+#: src/model.rs:237 src/ui/picker.rs:1441
+msgid "Favorites"
+msgstr "Oblíbené"
+
+#: src/model.rs:238 src/settings.rs:405
+msgid "Groups"
+msgstr "Skupiny"
+
+#: src/model.rs:239
+msgid "Channels"
+msgstr "Kanály"
+
+#: src/model.rs:272
+msgid "Missed"
+msgstr "Zmeškané"
+
+#: src/model.rs:1314
+msgid "Enter a question of up to 255 characters."
+msgstr "Zadejte otázku o délce nejvýše 255 znaků."
+
+#: src/model.rs:1317
+msgid "Add 2–12 answers, each with 1–100 characters."
+msgstr "Přidejte 2 až 12 odpovědí, každou o délce 1 až 100 znaků."
+
+#: src/model.rs:1319
+msgid "Each answer must be different."
+msgstr "Každá odpověď musí být jiná."
+
+#: src/model.rs:2189 src/ui/conversation.rs:2646 src/ui/conversation.rs:10451
+#: src/ui/image_preview.rs:1608 src/ui/info.rs:1843 src/a11y.rs:218
+msgid "Photo"
+msgstr "Fotografie"
+
+#: src/model.rs:2190 src/ui/conversation.rs:10453 src/ui/conversation.rs:12395
+#: src/ui/image_preview.rs:1606 src/ui/info.rs:1841 src/a11y.rs:230
+msgid "Video"
+msgstr "Video"
+
+#: src/model.rs:2191 src/ui/picker.rs:165 src/a11y.rs:226
+msgid "GIF"
+msgstr "GIF"
+
+#: src/model.rs:2192 src/a11y.rs:228
+msgid "Video message"
+msgstr "Videozpráva"
+
+#: src/model.rs:2193 src/app.rs:4673 src/app.rs:13632 src/a11y.rs:240
+msgid "Voice message"
+msgstr "Hlasová zpráva"
+
+#: src/model.rs:2194 src/ui/conversation.rs:13482 src/backend/worker.rs:9102
+#: src/backend/worker.rs:9342 src/a11y.rs:242
+msgid "Audio"
+msgstr "Zvuk"
+
+#: src/model.rs:2195 src/a11y.rs:210 src/a11y.rs:247
+msgid "Document"
+msgstr "Dokument"
+
+#: src/model.rs:2196 src/a11y.rs:251
+msgid "Sticker"
+msgstr "Nálepka"
+
+#: src/model.rs:2197 src/ui/dialogs.rs:1654 src/a11y.rs:253
+msgid "Sticker pack"
+msgstr "Balíček nálepek"
+
+#: src/model.rs:2198 src/ui/call.rs:1449
+msgid "Invited"
+msgstr "Pozván"
+
+#: src/model.rs:2199 src/ui/conversation.rs:9703 src/a11y.rs:258
+msgid "Location"
+msgstr "Poloha"
+
+#: src/model.rs:2200 src/ui/conversation.rs:9750 src/ui/conversation.rs:10002
+#: src/a11y.rs:262 src/a11y.rs:299
+msgid "Live location"
+msgstr "Živá poloha"
+
+#: src/model.rs:2201 src/ui/conversation.rs:9748 src/a11y.rs:286
+msgid "Live location ended"
+msgstr "Sdílení živé polohy skončilo"
+
+#: src/model.rs:2202 src/a11y.rs:269
+msgid "Contact"
+msgstr "Kontakt"
+
+#: src/model.rs:2203
+msgid "Poll"
+msgstr "Anketa"
+
+#: src/model.rs:2204 src/ui/conversation.rs:9183 src/ui/conversation.rs:9979
+#: src/a11y.rs:291 src/a11y.rs:722
+msgid "This message was deleted"
+msgstr "Tato zpráva byla smazána"
+
+#: src/model.rs:2205 src/model.rs:5806 src/model.rs:5818
+msgid "Unsupported message"
+msgstr "Nepodporovaná zpráva"
+
+#: src/model.rs:2206 src/a11y.rs:303
+msgid "View once photo"
+msgstr "Fotografie k jednorázovému zobrazení"
+
+#: src/model.rs:2207 src/a11y.rs:304
+msgid "View once video"
+msgstr "Video k jednorázovému zobrazení"
+
+#: src/model.rs:2208 src/a11y.rs:305
+msgid "View once voice message"
+msgstr "Hlasová zpráva k jednorázovému přehrání"
+
+#: src/model.rs:2209 src/a11y.rs:306
+msgid "View once audio"
+msgstr "Zvuk k jednorázovému přehrání"
+
+#: src/model.rs:2210 src/a11y.rs:311
+msgid "View once message"
+msgstr "Zpráva k jednorázovému zobrazení"
+
+#: src/model.rs:2211 src/a11y.rs:312
+msgid "Message on your phone"
+msgstr "Zpráva v telefonu"
+
+#: src/model.rs:2212 src/ui/calls.rs:101
+msgid "Missed voice call"
+msgstr "Zmeškaný hlasový hovor"
+
+#: src/model.rs:2213 src/ui/calls.rs:102
+msgid "Missed video call"
+msgstr "Zmeškaný videohovor"
+
+#: src/model.rs:2214 src/ui/conversation.rs:742 src/ui/conversation.rs:871
+#: src/ui/conversation.rs:6027 src/ui/calls.rs:105 src/ui/calls.rs:409
+msgid "Voice call"
+msgstr "Hlasový hovor"
+
+#: src/model.rs:2215 src/ui/conversation.rs:743 src/ui/conversation.rs:899
+#: src/ui/conversation.rs:6044 src/ui/calls.rs:106 src/ui/calls.rs:407
+msgid "Video call"
+msgstr "Videohovor"
+
+#: src/model.rs:2225 src/util.rs:416 src/ui/info.rs:603 src/a11y.rs:289
+msgid "Disappearing messages"
+msgstr "Mizející zprávy"
+
+#: src/model.rs:2233
+msgctxt "unsupported message"
+msgid "group invite"
+msgstr "pozvánka do skupiny"
+
+#: src/model.rs:2234
+msgctxt "unsupported message"
+msgid "event"
+msgstr "událost"
+
+#: src/model.rs:2235
+msgctxt "unsupported message"
+msgid "product"
+msgstr "produkt"
+
+#: src/model.rs:2236
+msgctxt "unsupported message"
+msgid "payment"
+msgstr "platba"
+
+#: src/model.rs:2237
+msgctxt "unsupported message"
+msgid "call"
+msgstr "hovor"
+
+#: src/model.rs:2238
+msgctxt "unsupported message"
+msgid "message"
+msgstr "zpráva"
+
+#: src/model.rs:2241
+msgid "Waiting for this message. Open WhatsApp on your phone"
+msgstr "Čekání na tuto zprávu. Otevřete WhatsApp v telefonu"
+
+#: src/model.rs:2243
+msgid "edited message"
+msgstr "upravená zpráva"
+
+#: src/util.rs:355 src/util.rs:499
+msgid "Yesterday"
+msgstr "Včera"
+
+#: src/util.rs:392
+#, rust-format
+msgid "Yesterday at {time}"
+msgstr "Včera v {time}"
+
+#: src/util.rs:393
+#, rust-format
+msgid "{weekday} at {time}"
+msgstr "{weekday} v {time}"
+
+#: src/util.rs:399
+#, rust-format
+msgid "{date} at {time}"
+msgstr "{date} v {time}"
+
+#: src/util.rs:425 src/settings.rs:403 src/ui/info.rs:665
+msgid "Off"
+msgstr "Vypnuto"
+
+#: src/util.rs:426 src/ui/conversation.rs:8232 src/ui/info.rs:666
+msgid "24 hours"
+msgstr "24 hodin"
+
+#: src/util.rs:427 src/ui/conversation.rs:8233 src/ui/info.rs:667
+msgid "7 days"
+msgstr "7 dní"
+
+#: src/util.rs:428 src/ui/info.rs:668
+msgid "90 days"
+msgstr "90 dní"
+
+#: src/util.rs:438
+#, rust-format
+msgid "{name} turned off disappearing messages"
+msgstr "{name} vypnul(a) mizející zprávy"
+
+#: src/util.rs:442
+#, rust-format
+msgid "{name} changed the disappearing messages setting to {duration}"
+msgstr "{name} změnil(a) dobu mizení zpráv na {duration}"
+
+#: src/util.rs:469
+#, rust-format
+msgid "last seen today at {time}"
+msgstr "naposledy dnes v {time}"
+
+#: src/util.rs:470
+#, rust-format
+msgid "last seen yesterday at {time}"
+msgstr "naposledy včera v {time}"
+
+#: src/util.rs:478
+#, rust-format
+msgid "last seen {weekday} at {time}"
+msgstr "naposledy {weekday} v {time}"
+
+#: src/util.rs:482
+#, rust-format
+msgid "last seen {date}"
+msgstr "naposledy {date}"
+
+#: src/util.rs:498
+msgid "Today"
+msgstr "Dnes"
+
+#: src/util.rs:538
+msgid "Monday"
+msgstr "pondělí"
+
+#: src/util.rs:539
+msgid "Tuesday"
+msgstr "úterý"
+
+#: src/util.rs:540
+msgid "Wednesday"
+msgstr "středa"
+
+#: src/util.rs:541
+msgid "Thursday"
+msgstr "čtvrtek"
+
+#: src/util.rs:542
+msgid "Friday"
+msgstr "pátek"
+
+#: src/util.rs:543
+msgid "Saturday"
+msgstr "sobota"
+
+#: src/util.rs:544
+msgid "Sunday"
+msgstr "neděle"
+
+#: src/util.rs:555
+msgctxt "weekday in a phrase"
+msgid "Monday"
+msgstr "v pondělí"
+
+#: src/util.rs:556
+msgctxt "weekday in a phrase"
+msgid "Tuesday"
+msgstr "v úterý"
+
+#: src/util.rs:557
+msgctxt "weekday in a phrase"
+msgid "Wednesday"
+msgstr "ve středu"
+
+#: src/util.rs:558
+msgctxt "weekday in a phrase"
+msgid "Thursday"
+msgstr "ve čtvrtek"
+
+#: src/util.rs:559
+msgctxt "weekday in a phrase"
+msgid "Friday"
+msgstr "v pátek"
+
+#: src/util.rs:560
+msgctxt "weekday in a phrase"
+msgid "Saturday"
+msgstr "v sobotu"
+
+#: src/util.rs:561
+msgctxt "weekday in a phrase"
+msgid "Sunday"
+msgstr "v neděli"
+
+#: src/util.rs:573
+msgid "January"
+msgstr "leden"
+
+#: src/util.rs:574
+msgid "February"
+msgstr "únor"
+
+#: src/util.rs:575
+msgid "March"
+msgstr "březen"
+
+#: src/util.rs:576
+msgid "April"
+msgstr "duben"
+
+#: src/util.rs:577
+msgid "May"
+msgstr "květen"
+
+#: src/util.rs:578
+msgid "June"
+msgstr "červen"
+
+#: src/util.rs:579
+msgid "July"
+msgstr "červenec"
+
+#: src/util.rs:580
+msgid "August"
+msgstr "srpen"
+
+#: src/util.rs:581
+msgid "September"
+msgstr "září"
+
+#: src/util.rs:582
+msgid "October"
+msgstr "říjen"
+
+#: src/util.rs:583
+msgid "November"
+msgstr "listopad"
+
+#: src/util.rs:584
+msgid "December"
+msgstr "prosinec"
+
+#: src/util.rs:637
+msgctxt "month in a date"
+msgid "January"
+msgstr "ledna"
+
+#: src/util.rs:638
+msgctxt "month in a date"
+msgid "February"
+msgstr "února"
+
+#: src/util.rs:639
+msgctxt "month in a date"
+msgid "March"
+msgstr "března"
+
+#: src/util.rs:640
+msgctxt "month in a date"
+msgid "April"
+msgstr "dubna"
+
+#: src/util.rs:641
+msgctxt "month in a date"
+msgid "May"
+msgstr "května"
+
+#: src/util.rs:642
+msgctxt "month in a date"
+msgid "June"
+msgstr "června"
+
+#: src/util.rs:643
+msgctxt "month in a date"
+msgid "July"
+msgstr "července"
+
+#: src/util.rs:644
+msgctxt "month in a date"
+msgid "August"
+msgstr "srpna"
+
+#: src/util.rs:645
+msgctxt "month in a date"
+msgid "September"
+msgstr "září"
+
+#: src/util.rs:646
+msgctxt "month in a date"
+msgid "October"
+msgstr "října"
+
+#: src/util.rs:647
+msgctxt "month in a date"
+msgid "November"
+msgstr "listopadu"
+
+#: src/util.rs:648
+msgctxt "month in a date"
+msgid "December"
+msgstr "prosince"
+
+#: src/util.rs:863
+#, rust-format
+msgid "{seconds} s"
+msgstr "{seconds} s"
+
+#: src/util.rs:864
+#, rust-format
+msgid "{minutes} min"
+msgstr "{minutes} min"
+
+#: src/util.rs:865
+#, rust-format
+msgid "{minutes} min {seconds} s"
+msgstr "{minutes} min {seconds} s"
+
+#: src/util.rs:866
+#, rust-format
+msgid "{hours} h"
+msgstr "{hours} h"
+
+#: src/util.rs:867
+#, rust-format
+msgid "{hours} h {minutes} min"
+msgstr "{hours} h {minutes} min"
+
+#: src/ui/chats.rs:217 src/ui/chats.rs:689
+msgid "All accounts"
+msgstr "Všechny účty"
+
+#: src/ui/chats.rs:229 src/ui/chats.rs:250 src/ui/chats.rs:701
+#: src/ui/chats.rs:722 src/ui/conversation.rs:489
+msgid "Back to chats"
+msgstr "Zpět na chaty"
+
+#: src/ui/chats.rs:238 src/ui/chats.rs:710
+msgid "Starred"
+msgstr "Označené"
+
+#: src/ui/chats.rs:263 src/ui/chats.rs:735 src/ui/chats.rs:1502
+#: src/ui/chats.rs:2716 src/ui/dialogs.rs:374
+msgid "Locked chats"
+msgstr "Uzamčené chaty"
+
+#: src/ui/chats.rs:265 src/ui/chats.rs:737 src/ui/rail.rs:457
+msgid "Archived"
+msgstr "Archivované"
+
+#: src/ui/chats.rs:314 src/ui/chats.rs:3118 src/ui/keys.rs:1401
+#: src/ui/rail.rs:408
+msgid "Calls"
+msgstr "Hovory"
+
+#: src/ui/chats.rs:315 src/ui/updates.rs:349 src/ui/keys.rs:1402
+#: src/ui/rail.rs:417
+msgid "Updates"
+msgstr "Aktuality"
+
+#: src/ui/chats.rs:316 src/ui/keys.rs:1403 src/ui/rail.rs:432
+#: src/ui/communities.rs:727
+msgid "Communities"
+msgstr "Komunity"
+
+#: src/ui/chats.rs:317 src/ui/chats.rs:1631 src/ui/settings.rs:513
+#: src/ui/keys.rs:1400 src/ui/rail.rs:399
+msgid "Chats"
+msgstr "Chaty"
+
+#: src/ui/chats.rs:331 src/ui/conversation.rs:487
+msgid "Back to the calls"
+msgstr "Zpět k hovorům"
+
+#: src/ui/chats.rs:340 src/ui/chats.rs:513
+msgid "New call"
+msgstr "Nový hovor"
+
+#: src/ui/chats.rs:355
+msgid "Search communities or groups"
+msgstr "Hledat komunity nebo skupiny"
+
+#: src/ui/chats.rs:370 src/ui/info.rs:1357
+msgid "Search name or number"
+msgstr "Hledat jméno nebo číslo"
+
+#: src/ui/chats.rs:405 src/ui/pane.rs:284
+msgid "Search"
+msgstr "Hledat"
+
+#: src/ui/chats.rs:486 src/ui/dialogs.rs:514
+msgid "New chat"
+msgstr "Nový chat"
+
+#: src/ui/chats.rs:528
+#, fuzzy
+msgid "Clear call history"
+msgstr "Vymazat chat"
+
+#: src/ui/chats.rs:546 src/ui/updates.rs:984
+msgid "New status"
+msgstr "Nový stav"
+
+#: src/ui/chats.rs:561
+msgid "Refresh communities"
+msgstr "Obnovit komunity"
+
+#: src/ui/chats.rs:571
+msgid "Hide the chat list (⌘B)"
+msgstr "Skrýt seznam chatů (⌘B)"
+
+#: src/ui/chats.rs:573
+msgid "Hide the chat list (Ctrl+B)"
+msgstr "Skrýt seznam chatů (Ctrl+B)"
+
+#: src/ui/chats.rs:853
+msgid "Unmute all channels"
+msgstr "Zrušit ztlumení všech kanálů"
+
+#: src/ui/chats.rs:858
+msgid "Mute all channels"
+msgstr "Ztlumit všechny kanály"
+
+#: src/ui/chats.rs:904
+msgid "No starred messages"
+msgstr "Žádné označené zprávy"
+
+#: src/ui/chats.rs:907
+msgid "Right-click a message and choose Star to keep it here."
+msgstr "Kliknutím pravým tlačítkem na zprávu a volbou Označit ji tu ponecháte."
+
+#: src/ui/chats.rs:955 src/ui/chats.rs:1336
+msgid "No unread chats"
+msgstr "Žádné nepřečtené chaty"
+
+#: src/ui/chats.rs:956
+msgid "New messages from every account appear here."
+msgstr "Nové zprávy ze všech účtů se zobrazí tady."
+
+#: src/ui/chats.rs:1331
+msgid "Nothing archived"
+msgstr "Nic není archivováno"
+
+#: src/ui/chats.rs:1332
+msgid "Archived chats appear here."
+msgstr "Archivované chaty se zobrazí tady."
+
+#: src/ui/chats.rs:1337
+msgid "No private chats"
+msgstr "Žádné soukromé chaty"
+
+#: src/ui/chats.rs:1338
+msgid "No channels"
+msgstr "Žádné kanály"
+
+#: src/ui/chats.rs:1339
+msgid "No favorites yet"
+msgstr "Zatím žádné oblíbené"
+
+#: src/ui/chats.rs:1340
+msgid "No groups"
+msgstr "Žádné skupiny"
+
+#: src/ui/chats.rs:1344
+msgid "Choose All to see every chat."
+msgstr "Vyberte Vše a zobrazí se všechny chaty."
+
+#: src/ui/chats.rs:1348
+msgid "Loading your chats"
+msgstr "Načítání chatů"
+
+#: src/ui/chats.rs:1349
+msgid "Receiving history from your phone."
+msgstr "Přijímání historie z telefonu."
+
+#: src/ui/chats.rs:1353
+msgid "No chats yet"
+msgstr "Zatím žádné chaty"
+
+#: src/ui/chats.rs:1354
+msgid "Use New chat to message a contact or yourself."
+msgstr "Pomocí Nového chatu napíšete kontaktu nebo sobě."
+
+#: src/ui/chats.rs:1531
+msgid "No locked chats"
+msgstr "Žádné uzamčené chaty"
+
+#: src/ui/chats.rs:1534
+msgid "Lock a chat from its context menu to hide it here."
+msgstr "Uzamkněte chat v jeho místní nabídce a skryje se tady."
+
+#: src/ui/chats.rs:1614
+msgid "No results"
+msgstr "Žádné výsledky"
+
+#: src/ui/chats.rs:1615
+msgid "Try another name, number, or message text."
+msgstr "Zkuste jiné jméno, číslo nebo text zprávy."
+
+#: src/ui/chats.rs:1682
+msgid "Messages"
+msgstr "Zprávy"
+
+#: src/ui/chats.rs:1688
+msgid "Contacts"
+msgstr "Kontakty"
+
+#: src/ui/chats.rs:1718
+#, fuzzy, rust-format
+msgid "Open chat with {number}"
+msgstr "Zprávy s kontaktem {name}"
+
+#: src/ui/chats.rs:1823 src/ui/conversation.rs:2747 src/ui/conversation.rs:4206
+#: src/ui/conversation.rs:4343 src/ui/conversation.rs:4401
+#: src/ui/conversation.rs:5524 src/ui/conversation.rs:7037
+#: src/ui/conversation.rs:7171 src/ui/conversation.rs:7928 src/ui/call.rs:1216
+#: src/app/calls.rs:135 src/app.rs:3851 src/app.rs:3866 src/app.rs:3939
+#: src/app.rs:3958 src/app.rs:4151 src/app.rs:4240 src/app.rs:9461
+#: src/app.rs:32774 src/ui/image_preview.rs:321 src/ui/image_preview.rs:332
+#: src/ui/accounts.rs:37
+msgid "You"
+msgstr "Vy"
+
+#: src/ui/chats.rs:1886 src/app.rs:3957
+msgid "Message yourself"
+msgstr "Zpráva sobě"
+
+#: src/ui/chats.rs:2104 src/ui/conversation.rs:1022
+#, rust-format
+msgid "{name} is recording audio…"
+msgstr "{name} právě nahrává zvuk…"
+
+#: src/ui/chats.rs:2107 src/ui/conversation.rs:1030
+#, rust-format
+msgid "{name} is typing…"
+msgstr "{name} píše…"
+
+#: src/ui/chats.rs:2110 src/ui/conversation.rs:1061
+msgid "recording audio…"
+msgstr "nahrává zvuk…"
+
+#: src/ui/chats.rs:2112 src/ui/conversation.rs:1063
+msgid "typing…"
+msgstr "píše…"
+
+#: src/ui/chats.rs:2124
+msgid "Draft:"
+msgstr "Koncept:"
+
+#: src/ui/chats.rs:2843
+msgid "Mark as read"
+msgstr "Označit jako přečtené"
+
+#: src/ui/chats.rs:2852
+msgid "Mark as unread"
+msgstr "Označit jako nepřečtené"
+
+#: src/ui/chats.rs:2858 src/ui/conversation.rs:728 src/ui/info.rs:905
+msgid "Unpin"
+msgstr "Odepnout"
+
+#: src/ui/chats.rs:2860 src/ui/conversation.rs:730
+msgid "Pin to top"
+msgstr "Připnout nahoru"
+
+#: src/ui/chats.rs:2874 src/ui/picker.rs:1881
+msgid "Remove from favorites"
+msgstr "Odebrat z oblíbených"
+
+#: src/ui/chats.rs:2876 src/ui/conversation.rs:8259 src/ui/conversation.rs:8837
+#: src/ui/dialogs.rs:1829 src/ui/picker.rs:1882
+msgid "Add to favorites"
+msgstr "Přidat k oblíbeným"
+
+#: src/ui/chats.rs:2884 src/ui/conversation.rs:733 src/ui/info.rs:915
+msgid "Unarchive"
+msgstr "Obnovit z archivu"
+
+#: src/ui/chats.rs:2886 src/ui/conversation.rs:735 src/ui/info.rs:917
+msgid "Archive"
+msgstr "Archivovat"
+
+#: src/ui/chats.rs:2894 src/ui/conversation.rs:701 src/ui/dialogs.rs:2273
+#: src/ui/info.rs:817
+msgid "Leave channel"
+msgstr "Opustit kanál"
+
+#: src/ui/chats.rs:2896 src/ui/conversation.rs:703 src/ui/dialogs.rs:2275
+#: src/ui/info.rs:819
+msgid "Leave group"
+msgstr "Opustit skupinu"
+
+#: src/ui/chats.rs:2911 src/ui/conversation.rs:12767 src/ui/call.rs:613
+#: src/ui/info.rs:888
+msgid "Unmute"
+msgstr "Zapnout zvuk"
+
+#: src/ui/chats.rs:2922
+msgid "Unlock chat"
+msgstr "Odemknout chat"
+
+#: src/ui/chats.rs:2924 src/ui/dialogs.rs:483
+msgid "Lock chat"
+msgstr "Uzamknout chat"
+
+#: src/ui/chats.rs:2946 src/ui/conversation.rs:739 src/ui/conversation.rs:11262
+#: src/ui/info.rs:880
+msgid "Copy number"
+msgstr "Kopírovat číslo"
+
+#: src/ui/chats.rs:2951 src/ui/conversation.rs:726
+msgid "Info"
+msgstr "Informace"
+
+#: src/ui/chats.rs:2962 src/ui/chats.rs:3328 src/ui/conversation.rs:738
+#: src/ui/dialogs.rs:1532
+msgid "Clear chat"
+msgstr "Vymazat chat"
+
+#: src/ui/chats.rs:2973
+msgid "Delete chat"
+msgstr "Smazat chat"
+
+#: src/ui/chats.rs:2992
+msgid "unread"
+msgstr "nepřečtené"
+
+#: src/ui/chats.rs:2996
+#, rust-format
+msgid "{} unread message, mentioned you"
+msgid_plural "{} unread messages, mentioned you"
+msgstr[0] "{} nepřečtená zpráva, zmínka o vás"
+msgstr[1] "{} nepřečtené zprávy, zmínka o vás"
+msgstr[2] "{} nepřečtených zpráv, zmínka o vás"
+
+#: src/ui/chats.rs:3002 src/ui/chats.rs:3207 src/ui/conversation.rs:3964
+#: src/notify.rs:20
+#, rust-format
+msgid "{} unread message"
+msgid_plural "{} unread messages"
+msgstr[0] "{} nepřečtená zpráva"
+msgstr[1] "{} nepřečtené zprávy"
+msgstr[2] "{} nepřečtených zpráv"
+
+#: src/ui/chats.rs:3013
+msgid "Default"
+msgstr "Výchozí"
+
+#: src/ui/chats.rs:3014
+msgid "System sound"
+msgstr "Systémový zvuk"
+
+#: src/ui/chats.rs:3015
+msgid "No sound"
+msgstr "Bez zvuku"
+
+#: src/ui/chats.rs:3025 src/ui/settings.rs:2230
+msgid "Custom"
+msgstr "Vlastní"
+
+#: src/ui/chats.rs:3030 src/ui/settings.rs:2268
+msgid "Choose a file…"
+msgstr "Vybrat soubor…"
+
+#: src/ui/chats.rs:3031
+msgid "Notification sound"
+msgstr "Zvuk oznámení"
+
+#: src/ui/chats.rs:3058
+msgid "8 hours"
+msgstr "8 hodin"
+
+#: src/ui/chats.rs:3062
+msgid "1 week"
+msgstr "1 týden"
+
+#: src/ui/chats.rs:3065
+msgid "Always"
+msgstr "Vždy"
+
+#: src/ui/chats.rs:3067 src/ui/conversation.rs:12769 src/ui/call.rs:620
+#: src/ui/info.rs:894
+msgid "Mute"
+msgstr "Ztlumit"
+
+#: src/ui/chats.rs:3082
+#, rust-format
+msgid "Default ({})"
+msgstr "Výchozí ({})"
+
+#: src/ui/chats.rs:3091
+msgid "Voice message speed"
+msgstr "Rychlost hlasových zpráv"
+
+#: src/ui/conversation.rs:262
+#, rust-format
+msgid "Pinned message {index} of {count}: {text}"
+msgstr "Připnutá zpráva {index} z {count}: {text}"
+
+#: src/ui/conversation.rs:305
+msgid "Your chats appear on the left as they load."
+msgstr "Načtené chaty se zobrazí vlevo."
+
+#: src/ui/conversation.rs:307
+msgid "Select a chat on the left."
+msgstr "Vyberte chat vlevo."
+
+#: src/ui/conversation.rs:317
+msgid "Ctrl+K to search · ? for keyboard shortcuts"
+msgstr "Hledat můžete pomocí Ctrl+K · klávesové zkratky zobrazíte pomocí ?"
+
+#: src/ui/conversation.rs:705
+msgid "Select messages"
+msgstr "Vybrat zprávy"
+
+#: src/ui/conversation.rs:720
+msgid "More"
+msgstr "Další"
+
+#: src/ui/conversation.rs:737
+msgid "Export chat…"
+msgstr "Exportovat chat…"
+
+#: src/ui/conversation.rs:740 src/ui/conversation.rs:4591
+msgid "Close chat"
+msgstr "Zavřít chat"
+
+#: src/ui/conversation.rs:741 src/ui/conversation.rs:925 src/ui/pane.rs:247
+msgid "Search messages"
+msgstr "Hledat ve zprávách"
+
+#: src/ui/conversation.rs:781 src/ui/communities.rs:1172
+#: src/ui/communities.rs:1296
+msgid "View community"
+msgstr "Zobrazit komunitu"
+
+#: src/ui/conversation.rs:864 src/ui/call.rs:151 src/ui/call.rs:688
+msgid "Hang up"
+msgstr "Zavěsit"
+
+#: src/ui/conversation.rs:961
+#, rust-format
+msgid "Community: {name}"
+msgstr "Komunita: {name}"
+
+#: src/ui/conversation.rs:1026
+#, rust-format
+msgid "{names} and {last} are recording audio…"
+msgstr "{names} a {last} nahrávají zvuk…"
+
+#: src/ui/conversation.rs:1034
+#, rust-format
+msgid "{names} and {last} are typing…"
+msgstr "{names} a {last} píšou…"
+
+#: src/ui/conversation.rs:1070 src/app.rs:3892 src/ui/communities.rs:85
+#: src/ui/communities.rs:541 src/ui/communities.rs:1037
+msgid "Announcements"
+msgstr "Oznámení"
+
+#: src/ui/conversation.rs:1085 src/app.rs:3879
+msgid "Group"
+msgstr "Skupina"
+
+#: src/ui/conversation.rs:1095 src/ui/info.rs:576
+#, fuzzy
+msgid "online"
+msgstr "Online"
+
+#: src/ui/conversation.rs:1615
+msgid "You blocked this contact"
+msgstr "Tento kontakt jste zablokovali"
+
+#: src/ui/conversation.rs:1627
+msgid "You left this channel"
+msgstr "Opustili jste tento kanál"
+
+#: src/ui/conversation.rs:1631
+msgid "Channels are read-only in ZapFast"
+msgstr "Kanály jsou v ZapFast pouze pro čtení"
+
+#: src/ui/conversation.rs:1654
+msgid "You left this group"
+msgstr "Opustili jste tuto skupinu"
+
+#: src/ui/conversation.rs:1662
+#, rust-format
+msgid "Only {admins} can send messages"
+msgstr "Zprávy mohou posílat jen {admins}"
+
+#: src/ui/conversation.rs:1667
+msgid "admins"
+msgstr "správci"
+
+#: src/ui/conversation.rs:1714
+msgid "Original group message unavailable"
+msgstr "Původní zpráva ze skupiny není k dispozici"
+
+#: src/ui/conversation.rs:1722 src/ui/conversation.rs:2777
+msgid "Cancel reply (Esc)"
+msgstr "Zrušit odpověď (Esc)"
+
+#: src/ui/conversation.rs:1854
+msgid "Attach"
+msgstr "Připojit"
+
+#: src/ui/conversation.rs:1870
+msgid "Emoji, GIFs, and stickers"
+msgstr "Emoji, GIFy a nálepky"
+
+#: src/ui/conversation.rs:1969
+msgid "Type a message"
+msgstr "Napište zprávu"
+
+#: src/ui/conversation.rs:1971
+msgid "Add a caption"
+msgstr "Přidat popisek"
+
+#: src/ui/conversation.rs:2077
+#, fuzzy
+msgctxt "composer field"
+msgid "Message"
+msgstr "Zpráva"
+
+#: src/ui/conversation.rs:2103
+msgid "Select all"
+msgstr "Vybrat vše"
+
+#: src/ui/conversation.rs:2118
+msgid "Bold"
+msgstr "Tučné"
+
+#: src/ui/conversation.rs:2119
+msgid "Italic"
+msgstr "Kurzíva"
+
+#: src/ui/conversation.rs:2120
+msgid "Strikethrough"
+msgstr "Přeškrtnuté"
+
+#: src/ui/conversation.rs:2121
+msgid "Monospace"
+msgstr "Neproporcionální písmo"
+
+#: src/ui/conversation.rs:2241
+msgid "Record a voice message"
+msgstr "Nahrát hlasovou zprávu"
+
+#: src/ui/conversation.rs:2261 src/ui/conversation.rs:13790
+#: src/ui/dialogs.rs:760 src/ui/dialogs.rs:1821 src/ui/locations.rs:89
+#: src/ui/attachment_preview.rs:172
+msgid "Send"
+msgstr "Odeslat"
+
+#: src/ui/conversation.rs:2303
+msgid ""
+"Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V "
+"pastes a picture"
+msgstr ""
+"Enter odešle zprávu · Shift+Enter vloží nový řádek · *tučně* _kurzíva_ "
+"~přeškrtnutě~ · Ctrl+V vloží obrázek"
+
+#: src/ui/conversation.rs:2305
+msgid "Ctrl+Enter sends · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture"
+msgstr ""
+"Ctrl+Enter odešle zprávu · *tučně* _kurzíva_ ~přeškrtnutě~ · Ctrl+V vloží "
+"obrázek"
+
+#: src/ui/conversation.rs:2316
+msgid "Hide shortcut hints (bring them back from Keyboard shortcuts)"
+msgstr "Skrýt nápovědu ke zkratkám (znovu ji zapnete v Klávesových zkratkách)"
+
+#: src/ui/conversation.rs:2331
+#, rust-format
+msgid "All shortcuts ({})"
+msgstr "Všechny klávesové zkratky ({})"
+
+#: src/ui/conversation.rs:2521
+msgid "Send files"
+msgstr "Odeslat soubory"
+
+#: src/ui/conversation.rs:2526
+msgid "Take photo"
+msgstr "Vyfotit"
+
+#: src/ui/conversation.rs:2532
+msgid "Send as document"
+msgstr "Odeslat jako dokument"
+
+#: src/ui/conversation.rs:2536 src/ui/locations.rs:17
+msgid "Send location"
+msgstr "Odeslat polohu"
+
+#: src/ui/conversation.rs:2541 src/ui/dialogs.rs:642 src/ui/dialogs.rs:730
+#, fuzzy
+msgid "Send contact"
+msgstr "Uložit kontakt"
+
+#: src/ui/conversation.rs:2546 src/ui/polls.rs:17
+msgid "Create poll"
+msgstr "Vytvořit anketu"
+
+#: src/ui/conversation.rs:2608
+#, rust-format
+msgid "Voice message ({duration}) not sent"
+msgstr "Hlasová zpráva ({duration}) nebyla odeslána"
+
+#: src/ui/conversation.rs:2610
+msgid "Discard voice message"
+msgstr "Zahodit hlasovou zprávu"
+
+#: src/ui/conversation.rs:2642
+#, rust-format
+msgid "Cancel sending {name}"
+msgstr "Zrušit odesílání: {name}"
+
+#: src/ui/conversation.rs:2650
+#, rust-format
+msgid "Sending {name}"
+msgstr "Odesílá se: {name}"
+
+#: src/ui/conversation.rs:2656
+#, rust-format
+msgid "{time} left"
+msgstr "Zbývá {time}"
+
+#: src/ui/conversation.rs:2721
+msgid "Editing message"
+msgstr "Úprava zprávy"
+
+#: src/ui/conversation.rs:2732
+msgid "Stop editing (Esc)"
+msgstr "Ukončit úpravy (Esc)"
+
+#: src/ui/conversation.rs:2764
+#, rust-format
+msgid "Replying to {who}"
+msgstr "Odpověď pro {who}"
+
+#: src/ui/conversation.rs:2803
+msgid "Loading preview…"
+msgstr "Načítá se náhled…"
+
+#: src/ui/conversation.rs:2814
+msgid "Remove link preview"
+msgstr "Odebrat náhled odkazu"
+
+#: src/ui/conversation.rs:3158
+msgid "You pinned a message"
+msgstr "Připnuli jste zprávu"
+
+#: src/ui/conversation.rs:3161
+msgid "A message was pinned"
+msgstr "Zpráva byla připnuta"
+
+#: src/ui/conversation.rs:3163
+#, rust-format
+msgid "{} pinned a message"
+msgstr "{} připnul(a) zprávu"
+
+#: src/ui/conversation.rs:4222
+#, rust-format
+msgid "Select message from {sender}, {time}: {summary}"
+msgstr "Vybrat zprávu od {sender} z {time}: {summary}"
+
+#: src/ui/conversation.rs:4960
+msgid "Newest message"
+msgstr "Nejnovější zpráva"
+
+#: src/ui/conversation.rs:5018
+msgid "Loading older messages from your phone…"
+msgstr "Načítání starších zpráv z telefonu…"
+
+#: src/ui/conversation.rs:5029
+msgid "Loading messages from your phone…"
+msgstr "Načítání zpráv z telefonu…"
+
+#: src/ui/conversation.rs:5035
+msgid "No messages here yet"
+msgstr "Zatím tu nejsou žádné zprávy"
+
+#: src/ui/conversation.rs:5107
+#, fuzzy
+msgid "Load older messages from your phone"
+msgstr "Načítání starších zpráv z telefonu…"
+
+#: src/ui/conversation.rs:5425 src/ui/image_preview.rs:499
+msgid "React"
+msgstr "Reagovat"
+
+#: src/ui/conversation.rs:5452 src/ui/conversation.rs:8245
+#: src/ui/conversation.rs:8578 src/ui/image_preview.rs:486
+msgid "Reply"
+msgstr "Odpovědět"
+
+#: src/ui/conversation.rs:5476 src/ui/conversation.rs:8251
+#: src/ui/conversation.rs:8672 src/ui/dialogs.rs:1158 src/ui/dialogs.rs:1177
+#: src/ui/image_preview.rs:520
+msgid "Forward"
+msgstr "Přeposlat"
+
+#: src/ui/conversation.rs:5994
+msgid "Group calls happen on the phone"
+msgstr "Skupinové hovory probíhají v telefonu"
+
+#: src/ui/conversation.rs:6135
+#, rust-format
+msgid "Playback speed {label}"
+msgstr "Rychlost přehrávání {label}"
+
+#: src/ui/conversation.rs:7394 src/ui/conversation.rs:7411
+msgid "Forwarded"
+msgstr "Přeposláno"
+
+#: src/ui/conversation.rs:7484 src/ui/conversation.rs:7756 src/a11y.rs:133
+msgid "edited"
+msgstr "upraveno"
+
+#: src/ui/conversation.rs:7497 src/ui/conversation.rs:7593
+#: src/ui/conversation.rs:7766
+msgid "Not sent"
+msgstr "Neodesláno"
+
+#: src/ui/conversation.rs:7653 src/ui/conversation.rs:7846
+msgid ""
+"This message could not be sent, and ZapFast will not retry it. Send it again "
+"yourself."
+msgstr ""
+"Tuto zprávu se nepodařilo odeslat a ZapFast to nezkusí znovu. Odešlete ji "
+"znovu sami."
+
+#: src/ui/conversation.rs:7715 src/ui/conversation.rs:8268
+#: src/ui/conversation.rs:8933 src/ui/message_info.rs:19
+msgid "Message info"
+msgstr "Informace o zprávě"
+
+#: src/ui/conversation.rs:8032
+msgid "Remove reaction"
+msgstr "Odebrat reakci"
+
+#: src/ui/conversation.rs:8120 src/ui/conversation.rs:8515
+msgid "Remove your reaction"
+msgstr "Odebrat svou reakci"
+
+#: src/ui/conversation.rs:8122
+#, rust-format
+msgid "React with {emoji}"
+msgstr "Reagovat pomocí {emoji}"
+
+#: src/ui/conversation.rs:8213 src/ui/conversation.rs:8249
+#: src/ui/conversation.rs:8634
+msgid "Pin message"
+msgstr "Připnout zprávu"
+
+#: src/ui/conversation.rs:8234
+#, fuzzy
+msgid "30 days"
+msgstr "90 dní"
+
+#: src/ui/conversation.rs:8246 src/ui/conversation.rs:8595
+msgid "Reply privately"
+msgstr "Odpovědět soukromě"
+
+#: src/ui/conversation.rs:8247 src/ui/conversation.rs:8607
+msgid "Star"
+msgstr "Označit"
+
+#: src/ui/conversation.rs:8248 src/ui/conversation.rs:8605
+msgid "Unstar"
+msgstr "Zrušit označení"
+
+#: src/ui/conversation.rs:8250 src/ui/conversation.rs:8625
+msgid "Unpin message"
+msgstr "Odepnout zprávu"
+
+#: src/ui/conversation.rs:8252 src/ui/conversation.rs:8684
+msgid "Open in the viewer"
+msgstr "Otevřít v prohlížeči"
+
+#: src/ui/conversation.rs:8253 src/ui/conversation.rs:8698
+msgid "Select"
+msgstr "Vybrat"
+
+#: src/ui/conversation.rs:8254 src/ui/conversation.rs:8766 src/ui/info.rs:2266
+msgid "Copy link"
+msgstr "Kopírovat odkaz"
+
+#: src/ui/conversation.rs:8255 src/ui/conversation.rs:8776
+msgid "Copy text"
+msgstr "Kopírovat text"
+
+#: src/ui/conversation.rs:8256 src/ui/conversation.rs:8792
+msgid "Edit"
+msgstr "Upravit"
+
+#: src/ui/conversation.rs:8257 src/ui/conversation.rs:8450
+#: src/ui/conversation.rs:8808 src/ui/conversation.rs:9221
+#: src/ui/conversation.rs:13897
+msgid "Delete for everyone"
+msgstr "Smazat všem"
+
+#: src/ui/conversation.rs:8258 src/ui/conversation.rs:8455
+#: src/ui/conversation.rs:8817 src/ui/conversation.rs:13898
+msgid "Delete for me"
+msgstr "Smazat pouze u mě"
+
+#: src/ui/conversation.rs:8260 src/ui/conversation.rs:8846
+msgid "Open in system player"
+msgstr "Otevřít v systémovém přehrávači"
+
+#: src/ui/conversation.rs:8261 src/ui/conversation.rs:8848
+#: src/ui/picker.rs:1771
+msgid "Open file"
+msgstr "Otevřít soubor"
+
+#: src/ui/conversation.rs:8262 src/ui/conversation.rs:8858
+#: src/ui/image_preview.rs:1169
+msgid "Copy image"
+msgstr "Kopírovat obrázek"
+
+#: src/ui/conversation.rs:8263 src/ui/conversation.rs:8868
+#, fuzzy
+msgid "Copy video"
+msgstr "Kopírovat kód"
+
+#: src/ui/conversation.rs:8264 src/ui/conversation.rs:8877
+#: src/ui/image_preview.rs:546 src/ui/image_preview.rs:1170
+msgid "Save as…"
+msgstr "Uložit jako…"
+
+#: src/ui/conversation.rs:8265 src/ui/conversation.rs:8888
+msgid "Show in folder"
+msgstr "Zobrazit ve složce"
+
+#: src/ui/conversation.rs:8266 src/ui/conversation.rs:8904
+#: src/ui/conversation.rs:10412
+msgid "Downloading…"
+msgstr "Stahování…"
+
+#: src/ui/conversation.rs:8267 src/ui/conversation.rs:8906
+#: src/ui/conversation.rs:10463 src/ui/conversation.rs:13250
+#: src/ui/image_preview.rs:562 src/ui/image_preview.rs:1361
+#: src/ui/image_preview.rs:1369 src/ui/image_preview.rs:1451
+msgid "Download"
+msgstr "Stáhnout"
+
+#: src/ui/conversation.rs:8269 src/ui/conversation.rs:8945
+msgid "Reload earlier messages"
+msgstr "Znovu načíst starší zprávy"
+
+#: src/ui/conversation.rs:8270 src/ui/conversation.rs:8958
+msgid "Copy message ID"
+msgstr "Kopírovat ID zprávy"
+
+#: src/ui/conversation.rs:8532
+msgid "React with any emoji"
+msgstr "Reagovat libovolným emoji"
+
+#: src/ui/conversation.rs:8728 src/ui/conversation.rs:9217
+#, rust-format
+msgid "{option}, unavailable: {reason}"
+msgstr "{option}, nedostupná možnost: {reason}"
+
+#: src/ui/conversation.rs:9001
+#, rust-format
+msgid "Card {number}: {button}"
+msgstr "Karta {number}: {button}"
+
+#: src/ui/conversation.rs:9044 src/ui/conversation.rs:11617
+#, fuzzy
+msgid "View invite"
+msgstr "Zobrazit jednou"
+
+#: src/ui/conversation.rs:9053
+msgid "Go to replied message"
+msgstr "Přejít na zprávu, na kterou bylo odpovězeno"
+
+#: src/ui/conversation.rs:9064
+#, rust-format
+msgid "Info about {name}"
+msgstr "Informace o {name}"
+
+#: src/ui/conversation.rs:9182
+msgid "Only messages you sent"
+msgstr "Pouze zprávy, které jste odeslali"
+
+#: src/ui/conversation.rs:9184
+#, fuzzy
+msgid "It has not been sent yet"
+msgstr "Starší hlasy zatím nebyly načteny"
+
+#: src/ui/conversation.rs:9185
+msgid "The time limit has passed"
+msgstr "Časový limit vypršel"
+
+#: src/ui/conversation.rs:9566
+msgid "Interactive message"
+msgstr "Interaktivní zpráva"
+
+#: src/ui/conversation.rs:9760
+#, rust-format
+msgid "Updated {time}"
+msgstr "Aktualizováno {time}"
+
+#: src/ui/conversation.rs:9775 src/ui/conversation.rs:10010
+msgid "Open WhatsApp on your phone to follow it."
+msgstr "Pokračujte v telefonu v aplikaci WhatsApp."
+
+#: src/ui/conversation.rs:9857
+msgid "Chat"
+msgstr "Chat"
+
+#: src/ui/conversation.rs:9872
+msgid "Add"
+msgstr "Přidat"
+
+#: src/ui/conversation.rs:9908
+#, rust-format
+msgid "{} sticker"
+msgid_plural "{} stickers"
+msgstr[0] "{} nálepka"
+msgstr[1] "{} nálepky"
+msgstr[2] "{} nálepek"
+
+#: src/ui/conversation.rs:9921
+msgid "View stickers"
+msgstr "Zobrazit nálepky"
+
+#: src/ui/conversation.rs:10028
+msgid "View once photo. For your privacy, it opens only on your phone."
+msgstr ""
+"Fotografii lze kvůli vašemu soukromí zobrazit pouze jednou a jen v telefonu."
+
+#: src/ui/conversation.rs:10032
+msgid "View once video. For your privacy, it opens only on your phone."
+msgstr "Video lze kvůli vašemu soukromí přehrát pouze jednou a jen v telefonu."
+
+#: src/ui/conversation.rs:10036
+msgid "View once voice message. For your privacy, it opens only on your phone."
+msgstr ""
+"Hlasovou zprávu lze kvůli vašemu soukromí přehrát pouze jednou a jen v "
+"telefonu."
+
+#: src/ui/conversation.rs:10040
+msgid "View once audio. For your privacy, it opens only on your phone."
+msgstr "Zvuk lze kvůli vašemu soukromí přehrát pouze jednou a jen v telefonu."
+
+#: src/ui/conversation.rs:10044
+msgid "View once message. For your privacy, it opens only on your phone."
+msgstr ""
+"Zprávu lze kvůli vašemu soukromí zobrazit pouze jednou a jen v telefonu."
+
+#: src/ui/conversation.rs:10046
+msgid "This message can only be seen on your phone."
+msgstr "Tuto zprávu lze zobrazit pouze v telefonu."
+
+#: src/ui/conversation.rs:10070
+#, rust-format
+msgid "Unsupported: {what}"
+msgstr "Nepodporováno: {what}"
+
+#: src/ui/conversation.rs:10266
+msgid "Previous card"
+msgstr "Předchozí karta"
+
+#: src/ui/conversation.rs:10268
+msgid "Next card"
+msgstr "Další karta"
+
+#: src/ui/conversation.rs:10394
+msgid "Save all…"
+msgstr "Uložit vše…"
+
+#: src/ui/conversation.rs:10414
+msgid "Download all"
+msgstr "Stáhnout vše"
+
+#: src/ui/conversation.rs:10456 src/ui/settings.rs:1006 src/notify.rs:624
+msgid "Open"
+msgstr "Otevřít"
+
+#: src/ui/conversation.rs:10458
+msgid "Downloading"
+msgstr "Stahování"
+
+#: src/ui/conversation.rs:10461
+#, rust-format
+msgid "Failed: {error}"
+msgstr "Selhalo: {error}"
+
+#: src/ui/conversation.rs:10557 src/ui/conversation.rs:10738
+#, rust-format
+msgid "{error} · Click to retry."
+msgstr "{error} · Kliknutím to zkusíte znovu."
+
+#: src/ui/conversation.rs:10634
+msgid "Open card image"
+msgstr "Otevřít obrázek karty"
+
+#: src/ui/conversation.rs:10636
+msgid "Retry card image download"
+msgstr "Zkusit znovu stáhnout obrázek karty"
+
+#: src/ui/conversation.rs:10639
+msgid "Downloading card image"
+msgstr "Stahování obrázku karty"
+
+#: src/ui/conversation.rs:10641
+msgid "Download card image"
+msgstr "Stáhnout obrázek karty"
+
+#: src/ui/conversation.rs:10698 src/ui/conversation.rs:12076
+msgid "Could not display this picture. Click to open it."
+msgstr "Obrázek se nepodařilo zobrazit. Kliknutím ho otevřete."
+
+#: src/ui/conversation.rs:10716 src/ui/conversation.rs:12127
+msgid "Download failed. Click to retry."
+msgstr "Stažení se nezdařilo. Kliknutím to zkusíte znovu."
+
+#: src/ui/conversation.rs:10863 src/ui/dialogs.rs:247
+msgid "Sending reply…"
+msgstr "Odesílá se odpověď…"
+
+#: src/ui/conversation.rs:10864 src/ui/dialogs.rs:249
+msgid "Connect to WhatsApp to reply"
+msgstr "Pro odpověď se připojte k WhatsAppu."
+
+#: src/ui/conversation.rs:10865
+msgid "This conversation is read-only"
+msgstr "Tato konverzace je pouze pro čtení."
+
+#: src/ui/conversation.rs:10866
+msgid "Reply options are for the recipient"
+msgstr "Možnosti odpovědi jsou určené příjemci."
+
+#: src/ui/conversation.rs:10867
+msgid "Open this option in WhatsApp Web or on your phone"
+msgstr "Tuto možnost otevřete ve WhatsApp Web nebo v telefonu."
+
+#: src/ui/conversation.rs:11045
+#, rust-format
+msgid "Send reply: {label}"
+msgstr "Odeslat odpověď: {label}"
+
+#: src/ui/conversation.rs:11049 src/ui/login.rs:307
+msgid "Copy code"
+msgstr "Kopírovat kód"
+
+#: src/ui/conversation.rs:11064
+msgid "More content in WhatsApp Web or on your phone"
+msgstr "Další obsah je ve WhatsApp Webu nebo v telefonu"
+
+#: src/ui/conversation.rs:11261 src/ui/dialogs.rs:2580 src/ui/info.rs:845
+msgid "Message"
+msgstr "Zpráva"
+
+#: src/ui/conversation.rs:11427
+#, rust-format
+msgid "{} page"
+msgid_plural "{} pages"
+msgstr[0] "{} stránka"
+msgstr[1] "{} stránky"
+msgstr[2] "{} stránek"
+
+#: src/ui/conversation.rs:11596
+#, fuzzy
+msgid "WhatsApp group invite"
+msgstr "pozvánka do skupiny"
+
+#: src/ui/conversation.rs:11627
+#, fuzzy
+msgid "Invite expired"
+msgstr "Odkaz s pozvánkou byl zkopírován"
+
+#: src/ui/conversation.rs:11629
+#, fuzzy
+msgid "Invite unavailable"
+msgstr "Pozvat pomocí odkazu"
+
+#: src/ui/conversation.rs:11753 src/ui/locations.rs:54
+msgid "Open in a map"
+msgstr "Otevřít v mapě"
+
+#: src/ui/conversation.rs:12323
+msgid "Stop the sticker's sound"
+msgstr ""
+
+#: src/ui/conversation.rs:12325
+msgid "Play the sticker's sound"
+msgstr ""
+
+#: src/ui/conversation.rs:12702 src/ui/conversation.rs:13266
+#: src/ui/voice_bar.rs:48
+msgid "Pause"
+msgstr "Pozastavit"
+
+#: src/ui/conversation.rs:12704 src/ui/conversation.rs:13268
+#: src/ui/settings.rs:2246 src/ui/voice_bar.rs:50
+msgid "Play"
+msgstr "Přehrát"
+
+#: src/ui/conversation.rs:12734
+msgid "Back to the message (Esc)"
+msgstr "Zpět ke zprávě (Esc)"
+
+#: src/ui/conversation.rs:12736
+msgid "Fill the window"
+msgstr "Vyplnit okno"
+
+#: src/ui/conversation.rs:13102 src/ui/conversation.rs:13405
+#, rust-format
+msgid "{error}. Click to retry."
+msgstr "{error}. Kliknutím to zkusíte znovu."
+
+#: src/ui/conversation.rs:13464 src/ui/message_info.rs:199
+msgid "Played"
+msgstr "Přehráno"
+
+#: src/ui/conversation.rs:13521
+msgid "Preparing playback speed"
+msgstr "Příprava rychlosti přehrávání"
+
+#: src/ui/conversation.rs:13525
+msgid "Playback speed. Right-click for every speed."
+msgstr "Rychlost přehrávání. Pravým tlačítkem zobrazíte všechny rychlosti."
+
+#: src/ui/conversation.rs:13609
+msgid "Discard"
+msgstr "Zahodit"
+
+#: src/ui/conversation.rs:13618
+msgid "Pause playback"
+msgstr ""
+
+#: src/ui/conversation.rs:13620
+#, fuzzy
+msgid "Play recording"
+msgstr "Přehráno"
+
+#: src/ui/conversation.rs:13740
+#, fuzzy
+msgid "Resume recording"
+msgstr "Odebrat reakci"
+
+#: src/ui/conversation.rs:13775
+msgid "Pause recording"
+msgstr ""
+
+#: src/ui/conversation.rs:13831
+msgid "Cancel selection"
+msgstr "Zrušit výběr"
+
+#: src/ui/conversation.rs:13840 src/ui/new_group.rs:102
+#, rust-format
+msgid "{count} selected"
+msgid_plural "{count} selected"
+msgstr[0] "Vybráno: {count}"
+msgstr[1] "Vybráno: {count}"
+msgstr[2] "Vybráno: {count}"
+
+#: src/ui/conversation.rs:13862
+msgid "Forward…"
+msgstr "Přeposlat…"
+
+#: src/ui/conversation.rs:13878
+msgid "Delete…"
+msgstr "Smazat…"
+
+#: src/ui/conversation.rs:17282
+msgid "View once"
+msgstr "Zobrazit jednou"
+
+#: src/ui/conversation.rs:17311
+msgid "The recipient can open this photo only once, on their phone."
+msgstr "Příjemce může tuto fotografii otevřít pouze jednou, a to v telefonu."
+
+#: src/ui/dialogs.rs:201
+msgid "Choose an option"
+msgstr "Vyberte možnost"
+
+#: src/ui/dialogs.rs:220 src/ui/dialogs.rs:1284 src/ui/dialogs.rs:1638
+#: src/ui/dialogs.rs:1690 src/ui/locations.rs:28 src/ui/updates.rs:400
+#: src/ui/message_info.rs:30 src/ui/labels.rs:225 src/ui/info.rs:345
+#: src/ui/mod.rs:1038 src/ui/new_group.rs:60 src/ui/polls.rs:28
+#: src/ui/polls.rs:470 src/ui/blocking.rs:198
+msgid "Close"
+msgstr "Zavřít"
+
+#: src/ui/dialogs.rs:231
+msgid "This list is no longer available."
+msgstr "Tento seznam už není dostupný."
+
+#: src/ui/dialogs.rs:245
+msgid "This list can no longer receive replies."
+msgstr "Na tento seznam už nelze odpovídat."
+
+#: src/ui/dialogs.rs:372
+msgid "Set up locked chats"
+msgstr "Nastavit uzamčené chaty"
+
+#: src/ui/dialogs.rs:380
+msgid ""
+"Choose a local code to open the Locked tab. It is separate from your phone's "
+"code. This hides chats in ZapFast, it does not add another encryption layer."
+msgstr ""
+"Zvolte místní kód pro otevření karty Uzamčené. Je nezávislý na kódu "
+"telefonu. Chaty skryje v ZapFastu, nepřidává však další vrstvu šifrování."
+
+#: src/ui/dialogs.rs:385
+msgid ""
+"Enter your local ZapFast code. Leaving the Locked tab or closing the window "
+"locks it again."
+msgstr ""
+"Zadejte svůj místní kód ZapFastu. Po opuštění karty Uzamčené nebo zavření "
+"okna se chaty znovu uzamknou."
+
+#: src/ui/dialogs.rs:396
+msgid "Local code"
+msgstr "Místní kód"
+
+#: src/ui/dialogs.rs:410
+msgid "Confirm code"
+msgstr "Potvrdit kód"
+
+#: src/ui/dialogs.rs:423
+msgid "That code did not match. Try again."
+msgstr "Kódy se neshodují. Zkuste to znovu."
+
+#: src/ui/dialogs.rs:432
+msgid "Set code and open"
+msgstr "Nastavit kód a otevřít"
+
+#: src/ui/dialogs.rs:434
+msgid "Open locked chats"
+msgstr "Otevřít uzamčené chaty"
+
+#: src/ui/dialogs.rs:445 src/ui/dialogs.rs:497 src/ui/dialogs.rs:774
+#: src/ui/dialogs.rs:1619 src/ui/dialogs.rs:1836 src/ui/dialogs.rs:2054
+#: src/ui/dialogs.rs:2237 src/ui/dialogs.rs:2303 src/ui/dialogs.rs:2396
+#: src/ui/dialogs.rs:2591 src/ui/locations.rs:84 src/ui/settings.rs:1198
+#: src/ui/settings.rs:1968 src/ui/lock.rs:146 src/ui/accounts.rs:381
+#: src/ui/info.rs:2730 src/ui/polls.rs:156 src/ui/chat_export.rs:70
+msgid "Cancel"
+msgstr "Zrušit"
+
+#: src/ui/dialogs.rs:468
+msgid "Lock this chat?"
+msgstr "Uzamknout tento chat?"
+
+#: src/ui/dialogs.rs:474
+msgid ""
+"This moves the chat to the Locked tab, hiding it from the normal chat list, "
+"search, unread badges, and notifications. The lock status also syncs to your "
+"phone. Open Locked with a separate local ZapFast code to read it."
+msgstr ""
+"Chat se přesune na kartu Uzamčené a skryje se z běžného seznamu, hledání, "
+"odznaků nepřečtených zpráv i oznámení. Stav uzamčení se synchronizuje i s "
+"telefonem. Pro otevření karty Uzamčené a čtení chatu použijte samostatný "
+"místní kód ZapFastu."
+
+#: src/ui/dialogs.rs:516 src/ui/dialogs.rs:644 src/ui/new_group.rs:165
+msgid "Search contacts"
+msgstr "Hledat kontakty"
+
+#: src/ui/dialogs.rs:582 src/ui/new_group.rs:374
+msgid "New group"
+msgstr "Nová skupina"
+
+#: src/ui/dialogs.rs:586
+msgid "Add contact"
+msgstr "Přidat kontakt"
+
+#: src/ui/dialogs.rs:599 src/ui/dialogs.rs:673 src/ui/calls.rs:639
+#: src/ui/info.rs:1384 src/ui/new_group.rs:205
+msgid "No matching contacts"
+msgstr "Žádné odpovídající kontakty"
+
+#: src/ui/dialogs.rs:752
+#, rust-format
+msgid "Send {contact}'s contact to {chat}?"
+msgstr ""
+
+#: src/ui/dialogs.rs:933
+msgid "Forward message"
+msgstr "Přeposlat zprávu"
+
+#: src/ui/dialogs.rs:937
+#, rust-format
+msgid "Forward {count} message"
+msgid_plural "Forward {count} messages"
+msgstr[0] "Přeposlat {count} zprávu"
+msgstr[1] "Přeposlat {count} zprávy"
+msgstr[2] "Přeposlat {count} zpráv"
+
+#: src/ui/dialogs.rs:966
+msgid "Forward to these chats?"
+msgstr "Přeposlat do těchto chatů?"
+
+#: src/ui/dialogs.rs:1001 src/ui/keys.rs:1381
+msgid "Search chats"
+msgstr "Hledat v chatech"
+
+#: src/ui/dialogs.rs:1124
+msgid "No writable chats found"
+msgstr "Nenalezeny žádné chaty, do kterých lze psát"
+
+#: src/ui/dialogs.rs:1148 src/ui/info.rs:343 src/ui/info.rs:1331
+#: src/ui/info.rs:1675 src/ui/info.rs:2349 src/ui/new_group.rs:38
+#: src/ui/new_group.rs:358
+msgid "Back"
+msgstr "Zpět"
+
+#: src/ui/dialogs.rs:1172
+msgid "Review recipients"
+msgstr "Zkontrolovat příjemce"
+
+#: src/ui/dialogs.rs:1195
+#, rust-format
+msgid "{count} recipient selected"
+msgid_plural "{count} recipients selected"
+msgstr[0] "Vybrán {count} příjemce"
+msgstr[1] "Vybráni {count} příjemci"
+msgstr[2] "Vybráno {count} příjemců"
+
+#: src/ui/dialogs.rs:1219
+msgid "Messages forwarded many times can be sent to one chat at a time"
+msgstr "Zprávy mnohokrát přeposlané lze odesílat vždy jen do jednoho chatu."
+
+#: src/ui/dialogs.rs:1227
+#, rust-format
+msgid "You can forward to up to {count} chat"
+msgid_plural "You can forward to up to {count} chats"
+msgstr[0] "Můžete přeposlat až do {count} chatu"
+msgstr[1] "Můžete přeposlat až do {count} chatů"
+msgstr[2] "Můžete přeposlat až do {count} chatů"
+
+#: src/ui/dialogs.rs:1350 src/ui/settings.rs:1020 src/ui/settings.rs:2046
+msgid "Keyboard shortcuts"
+msgstr "Klávesové zkratky"
+
+#: src/ui/dialogs.rs:1409
+msgid "Show shortcut hints under the message box"
+msgstr "Zobrazovat nápovědu ke zkratkám pod polem pro zprávu"
+
+#: src/ui/dialogs.rs:1422 src/ui/settings.rs:1016 src/ui/settings.rs:2057
+msgid "About"
+msgstr "O aplikaci"
+
+#: src/ui/dialogs.rs:1428
+#, rust-format
+msgid "Version {version}"
+msgstr "Verze {version}"
+
+#: src/ui/dialogs.rs:1438
+#, fuzzy
+msgid ""
+"A native WhatsApp client built with Rust, egui, fastframe and whatsapp-rust. "
+"Messages are end-to-end encrypted on this device."
+msgstr ""
+"Nativní klient WhatsAppu napsaný v Rustu s použitím egui. Připojuje se "
+"prostřednictvím knihovny whatsapp-rust. Zprávy jsou na tomto zařízení "
+"šifrovány od konce ke konci."
+
+#: src/ui/dialogs.rs:1447
+msgid ""
+"This is an unofficial client. Using it may be against WhatsApp's terms of "
+"service and could get an account suspended."
+msgstr ""
+"Jde o neoficiálního klienta. Jeho používání může být v rozporu s podmínkami "
+"služby WhatsApp a může vést k pozastavení účtu."
+
+#: src/ui/dialogs.rs:1456 src/ui/settings.rs:1021 src/ui/settings.rs:2068
+msgid "Source code"
+msgstr "Zdrojový kód"
+
+#: src/ui/dialogs.rs:1488
+#, rust-format
+msgid "{count} selected message"
+msgid_plural "{count} selected messages"
+msgstr[0] "Vybrána {count} zpráva"
+msgstr[1] "Vybrány {count} zprávy"
+msgstr[2] "Vybráno {count} zpráv"
+
+#: src/ui/dialogs.rs:1498 src/ui/dialogs.rs:1519
+msgid "this chat"
+msgstr "tento chat"
+
+#: src/ui/dialogs.rs:1503
+#, rust-format
+msgid ""
+"This deletes your chat with {name}, including all messages, on this computer "
+"and on your phone. It cannot be undone."
+msgstr ""
+"Tímto smažete chat s kontaktem {name} včetně všech zpráv z tohoto počítače i "
+"telefonu. Tuto akci nelze vrátit zpět."
+
+#: src/ui/dialogs.rs:1509
+msgid "Delete chat?"
+msgstr "Smazat chat?"
+
+#: src/ui/dialogs.rs:1511 src/ui/dialogs.rs:1930
+msgid "Delete"
+msgstr "Smazat"
+
+#: src/ui/dialogs.rs:1524
+#, rust-format
+msgid ""
+"This clears every message in your chat with {name}, including downloaded "
+"media, on this computer and on your phone. The chat itself stays. It cannot "
+"be undone."
+msgstr ""
+"Tímto smažete všechny zprávy v chatu s kontaktem {name} včetně stažených "
+"médií z tohoto počítače i telefonu. Chat samotný zůstane. Tuto akci nelze "
+"vrátit zpět."
+
+#: src/ui/dialogs.rs:1530
+msgid "Clear chat?"
+msgstr "Vymazat chat?"
+
+#: src/ui/dialogs.rs:1546 src/ui/dialogs.rs:1559
+#: src/backend/worker/group_invites.rs:46 src/a11y.rs:264
+msgid "Group invite"
+msgstr "Pozvánka do skupiny"
+
+#: src/ui/dialogs.rs:1551
+msgid "Looking up the group…"
+msgstr "Vyhledává se skupina…"
+
+#: src/ui/dialogs.rs:1569 src/ui/info.rs:568 src/ui/communities.rs:30
+#, rust-format
+msgid "{} member"
+msgid_plural "{} members"
+msgstr[0] "{} člen"
+msgstr[1] "{} členové"
+msgstr[2] "{} členů"
+
+#: src/ui/dialogs.rs:1591
+msgid "An admin must approve your request before you join."
+msgstr "Vaši žádost musí před připojením schválit správce."
+
+#: src/ui/dialogs.rs:1601
+msgid "Open chat"
+msgstr "Otevřít chat"
+
+#: src/ui/dialogs.rs:1602
+msgid "Request to join"
+msgstr "Požádat o připojení"
+
+#: src/ui/dialogs.rs:1603
+msgid "Join group"
+msgstr "Připojit se ke skupině"
+
+#: src/ui/dialogs.rs:1606 src/ui/communities.rs:912
+msgid "Joining…"
+msgstr "Připojování…"
+
+#: src/ui/dialogs.rs:1659
+msgid "Downloading the pack…"
+msgstr "Stahuje se balíček…"
+
+#: src/ui/dialogs.rs:1683
+msgid "Add to my stickers"
+msgstr "Přidat mezi moje nálepky"
+
+#: src/ui/dialogs.rs:1707 src/backend/worker.rs:9565
+msgid "Make a sticker"
+msgstr "Vytvořit nálepku"
+
+#: src/ui/dialogs.rs:1771
+msgid "Size"
+msgstr "Velikost"
+
+#: src/ui/dialogs.rs:1786
+msgid "Keep the transparent background"
+msgstr "Zachovat průhledné pozadí"
+
+#: src/ui/dialogs.rs:1797
+msgid "Emojis that describe it, like 😂 or ❤️"
+msgstr "Emoji, která ji vystihují, například 😂 nebo ❤️"
+
+#: src/ui/dialogs.rs:1850
+msgid "Start over?"
+msgstr "Začít znovu?"
+
+#: src/ui/dialogs.rs:1854
+msgid ""
+"ZapFast keeps your unreadable archive as a separate file, creates a new one, "
+"and asks you to link again. Linking again brings back recent history from "
+"your phone. Afterwards, remove the old ZapFast entry under Linked devices on "
+"your phone."
+msgstr ""
+"ZapFast ponechá nečitelný archiv jako samostatný soubor, vytvoří nový a "
+"požádá vás o opětovné propojení. Po propojení se z telefonu obnoví nedávná "
+"historie. Poté v telefonu v části Propojená zařízení odeberte starý záznam "
+"ZapFastu."
+
+#: src/ui/dialogs.rs:1858
+msgid ""
+"If you can restore the original keyring instead, choose Cancel and Try "
+"again: nothing is lost that way."
+msgstr ""
+"Pokud můžete obnovit původní klíčenku, zvolte Zrušit a Zkusit znovu. Tím se "
+"nic neztratí."
+
+#: src/ui/dialogs.rs:1861
+msgid "Start over"
+msgstr "Začít znovu"
+
+#: src/ui/dialogs.rs:1869
+msgid ""
+"This removes the message from your phone and linked devices. Other people "
+"keep their copy. Connect to WhatsApp to delete it. This cannot be undone."
+msgstr ""
+"Tím se zpráva odstraní z vašeho telefonu a propojených zařízení. Ostatním "
+"jejich kopie zůstanou. Pro smazání se připojte k WhatsAppu. Tuto akci nelze "
+"vrátit."
+
+#: src/ui/dialogs.rs:1870
+msgid ""
+"Everyone in this chat will see \"This message was deleted\" instead. It "
+"cannot be undone."
+msgstr ""
+"Všichni v tomto chatu místo toho uvidí „Tato zpráva byla smazána“. Tuto akci "
+"nelze vrátit."
+
+#: src/ui/dialogs.rs:1871
+msgid ""
+"This removes these messages from your phone and linked devices. Other people "
+"keep their copy. Connect to WhatsApp to delete them. This cannot be undone."
+msgstr ""
+"Tím se tyto zprávy odstraní z vašeho telefonu a propojených zařízení. "
+"Ostatním jejich kopie zůstanou. Pro jejich smazání se připojte k WhatsAppu. "
+"Tuto akci nelze vrátit."
+
+#: src/ui/dialogs.rs:1872
+#, rust-format
+msgid ""
+"Everyone in this chat will see \"This message was deleted\" in place of the "
+"selected message. This cannot be undone."
+msgid_plural ""
+"Everyone in this chat will see \"This message was deleted\" in place of the "
+"selected messages. This cannot be undone."
+msgstr[0] ""
+"Všichni v tomto chatu místo vybrané zprávy uvidí „Tato zpráva byla smazána“. "
+"Tuto akci nelze vrátit."
+msgstr[1] ""
+"Všichni v tomto chatu místo vybraných zpráv uvidí „Tato zpráva byla "
+"smazána“. Tuto akci nelze vrátit."
+msgstr[2] ""
+"Všichni v tomto chatu místo vybraných zpráv uvidí „Tato zpráva byla "
+"smazána“. Tuto akci nelze vrátit."
+
+#: src/ui/dialogs.rs:1900
+msgid "Delete for everyone?"
+msgstr "Smazat všem?"
+
+#: src/ui/dialogs.rs:1902
+msgid "Delete for me?"
+msgstr "Smazat pouze u mě?"
+
+#: src/ui/dialogs.rs:1944
+#, rust-format
+msgid ""
+"This deletes \"{name}\" and its stickers from this computer. To use it "
+"again, import it again."
+msgstr ""
+"Tím se z tohoto počítače smaže balíček „{name}“ i jeho nálepky. Chcete-li ho "
+"znovu používat, importujte ho znovu."
+
+#: src/ui/dialogs.rs:1950
+msgid "Remove sticker pack?"
+msgstr "Odebrat balíček nálepek?"
+
+#: src/ui/dialogs.rs:1952 src/ui/dialogs.rs:2025 src/ui/dialogs.rs:2225
+msgid "Remove"
+msgstr "Odebrat"
+
+#: src/ui/dialogs.rs:1962 src/ui/lock.rs:127
+msgid "Unlink this computer?"
+msgstr "Odpojit tento počítač?"
+
+#: src/ui/dialogs.rs:1965
+msgid ""
+"This removes the device from WhatsApp and deletes the chats stored here. You "
+"can link again with a new code."
+msgstr ""
+"Tím se zařízení odebere z WhatsAppu a smažou se zde uložené chaty. Znovu ho "
+"můžete propojit pomocí nového kódu."
+
+#: src/ui/dialogs.rs:1967 src/ui/lock.rs:143
+msgid "Unlink"
+msgstr "Odpojit"
+
+#: src/ui/dialogs.rs:1977
+#, fuzzy
+msgid "Clear call history?"
+msgstr "Vymazat chat?"
+
+#: src/ui/dialogs.rs:1980
+msgid ""
+"This clears all calls for this account from the Calls list on this computer. "
+"Call entries in chats and the history on your phone stay. New calls will "
+"appear here."
+msgstr ""
+
+#: src/ui/dialogs.rs:1982 src/ui/dialogs.rs:2010 src/ui/settings.rs:595
+#: src/ui/widgets.rs:1326
+msgid "Clear"
+msgstr "Vymazat"
+
+#: src/ui/dialogs.rs:1998
+msgid "Clear the media cache?"
+msgstr "Vymazat mezipaměť médií?"
+
+#: src/ui/dialogs.rs:2002
+#, rust-format
+msgid ""
+"This deletes the photos, videos, stickers and files {account} downloaded to "
+"this computer. Messages stay, and attachments download again when you open "
+"them, while WhatsApp still has them."
+msgstr ""
+"Tím se z tohoto počítače smažou fotografie, videa, nálepky a soubory stažené "
+"účtem {account}. Zprávy zůstanou a přílohy se při otevření znovu stáhnou, "
+"pokud je WhatsApp stále uchovává."
+
+#: src/ui/dialogs.rs:2007
+msgid "Files in a download folder you chose are kept."
+msgstr "Soubory ve vámi zvolené složce pro stahování zůstanou zachovány."
+
+#: src/ui/dialogs.rs:2020
+msgid "Remove this account?"
+msgstr "Odebrat tento účet?"
+
+#: src/ui/dialogs.rs:2023
+msgid ""
+"This unlinks the number on this computer and deletes its local chats. Other "
+"accounts stay."
+msgstr ""
+"Tím se toto číslo odpojí od počítače a jeho místní chaty se smažou. Ostatní "
+"účty zůstanou zachovány."
+
+#: src/ui/dialogs.rs:2082
+msgid "Reset the invite link?"
+msgstr "Obnovit odkaz s pozvánkou?"
+
+#: src/ui/dialogs.rs:2088
+msgid ""
+"The current link will stop working, and nobody can join with it any more. A "
+"new link replaces it."
+msgstr ""
+"Současný odkaz přestane fungovat a nikdo se přes něj už nebude moci "
+"připojit. Nahradí ho nový odkaz."
+
+#: src/ui/dialogs.rs:2097 src/ui/info.rs:2281
+msgid "Reset link"
+msgstr "Obnovit odkaz"
+
+#: src/ui/dialogs.rs:2108
+msgid ""
+"Calls don't use your proxy. WhatsApp's call servers will see this computer's "
+"address."
+msgstr ""
+
+#: src/ui/dialogs.rs:2127
+msgid "Call without the proxy?"
+msgstr ""
+
+#: src/ui/dialogs.rs:2139
+#, fuzzy
+msgid "Call anyway"
+msgstr "Odkaz na hovor"
+
+#: src/ui/dialogs.rs:2160
+msgid "Join the call?"
+msgstr "Připojit se k hovoru?"
+
+#: src/ui/dialogs.rs:2165
+msgid ""
+"This link joins a video call. Your microphone and camera turn on as you join."
+msgstr ""
+"Tento odkaz vás připojí k videohovoru. Po připojení se zapne mikrofon a "
+"kamera."
+
+#: src/ui/dialogs.rs:2170
+msgid "This link joins a voice call. Your microphone turns on as you join."
+msgstr ""
+"Tento odkaz vás připojí k hlasovému hovoru. Po připojení se zapne mikrofon."
+
+#: src/ui/dialogs.rs:2187 src/ui/communities.rs:914 src/ui/communities.rs:1103
+#: src/ui/communities.rs:1276
+msgid "Join"
+msgstr "Připojit se"
+
+#: src/ui/dialogs.rs:2208
+msgid "Remove from the group?"
+msgstr "Odebrat ze skupiny?"
+
+#: src/ui/dialogs.rs:2214
+#, rust-format
+msgid ""
+"{name} will no longer receive messages from {group}. You can add them again "
+"later."
+msgstr ""
+"{name} už nebude dostávat zprávy ze skupiny {group}. Později ho můžete znovu "
+"přidat."
+
+#: src/ui/dialogs.rs:2257
+msgid "Leave this channel?"
+msgstr "Opustit tento kanál?"
+
+#: src/ui/dialogs.rs:2259
+msgid "Leave this group?"
+msgstr "Opustit tuto skupinu?"
+
+#: src/ui/dialogs.rs:2266
+msgid ""
+"You will not receive new messages. The local history stays on this computer."
+msgstr ""
+"Nebudete dostávat nové zprávy. Místní historie zůstane v tomto počítači."
+
+#: src/ui/dialogs.rs:2286
+msgid "Leave channel and archive"
+msgstr "Opustit kanál a archivovat"
+
+#: src/ui/dialogs.rs:2288
+msgid "Leave group and archive"
+msgstr "Opustit skupinu a archivovat"
+
+#: src/ui/dialogs.rs:2319
+msgid "Link with a phone number"
+msgstr "Propojit pomocí telefonního čísla"
+
+#: src/ui/dialogs.rs:2325
+msgid ""
+"Enter the WhatsApp phone number with its country code. Do not include a plus "
+"sign or leading zero. You will get a code to enter on the phone."
+msgstr ""
+"Zadejte telefonní číslo WhatsAppu včetně předvolby země. Nezadávejte "
+"znaménko plus ani počáteční nulu. Obdržíte kód, který zadáte v telefonu."
+
+#: src/ui/dialogs.rs:2376
+msgid "Enter the whole number, starting with the country code"
+msgstr "Zadejte celé číslo včetně předvolby země"
+
+#: src/ui/dialogs.rs:2383
+msgid "Get a code"
+msgstr "Získat kód"
+
+#: src/ui/dialogs.rs:2409
+msgid "New contact"
+msgstr "Nový kontakt"
+
+#: src/ui/dialogs.rs:2414
+msgid ""
+"Enter a phone number with its country code. Add a name to save the contact, "
+"or leave it blank to message the number without saving it. WhatsApp uses the "
+"first name as the display name."
+msgstr ""
+"Zadejte telefonní číslo včetně předvolby země. Chcete-li kontakt uložit, "
+"přidejte jméno; chcete-li napsat na číslo bez uložení kontaktu, nechte pole "
+"prázdné. WhatsApp použije jako zobrazované jméno jméno."
+
+#: src/ui/dialogs.rs:2476 src/ui/info.rs:520
+msgid "First name"
+msgstr "Jméno"
+
+#: src/ui/dialogs.rs:2477 src/ui/info.rs:521
+msgid "Surname"
+msgstr "Příjmení"
+
+#: src/ui/dialogs.rs:2538
+msgid "Also save to your phone's contacts"
+msgstr "Uložit také do kontaktů v telefonu"
+
+#: src/ui/dialogs.rs:2553 src/ui/dialogs.rs:2562
+msgid "Checking the number…"
+msgstr "Ověřuje se číslo…"
+
+#: src/ui/dialogs.rs:2566
+msgid ""
+"Enter a phone number with its country code, using only digits, spaces, "
+"hyphens and brackets"
+msgstr ""
+"Zadejte telefonní číslo včetně předvolby země. Používejte pouze číslice, "
+"mezery, pomlčky a závorky."
+
+#: src/ui/dialogs.rs:2572
+msgid "Save contact"
+msgstr "Uložit kontakt"
+
+#: src/ui/locations.rs:37
+msgid "Paste a map link or coordinates"
+msgstr "Vložte odkaz na mapu nebo souřadnice"
+
+#: src/ui/locations.rs:67
+msgid ""
+"Short links only open online. Paste the full map link or the coordinates."
+msgstr ""
+"Krátké odkazy lze otevřít pouze online. Vložte celý odkaz na mapu nebo "
+"souřadnice."
+
+#: src/ui/locations.rs:76
+msgid "That is not a location."
+msgstr "Toto není poloha."
+
+#: src/ui/settings.rs:269
+msgid "Back (Esc)"
+msgstr "Zpět (Esc)"
+
+#: src/ui/settings.rs:277 src/ui/keys.rs:1463
+msgid "Settings"
+msgstr "Nastavení"
+
+#: src/ui/settings.rs:294
+#, rust-format
+msgid "No settings match “{query}”."
+msgstr "Žádné nastavení neodpovídá hledání „{query}“."
+
+#: src/ui/settings.rs:331
+msgid "Search settings"
+msgstr "Hledat v nastavení"
+
+#: src/ui/settings.rs:355
+msgid "Follow system uses your Omarchy colours."
+msgstr "Volba „Podle systému“ používá barvy Omarchy."
+
+#: src/ui/settings.rs:363
+msgid "Each account keeps its own theme."
+msgstr ""
+
+#: src/ui/settings.rs:384 src/ui/settings.rs:2594
+msgid "Loading local themes…"
+msgstr "Načítání místních motivů…"
+
+#: src/ui/settings.rs:387
+msgid ""
+"The selected theme is unavailable. Keeping the last usable appearance. See "
+"the log for details."
+msgstr ""
+"Vybraný motiv není dostupný. Ponechává se poslední použitelný vzhled. "
+"Podrobnosti jsou v logu."
+
+#: src/ui/settings.rs:391
+msgid "The themes folder could not be read. See the log for details."
+msgstr "Složku s motivy se nepodařilo přečíst. Podrobnosti jsou v logu."
+
+#: src/ui/settings.rs:395
+msgid ""
+"The themes folder has more than 512 entries. Keep fewer files there to list "
+"the custom palettes."
+msgstr ""
+"Složka s motivy obsahuje více než 512 položek. Ponechte v ní méně souborů, "
+"aby se vlastní palety zobrazily."
+
+#: src/ui/settings.rs:399
+msgid ""
+"Only 128 custom palettes can be listed. Keep fewer JSON files in the themes "
+"folder to see the rest."
+msgstr ""
+"Zobrazit lze jen 128 vlastních palet. Ponechte ve složce s motivy méně "
+"souborů JSON, abyste viděli zbytek."
+
+#: src/ui/settings.rs:403
+msgid ""
+"The Omarchy palette could not be loaded. Keeping the last usable appearance. "
+"See the log for details."
+msgstr ""
+"Paletu Omarchy se nepodařilo načíst. Ponechává se poslední použitelný "
+"vzhled. Podrobnosti jsou v logu."
+
+#: src/ui/settings.rs:407
+msgid ""
+"Custom themes could not be loaded. Run zapfast reload-themes to try again."
+msgstr ""
+"Vlastní motivy se nepodařilo načíst. Zkuste to znovu příkazem zapfast reload-"
+"themes."
+
+#: src/ui/settings.rs:417
+msgid "Appearance"
+msgstr "Vzhled"
+
+#: src/ui/settings.rs:427 src/ui/settings.rs:1275
+msgid "Theme"
+msgstr "Motiv"
+
+#: src/ui/settings.rs:429
+msgid "Font"
+msgstr "Písmo"
+
+#: src/ui/settings.rs:432
+msgid ""
+"System is your desktop's interface font. Inter looks the same on every "
+"computer."
+msgstr ""
+"Systémové písmo je písmo vašeho pracovního prostředí. Inter vypadá stejně na "
+"každém počítači."
+
+#: src/ui/settings.rs:437
+msgid "Wallpaper"
+msgstr "Tapeta"
+
+#: src/ui/settings.rs:441 src/app.rs:4686 src/ui/image_preview.rs:310
+msgid "Image"
+msgstr "Obrázek"
+
+#: src/ui/settings.rs:462
+msgid "Zoom"
+msgstr "Měřítko"
+
+#: src/ui/settings.rs:465
+msgid "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it."
+msgstr "Ctrl+Plus a Ctrl+Minus fungují všude, Ctrl+0 vrátí původní měřítko."
+
+#: src/ui/settings.rs:474
+msgid "Larger"
+msgstr "Větší"
+
+#: src/ui/settings.rs:492
+msgid "Smaller"
+msgstr "Menší"
+
+#: src/ui/settings.rs:500
+msgid "Language"
+msgstr "Jazyk"
+
+#: src/ui/settings.rs:504 src/ui/settings.rs:2087
+msgid "Custom title bar"
+msgstr "Vlastní titulní lišta"
+
+#: src/ui/settings.rs:507
+msgid ""
+"Draw ZapFast's own title bar and window buttons instead of the desktop's."
+msgstr ""
+"Místo systémových prvků vykreslit vlastní titulní lištu a tlačítka okna "
+"ZapFastu."
+
+#: src/ui/settings.rs:515
+msgid "Enter sends"
+msgstr "Enter odesílá"
+
+#: src/ui/settings.rs:516
+msgid "When off, Ctrl+Enter sends."
+msgstr "Je-li vypnuto, odesílá Ctrl+Enter."
+
+#: src/ui/settings.rs:520
+msgid "Download files automatically"
+msgstr "Stahovat soubory automaticky"
+
+#: src/ui/settings.rs:523
+msgid "Files up to 64 MiB download as they come into view."
+msgstr "Soubory do 64 MiB se stáhnou, jakmile se zobrazí v chatu."
+
+#: src/ui/settings.rs:528
+msgid "Fetch older history"
+msgstr "Načítat starší historii"
+
+#: src/ui/settings.rs:531
+msgid ""
+"Asks your phone in the background for older messages in the open, pinned and "
+"ten most recent chats."
+msgstr ""
+"Na pozadí požádá telefon o starší zprávy z otevřeného, připnutých a deseti "
+"nejnovějších chatů."
+
+#: src/ui/settings.rs:538
+msgid "Pause other media while recording or playing"
+msgstr "Pozastavit ostatní média při nahrávání nebo přehrávání"
+
+#: src/ui/settings.rs:539
+msgid "Music and videos in other apps resume afterwards."
+msgstr "Hudba a videa v ostatních aplikacích pak budou pokračovat."
+
+#: src/ui/settings.rs:544 src/ui/settings.rs:553
+msgid "Keep chats archived"
+msgstr "Ponechat chaty archivované"
+
+#: src/ui/settings.rs:547
+msgid "When off, a new message brings an archived chat back to the list."
+msgstr "Je-li vypnuto, nová zpráva vrátí archivovaný chat do seznamu."
+
+#: src/ui/settings.rs:568
+msgid "Locked chats code"
+msgstr "Kód uzamčených chatů"
+
+#: src/ui/settings.rs:571
+msgid ""
+"Opens the Locked tab on this computer. It hides chats, it does not encrypt "
+"them."
+msgstr ""
+"Otevírá kartu Uzamčené na tomto počítači. Chaty skryje, ale nezašifruje."
+
+#: src/ui/settings.rs:578
+msgid "Secret code"
+msgstr "Tajný kód"
+
+#: src/ui/settings.rs:605 src/ui/settings.rs:2531
+msgid "Notifications"
+msgstr "Oznámení"
+
+#: src/ui/settings.rs:607
+msgid "Desktop notifications"
+msgstr "Oznámení na ploše"
+
+#: src/ui/settings.rs:610
+msgid "For chats you are not looking at. Muted chats stay quiet."
+msgstr "Pro chaty, které právě nesledujete. Ztlumené chaty zůstávají tiché."
+
+#: src/ui/settings.rs:617
+msgid "Show message content in notifications"
+msgstr "Zobrazovat obsah zpráv v oznámeních"
+
+#: src/ui/settings.rs:618
+msgid "When off, they say only “New message”."
+msgstr "Je-li vypnuto, zobrazí se pouze „Nová zpráva“."
+
+#: src/ui/settings.rs:623
+msgid "Limit repeat notifications"
+msgstr "Omezit opakovaná oznámení"
+
+#: src/ui/settings.rs:626
+msgid ""
+"After one notification, a chat stays quiet for 10 minutes. Opening the chat "
+"resets this. In groups, mentions and replies to you still notify."
+msgstr ""
+"Po oznámení zůstane chat 10 minut tichý. Otevřením chatu se interval "
+"vynuluje. Ve skupinách se vám oznámí zmínky a odpovědi."
+
+#: src/ui/settings.rs:653 src/ui/settings.rs:2538
+msgid "Play sounds for group messages"
+msgstr "Přehrávat zvuky u skupinových zpráv"
+
+#: src/ui/settings.rs:656
+msgid "When off, only mentions and replies to you make a sound."
+msgstr "Je-li vypnuto, zvuk vydávají jen zmínky a odpovědi."
+
+#: src/ui/settings.rs:664
+#, fuzzy
+msgid "Audio and video"
+msgstr "Video k jednorázovému zobrazení"
+
+#: src/ui/settings.rs:666 src/ui/call.rs:730
+msgid "Microphone"
+msgstr "Mikrofon"
+
+#: src/ui/settings.rs:667
+#, fuzzy
+msgid "For voice messages and calls."
+msgstr "Nahrát hlasovou zprávu"
+
+#: src/ui/settings.rs:671 src/ui/call.rs:746
+msgid "Speaker"
+msgstr "Reproduktor"
+
+#: src/ui/settings.rs:674
+msgid ""
+"For voice messages, videos, sounds and calls. A sound already playing "
+"finishes where it started."
+msgstr ""
+
+#: src/ui/settings.rs:679 src/ui/call.rs:736
+msgid "Camera"
+msgstr "Kamera"
+
+#: src/ui/settings.rs:680
+#, fuzzy
+msgid "For video calls."
+msgstr "Skupinový videohovor"
+
+#: src/ui/settings.rs:684
+msgid "Privacy"
+msgstr "Soukromí"
+
+#: src/ui/settings.rs:686
+msgid "Off for your account, so only groups get them."
+msgstr "Pro váš účet jsou vypnuté, dostávají je tedy pouze skupiny."
+
+#: src/ui/settings.rs:688
+msgid "Let people see when you read their messages."
+msgstr "Dovolit ostatním vidět, kdy čtete jejich zprávy."
+
+#: src/ui/settings.rs:691
+msgid "Send read receipts"
+msgstr "Odesílat potvrzení o přečtení"
+
+#: src/ui/settings.rs:696
+msgid "Show when you are typing"
+msgstr "Zobrazovat, když píšete"
+
+#: src/ui/settings.rs:702 src/ui/blocking.rs:107
+msgid "Blocked contacts"
+msgstr "Blokované kontakty"
+
+#: src/ui/settings.rs:708
+msgid "Manage"
+msgstr "Spravovat"
+
+#: src/ui/settings.rs:724
+msgid ""
+"Could not load your account privacy. Trying again when ZapFast reconnects."
+msgstr ""
+"Soukromí účtu se nepodařilo načíst. ZapFast to zkusí znovu po opětovném "
+"připojení."
+
+#: src/ui/settings.rs:729
+msgid "Connect to WhatsApp to change your account privacy."
+msgstr "Pro změnu soukromí účtu se připojte k WhatsAppu."
+
+#: src/ui/settings.rs:734
+msgid "Loading your account privacy…"
+msgstr "Načítá se nastavení soukromí účtu…"
+
+#: src/ui/settings.rs:759
+msgid "Change who is excluded on your phone."
+msgstr "Výjimky můžete změnit v telefonu."
+
+#: src/ui/settings.rs:777 src/ui/settings.rs:1315
+msgid "System"
+msgstr "Systém"
+
+#: src/ui/settings.rs:782
+msgid "Show in the menu bar"
+msgstr "Zobrazit v řádku nabídek"
+
+#: src/ui/settings.rs:785
+msgid "Closing the window keeps ZapFast in the Dock. Quit with Ctrl+Q."
+msgstr "Zavřením okna ZapFast zůstane v Docku. Ukončíte ho pomocí Ctrl+Q."
+
+#: src/ui/settings.rs:791
+msgid "Keep running when the window closes"
+msgstr "Po zavření okna nechat aplikaci běžet"
+
+#: src/ui/settings.rs:792
+msgid "Quit from the tray or with Ctrl+Q."
+msgstr "Ukončete ji z oznamovací oblasti nebo stisknutím Ctrl+Q."
+
+#: src/ui/settings.rs:797
+msgid "Tray icon"
+msgstr ""
+
+#: src/ui/settings.rs:798
+msgid "White or black can match your panel or taskbar."
+msgstr ""
+
+#: src/ui/settings.rs:804 src/ui/settings.rs:812
+msgid "Start at login"
+msgstr "Spouštět při přihlášení"
+
+#: src/ui/settings.rs:805
+msgid "Starts in the tray, without a window."
+msgstr "Spustí se v oznamovací oblasti bez okna."
+
+#: src/ui/settings.rs:828
+msgid "Check for updates"
+msgstr "Kontrolovat aktualizace"
+
+#: src/ui/settings.rs:831
+msgid "Asks GitHub once a day, sending only the ZapFast version."
+msgstr "Jednou denně se zeptá GitHubu a odešle pouze verzi ZapFastu."
+
+#: src/ui/settings.rs:836
+msgid "Download updates automatically"
+msgstr "Stahovat aktualizace automaticky"
+
+#: src/ui/settings.rs:839
+msgid ""
+"You still choose when to restart. Package managers and Flatpak update "
+"ZapFast themselves."
+msgstr ""
+"O době restartu rozhodujete sami. Správci balíčků a Flatpak aktualizují "
+"ZapFast samostatně."
+
+#: src/ui/settings.rs:852
+msgid ""
+"This proxy address can't be used for downloads, so they are blocked. Check "
+"the user name and password."
+msgstr ""
+
+#: src/ui/settings.rs:856
+#, rust-format
+msgid "Using {proxy} from the environment."
+msgstr "Používá se proxy {proxy} z prostředí."
+
+#: src/ui/settings.rs:864
+msgid "For WhatsApp, media, and updates. Empty uses ALL_PROXY or HTTPS_PROXY."
+msgstr ""
+"Pro WhatsApp, média a aktualizace. Je-li pole prázdné, použije se ALL_PROXY "
+"nebo HTTPS_PROXY."
+
+#: src/ui/settings.rs:867
+msgid "Proxy"
+msgstr "Proxy"
+
+#: src/ui/settings.rs:887
+msgid "GIPHY API key"
+msgstr "Klíč API GIPHY"
+
+#: src/ui/settings.rs:891
+msgid "For GIF search. Replaces the key this build includes."
+msgstr "Pro hledání GIFů. Nahrazuje klíč obsažený v tomto sestavení."
+
+#: src/ui/settings.rs:896
+msgid "For GIF search. Get a free key at developers.giphy.com."
+msgstr "Pro hledání GIFů. Bezplatný klíč získáte na developers.giphy.com."
+
+#: src/ui/settings.rs:912 src/ui/settings.rs:2640 src/ui/settings.rs:2646
+msgid "Account"
+msgstr "Účet"
+
+#: src/ui/settings.rs:915 src/ui/settings.rs:1876
+msgid "Your name"
+msgstr "Vaše jméno"
+
+#: src/ui/settings.rs:917 src/ui/settings.rs:1884
+msgctxt "profile"
+msgid "About"
+msgstr "O vás"
+
+#: src/ui/settings.rs:920 src/ui/settings.rs:1853
+msgid "Change profile picture"
+msgstr "Změnit profilový obrázek"
+
+#: src/ui/settings.rs:921 src/ui/settings.rs:1802 src/ui/settings.rs:2642
+msgid "Unlink this computer"
+msgstr "Odpojit tento počítač"
+
+#: src/ui/settings.rs:922 src/ui/settings.rs:1809 src/ui/accounts.rs:173
+msgid "Add account"
+msgstr "Přidat účet"
+
+#: src/ui/settings.rs:923 src/ui/settings.rs:1796 src/ui/accounts.rs:385
+msgid "Remove this account"
+msgstr "Odebrat tento účet"
+
+#: src/ui/settings.rs:928
+msgid "Files"
+msgstr "Soubory"
+
+#: src/ui/settings.rs:931
+msgid "Open folder"
+msgstr "Otevřít složku"
+
+#: src/ui/settings.rs:933
+msgid "Message archive"
+msgstr "Archiv zpráv"
+
+#: src/ui/settings.rs:951
+msgid "Downloads"
+msgstr "Stažené soubory"
+
+#: src/ui/settings.rs:964
+msgid "Change…"
+msgstr "Změnit…"
+
+#: src/ui/settings.rs:976
+msgid "Use default"
+msgstr "Použít výchozí"
+
+#: src/ui/settings.rs:987 src/ui/settings.rs:1626
+msgid "Storage used"
+msgstr "Využité úložiště"
+
+#: src/ui/settings.rs:988
+msgid "Media cache"
+msgstr "Mezipaměť médií"
+
+#: src/ui/settings.rs:989 src/ui/settings.rs:1680 src/backend/worker.rs:9141
+#: src/backend/worker.rs:9165 src/backend/worker.rs:9253
+#: src/backend/worker/new_group.rs:30 src/backend/worker/statuses.rs:537
+msgid "Images"
+msgstr "Obrázky"
+
+#: src/ui/settings.rs:990 src/ui/settings.rs:1686
+msgid "Videos and GIFs"
+msgstr "Videa a GIFy"
+
+#: src/ui/settings.rs:991 src/ui/settings.rs:1692 src/ui/picker.rs:166
+msgid "Stickers"
+msgstr "Nálepky"
+
+#: src/ui/settings.rs:992 src/ui/settings.rs:1698
+msgid "Other"
+msgstr "Ostatní"
+
+#: src/ui/settings.rs:993 src/ui/settings.rs:1632
+msgid "Clear…"
+msgstr "Vymazat…"
+
+#: src/ui/settings.rs:999
+msgid "Log"
+msgstr "Protokol"
+
+#: src/ui/settings.rs:1047 src/ui/settings.rs:1074
+msgid "App lock"
+msgstr "Zámek aplikace"
+
+#: src/ui/settings.rs:1050
+msgid ""
+"Asks for a password at start and after a while unused. It keeps people using "
+"this computer out of your chats and encrypts nothing more. A forgotten "
+"password means unlinking."
+msgstr ""
+"Při spuštění a po době nečinnosti vyžaduje heslo. Zabrání ostatním "
+"uživatelům tohoto počítače v přístupu k vašim chatům, ale nic dalšího "
+"nešifruje. Zapomenuté heslo lze vyřešit odpojením zařízení."
+
+#: src/ui/settings.rs:1057
+msgid "Turn off…"
+msgstr "Vypnout…"
+
+#: src/ui/settings.rs:1058
+msgid "Change password…"
+msgstr "Změnit heslo…"
+
+#: src/ui/settings.rs:1061
+msgid "Set password…"
+msgstr "Nastavit heslo…"
+
+#: src/ui/settings.rs:1075 src/ui/settings.rs:1082
+msgid "Lock after"
+msgstr "Uzamknout po"
+
+#: src/ui/settings.rs:1085
+msgid ""
+"Time without using ZapFast, also counted while it is in the tray. "
+"Ctrl+Shift+L locks it at once."
+msgstr ""
+"Doba, po kterou ZapFast nepoužíváte; počítá se i při běhu v oznamovací "
+"oblasti. Ctrl+Shift+L jej uzamkne okamžitě."
+
+#: src/ui/settings.rs:1128
+msgid "Set an app lock password"
+msgstr "Nastavit heslo zámku aplikace"
+
+#: src/ui/settings.rs:1129
+msgid "Change the app lock password"
+msgstr "Změnit heslo zámku aplikace"
+
+#: src/ui/settings.rs:1130
+msgid "Turn off the app lock"
+msgstr "Vypnout zámek aplikace"
+
+#: src/ui/settings.rs:1140
+msgid "Current password"
+msgstr "Současné heslo"
+
+#: src/ui/settings.rs:1147
+#, rust-format
+msgid "New password, at least {count} characters"
+msgstr "Nové heslo, alespoň {count} znaků"
+
+#: src/ui/settings.rs:1152
+msgid "Type the new password again"
+msgstr "Zadejte nové heslo znovu"
+
+#: src/ui/settings.rs:1178
+#, rust-format
+msgid "The password needs at least {count} characters."
+msgstr "Heslo musí mít alespoň {count} znaků."
+
+#: src/ui/settings.rs:1180
+msgid "The two new passwords are different."
+msgstr "Nová hesla se liší."
+
+#: src/ui/settings.rs:1181 src/ui/lock.rs:89
+msgid "Wrong password. Try again."
+msgstr "Nesprávné heslo. Zkuste to znovu."
+
+#: src/ui/settings.rs:1188
+msgid "Turn on"
+msgstr "Zapnout"
+
+#: src/ui/settings.rs:1189
+msgid "Change password"
+msgstr "Změnit heslo"
+
+#: src/ui/settings.rs:1190
+msgid "Turn off"
+msgstr "Vypnout"
+
+#: src/ui/settings.rs:1284
+msgid "Open themes folder"
+msgstr "Otevřít složku s motivy"
+
+#: src/ui/settings.rs:1295
+msgid "How to make a theme"
+msgstr "Jak vytvořit motiv"
+
+#: src/ui/settings.rs:1341 src/ui/settings.rs:1352
+msgid "Auto"
+msgstr "Automaticky"
+
+#: src/ui/settings.rs:1412
+msgid "Back to settings"
+msgstr "Zpět do nastavení"
+
+#: src/ui/settings.rs:1420
+msgid "Set chat wallpaper"
+msgstr "Nastavit pozadí chatu"
+
+#: src/ui/settings.rs:1445
+msgid "Add doodles"
+msgstr "Přidat kresby"
+
+#: src/ui/settings.rs:1450
+msgid "Show the default doodles over the selected colour."
+msgstr "Zobrazovat výchozí kresby přes vybranou barvu."
+
+#: src/ui/settings.rs:1512
+msgid "Wallpaper preview"
+msgstr "Náhled pozadí"
+
+#: src/ui/settings.rs:1539
+msgid "Choose image…"
+msgstr "Vybrat obrázek…"
+
+#: src/ui/settings.rs:1540
+msgid "Remove image"
+msgstr "Odebrat obrázek"
+
+#: src/ui/settings.rs:1568
+msgctxt "wallpaper colour"
+msgid "Theme"
+msgstr "Motiv"
+
+#: src/ui/settings.rs:1661
+#, rust-format
+msgid ""
+"Photos, videos, stickers and files {account} downloaded to this computer. "
+"Clearing them keeps your messages; attachments download again when you open "
+"them."
+msgstr ""
+"Fotografie, videa, nálepky a soubory stažené účtem {account} do tohoto "
+"počítače. Jejich vymazáním zprávy zůstanou; přílohy se při otevření stáhnou "
+"znovu."
+
+#: src/ui/settings.rs:1892
+msgid "Linked device"
+msgstr "Propojené zařízení"
+
+#: src/ui/settings.rs:1908
+msgid "Edit your name and About"
+msgstr "Upravit jméno a informace o sobě"
+
+#: src/ui/settings.rs:1958
+msgid "Save"
+msgstr "Uložit"
+
+#: src/ui/settings.rs:2025
+msgid "A native WhatsApp client built with Rust, egui, and whatsapp-rust."
+msgstr ""
+"Nativní klient WhatsAppu vytvořený v Rustu s knihovnami egui a whatsapp-rust."
+
+#: src/ui/settings.rs:2036
+#, rust-format
+msgid "Update to {version}"
+msgstr "Aktualizovat na verzi {version}"
+
+#: src/ui/settings.rs:2109
+#, fuzzy
+msgctxt "tray icon"
+msgid "Colour"
+msgstr "Barva"
+
+#: src/ui/settings.rs:2113
+msgctxt "tray icon"
+msgid "White"
+msgstr ""
+
+#: src/ui/settings.rs:2117
+msgctxt "tray icon"
+msgid "Black"
+msgstr ""
+
+#: src/ui/settings.rs:2202
+msgid "Mention sound"
+msgstr "Zvuk při zmínce"
+
+#: src/ui/settings.rs:2203
+msgid "When a group mentions you or replies to you."
+msgstr "Když vás někdo ve skupině zmíní nebo vám odpoví."
+
+#: src/ui/settings.rs:2206
+msgid "Message sound"
+msgstr "Zvuk zprávy"
+
+#: src/ui/settings.rs:2223
+msgid "Pidgin alert"
+msgstr "Upozornění Pidgin"
+
+#: src/ui/settings.rs:2224 src/ui/settings.rs:2395 src/ui/call.rs:731
+#: src/ui/call.rs:747
+msgid "System default"
+msgstr "Výchozí systémový zvuk"
+
+#. Translators: no notification sound.
+#: src/ui/settings.rs:2226
+msgctxt "sound"
+msgid "None"
+msgstr "Žádný"
+
+#: src/ui/settings.rs:2385
+#, fuzzy
+msgid "not connected"
+msgstr "Nepodařilo se připojit"
+
+#: src/ui/settings.rs:2393 src/ui/call.rs:737
+msgid "First camera"
+msgstr "První kamera"
+
+#: src/ui/updates.rs:26 src/ui/image_editor.rs:669
+msgid "Green"
+msgstr "Zelená"
+
+#: src/ui/updates.rs:27 src/ui/image_editor.rs:670
+msgid "Blue"
+msgstr "Modrá"
+
+#: src/ui/updates.rs:28 src/ui/image_editor.rs:671
+msgid "Purple"
+msgstr "Fialová"
+
+#: src/ui/updates.rs:29 src/ui/image_editor.rs:667
+msgid "Red"
+msgstr "Červená"
+
+#: src/ui/updates.rs:30
+msgid "Olive"
+msgstr "Olivová"
+
+#: src/ui/updates.rs:31
+msgid "Gray"
+msgstr "Šedá"
+
+#: src/ui/updates.rs:32
+msgid "Color"
+msgstr "Barva"
+
+#: src/ui/updates.rs:91
+msgid "My status"
+msgstr "Můj stav"
+
+#: src/ui/updates.rs:173
+msgid "No updates"
+msgstr "Žádné aktuality"
+
+#: src/ui/updates.rs:176
+msgid ""
+"Status updates from your contacts, and the ones you post, appear here for 24 "
+"hours."
+msgstr ""
+"Stavy vašich kontaktů i ty, které zveřejníte, se tady zobrazují 24 hodin."
+
+#: src/ui/updates.rs:181 src/ui/calls.rs:224 src/ui/message_info.rs:95
+msgid "Loading…"
+msgstr "Načítání…"
+
+#: src/ui/updates.rs:182
+msgid "Reading this account's status updates."
+msgstr "Načítání stavů tohoto účtu."
+
+#: src/ui/updates.rs:210
+msgid "1 update"
+msgstr "1 aktualita"
+
+#: src/ui/updates.rs:212
+#, rust-format
+msgid "{count} updates"
+msgstr "Aktualit: {count}"
+
+#: src/ui/updates.rs:218
+#, rust-format
+msgid "{count} new"
+msgstr "Nových: {count}"
+
+#: src/ui/updates.rs:352
+msgid "Click a person to see their status. Updates disappear after 24 hours."
+msgstr ""
+"Kliknutím na osobu zobrazíte její stav. Aktuality zmizí po 24 hodinách."
+
+#: src/ui/updates.rs:555
+msgid "Previous"
+msgstr "Předchozí"
+
+#: src/ui/updates.rs:565 src/ui/new_group.rs:114
+msgid "Next"
+msgstr "Další"
+
+#: src/ui/updates.rs:671
+msgid "Downloading the picture…"
+msgstr "Stahování obrázku…"
+
+#: src/ui/updates.rs:672
+msgid "Could not download the picture"
+msgstr "Obrázek se nepodařilo stáhnout"
+
+#: src/ui/updates.rs:673 src/ui/updates.rs:739 src/ui/info.rs:1661
+#: src/ui/info.rs:2256 src/ui/login.rs:136 src/ui/blocking.rs:134
+msgid "Try again"
+msgstr "Zkusit znovu"
+
+#: src/ui/updates.rs:737
+#, fuzzy
+msgid "Downloading the video…"
+msgstr "Stahování obrázku…"
+
+#: src/ui/updates.rs:738
+#, fuzzy
+msgid "Could not download the video"
+msgstr "Obrázek se nepodařilo stáhnout"
+
+#: src/ui/updates.rs:923 src/ui/image_preview.rs:1449
+msgid "Play or pause the video"
+msgstr "Přehrát nebo pozastavit video"
+
+#: src/ui/updates.rs:1012
+msgid "Remove the picture"
+msgstr "Odebrat obrázek"
+
+#: src/ui/updates.rs:1027 src/ui/updates.rs:1088
+msgid "Post"
+msgstr "Zveřejnit"
+
+#: src/ui/updates.rs:1038
+msgid "Caption"
+msgstr "Popisek"
+
+#: src/ui/updates.rs:1053
+msgid "Type a status"
+msgstr "Napište stav"
+
+#: src/ui/updates.rs:1103
+msgid "Add a picture"
+msgstr "Přidat obrázek"
+
+#: src/ui/call.rs:163
+msgid "Return to the call"
+msgstr "Vrátit se k hovoru"
+
+#: src/ui/call.rs:302
+msgid "Wants to switch to video: turn on your camera to answer"
+msgstr "Chce přepnout na video. Zapněte kameru a přijměte hovor."
+
+#: src/ui/call.rs:312
+msgid "Their camera is off"
+msgstr "Kamera druhé strany je vypnutá"
+
+#: src/ui/call.rs:393
+msgid "Hide the call screen"
+msgstr "Skrýt obrazovku hovoru"
+
+#: src/ui/call.rs:409
+msgid "Exit full screen"
+msgstr "Ukončit režim celé obrazovky"
+
+#: src/ui/call.rs:411
+msgid "Full screen"
+msgstr "Celá obrazovka"
+
+#: src/ui/call.rs:467 src/ui/call.rs:473 src/ui/call.rs:478
+msgid "Connecting…"
+msgstr "Připojování…"
+
+#: src/ui/call.rs:469
+msgid "Calling…"
+msgstr "Volání…"
+
+#: src/ui/call.rs:471
+msgid "Ringing…"
+msgstr "Vyzvání…"
+
+#: src/ui/call.rs:482 src/ui/call.rs:490
+msgid "Call ended"
+msgstr "Hovor skončil"
+
+#: src/ui/call.rs:491
+msgid "Missed call"
+msgstr "Zmeškaný hovor"
+
+#: src/ui/call.rs:492 src/ui/calls.rs:122
+msgid "Declined"
+msgstr "Odmítnuto"
+
+#: src/ui/call.rs:493 src/ui/calls.rs:124
+msgid "Busy"
+msgstr "Obsazeno"
+
+#: src/ui/call.rs:494 src/ui/call.rs:499 src/ui/calls.rs:125
+msgid "Could not connect"
+msgstr "Nepodařilo se připojit"
+
+#: src/ui/call.rs:495 src/ui/calls.rs:126
+msgid "No answer"
+msgstr "Bez odpovědi"
+
+#: src/ui/call.rs:497 src/ui/calls.rs:127 src/app.rs:6522
+msgid "Connection lost"
+msgstr "Spojení přerušeno"
+
+#: src/ui/call.rs:501 src/ui/calls.rs:121
+msgid "Answered on another device"
+msgstr "Přijato na jiném zařízení"
+
+#: src/ui/call.rs:504 src/ui/calls.rs:123
+msgid "Declined on another device"
+msgstr "Odmítnuto na jiném zařízení"
+
+#: src/ui/call.rs:525
+#, rust-format
+msgid "Microphone “{name}” is not available; using the system default"
+msgstr "Mikrofon „{name}“ není dostupný; použije se výchozí systémový."
+
+#: src/ui/call.rs:529
+#, rust-format
+msgid "Speaker “{name}” is not available; using the system default"
+msgstr "Reproduktor „{name}“ není dostupný; použije se výchozí systémový."
+
+#: src/ui/call.rs:531
+#, rust-format
+msgid "Camera “{name}” is not available"
+msgstr "Kamera „{name}“ není dostupná."
+
+#: src/ui/call.rs:554
+msgid "No audio is arriving from this call"
+msgstr "Z tohoto hovoru nepřichází žádný zvuk"
+
+#: src/ui/call.rs:556
+msgid "This call's audio cannot be decoded"
+msgstr "Zvuk tohoto hovoru nelze dekódovat"
+
+#: src/ui/call.rs:564
+msgid "The other side's audio is not getting through"
+msgstr "Zvuk druhé strany se nepřenáší"
+
+#: src/ui/call.rs:636
+msgid "Start video"
+msgstr "Zapnout video"
+
+#: src/ui/call.rs:643
+msgid "Turn the camera off"
+msgstr "Vypnout kameru"
+
+#: src/ui/call.rs:650
+msgid "Turn the camera on"
+msgstr "Zapnout kameru"
+
+#: src/ui/call.rs:669
+#, fuzzy
+msgid "Turn the speaker on"
+msgstr "Zapnout kameru"
+
+#: src/ui/call.rs:676
+#, fuzzy
+msgid "Turn the speaker off"
+msgstr "Vypnout kameru"
+
+#: src/ui/call.rs:756
+#, fuzzy
+msgid "Choose a microphone"
+msgstr "Vyberte možnost"
+
+#: src/ui/call.rs:757
+#, fuzzy
+msgid "Choose a speaker"
+msgstr "Vyberte obrázek pozadí"
+
+#: src/ui/call.rs:758
+#, fuzzy
+msgid "Choose a camera"
+msgstr "Vyberte obrázek pozadí"
+
+#: src/ui/call.rs:833
+msgid "Incoming voice call"
+msgstr "Příchozí hlasový hovor"
+
+#: src/ui/call.rs:834
+msgid "Incoming video call"
+msgstr "Příchozí videohovor"
+
+#: src/ui/call.rs:836
+#, rust-format
+msgid "Group voice call from {name}"
+msgstr "Příchozí skupinový hlasový hovor od {name}"
+
+#: src/ui/call.rs:839
+#, rust-format
+msgid "Group video call from {name}"
+msgstr "Příchozí skupinový videohovor od {name}"
+
+#: src/ui/call.rs:841
+msgid "Incoming group voice call"
+msgstr "Příchozí skupinový hlasový hovor"
+
+#: src/ui/call.rs:842
+msgid "Incoming group video call"
+msgstr "Příchozí skupinový videohovor"
+
+#: src/ui/call.rs:935 src/ui/call.rs:1000
+msgid "Decline"
+msgstr "Odmítnout"
+
+#: src/ui/call.rs:949
+msgid "Accept"
+msgstr "Přijmout"
+
+#: src/ui/call.rs:986
+msgid "Answer without the proxy?"
+msgstr ""
+
+#: src/ui/call.rs:1004
+#, fuzzy
+msgid "Answer anyway"
+msgstr "Odpovědi"
+
+#: src/ui/calls.rs:103
+msgid "Missed group voice call"
+msgstr "Zmeškaný skupinový hlasový hovor"
+
+#: src/ui/calls.rs:104
+msgid "Missed group video call"
+msgstr "Zmeškaný skupinový videohovor"
+
+#: src/ui/calls.rs:107
+msgid "Group voice call"
+msgstr "Skupinový hlasový hovor"
+
+#: src/ui/calls.rs:108
+msgid "Group video call"
+msgstr "Skupinový videohovor"
+
+#: src/ui/calls.rs:186 src/app/calls.rs:112
+msgid "Call link"
+msgstr "Odkaz na hovor"
+
+#: src/ui/calls.rs:216
+msgid "No calls yet"
+msgstr "Zatím žádné hovory"
+
+#: src/ui/calls.rs:219
+msgid ""
+"Calls from your phone's call log and the ones you make here appear here."
+msgstr "Zde se zobrazí hovory z výpisu v telefonu i hovory uskutečněné odsud."
+
+#: src/ui/calls.rs:225
+msgid "Reading this account's calls."
+msgstr "Načítají se hovory tohoto účtu."
+
+#: src/ui/calls.rs:249
+msgid "No missed calls"
+msgstr "Žádné zmeškané hovory"
+
+#: src/ui/calls.rs:250
+msgid "Choose All to see every call."
+msgstr "Všechny hovory zobrazíte volbou Vše."
+
+#: src/ui/calls.rs:272
+msgid "No matching calls"
+msgstr "Žádné odpovídající hovory"
+
+#: src/ui/calls.rs:569
+#, rust-format
+msgid "{} participant"
+msgid_plural "{} participants"
+msgstr[0] "{} účastník"
+msgstr[1] "{} účastníci"
+msgstr[2] "{} účastníků"
+
+#: src/ui/calls.rs:627
+msgid "Frequently contacted"
+msgstr "Často kontaktovaní"
+
+#: src/ui/calls.rs:645
+msgid "All contacts"
+msgstr "Všechny kontakty"
+
+#: src/ui/calls.rs:709
+#, rust-format
+msgid "Video call {name}"
+msgstr "Videohovor s {name}"
+
+#: src/ui/calls.rs:723
+#, rust-format
+msgid "Voice call {name}"
+msgstr "Hlasový hovor s {name}"
+
+#: src/ui/calls.rs:753
+msgid "Start call"
+msgstr "Zahájit hovor"
+
+#: src/ui/calls.rs:775
+msgid ""
+"Call one person by voice or video, or choose a call in the list to see it."
+msgstr ""
+"Zavolejte jedné osobě hlasem nebo videem, případně výběrem hovoru v seznamu "
+"zobrazte jeho podrobnosti."
+
+#: src/app/calls.rs:116 src/app.rs:13629 src/ui/blocking.rs:68
+msgid "Locked chat"
+msgstr "Uzamčený chat"
+
+#: src/app/calls.rs:427 src/app/calls.rs:778 src/blocking.rs:34
+msgid "Unblock this contact to call them."
+msgstr "Chcete-li tomuto kontaktu zavolat, odblokujte ho."
+
+#: src/app/calls.rs:468 src/app/calls.rs:753 src/app/calls.rs:771
+msgid "Hang up the current call first"
+msgstr "Nejprve ukončete aktuální hovor"
+
+#: src/app/calls.rs:576 src/app/calls.rs:645
+msgid "Incoming call"
+msgstr "Příchozí hovor"
+
+#: src/app/calls.rs:687
+#, rust-format
+msgid ""
+"{caller} is calling {group}. ZapFast can't join group calls yet: answer on "
+"your phone."
+msgstr ""
+"{caller} volá do skupiny {group}. ZapFast se zatím nemůže připojit ke "
+"skupinovým hovorům; přijměte hovor v telefonu."
+
+#: src/app/calls.rs:695
+#, rust-format
+msgid ""
+"{caller} is calling you and others. ZapFast can't join group calls yet: "
+"answer on your phone."
+msgstr ""
+"{caller} volá vám a ostatním. ZapFast se zatím nemůže připojit ke skupinovým "
+"hovorům; přijměte hovor v telefonu."
+
+#. Translators: {name} is replaced by the author's name, shown as a link.
+#: src/ui/widgets.rs:1362
+#, rust-format
+msgid "Built with love by {name}"
+msgstr "S láskou vytvořil(a) {name}"
+
+#: src/ui/widgets.rs:2101 src/ui/widgets.rs:3258
+#, rust-format
+msgid "{} unread chat"
+msgid_plural "{} unread chats"
+msgstr[0] "{} nepřečtený chat"
+msgstr[1] "{} nepřečtené chaty"
+msgstr[2] "{} nepřečtených chatů"
+
+#: src/ui/message_info.rs:46
+msgid "This message is no longer available."
+msgstr "Tato zpráva už není dostupná."
+
+#: src/ui/message_info.rs:201
+msgid "Read"
+msgstr "Přečteno"
+
+#: src/ui/message_info.rs:215
+msgid "Delivered"
+msgstr "Doručeno"
+
+#: src/ui/message_info.rs:236
+msgid "Time not recorded"
+msgstr "Čas nebyl zaznamenán"
+
+#: src/ui/message_info.rs:258
+msgid ""
+"No receipts were recorded for this message. Details are available for "
+"messages sent from now on."
+msgstr ""
+"U této zprávy nebyla zaznamenána žádná potvrzení. Podrobnosti budou dostupné "
+"u zpráv odeslaných od této chvíle."
+
+#: src/ui/message_info.rs:270
+msgid ""
+"Some receipts for this message were not recorded. Details are complete for "
+"messages sent from now on."
+msgstr ""
+"Některá potvrzení této zprávy nebyla zaznamenána. U zpráv odeslaných od této "
+"chvíle budou podrobnosti úplné."
+
+#: src/ui/message_info.rs:280
+msgid "Played by"
+msgstr "Přehráno uživatelem"
+
+#: src/ui/message_info.rs:289
+msgid "Read by"
+msgstr "Přečteno uživatelem"
+
+#: src/ui/message_info.rs:297
+msgid "Delivered to"
+msgstr "Doručeno uživateli"
+
+#: src/ui/message_info.rs:307
+#, rust-format
+msgid "{} remaining"
+msgid_plural "{} remaining"
+msgstr[0] "Zbývá {}"
+msgstr[1] "Zbývají {}"
+msgstr[2] "Zbývá {}"
+
+#: src/ui/message_info.rs:334
+msgid "No one yet"
+msgstr "Zatím nikdo"
+
+#: src/app.rs:30 src/backend/worker.rs:363
+msgid "No longer available on WhatsApp's servers"
+msgstr "Na serverech WhatsAppu už není k dispozici"
+
+#: src/app.rs:1295
+msgid "Could not check the number. Please try again."
+msgstr "Číslo se nepodařilo ověřit. Zkuste to prosím znovu."
+
+#: src/app.rs:1299
+msgid "This number is not on WhatsApp"
+msgstr "Toto číslo není na WhatsAppu"
+
+#: src/app.rs:1302 src/backend/worker.rs:2649 src/backend/worker.rs:2936
+#: src/backend/worker.rs:3062 src/backend/worker.rs:4583
+#: src/backend/worker.rs:8436 src/backend/worker.rs:11685
+#: src/backend/worker.rs:11691 src/backend/worker.rs:12167
+#: src/backend/worker.rs:12487 src/backend/worker.rs:13165
+#: src/backend/worker.rs:13564 src/backend/worker.rs:14202
+#: src/backend/worker.rs:14253 src/backend/worker.rs:14423
+#: src/backend/worker.rs:21331 src/backend/worker/interactive/replies.rs:242
+#: src/backend/worker/polls.rs:410 src/backend/worker/polls.rs:443
+#: src/backend/worker/polls.rs:472 src/backend/worker/statuses.rs:359
+#: src/backend/worker/stickers.rs:1111
+msgid "Not connected to WhatsApp"
+msgstr "Není připojeno k WhatsAppu"
+
+#: src/app.rs:1305 src/app.rs:11315
+msgid "Enter a valid international phone number"
+msgstr "Zadejte platné mezinárodní telefonní číslo"
+
+#: src/app.rs:1637 src/app.rs:2894 src/app.rs:23496
+msgid "Show or hide ZapFast"
+msgstr "Zobrazit nebo skrýt ZapFast"
+
+#: src/app.rs:1638 src/app.rs:2896 src/app.rs:23500
+msgid "Lock ZapFast"
+msgstr "Zamknout ZapFast"
+
+#: src/app.rs:1640 src/app.rs:2897 src/app.rs:23506 src/ui/keys.rs:1478
+msgid "Quit"
+msgstr "Ukončit"
+
+#: src/app.rs:2535 src/app.rs:2546
+#, rust-format
+msgid "Could not add an account: {error}"
+msgstr "Účet se nepodařilo přidat: {error}"
+
+#: src/app.rs:2644
+msgid "Could not delete the removed account's files"
+msgstr "Soubory odebraného účtu se nepodařilo smazat"
+
+#: src/app.rs:3821
+#, rust-format
+msgid "A label named “{name}” already exists."
+msgstr "Štítek s názvem „{name}“ už existuje."
+
+#: src/app.rs:3906 src/app.rs:3985 src/app.rs:4008
+msgid "AI assistant"
+msgstr "AI asistent"
+
+#: src/app.rs:3908 src/app.rs:3987 src/app.rs:4128 src/app.rs:4203
+msgid "Unknown"
+msgstr "Neznámý"
+
+#: src/app.rs:3938
+#, rust-format
+msgid "{name} (You)"
+msgstr "{name} (vy)"
+
+#: src/app.rs:4841
+msgid "Media cache cleared"
+msgstr "Mezipaměť médií byla vymazána"
+
+#: src/app.rs:4944 src/backend/worker.rs:3939
+msgid "Couldn't clear call history."
+msgstr ""
+
+#: src/app.rs:5022
+#, rust-format
+msgid "Could not refresh communities: {error}"
+msgstr "Komunity se nepodařilo obnovit: {error}"
+
+#: src/app.rs:5038
+msgid "Joined community group."
+msgstr "Připojili jste se ke skupině komunity."
+
+#: src/app.rs:5089
+#, fuzzy
+msgctxt "message status"
+msgid "Starred"
+msgstr "Označené"
+
+#: src/app.rs:5092
+msgid "Star removed"
+msgstr "Označení bylo odebráno"
+
+#: src/app.rs:5129
+#, fuzzy
+msgid "Pinned for 24 hours"
+msgstr "Připnuto na 7 dní"
+
+#: src/app.rs:5132
+msgid "Pinned for 7 days"
+msgstr "Připnuto na 7 dní"
+
+#: src/app.rs:5135
+#, fuzzy
+msgid "Pinned for 30 days"
+msgstr "Připnuto na 7 dní"
+
+#: src/app.rs:5137
+msgid "Pin removed"
+msgstr "Připnutí bylo zrušeno"
+
+#: src/app.rs:5473
+#, rust-format
+msgid ""
+"Saved {path}. Messages: {messages}; attachments: {files}; unavailable: "
+"{missing}."
+msgstr ""
+"Uloženo: {path}. Zprávy: {messages}; přílohy: {files}; nedostupné: {missing}."
+
+#: src/app.rs:5865
+msgid "History loaded"
+msgstr "Historie načtena"
+
+#: src/app.rs:5870
+msgid "Loading chat history"
+msgstr "Načítá se historie chatu"
+
+#: src/app.rs:5966 src/app.rs:6004
+#, fuzzy
+msgid "Could not use this sound"
+msgstr "Tento obrázek nelze použít"
+
+#: src/app.rs:5985
+msgid "Could not use this image"
+msgstr "Tento obrázek nelze použít"
+
+#: src/app.rs:6044
+msgid "Request sent. An admin must approve it before you join."
+msgstr "Žádost odeslána. Před připojením ji musí schválit správce."
+
+#: src/app.rs:6065
+msgid "Could not use this picture."
+msgstr "Tento obrázek nelze použít."
+
+#: src/app.rs:6289
+#, rust-format
+msgid "ZapFast {} is available"
+msgstr "Je k dispozici ZapFast {}"
+
+#: src/app.rs:6348 src/app.rs:12604 src/backend/worker.rs:9471
+msgid "This file is no longer on this computer. Download it again."
+msgstr "Tento soubor už v počítači není. Stáhněte jej znovu."
+
+#: src/app.rs:6352 src/app.rs:11175
+msgid "This chat already has three pinned messages"
+msgstr "V tomto chatu jsou už připnuté tři zprávy"
+
+#: src/app.rs:6357
+msgid ""
+"WhatsApp hasn't turned on group calls from a computer for your account yet. "
+"Ask someone in the group to call it, and answer here."
+msgstr ""
+"WhatsApp zatím vašemu účtu nepovolil skupinové hovory z počítače. Požádejte "
+"někoho ve skupině, aby zavolal, a hovor přijměte zde."
+
+#: src/app.rs:6362 src/app.rs:9991
+msgid "ZapFast can't join group calls yet: open the link on your phone."
+msgstr ""
+"ZapFast se zatím nemůže připojit ke skupinovým hovorům. Otevřete odkaz v "
+"telefonu."
+
+#: src/app.rs:6368
+msgid "Connect to WhatsApp to change disappearing messages."
+msgstr "Pro změnu mizejících zpráv se připojte k WhatsAppu."
+
+#: src/app.rs:6374
+msgid "Could not change disappearing messages."
+msgstr "Mizející zprávy se nepodařilo změnit."
+
+#: src/app.rs:6379
+msgid "Only admins can change disappearing messages."
+msgstr "Mizející zprávy mohou měnit pouze správci."
+
+#: src/app.rs:6384 src/backend/worker.rs:11526
+#, fuzzy
+msgid "Connect to WhatsApp to send this contact"
+msgstr "Chcete-li tento chat vyprázdnit, připojte se k WhatsAppu"
+
+#: src/app.rs:6388 src/backend/worker.rs:11520
+#, fuzzy
+msgid "This contact has no phone number"
+msgstr "Propojit pomocí telefonního čísla"
+
+#: src/app.rs:6425
+msgid "Connect to WhatsApp to archive this chat"
+msgstr "Pro archivaci tohoto chatu se připojte k WhatsAppu"
+
+#: src/app.rs:6429
+msgid "Connect to WhatsApp to unarchive this chat"
+msgstr "Pro obnovení tohoto chatu z archivu se připojte k WhatsAppu"
+
+#: src/app.rs:6432
+msgid "Could not read this chat. Try again"
+msgstr "Chat se nepodařilo načíst. Zkuste to znovu"
+
+#: src/app.rs:6436
+msgid "Could not confirm archiving on WhatsApp. Try again"
+msgstr "Archivaci se ve WhatsAppu nepodařilo potvrdit. Zkuste to znovu"
+
+#: src/app.rs:6440
+msgid "Could not confirm unarchiving on WhatsApp. Try again"
+msgstr ""
+"Obnovení z archivu se ve WhatsAppu nepodařilo potvrdit. Zkuste to znovu"
+
+#: src/app.rs:6444
+msgid "WhatsApp updated this chat, but ZapFast could not save the change"
+msgstr "WhatsApp tento chat aktualizoval, ale ZapFast změnu nemohl uložit"
+
+#: src/app.rs:6532
+msgid "Connecting"
+msgstr "Připojování"
+
+#: src/app.rs:6551
+msgid "Back online"
+msgstr "Opět online"
+
+#: src/app.rs:6663
+msgid "This device was unlinked from your phone"
+msgstr "Toto zařízení bylo odpojeno od telefonu"
+
+#: src/app.rs:7339 src/app.rs:9187 src/blocking.rs:31
+msgid "Unblock this contact to send messages."
+msgstr "Chcete-li odesílat zprávy, odblokujte tento kontakt."
+
+#: src/app.rs:7343
+msgid "Not sent: ZapFast is not connected to WhatsApp."
+msgstr "Neodesláno: ZapFast není připojen k WhatsAppu."
+
+#: src/app.rs:7347
+msgid ""
+"Not sent: the message you’re replying to isn’t available on this computer. "
+"Cancel the reply to send without a quote."
+msgstr ""
+"Neodesláno: zpráva, na kterou odpovídáte, není v tomto počítači dostupná. "
+"Zrušte odpověď, chcete-li odeslat zprávu bez citace."
+
+#: src/app.rs:7351 src/app.rs:8541
+msgid "Not sent: view-once mode is available for one photo at a time."
+msgstr ""
+"Neodesláno: režim jednorázového zobrazení lze použít vždy jen pro jednu "
+"fotografii."
+
+#: src/app.rs:8493 src/app.rs:8672
+msgid "Open a chat first"
+msgstr "Nejdřív otevřete chat"
+
+#: src/app.rs:8552
+msgid ""
+"Not sent: the edited picture is still being saved. Try again in a moment."
+msgstr ""
+
+#: src/app.rs:8561
+msgid ""
+"Not sent: the changes to a picture could not be saved. Edit it again to save "
+"or discard them."
+msgstr ""
+
+#: src/app.rs:8682
+#, rust-format
+msgid "Sending {} file…"
+msgid_plural "Sending {} files…"
+msgstr[0] "Odesílání {} souboru…"
+msgstr[1] "Odesílání {} souborů…"
+msgstr[2] "Odesílání {} souborů…"
+
+#: src/app.rs:9618
+msgid "History is already being requested for this chat"
+msgstr "Historie tohoto chatu už byla vyžádána"
+
+#: src/app.rs:9630
+msgid "Requesting earlier messages from your phone"
+msgstr "Vyžádání starších zpráv z telefonu"
+
+#: src/app.rs:9683 src/backend/worker.rs:136 src/backend/worker.rs:21266
+msgid "This attachment is larger than the 64 MiB automatic download limit"
+msgstr "Tato příloha je větší než limit 64 MiB pro automatické stahování"
+
+#: src/app.rs:9734
+msgid "ZapFast could not display this file"
+msgstr "ZapFast tento soubor nemůže zobrazit"
+
+#: src/app.rs:9975
+msgid "The folder is unavailable"
+msgstr "Složka není dostupná"
+
+#: src/app.rs:10001
+msgid "This link type cannot be opened from ZapFast"
+msgstr "Tento typ odkazu nelze otevřít ze ZapFastu"
+
+#: src/app.rs:10032 src/app.rs:14683
+msgid "Copied"
+msgstr "Zkopírováno"
+
+#: src/app.rs:10192
+msgid "A selected chat is no longer writable"
+msgstr "Do vybraného chatu už nelze odesílat zprávy"
+
+#: src/app.rs:10863 src/backend/worker.rs:9631
+msgid "Added to favorites"
+msgstr "Přidáno k oblíbeným"
+
+#: src/app.rs:10940
+msgid "Sending the sticker pack…"
+msgstr "Odesílá se balíček nálepek…"
+
+#: src/app.rs:11005
+msgid "Sending GIF…"
+msgstr "Odesílání GIFu…"
+
+#: src/app.rs:11511 src/ui/labels.rs:248
+#, rust-format
+msgid "You have {limit} labels, the most ZapFast keeps."
+msgstr "Máte {limit} štítků, což je maximum, které ZapFast uchovává."
+
+#: src/app.rs:11704
+msgid "No chat open"
+msgstr "Není otevřen žádný chat"
+
+#: src/app.rs:11732
+msgid "Loading the replied message"
+msgstr "Načítá se zpráva, na kterou bylo odpovězeno"
+
+#: src/app.rs:12061
+msgid "Invite link copied"
+msgstr "Odkaz s pozvánkou byl zkopírován"
+
+#: src/app.rs:12160
+msgid ""
+"This proxy address can't be used for downloads. Check the user name and "
+"password."
+msgstr ""
+
+#: src/app.rs:12212
+msgid "Enter the phone number with its country code, using digits only"
+msgstr "Zadejte telefonní číslo s předvolbou země, jen číslicemi"
+
+#. Translators: an announcement from an account that is not on screen:
+#. the account's name, then what it announced.
+#: src/app.rs:12383
+#, rust-format
+msgid "{}: {}"
+msgstr "{}: {}"
+
+#: src/app.rs:12502
+msgid "The old link no longer works. Here is a new one."
+msgstr "Starý odkaz už nefunguje. Tady je nový."
+
+#: src/app.rs:12544
+#, rust-format
+msgid "{count} person added to the group"
+msgid_plural "{count} people added to the group"
+msgstr[0] "Do skupiny byla přidána {count} osoba"
+msgstr[1] "Do skupiny byly přidány {count} osoby"
+msgstr[2] "Do skupiny bylo přidáno {count} osob"
+
+#: src/app.rs:12646
+msgid "For safety, open this file yourself from its folder"
+msgstr "Z bezpečnostních důvodů tento soubor otevřete sami z jeho složky"
+
+#: src/app.rs:13040
+msgid "Allow ZapFast in System Settings, under Login Items."
+msgstr "Povolte ZapFast v Nastavení systému v části Položky přihlášení."
+
+#: src/app.rs:13049
+#, rust-format
+msgid "Could not change the login item: {error}"
+msgstr "Položku přihlášení se nepodařilo změnit: {error}"
+
+#: src/app.rs:13221
+msgid "App lock password saved"
+msgstr "Heslo zámku aplikace bylo uloženo"
+
+#: src/app.rs:13229
+msgid "App lock turned off"
+msgstr "Zámek aplikace byl vypnut"
+
+#: src/app.rs:13386
+msgid "This video opens in your system player"
+msgstr "Toto video se otevře v systémovém přehrávači"
+
+#: src/app.rs:13826 src/app.rs:13886
+msgid "Replied message not found"
+msgstr "Odpovídaná zpráva nebyla nalezena"
+
+#: src/app.rs:14698
+msgid "Copied image"
+msgstr "Obrázek byl zkopírován"
+
+#: src/app.rs:14701 src/app.rs:14706
+msgid "Failed to copy image"
+msgstr "Obrázek se nepodařilo zkopírovat"
+
+#: src/ui/labels.rs:69
+msgctxt "label colour"
+msgid "Blue"
+msgstr "Modrá"
+
+#: src/ui/labels.rs:70
+msgctxt "label colour"
+msgid "Green"
+msgstr "Zelená"
+
+#: src/ui/labels.rs:71
+msgctxt "label colour"
+msgid "Yellow"
+msgstr "Žlutá"
+
+#: src/ui/labels.rs:72
+msgctxt "label colour"
+msgid "Orange"
+msgstr "Oranžová"
+
+#: src/ui/labels.rs:73
+msgctxt "label colour"
+msgid "Red"
+msgstr "Červená"
+
+#: src/ui/labels.rs:74
+msgctxt "label colour"
+msgid "Pink"
+msgstr "Růžová"
+
+#: src/ui/labels.rs:75
+msgctxt "label colour"
+msgid "Purple"
+msgstr "Fialová"
+
+#: src/ui/labels.rs:76
+msgctxt "label colour"
+msgid "Teal"
+msgstr "Modrozelená"
+
+#: src/ui/labels.rs:77
+msgctxt "label colour"
+msgid "Grey"
+msgstr "Šedá"
+
+#: src/ui/labels.rs:78
+msgctxt "label colour"
+msgid "Sky blue"
+msgstr "Nebeská modř"
+
+#: src/ui/labels.rs:79
+msgctxt "label colour"
+msgid "Colour"
+msgstr "Barva"
+
+#: src/ui/labels.rs:156
+msgid "Manage labels"
+msgstr "Spravovat štítky"
+
+#: src/ui/labels.rs:171
+msgid "Manage labels…"
+msgstr "Spravovat štítky…"
+
+#: src/ui/labels.rs:172 src/ui/labels.rs:214
+msgid "Labels"
+msgstr "Štítky"
+
+#: src/ui/labels.rs:237
+msgid ""
+"Labels stay on this computer. They do not reach your phone or anyone you "
+"chat with."
+msgstr ""
+"Štítky zůstávají v tomto počítači. Nedostanou se do vašeho telefonu ani k "
+"lidem, se kterými chatujete."
+
+#: src/ui/labels.rs:255
+msgid "New label"
+msgstr "Nový štítek"
+
+#: src/ui/labels.rs:275 src/ui/new_group.rs:346
+msgid "Create"
+msgstr "Vytvořit"
+
+#: src/ui/labels.rs:305
+msgid ""
+"No labels yet. Create one above, then add chats to it from their right-click "
+"menu."
+msgstr ""
+"Zatím žádné štítky. Vytvořte nový výše a pak do něj přidejte chaty z jejich "
+"místní nabídky."
+
+#: src/ui/labels.rs:337
+msgid "Next colour"
+msgstr "Další barva"
+
+#: src/ui/labels.rs:385
+#, rust-format
+msgid "{} chat"
+msgid_plural "{} chats"
+msgstr[0] "{} chat"
+msgstr[1] "{} chaty"
+msgstr[2] "{} chatů"
+
+#: src/ui/labels.rs:406
+msgid "Rename or recolour"
+msgstr "Přejmenovat nebo změnit barvu"
+
+#: src/ui/labels.rs:429
+msgid "Delete this label. Its chats keep their messages."
+msgstr "Smazat tento štítek. Zprávy v jeho chatech zůstanou zachovány."
+
+#: src/ui/picker.rs:164
+msgid "Emoji"
+msgstr "Emoji"
+
+#: src/ui/picker.rs:225 src/ui/picker.rs:1440
+msgid "Recent"
+msgstr "Nedávné"
+
+#: src/ui/picker.rs:226
+msgid "Frequently Used"
+msgstr "Často používané"
+
+#: src/ui/picker.rs:227
+msgid "Nothing matches"
+msgstr "Nic nevyhovuje"
+
+#: src/ui/picker.rs:228
+msgid "Smileys & Emotion"
+msgstr "Smajlíci a emoce"
+
+#: src/ui/picker.rs:229
+msgid "People & Body"
+msgstr "Lidé a tělo"
+
+#: src/ui/picker.rs:230
+msgid "Animals & Nature"
+msgstr "Zvířata a příroda"
+
+#: src/ui/picker.rs:231
+msgid "Food & Drink"
+msgstr "Jídlo a pití"
+
+#: src/ui/picker.rs:232
+msgid "Travel & Places"
+msgstr "Cestování a místa"
+
+#: src/ui/picker.rs:233
+msgid "Activities"
+msgstr "Aktivity"
+
+#: src/ui/picker.rs:234
+msgid "Objects"
+msgstr "Předměty"
+
+#: src/ui/picker.rs:235
+msgid "Symbols"
+msgstr "Symboly"
+
+#: src/ui/picker.rs:236
+msgid "Flags"
+msgstr "Vlajky"
+
+#: src/ui/picker.rs:561
+msgid "React to message"
+msgstr "Reagovat na zprávu"
+
+#: src/ui/picker.rs:572
+msgid "Close reactions"
+msgstr "Zavřít reakce"
+
+#: src/ui/picker.rs:751
+msgid "Search emoji"
+msgstr "Hledat emoji"
+
+#: src/ui/picker.rs:1203
+msgid "Search GIFs via GIPHY"
+msgstr "Hledat GIFy přes GIPHY"
+
+#: src/ui/picker.rs:1227
+msgid "Searching…"
+msgstr "Hledá se…"
+
+#: src/ui/picker.rs:1314 src/ui/mod.rs:701
+msgid "Retry"
+msgstr "Zkusit znovu"
+
+#: src/ui/picker.rs:1316
+msgid "Load more"
+msgstr "Načíst další"
+
+#: src/ui/picker.rs:1327
+msgid "Search for a GIF or browse trending results."
+msgstr "Vyhledejte GIF nebo procházejte populární výsledky."
+
+#: src/ui/picker.rs:1442
+msgid "Received"
+msgstr "Přijaté"
+
+#: src/ui/picker.rs:1443
+msgid "Add stickers"
+msgstr "Přidat nálepky"
+
+#: src/ui/picker.rs:1479
+msgid "Search by emoji, word, or pack"
+msgstr "Hledat podle emoji, slova nebo balíčku"
+
+#: src/ui/picker.rs:1518
+msgid "No stickers match your search."
+msgstr "Hledání neodpovídají žádné nálepky."
+
+#: src/ui/picker.rs:1532
+msgid "Loading your stickers…"
+msgstr "Načítají se vaše nálepky…"
+
+#: src/ui/picker.rs:1534
+msgid "Stickers you send appear here."
+msgstr "Zde se zobrazí nálepky, které odešlete."
+
+#: src/ui/picker.rs:1543
+msgid ""
+"Right-click any sticker to add it to your favorites. They stay in sync with "
+"your phone."
+msgstr ""
+"Kliknutím pravým tlačítkem na nálepku ji přidáte k oblíbeným. Ty se "
+"synchronizují s telefonem."
+
+#: src/ui/picker.rs:1549
+msgid "Stickers people send you appear here."
+msgstr "Zde se zobrazí nálepky, které vám ostatní pošlou."
+
+#: src/ui/picker.rs:1564
+msgid "Remove this pack"
+msgstr "Odebrat tento balíček"
+
+#: src/ui/picker.rs:1578
+msgid "Send this pack to the chat"
+msgstr "Odeslat tento balíček do chatu"
+
+#: src/ui/picker.rs:1592
+msgid "Nothing here yet. Right-click any sticker to add it to this pack."
+msgstr ""
+"Zatím tu nic není. Kliknutím pravým tlačítkem na nálepku ji přidáte do "
+"tohoto balíčku."
+
+#: src/ui/picker.rs:1669
+msgid "Import a pack"
+msgstr "Importovat balíček"
+
+#: src/ui/picker.rs:1677
+msgid ""
+"Paste a signal.art link from signalstickers.org, or open a .wastickers file."
+msgstr ""
+"Vložte odkaz signal.art z webu signalstickers.org nebo otevřete "
+"soubor .wastickers."
+
+#: src/ui/picker.rs:1687
+msgid "Make your own"
+msgstr "Vytvořit vlastní"
+
+#: src/ui/picker.rs:1695
+msgid ""
+"Start a pack, then right-click any sticker to add it. Or turn a picture into "
+"a sticker."
+msgstr ""
+"Vytvořte balíček a pak do něj přidávejte nálepky kliknutím pravým tlačítkem. "
+"Nebo změňte obrázek na nálepku."
+
+#: src/ui/picker.rs:1707
+msgid "Make a sticker from a picture…"
+msgstr "Vytvořit nálepku z obrázku…"
+
+#: src/ui/picker.rs:1722
+msgid "Create pack"
+msgstr "Vytvořit balíček"
+
+#: src/ui/picker.rs:1729
+msgid "New pack…"
+msgstr "Nový balíček…"
+
+#: src/ui/picker.rs:1770
+msgid "Find packs"
+msgstr "Najít balíčky"
+
+#: src/ui/picker.rs:1782
+msgid "Paste a signal.art link"
+msgstr "Vložit odkaz signal.art"
+
+#: src/ui/picker.rs:1818
+msgid "Browse signalstickers.org"
+msgstr "Procházet signalstickers.org"
+
+#: src/ui/picker.rs:1834
+msgid "Importing the pack…"
+msgstr "Importuje se balíček…"
+
+#: src/ui/picker.rs:1883
+msgid "Remove from recents"
+msgstr "Odebrat z nedávných"
+
+#: src/ui/pane.rs:237
+msgid "Close search"
+msgstr "Zavřít hledání"
+
+#: src/ui/pane.rs:265 src/ui/pane.rs:444
+msgid "Filter by date"
+msgstr "Filtrovat podle data"
+
+#: src/ui/pane.rs:319
+#, rust-format
+msgid "Search messages with {}"
+msgstr "Hledat zprávy s {}"
+
+#: src/ui/pane.rs:342
+msgid "No messages found"
+msgstr "Nebyly nalezeny žádné zprávy"
+
+#: src/ui/pane.rs:343
+msgid "Try another word or pick a different day."
+msgstr "Zkuste jiné slovo nebo vyberte jiný den."
+
+#: src/ui/pane.rs:370
+#, rust-format
+msgid "Only the newest {} matches are listed. Narrow the search or pick a day."
+msgstr ""
+"Zobrazeny jsou pouze nejnovější shody ({}). Zúžte hledání nebo vyberte den."
+
+#: src/ui/pane.rs:459
+msgid "Clear the day filter"
+msgstr "Zrušit filtr dne"
+
+#: src/ui/pane.rs:527
+msgid "Next month"
+msgstr "Další měsíc"
+
+#: src/ui/pane.rs:539
+msgid "Previous month"
+msgstr "Předchozí měsíc"
+
+#: src/ui/keys.rs:1383
+msgid "Search the open chat or the settings"
+msgstr "Hledat v otevřeném chatu nebo v nastavení"
+
+#: src/ui/keys.rs:1387
+msgid "Walk the open chat's search results and jump to one"
+msgstr "Procházet výsledky hledání v otevřeném chatu a přejít na jeden z nich"
+
+#: src/ui/keys.rs:1389
+msgid "Focus the message input"
+msgstr "Přejít do pole pro zprávu"
+
+#: src/ui/keys.rs:1391
+#, fuzzy
+msgid "Emoji picker (in the message input)"
+msgstr "Přejít do pole pro zprávu"
+
+#: src/ui/keys.rs:1393
+msgid "Previous / next chat"
+msgstr "Předchozí / další chat"
+
+#: src/ui/keys.rs:1395
+msgid "Previous / next chat, as in WhatsApp"
+msgstr "Předchozí / další chat, jako ve WhatsAppu"
+
+#: src/ui/keys.rs:1398
+msgid "Open a chat by its position in the chat list"
+msgstr "Otevřít chat podle jeho pořadí v seznamu chatů"
+
+#: src/ui/keys.rs:1406
+msgid "Edit the previous message (when the input is empty)"
+msgstr "Upravit předchozí zprávu (když je pole prázdné)"
+
+#: src/ui/keys.rs:1408
+msgid "Send (Shift+Enter for a new line)"
+msgstr "Odeslat (Shift+Enter pro nový řádek)"
+
+#: src/ui/keys.rs:1412
+msgid ""
+"Dismiss the current action, close the chat, or return from search, Calls, "
+"Starred or Archived"
+msgstr ""
+"Zrušit aktuální akci, zavřít chat nebo se vrátit z hledání, Hovorů, "
+"Označených či Archivovaných"
+
+#: src/ui/keys.rs:1415
+msgid "New chat or message yourself"
+msgstr "Nový chat nebo zpráva sobě"
+
+#: src/ui/keys.rs:1417
+msgid "Archive or unarchive the open chat"
+msgstr "Archivovat nebo vrátit z archivu otevřený chat"
+
+#: src/ui/keys.rs:1419
+msgid "Switch to the next linked number"
+msgstr "Přepnout na další propojené číslo"
+
+#: src/ui/keys.rs:1421
+msgid "Paste text, or stage a picture from the clipboard"
+msgstr "Vložit text nebo připravit obrázek ze schránky k odeslání"
+
+#: src/ui/keys.rs:1423
+msgid "Copy the selected messages"
+msgstr "Kopírovat vybrané zprávy"
+
+#: src/ui/keys.rs:1424
+msgid "Collapse or expand the chat list"
+msgstr "Sbalit nebo rozbalit seznam chatů"
+
+#: src/ui/keys.rs:1427
+msgid "Jump to the newest message (when the input is empty)"
+msgstr "Přejít na nejnovější zprávu (když je pole prázdné)"
+
+#: src/ui/keys.rs:1429
+msgid "Go to the message list"
+msgstr "Přejít na seznam zpráv"
+
+#: src/ui/keys.rs:1431
+msgid "Move through messages (in the message list)"
+msgstr "Procházet zprávy (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1434
+msgid "Message menu (in the message list)"
+msgstr "Nabídka zprávy (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1437
+msgid "Reply to the message (in the message list)"
+msgstr "Odpovědět na zprávu (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1440
+msgid "React to the message (in the message list)"
+msgstr "Reagovat na zprávu (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1443
+msgid "Copy the message (in the message list)"
+msgstr "Kopírovat zprávu (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1446
+msgid "Forward the message (in the message list)"
+msgstr "Přeposlat zprávu (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1449
+msgid "Delete the message for me (in the message list)"
+msgstr "Smazat zprávu u mě (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1453
+msgid "Delete the message for everyone (in the message list)"
+msgstr "Smazat zprávu pro všechny (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1456
+msgid "Go to the replied message (in the message list)"
+msgstr "Přejít na zprávu, na kterou se odpovídá (v seznamu zpráv)"
+
+#: src/ui/keys.rs:1458
+msgid "Scroll the open chat by a page"
+msgstr "Posunout otevřený chat o stránku"
+
+#: src/ui/keys.rs:1461
+msgid "Top / bottom of the open chat (when the input is empty)"
+msgstr "Začátek / konec otevřeného chatu (když je pole prázdné)"
+
+#: src/ui/keys.rs:1464
+msgid "Zoom in / out"
+msgstr "Přiblížit / oddálit"
+
+#: src/ui/keys.rs:1465
+msgid "Reset zoom"
+msgstr "Obnovit původní zvětšení"
+
+#: src/ui/keys.rs:1467
+msgid "Previous / next item in the media viewer"
+msgstr "Předchozí / další položka v prohlížeči médií"
+
+#: src/ui/keys.rs:1470
+msgid "Keyboard shortcuts (? when not typing)"
+msgstr "Klávesové zkratky (? když nepíšete)"
+
+#: src/ui/keys.rs:1473
+msgid "Lock ZapFast (with an app lock password)"
+msgstr "Zamknout ZapFast (heslem zámku aplikace)"
+
+#: src/ui/keys.rs:1476
+msgid "Close the window (ZapFast remains in the tray)"
+msgstr "Zavřít okno (ZapFast zůstane v oznamovací oblasti)"
+
+#: src/privacy.rs:42
+msgctxt "privacy"
+msgid "Last seen"
+msgstr "Naposledy viděn(a)"
+
+#: src/privacy.rs:43
+msgctxt "privacy"
+msgid "Online"
+msgstr "Online"
+
+#: src/privacy.rs:44
+msgctxt "privacy"
+msgid "Profile photo"
+msgstr "Profilová fotografie"
+
+#: src/privacy.rs:45
+msgctxt "privacy"
+msgid "About"
+msgstr "Informace o vás"
+
+#: src/privacy.rs:46
+msgctxt "privacy"
+msgid "Groups"
+msgstr "Skupiny"
+
+#: src/privacy.rs:47
+msgctxt "privacy"
+msgid "Read receipts"
+msgstr "Potvrzení o přečtení"
+
+#: src/privacy.rs:48
+msgctxt "privacy"
+msgid "Calls"
+msgstr "Hovory"
+
+#: src/privacy.rs:58
+msgid "Who can add you to groups."
+msgstr "Kdo vás může přidávat do skupin."
+
+#: src/privacy.rs:60
+msgid "For your whole account. Groups always send them."
+msgstr "Platí pro celý váš účet. Skupiny je odesílají vždy."
+
+#: src/privacy.rs:139
+msgctxt "privacy"
+msgid "Everyone"
+msgstr "Všichni"
+
+#: src/privacy.rs:140
+msgctxt "privacy"
+msgid "My contacts"
+msgstr "Moje kontakty"
+
+#: src/privacy.rs:141
+msgctxt "privacy"
+msgid "My contacts except…"
+msgstr "Moje kontakty kromě…"
+
+#: src/privacy.rs:142
+msgctxt "privacy"
+msgid "Nobody"
+msgstr "Nikdo"
+
+#: src/privacy.rs:143
+msgctxt "privacy"
+msgid "Same as last seen"
+msgstr "Stejně jako naposledy viděn(a)"
+
+#: src/privacy.rs:144
+msgctxt "privacy"
+msgid "Silence unknown callers"
+msgstr "Ztlumit neznámé volající"
+
+#: src/ui/image_editor.rs:190
+msgid "Cancel (Esc)"
+msgstr "Zrušit (Esc)"
+
+#: src/ui/image_editor.rs:203
+#, fuzzy
+msgid "Keep changes"
+msgstr "Opustit kanál"
+
+#: src/ui/image_editor.rs:238
+msgid "Reset"
+msgstr "Obnovit"
+
+#: src/ui/image_editor.rs:247
+msgid "Turn right"
+msgstr "Otočit doprava"
+
+#: src/ui/image_editor.rs:252
+msgid "Turn left"
+msgstr "Otočit doleva"
+
+#: src/ui/image_editor.rs:640
+msgid "Crop"
+msgstr ""
+
+#: src/ui/image_editor.rs:641
+#, fuzzy
+msgid "Pen"
+msgstr "Připnout"
+
+#: src/ui/image_editor.rs:644
+msgid "Highlighter"
+msgstr ""
+
+#: src/ui/image_editor.rs:646
+msgid "Arrow"
+msgstr ""
+
+#: src/ui/image_editor.rs:647
+msgid "Rectangle"
+msgstr ""
+
+#: src/ui/image_editor.rs:648
+msgid "Pixelate"
+msgstr ""
+
+#: src/ui/image_editor.rs:668
+#, fuzzy
+msgid "Yellow"
+msgstr "Žlutá"
+
+#: src/ui/image_editor.rs:672
+msgid "White"
+msgstr ""
+
+#: src/ui/image_editor.rs:673
+msgid "Black"
+msgstr ""
+
+#: src/ui/image_editor.rs:695
+#, fuzzy
+msgid "Thin line"
+msgstr "Online"
+
+#: src/ui/image_editor.rs:700
+msgid "Medium line"
+msgstr ""
+
+#: src/ui/image_editor.rs:705
+#, fuzzy
+msgid "Thick line"
+msgstr "Opět online"
+
+#: src/ui/image_preview.rs:380
+msgid "Close preview (Esc)"
+msgstr "Zavřít náhled (Esc)"
+
+#: src/ui/image_preview.rs:393 src/ui/image_preview.rs:1171
+msgid "Open in another app"
+msgstr "Otevřít v jiné aplikaci"
+
+#: src/ui/image_preview.rs:436
+msgid "Zoom in"
+msgstr "Přiblížit"
+
+#: src/ui/image_preview.rs:446
+msgid "Fit"
+msgstr "Přizpůsobit"
+
+#: src/ui/image_preview.rs:447
+msgid "Show at original size"
+msgstr "Zobrazit v původní velikosti"
+
+#: src/ui/image_preview.rs:453
+msgid "Fit to the window (0)"
+msgstr "Přizpůsobit oknu (0)"
+
+#: src/ui/image_preview.rs:469
+msgid "Zoom out"
+msgstr "Oddálit"
+
+#: src/ui/image_preview.rs:583
+msgid "Show in the chat"
+msgstr "Zobrazit v chatu"
+
+#: src/ui/image_preview.rs:638
+msgid "Show the photo"
+msgstr "Zobrazit fotografii"
+
+#: src/ui/image_preview.rs:642
+msgid "Play motion photo"
+msgstr "Přehrát pohyblivou fotografii"
+
+#: src/ui/image_preview.rs:1278
+msgid "This image could not be displayed in ZapFast."
+msgstr "Tento obrázek se v ZapFastu nepodařilo zobrazit."
+
+#: src/ui/image_preview.rs:1281
+msgid "Open externally"
+msgstr "Otevřít v jiné aplikaci"
+
+#: src/ui/lock.rs:18
+msgid "ZapFast is locked"
+msgstr "ZapFast je uzamčen"
+
+#: src/ui/lock.rs:24
+msgid "Unlinking this computer…"
+msgstr "Odpojuje se tento počítač…"
+
+#: src/ui/lock.rs:53
+msgid "Enter your password to unlock."
+msgstr "Pro odemknutí zadejte heslo."
+
+#: src/ui/lock.rs:62
+msgid "Password"
+msgstr "Heslo"
+
+#: src/ui/lock.rs:80
+#, rust-format
+msgid "Too many wrong passwords. Try again in {seconds} s."
+msgstr "Příliš mnoho chybných hesel. Zkuste to znovu za {seconds} s."
+
+#: src/ui/lock.rs:101
+msgid "Unlock"
+msgstr "Odemknout"
+
+#: src/ui/lock.rs:112
+msgid "Forgot password? Unlink this computer"
+msgstr "Zapomněli jste heslo? Odpojit tento počítač"
+
+#: src/ui/lock.rs:135
+msgid ""
+"Without the password, the only way back in is to unlink. This removes the "
+"device from WhatsApp, deletes the chats stored here, and turns the app lock "
+"off. You can link again with a new code."
+msgstr ""
+"Bez hesla se můžete vrátit pouze odpojením zařízení. Tím se zařízení odebere "
+"z WhatsAppu, smažou se zdejší chaty a vypne se zámek aplikace. Zařízení pak "
+"můžete znovu propojit novým kódem."
+
+#. Translators: the body of a notification that hides who wrote and
+#. what: a message has arrived.
+#: src/notify.rs:512
+msgctxt "notification"
+msgid "New message"
+msgstr "Nová zpráva"
+
+#: src/notify.rs:529
+#, rust-format
+msgid "{sender}: {summary}"
+msgstr "{sender}: {summary}"
+
+#: src/notify.rs:537
+#, rust-format
+msgid "{chat_name} · {account}"
+msgstr "{chat_name} · {account}"
+
+#: src/settings.rs:60
+msgid "Dark"
+msgstr "Tmavý"
+
+#: src/settings.rs:61
+msgid "Light"
+msgstr "Světlý"
+
+#: src/settings.rs:62
+msgid "Follow system"
+msgstr "Podle systému"
+
+#: src/settings.rs:370
+msgid "After 1 minute"
+msgstr "Po 1 minutě"
+
+#: src/settings.rs:371
+msgid "After 15 minutes"
+msgstr "Po 15 minutách"
+
+#: src/settings.rs:372
+msgid "After 1 hour"
+msgstr "Po 1 hodině"
+
+#: src/settings.rs:404
+msgid "Direct messages"
+msgstr "Soukromé zprávy"
+
+#: src/settings.rs:406
+msgid "Direct messages and groups"
+msgstr "Soukromé zprávy a skupiny"
+
+#: src/main.rs:588
+msgid ""
+"ZapFast could not start because the graphics driver does not offer OpenGL "
+"2.1 or newer, which ZapFast needs to draw its window.\n"
+"\n"
+"Install the current driver from the maker of the graphics chip (Intel, AMD "
+"or NVIDIA). The Microsoft Basic Display Adapter, some virtual machines and "
+"some remote desktop sessions offer no usable OpenGL."
+msgstr ""
+"ZapFast se nepodařilo spustit, protože grafický ovladač nenabízí OpenGL 2.1 "
+"ani novější, které ZapFast potřebuje ke kreslení okna.\n"
+"\n"
+"Nainstalujte aktuální ovladač od výrobce grafického čipu (Intel, AMD nebo "
+"NVIDIA). Microsoft Basic Display Adapter, některé virtuální stroje a některé "
+"relace vzdálené plochy žádné použitelné OpenGL nenabízejí."
+
+#: src/main.rs:592
+msgid "ZapFast could not start."
+msgstr "ZapFast se nepodařilo spustit."
+
+#: src/main.rs:599
+#, rust-format
+msgid ""
+"{summary}\n"
+"\n"
+"Details: {details}\n"
+"\n"
+"The log may say more: {log}"
+msgstr ""
+"{summary}\n"
+"\n"
+"Podrobnosti: {details}\n"
+"\n"
+"Více může napovědět log: {log}"
+
+#: src/account.rs:442
+#, rust-format
+msgid "Account {id}"
+msgstr "Účet {id}"
+
+#: src/backend/worker.rs:149
+msgid "Could not encode the sticker"
+msgstr "Nálepku se nepodařilo zakódovat"
+
+#: src/backend/worker.rs:152
+msgid "This picture could not be read"
+msgstr "Tento obrázek se nepodařilo přečíst"
+
+#: src/backend/worker.rs:155
+#, fuzzy
+msgid "This picture is too large to draw on"
+msgstr "Tento obrázek se nepodařilo přečíst"
+
+#: src/backend/worker.rs:157 src/backend/worker.rs:21345
+msgid "A pack needs a name"
+msgstr "Balíček potřebuje název"
+
+#: src/backend/worker.rs:159
+msgid "Missing pack_id. Copy the full signal.art link"
+msgstr "Chybí pack_id. Zkopírujte celý odkaz signal.art"
+
+#: src/backend/worker.rs:163
+msgid "Missing or invalid pack_key. Copy the full signal.art link"
+msgstr "Chybí pack_key nebo je neplatný. Zkopírujte celý odkaz signal.art"
+
+#: src/backend/worker.rs:166
+msgid "The sticker data is incomplete"
+msgstr "Data nálepky jsou neúplná"
+
+#: src/backend/worker.rs:169
+msgid "Could not derive the sticker key"
+msgstr "Klíč nálepky se nepodařilo odvodit"
+
+#: src/backend/worker.rs:172
+msgid "The key does not match this pack"
+msgstr "Klíč k tomuto balíčku nepatří"
+
+#: src/backend/worker.rs:175
+msgid "Could not decrypt the sticker pack"
+msgstr "Balíček nálepek se nepodařilo dešifrovat"
+
+#: src/backend/worker.rs:178
+msgid "The sticker manifest is incomplete"
+msgstr "Manifest nálepek je neúplný"
+
+#: src/backend/worker.rs:181
+msgid "The sticker manifest contains an invalid number"
+msgstr "Manifest nálepek obsahuje neplatné číslo"
+
+#: src/backend/worker.rs:184
+msgid "The sticker manifest contains an unknown field"
+msgstr "Manifest nálepek obsahuje neznámé pole"
+
+#: src/backend/worker.rs:187
+msgid "This pack contains no stickers"
+msgstr "Tento balíček neobsahuje žádné nálepky"
+
+#: src/backend/worker.rs:190
+msgid "No stickers could be read from this pack"
+msgstr "Z tohoto balíčku se nepodařilo přečíst žádné nálepky"
+
+#: src/backend/worker.rs:193
+msgid "Too many sticker packs have this name"
+msgstr "Příliš mnoho balíčků nálepek má tento název"
+
+#: src/backend/worker.rs:198 src/backend/worker.rs:21102
+#, rust-format
+msgid "This picture could not be read: {error}"
+msgstr "Tento obrázek se nepodařilo přečíst: {error}"
+
+#: src/backend/worker.rs:202
+#, rust-format
+msgid "Could not write the picture: {error}"
+msgstr "Obrázek se nepodařilo zapsat: {error}"
+
+#: src/backend/worker.rs:206 src/backend/worker.rs:21349
+#, rust-format
+msgid "Could not open the file: {error}"
+msgstr "Soubor se nepodařilo otevřít: {error}"
+
+#: src/backend/worker.rs:210
+#, rust-format
+msgid "This file is not a sticker archive: {error}"
+msgstr "Tento soubor není archiv nálepek: {error}"
+
+#: src/backend/worker.rs:214
+#, rust-format
+msgid "This is not a sticker pack: {error}"
+msgstr "Toto není balíček nálepek: {error}"
+
+#: src/backend/worker.rs:218
+#, rust-format
+msgid "Could not write the sticker pack: {error}"
+msgstr "Balíček nálepek se nepodařilo zapsat: {error}"
+
+#: src/backend/worker.rs:222
+#, rust-format
+msgid "Could not create the pack folder: {error}"
+msgstr "Složku balíčku se nepodařilo vytvořit: {error}"
+
+#: src/backend/worker.rs:228
+#, rust-format
+msgid "Could not read the Signal certificate: {error}"
+msgstr "Certifikát Signalu se nepodařilo přečíst: {error}"
+
+#: src/backend/worker.rs:233
+#, rust-format
+msgid "signal.art request failed: {error}"
+msgstr "Požadavek na signal.art selhal: {error}"
+
+#: src/backend/worker.rs:239
+#, rust-format
+msgid "Could not read the signal.art response: {error}"
+msgstr "Odpověď ze signal.art se nepodařilo přečíst: {error}"
+
+#: src/backend/worker.rs:260
+msgid "Archive has no parent directory"
+msgstr "Archiv nemá nadřazený adresář"
+
+#: src/backend/worker.rs:264 src/backend/worker.rs:21361
+msgid "The OS keyring could not open ZapFast's archive key"
+msgstr "Klíčenka systému nemohla otevřít klíč archivu ZapFastu"
+
+#: src/backend/worker.rs:268 src/backend/worker.rs:21364
+msgid "Unlock your OS keyring and restart ZapFast"
+msgstr "Odemkněte klíčenku systému a restartujte ZapFast"
+
+#: src/backend/worker.rs:272
+msgid "The archive key in the OS keyring is invalid"
+msgstr "Klíč archivu v klíčence systému je neplatný"
+
+#: src/backend/worker.rs:277
+msgid ""
+"The archive is encrypted but its OS keyring key is missing. Restore the "
+"original keyring; the archive has not been changed"
+msgstr ""
+"Archiv je šifrovaný, ale jeho klíč v klíčence systému chybí. Obnovte původní "
+"klíčenku; archiv nebyl změněn"
+
+#: src/backend/worker.rs:283
+msgid ""
+"Windows Credential Manager is full. Remove entries you no longer need in "
+"Credential Manager and try again"
+msgstr ""
+"Správce pověření systému Windows je plný. Odeberte ve Správci pověření "
+"položky, které už nepotřebujete, a zkuste to znovu"
+
+#: src/backend/worker.rs:288
+msgid "Could not generate an archive key"
+msgstr "Klíč archivu se nepodařilo vytvořit"
+
+#: src/backend/worker.rs:292
+msgid "Could not save the archive key in the OS keyring"
+msgstr "Klíč archivu se nepodařilo uložit do klíčenky systému"
+
+#: src/backend/worker.rs:296
+msgid "Could not verify the saved archive key"
+msgstr "Uložený klíč archivu se nepodařilo ověřit"
+
+#: src/backend/worker.rs:300
+msgid "The OS keyring did not retain the archive key"
+msgstr "Klíčenka systému klíč archivu nezachovala"
+
+#: src/backend/worker.rs:304
+msgid "This build does not support encrypted archives"
+msgstr "Toto sestavení nepodporuje šifrované archivy"
+
+#: src/backend/worker.rs:308
+msgid "The archive could not be unlocked with its OS keyring key"
+msgstr "Archiv se nepodařilo odemknout jeho klíčem z klíčenky systému"
+
+#: src/backend/worker.rs:312
+msgid "Close other programs using the archive before migrating it"
+msgstr "Před migrací archivu zavřete ostatní programy, které ho používají"
+
+#: src/backend/worker.rs:315
+msgid "Archive path is not UTF-8"
+msgstr "Cesta k archivu není v UTF-8"
+
+#: src/backend/worker.rs:319
+msgid "The encrypted archive failed its integrity check"
+msgstr "Šifrovaný archiv neprošel kontrolou integrity"
+
+#: src/backend/worker.rs:323
+msgid "Could not replace the archive with its encrypted copy"
+msgstr "Archiv se nepodařilo nahradit jeho šifrovanou kopií"
+
+#: src/backend/worker.rs:327
+msgid "Could not verify the copied archive key"
+msgstr "Zkopírovaný klíč archivu se nepodařilo ověřit"
+
+#: src/backend/worker.rs:331
+msgid "The OS keyring did not retain the copied archive key"
+msgstr "Klíčenka systému zkopírovaný klíč archivu nezachovala"
+
+#: src/backend/worker.rs:349 src/backend/worker.rs:21260
+msgid "Download timed out"
+msgstr "Stahování vypršelo"
+
+#: src/backend/worker.rs:351
+msgid "This attachment is no longer in the archive"
+msgstr "Tato příloha už v archivu není"
+
+#: src/backend/worker.rs:356
+msgid ""
+"Could not record the downloaded file in the archive. The file has been kept"
+msgstr "Stažený soubor se nepodařilo zaznamenat v archivu. Soubor byl ponechán"
+
+#: src/backend/worker.rs:360
+msgid "Could not create a unique attachment staging file"
+msgstr "Nepodařilo se vytvořit jedinečný dočasný soubor přílohy"
+
+#: src/backend/worker.rs:367
+msgid "Still fetching from your phone. Try again in a moment"
+msgstr ""
+
+#: src/backend/worker.rs:369
+msgid "Upload cancelled"
+msgstr "Nahrávání zrušeno"
+
+#: src/backend/worker.rs:371
+msgid "The application is shutting down"
+msgstr "Aplikace se ukončuje"
+
+#: src/backend/worker.rs:374
+msgid "Could not save the group message recipients"
+msgstr "Příjemce skupinové zprávy se nepodařilo uložit"
+
+#: src/backend/worker.rs:377
+msgid "Clipboard image data is invalid"
+msgstr "Data obrázku ve schránce jsou neplatná"
+
+#: src/backend/worker.rs:380
+msgid "View once is only available for photos"
+msgstr "Jednorázové zobrazení je dostupné jen pro fotografie"
+
+#: src/backend/worker.rs:383
+msgid "Could not attach the reply context"
+msgstr "Kontext odpovědi se nepodařilo připojit"
+
+#: src/backend/worker.rs:1251
+msgid "Archive unlock worker failed"
+msgstr "Odemykání archivu selhalo"
+
+#: src/backend/worker.rs:1273
+#, rust-format
+msgid "Could not set the old archive aside: {error}"
+msgstr "Starý archiv se nepodařilo odložit: {error}"
+
+#: src/backend/worker.rs:1828
+msgid "This link was reset or you are not allowed to join."
+msgstr "Tento odkaz byl obnoven nebo se nesmíte připojit."
+
+#: src/backend/worker.rs:1833
+msgid "This invite link is invalid or has been reset."
+msgstr "Tento pozvánkový odkaz je neplatný nebo byl obnoven."
+
+#: src/backend/worker.rs:1835
+msgid "This invite link has expired."
+msgstr "Platnost tohoto pozvánkového odkazu vypršela."
+
+#: src/backend/worker.rs:1837
+msgid "You are already in this group."
+msgstr "Už v této skupině jste."
+
+#: src/backend/worker.rs:1839
+msgid "This group is full."
+msgstr "Tato skupina je plná."
+
+#: src/backend/worker.rs:1843
+msgid "WhatsApp could not open this invite link. Try again later."
+msgstr "WhatsApp nemohl otevřít tento pozvánkový odkaz. Zkuste to později."
+
+#: src/backend/worker.rs:2663
+msgid "This message is not on this computer"
+msgstr "Tato zpráva není v tomto počítači"
+
+#: src/backend/worker.rs:3950
+#, rust-format
+msgid "Could not open the device store: {error}"
+msgstr "Úložiště zařízení se nepodařilo otevřít: {error}"
+
+#: src/backend/worker.rs:3972
+#, rust-format
+msgid "Could not start WhatsApp: {error}"
+msgstr "WhatsApp se nepodařilo spustit: {error}"
+
+#: src/backend/worker.rs:4271
+msgid ""
+"Couldn't confirm which chats are locked on your phone yet. Chats locked "
+"there may appear until they sync."
+msgstr ""
+"Zatím se nepodařilo potvrdit, které chaty jsou v telefonu uzamčené. Chaty "
+"uzamčené tam se mohou zobrazovat, dokud se nesynchronizují."
+
+#: src/backend/worker.rs:4387
+msgid "Could not refresh deleted messages"
+msgstr "Smazané zprávy se nepodařilo aktualizovat"
+
+#: src/backend/worker.rs:5035
+#, rust-format
+msgid "Could not link by phone number: {}"
+msgstr "Propojení pomocí telefonního čísla se nepodařilo: {}"
+
+#: src/backend/worker.rs:5192
+#, rust-format
+msgid "WhatsApp connection failed ({:?}){detail}"
+msgstr "Připojení k WhatsAppu selhalo ({:?}){detail}"
+
+#: src/backend/worker.rs:5205
+msgid "Another WhatsApp Web session replaced this one"
+msgstr "Tuto relaci nahradila jiná relace WhatsApp Webu"
+
+#: src/backend/worker.rs:5214
+#, rust-format
+msgid "WhatsApp has temporarily blocked this account ({:?})"
+msgstr "WhatsApp tento účet dočasně zablokoval ({:?})"
+
+#: src/backend/worker.rs:5223
+msgid "WhatsApp rejected this version of ZapFast. Update the app"
+msgstr "WhatsApp tuto verzi ZapFastu odmítl. Aktualizujte aplikaci"
+
+#: src/backend/worker.rs:5602
+msgid "Connect to WhatsApp to change your profile."
+msgstr "Chcete-li změnit profil, připojte se k WhatsAppu."
+
+#: src/backend/worker.rs:5625
+#, rust-format
+msgid "Could not change your name: {error}"
+msgstr "Jméno se nepodařilo změnit: {error}"
+
+#: src/backend/worker.rs:5637
+#, rust-format
+msgid "Could not change your About: {error}"
+msgstr "Informace o vás se nepodařilo změnit: {error}"
+
+#: src/backend/worker.rs:7451
+#, rust-format
+msgid "Could not read part of the chat history: {error}"
+msgstr "Část historie chatu se nepodařilo přečíst: {error}"
+
+#: src/backend/worker.rs:8185
+msgid "Your phone did not send older messages. Check that it is online"
+msgstr "Telefon neposlal starší zprávy. Zkontrolujte, zda je online"
+
+#: src/backend/worker.rs:8247
+msgid "This message is no longer in the archive"
+msgstr "Tato zpráva už v archivu není"
+
+#: src/backend/worker.rs:8322
+#, rust-format
+msgid "Could not request older messages from your phone: {error}"
+msgstr "Starší zprávy se nepodařilo vyžádat z telefonu: {error}"
+
+#: src/backend/worker.rs:8498 src/backend/worker.rs:11803
+msgid "This conversation is read-only in ZapFast"
+msgstr "Tato konverzace je ve ZapFastu jen pro čtení"
+
+#: src/backend/worker.rs:8928
+msgid "Could not confirm the deletion. It will be retried after reconnecting"
+msgstr "Smazání se nepodařilo potvrdit. Po opětovném připojení se zkusí znovu"
+
+#: src/backend/worker.rs:8940
+msgid "Send to WhatsApp"
+msgstr "Odeslat do WhatsAppu"
+
+#: src/backend/worker.rs:9100 src/backend/worker.rs:9340
+msgid "Choose a notification sound"
+msgstr "Vyberte zvuk oznámení"
+
+#: src/backend/worker.rs:9122
+msgid "Choose a folder for downloads"
+msgstr "Vyberte složku pro stahování"
+
+#: src/backend/worker.rs:9139
+msgid "Choose a wallpaper image"
+msgstr "Vyberte obrázek pozadí"
+
+#: src/backend/worker.rs:9163
+msgid "Choose a profile picture"
+msgstr "Vyberte profilový obrázek"
+
+#: src/backend/worker.rs:9178 src/backend/worker.rs:9269
+#, rust-format
+msgid "Could not use this picture: {error}"
+msgstr "Tento obrázek nelze použít: {error}"
+
+#: src/backend/worker.rs:9191
+msgid "Connect to WhatsApp to change your profile picture."
+msgstr "Chcete-li změnit profilový obrázek, připojte se k WhatsAppu."
+
+#: src/backend/worker.rs:9214
+#, rust-format
+msgid "Could not change your profile picture: {error}"
+msgstr "Profilový obrázek se nepodařilo změnit: {error}"
+
+#: src/backend/worker.rs:9251 src/backend/worker/new_group.rs:28
+msgid "Choose a group photo"
+msgstr "Vyberte fotku skupiny"
+
+#: src/backend/worker.rs:9409
+msgid "Save attachment"
+msgstr "Uložit přílohu"
+
+#: src/backend/worker.rs:9423
+#, rust-format
+msgid "Saved {}"
+msgstr "Uloženo: {}"
+
+#: src/backend/worker.rs:9436
+#, rust-format
+msgid "Could not save the attachment: {error}"
+msgstr "Přílohu se nepodařilo uložit: {error}"
+
+#: src/backend/worker.rs:9502
+msgid "Save album"
+msgstr "Uložit album"
+
+#: src/backend/worker.rs:9519
+#, rust-format
+msgid "Saved {saved} album attachments"
+msgstr "Uloženo příloh alba: {saved}"
+
+#: src/backend/worker.rs:9527
+#, rust-format
+msgid "{saved} saved; {failed} could not be saved: {names}"
+msgstr "Uloženo: {saved}; nepodařilo se uložit: {failed} ({names})"
+
+#: src/backend/worker.rs:9567
+msgid "Pictures"
+msgstr "Obrázky"
+
+#: src/backend/worker.rs:9635
+#, rust-format
+msgid "Could not make the sticker: {error}"
+msgstr "Nálepku se nepodařilo vytvořit: {error}"
+
+#: src/backend/worker.rs:9696
+msgid "Add a sticker pack"
+msgstr "Přidat balíček nálepek"
+
+#: src/backend/worker.rs:9698
+msgid "Sticker packs"
+msgstr "Balíčky nálepek"
+
+#: src/backend/worker.rs:9730
+#, rust-format
+msgid "Could not save contact: {error}"
+msgstr "Kontakt se nepodařilo uložit: {error}"
+
+#: src/backend/worker.rs:9753
+#, rust-format
+msgid "Added {name} to contacts"
+msgstr "Do kontaktů přidáno: {name}"
+
+#: src/backend/worker.rs:9852 src/backend/worker/stickers.rs:1096
+#, rust-format
+msgid "Added sticker pack \"{name}\""
+msgstr "Přidán balíček nálepek „{name}“"
+
+#: src/backend/worker.rs:9858 src/backend/worker/stickers.rs:1101
+#, rust-format
+msgid "Could not add sticker pack: {error}"
+msgstr "Balíček nálepek se nepodařilo přidat: {error}"
+
+#: src/backend/worker.rs:9940
+msgid "Could not update privacy settings."
+msgstr "Nastavení soukromí se nepodařilo aktualizovat."
+
+#: src/backend/worker.rs:9963 src/backend/worker.rs:9999
+#: src/backend/worker/calls.rs:267 src/backend/worker/calls.rs:342
+#: src/backend/worker/calls.rs:425
+msgid "ZapFast is not connected to WhatsApp"
+msgstr "ZapFast není připojen k WhatsAppu"
+
+#: src/backend/worker.rs:10169
+#, rust-format
+msgid "Could not create the pack: {error}"
+msgstr "Balíček se nepodařilo vytvořit: {error}"
+
+#: src/backend/worker.rs:10253
+msgid "Connect to WhatsApp to delete this chat"
+msgstr "Chcete-li tento chat smazat, připojte se k WhatsAppu"
+
+#: src/backend/worker.rs:10291
+msgid "The phone did not delete this chat. Try again when connected"
+msgstr "Telefon tento chat nesmazal. Zkuste to znovu po připojení"
+
+#: src/backend/worker.rs:10304
+msgid "Connect to WhatsApp to clear this chat"
+msgstr "Chcete-li tento chat vyprázdnit, připojte se k WhatsAppu"
+
+#: src/backend/worker.rs:10318
+msgid "Could not read this chat's messages. Try again"
+msgstr "Zprávy tohoto chatu se nepodařilo přečíst. Zkuste to znovu"
+
+#: src/backend/worker.rs:10356
+msgid "The phone cleared this chat, but ZapFast could not clear it here"
+msgstr "Telefon chat vyprázdnil, ale ZapFast ho tady vyprázdnit nedokázal"
+
+#: src/backend/worker.rs:10366
+msgid "The phone did not clear this chat. Try again when connected"
+msgstr "Telefon tento chat nevyprázdnil. Zkuste to znovu po připojení"
+
+#: src/backend/worker.rs:10531 src/backend/worker.rs:21070
+msgid "Not connected to WhatsApp yet"
+msgstr "Zatím nepřipojeno k WhatsAppu"
+
+#: src/backend/worker.rs:10563
+#, rust-format
+msgid "Could not link by phone number: {error}"
+msgstr "Propojení pomocí telefonního čísla se nepodařilo: {error}"
+
+#: src/backend/worker.rs:10686 src/backend/worker/stickers.rs:1347
+#, rust-format
+msgid "Message not sent: {error}"
+msgstr "Zpráva nebyla odeslána: {error}"
+
+#: src/backend/worker.rs:10958
+#, rust-format
+msgid "A group name can have at most {} characters."
+msgstr "Název skupiny může mít nejvýše {} znaků."
+
+#: src/backend/worker.rs:10967
+msgid "Connect to WhatsApp to change the group's name."
+msgstr "Chcete-li změnit název skupiny, připojte se k WhatsAppu."
+
+#: src/backend/worker.rs:11017
+#, rust-format
+msgid "A group description can have at most {} characters."
+msgstr "Popis skupiny může mít nejvýše {} znaků."
+
+#: src/backend/worker.rs:11031
+msgid "Connect to WhatsApp to change the group's description."
+msgstr "Chcete-li změnit popis skupiny, připojte se k WhatsAppu."
+
+#: src/backend/worker.rs:11069
+msgid "Connect to WhatsApp to change the group's photo."
+msgstr "Chcete-li změnit fotku skupiny, připojte se k WhatsAppu."
+
+#: src/backend/worker.rs:11164
+msgid "Could not rename the group."
+msgstr "Skupinu se nepodařilo přejmenovat."
+
+#: src/backend/worker.rs:11168
+msgid "Could not change the group's description."
+msgstr "Popis skupiny se nepodařilo změnit."
+
+#: src/backend/worker.rs:11172
+msgid "Could not change the group's photo."
+msgstr "Fotku skupiny se nepodařilo změnit."
+
+#: src/backend/worker.rs:11176
+msgid "Could not remove the group's photo."
+msgstr "Fotku skupiny se nepodařilo odebrat."
+
+#: src/backend/worker.rs:11206 src/backend/worker.rs:11233
+msgid "Could not leave the channel."
+msgstr "Kanál se nepodařilo opustit."
+
+#: src/backend/worker.rs:11208 src/backend/worker.rs:11235
+msgid "Could not leave the group."
+msgstr "Skupinu se nepodařilo opustit."
+
+#: src/backend/worker.rs:11664
+msgid "Messages forwarded many times can be forwarded to only one chat"
+msgstr "Zprávy přeposlané mnohokrát lze přeposlat jen do jednoho chatu"
+
+#: src/backend/worker.rs:11670
+#, rust-format
+msgid "Messages can be forwarded to up to {limit} chats at once"
+msgstr "Zprávy lze přeposlat nejvýše do {limit} chatů najednou"
+
+#: src/backend/worker.rs:11853
+msgid ""
+"Not connected to WhatsApp: the rest of the forwarded messages were not sent"
+msgstr "Nepřipojeno k WhatsAppu: zbývající přeposílané zprávy nebyly odeslány"
+
+#: src/backend/worker.rs:11869 src/backend/worker.rs:13127
+#: src/backend/worker.rs:14439
+msgid "This message is not stored on this computer"
+msgstr "Tato zpráva není uložena v tomto počítači"
+
+#: src/backend/worker.rs:11886
+msgid "This message cannot be forwarded"
+msgstr "Tuto zprávu nelze přeposlat"
+
+#: src/backend/worker.rs:11894
+msgid "The original message data is not available to forward"
+msgstr "Původní data zprávy nejsou k přeposlání dostupná"
+
+#: src/backend/worker.rs:11902
+msgid "The original message data could not be read"
+msgstr "Původní data zprávy se nepodařilo přečíst"
+
+#: src/backend/worker.rs:12178
+msgid "Attachment download keys are missing"
+msgstr "Chybí klíče ke stažení přílohy"
+
+#: src/backend/worker.rs:12191
+msgid "This card has no downloadable image"
+msgstr "Tato karta nemá žádný obrázek ke stažení"
+
+#: src/backend/worker.rs:12242
+msgid "This message has no downloadable file"
+msgstr "Tato zpráva nemá žádný soubor ke stažení"
+
+#: src/backend/worker.rs:12488
+msgid "The clip has not arrived"
+msgstr "Klip nedorazil"
+
+#: src/backend/worker.rs:13046 src/backend/worker.rs:13062
+#, rust-format
+msgid "Could not search: {error}"
+msgstr "Hledání se nezdařilo: {error}"
+
+#: src/backend/worker.rs:13094 src/backend/worker.rs:13153
+#, rust-format
+msgid "Could not read the chat: {error}"
+msgstr "Chat se nepodařilo přečíst: {error}"
+
+#: src/backend/worker.rs:13175
+msgid "Could not prepare the message edit"
+msgstr "Úpravu zprávy se nepodařilo připravit"
+
+#: src/backend/worker.rs:13206
+#, rust-format
+msgid "Could not send the edit: {error}"
+msgstr "Úpravu se nepodařilo odeslat: {error}"
+
+#: src/backend/worker.rs:13307
+msgid "Could not read the message's deletion state"
+msgstr "Stav smazání zprávy se nepodařilo přečíst"
+
+#: src/backend/worker.rs:13316
+msgid "Connect to WhatsApp to delete this message"
+msgstr "Chcete-li tuto zprávu smazat, připojte se k WhatsAppu"
+
+#: src/backend/worker.rs:13326
+msgid "Could not clear the pending deletion"
+msgstr "Čekající smazání se nepodařilo zrušit"
+
+#: src/backend/worker.rs:13334
+msgid "Could not read the message to delete"
+msgstr "Zprávu ke smazání se nepodařilo přečíst"
+
+#: src/backend/worker.rs:13343
+msgid "Could not identify the message to delete"
+msgstr "Zprávu ke smazání se nepodařilo určit"
+
+#: src/backend/worker.rs:13356
+msgid "Could not identify the account for this deletion"
+msgstr "Účet pro toto smazání se nepodařilo určit"
+
+#: src/backend/worker.rs:13368
+msgid "Could not save the pending deletion"
+msgstr "Čekající smazání se nepodařilo uložit"
+
+#: src/backend/worker.rs:13419
+msgid "Could not recover pending deletions"
+msgstr "Čekající smazání se nepodařilo obnovit"
+
+#: src/backend/worker.rs:13437
+msgid "Could not recover confirmed deletions"
+msgstr "Potvrzená smazání se nepodařilo obnovit"
+
+#: src/backend/worker.rs:13497
+msgid "Could not identify the account for the confirmed deletion"
+msgstr "Účet pro potvrzené smazání se nepodařilo určit"
+
+#: src/backend/worker.rs:13511
+msgid "Could not save the confirmed deletion for local recovery"
+msgstr "Potvrzené smazání se nepodařilo uložit pro místní obnovu"
+
+#: src/backend/worker.rs:13555
+msgid ""
+"WhatsApp accepted the deletion, but ZapFast could not remove its copy. Local "
+"cleanup is saved for restart or reconnect"
+msgstr ""
+"WhatsApp smazání přijal, ale ZapFast nedokázal odstranit svou kopii. Místní "
+"úklid je uložen pro restart nebo opětovné připojení"
+
+#: src/backend/worker.rs:13583 src/backend/worker.rs:13617
+#, rust-format
+msgid "Could not delete the message for everyone: {error}"
+msgstr "Zprávu se nepodařilo smazat pro všechny: {error}"
+
+#: src/backend/worker.rs:13870
+#, rust-format
+msgid "Could not send the file: {error}"
+msgstr "Soubor se nepodařilo odeslat: {error}"
+
+#: src/backend/worker.rs:13975
+#, rust-format
+msgid "Could not send the picture: {error}"
+msgstr "Obrázek se nepodařilo odeslat: {error}"
+
+#: src/backend/worker.rs:14042
+#, rust-format
+msgid "Could not send the voice message: {error}"
+msgstr "Hlasovou zprávu se nepodařilo odeslat: {error}"
+
+#: src/backend/worker.rs:14142
+#, rust-format
+msgid "Could not send the GIF: {error}"
+msgstr "GIF se nepodařilo odeslat: {error}"
+
+#: src/backend/worker.rs:14207
+msgid "Could not encode the attachment"
+msgstr "Přílohu se nepodařilo zakódovat"
+
+#: src/backend/worker.rs:14218
+#, fuzzy
+msgid "Could not save the message, so it was not sent"
+msgstr "Zprávu ke smazání se nepodařilo přečíst"
+
+#: src/backend/worker.rs:14380
+msgid ""
+"Could not send the reaction. If this is an old announcement, choose Reload "
+"earlier messages on a newer message and try again."
+msgstr ""
+
+#: src/backend/worker.rs:14383
+#, fuzzy
+msgid "Could not send the reaction."
+msgstr "Úpravu se nepodařilo odeslat: {error}"
+
+#: src/backend/worker.rs:16160
+msgid "Only admins can change this group's name and photo."
+msgstr "Název a fotku této skupiny mohou měnit jen správci."
+
+#: src/backend/worker.rs:16677
+msgid "GIF search needs a GIPHY API key."
+msgstr "Hledání GIFů vyžaduje klíč API GIPHY."
+
+#: src/backend/worker.rs:16700 src/backend/worker.rs:16714
+#, rust-format
+msgid "GIPHY request failed: {error}"
+msgstr "Požadavek na GIPHY selhal: {error}"
+
+#: src/backend/worker.rs:16707
+#, rust-format
+msgid "GIPHY rejected the API key (error {code})."
+msgstr "GIPHY odmítl klíč API (chyba {code})."
+
+#: src/backend/worker.rs:16721
+#, rust-format
+msgid "Invalid GIPHY response: {error}"
+msgstr "Neplatná odpověď GIPHY: {error}"
+
+#: src/backend/worker.rs:16731
+#, rust-format
+msgid "GIPHY: {message}"
+msgstr "GIPHY: {message}"
+
+#: src/backend/worker/calls.rs:259
+msgid "Calls are one to one only"
+msgstr "Hovory jsou možné jen jeden na jednoho"
+
+#: src/backend/worker/calls.rs:312 src/backend/worker/calls.rs:387
+#, rust-format
+msgid "The call could not be started: {error}"
+msgstr "Hovor se nepodařilo zahájit: {error}"
+
+#: src/backend/worker/calls.rs:460 src/backend/worker/calls.rs:714
+#, rust-format
+msgid "The call link could not be joined: {error}"
+msgstr "K hovoru přes odkaz se nepodařilo připojit: {error}"
+
+#: src/backend/worker/calls.rs:518
+#, rust-format
+msgid "The call could not be answered: {error}"
+msgstr "Hovor se nepodařilo přijmout: {error}"
+
+#: src/backend/worker/calls.rs:1576
+#, rust-format
+msgid "The call could not be started: {detail}"
+msgstr "Hovor se nepodařilo zahájit: {detail}"
+
+#: src/backend/worker/chat_export.rs:13
+msgid "The archive is unavailable"
+msgstr "Archiv není dostupný"
+
+#: src/backend/worker/chat_export.rs:16
+msgid "This chat is no longer available"
+msgstr "Tento chat už není dostupný"
+
+#: src/backend/worker/chat_export.rs:19
+msgid "Locked chats cannot be exported"
+msgstr "Uzamčené chaty nelze exportovat"
+
+#: src/backend/worker/chat_export.rs:22 src/backend/worker/chat_export.rs:224
+msgid "Choose an export folder"
+msgstr "Vyberte složku pro export"
+
+#: src/backend/worker/chat_export.rs:25
+msgid "This chat is no longer available for export"
+msgstr "Tento chat už nelze exportovat"
+
+#: src/backend/worker/chat_export.rs:28
+msgid "An archived message could not be read"
+msgstr "Archivovanou zprávu se nepodařilo přečíst"
+
+#: src/backend/worker/chat_export.rs:33
+msgid "An attachment could not be read; try exporting without attachments"
+msgstr "Přílohu se nepodařilo přečíst; zkuste export bez příloh"
+
+#: src/backend/worker/chat_export.rs:38
+msgid "An attachment is not a regular file"
+msgstr "Příloha není běžný soubor"
+
+#: src/backend/worker/chat_export.rs:40 src/backend/worker/chat_export.rs:209
+msgid "Export cancelled"
+msgstr "Export zrušen"
+
+#: src/backend/worker/chat_export.rs:77
+msgid "The export stopped unexpectedly"
+msgstr "Export se neočekávaně zastavil"
+
+#: src/backend/worker/chat_export.rs:86
+msgid "Export cancellation is pending while storage finishes responding"
+msgstr "Zrušení exportu čeká, než úložiště dokončí odpověď"
+
+#: src/backend/worker/chat_export.rs:132
+msgid "This chat is not available for export"
+msgstr "Tento chat není k exportu dostupný"
+
+#: src/backend/worker/chat_export.rs:151 src/ui/chat_export.rs:14
+msgid "Export chat"
+msgstr "Exportovat chat"
+
+#: src/backend/worker/chat_export.rs:155
+msgid "Chat with attachments"
+msgstr "Chat s přílohami"
+
+#: src/backend/worker/chat_export.rs:157
+msgid "Text file"
+msgstr "Textový soubor"
+
+#: src/backend/worker/chat_export.rs:233
+msgid "Choose a folder outside ZapFast's application data"
+msgstr "Vyberte složku mimo aplikační data ZapFastu"
+
+#: src/backend/worker/device_store.rs:21
+msgid "Device store compatibility task failed"
+msgstr "Úloha kompatibility úložiště zařízení selhala"
+
+#: src/backend/worker/device_store.rs:25
+msgid "Could not open the device store"
+msgstr "Úložiště zařízení se nepodařilo otevřít"
+
+#: src/backend/worker/group_invites.rs:56
+#, fuzzy
+msgid "This group invite is unavailable."
+msgstr "Archiv není dostupný"
+
+#: src/backend/worker/group_invites.rs:94
+#, fuzzy
+msgid "This group invite has expired."
+msgstr "Platnost tohoto pozvánkového odkazu vypršela."
+
+#: src/backend/worker/interactive/replies.rs:254
+msgid ""
+"This option is unavailable in ZapFast. Open the message in WhatsApp Web or "
+"on your phone."
+msgstr ""
+"Tato možnost není ve ZapFastu dostupná. Otevřete zprávu ve WhatsApp Webu "
+"nebo v telefonu."
+
+#: src/backend/worker/polls.rs:419
+msgid "Polls cannot be sent to this chat."
+msgstr "Do tohoto chatu nelze odesílat ankety."
+
+#: src/backend/worker/polls.rs:424
+msgid "Poll creation in disappearing-message chats is not supported yet."
+msgstr ""
+"Vytváření anket v chatech s mizejícími zprávami zatím není podporováno."
+
+#: src/backend/worker/polls.rs:459
+msgid "Could not load the group recipients"
+msgstr "Příjemce skupiny se nepodařilo načíst"
+
+#: src/backend/worker/polls.rs:485
+msgid "Could not send the poll. Please try again."
+msgstr "Anketu se nepodařilo odeslat. Zkuste to prosím znovu."
+
+#: src/backend/worker/polls.rs:526
+msgid "The account changed while the poll was being sent."
+msgstr "Účet se změnil během odesílání ankety."
+
+#: src/backend/worker/polls.rs:570
+msgid "The poll was sent, but its voting key could not be saved."
+msgstr "Anketa byla odeslána, ale její klíč k hlasování se nepodařilo uložit."
+
+#: src/backend/worker/polls.rs:626
+msgid "This poll is not ready for voting. Reconnect and try again."
+msgstr ""
+"Tato anketa ještě není připravena k hlasování. Připojte se znovu a zkuste to "
+"znovu."
+
+#: src/backend/worker/polls.rs:644
+msgid "Could not send your vote. Please try again."
+msgstr "Hlas se nepodařilo odeslat. Zkuste to prosím znovu."
+
+#: src/backend/worker/polls.rs:703
+msgid "Your vote was sent, but could not be saved locally."
+msgstr "Hlas byl odeslán, ale nepodařilo se ho uložit místně."
+
+#: src/backend/worker/statuses.rs:291
+msgid "Your status audience has not reached this device yet"
+msgstr "Okruh příjemců vašeho stavu zatím do tohoto zařízení nedorazil"
+
+#: src/backend/worker/statuses.rs:296
+msgid "No contacts to share the status with"
+msgstr "Nejsou žádné kontakty, se kterými lze stav sdílet"
+
+#: src/backend/worker/statuses.rs:336
+msgid "Your status audience names someone this device does not know yet"
+msgstr ""
+"Okruh příjemců vašeho stavu obsahuje někoho, koho toto zařízení zatím nezná"
+
+#: src/backend/worker/statuses.rs:534
+msgid "Choose a picture for your status"
+msgstr "Vyberte obrázek pro svůj stav"
+
+#: src/backend/worker/stickers.rs:95
+msgid "This pack has no stickers"
+msgstr "Tento balíček nemá žádné nálepky"
+
+#: src/backend/worker/stickers.rs:103
+msgid "Could not draw the pack's cover"
+msgstr "Obálku balíčku se nepodařilo vykreslit"
+
+#: src/backend/worker/stickers.rs:139
+msgid "Could not build the pack message"
+msgstr "Zprávu s balíčkem se nepodařilo sestavit"
+
+#: src/backend/worker/stickers.rs:487
+#, rust-format
+msgid "Could not add to favorites: {error}"
+msgstr "Do oblíbených se nepodařilo přidat: {error}"
+
+#: src/backend/worker/stickers.rs:996
+msgid "This sticker pack is no longer available"
+msgstr "Tento balíček nálepek už není dostupný"
+
+#: src/backend/worker/stickers.rs:1027
+msgid "Connect to WhatsApp to open this sticker pack"
+msgstr "Chcete-li otevřít tento balíček nálepek, připojte se k WhatsAppu"
+
+#: src/backend/worker/stickers.rs:1047
+#, rust-format
+msgid "Could not download the sticker pack: {error}"
+msgstr "Balíček nálepek se nepodařilo stáhnout: {error}"
+
+#: src/backend/worker/stickers.rs:1152
+#, rust-format
+msgid "Could not send the sticker pack: {error}"
+msgstr "Balíček nálepek se nepodařilo odeslat: {error}"
+
+#: src/backend/worker/stickers.rs:1370
+#, rust-format
+msgid "Could not send the sticker: {error}"
+msgstr "Nálepku se nepodařilo odeslat: {error}"
+
+#: src/opener.rs:83
+#, rust-format
+msgid "Could not open {path}: {error}. Open it from its folder instead."
+msgstr ""
+"{path} se nepodařilo otevřít: {error}. Otevřete ho raději z jeho složky."
+
+#: src/ui/accounts.rs:39
+msgid "Switch account"
+msgstr "Přepnout účet"
+
+#: src/ui/accounts.rs:121
+msgid "Not linked"
+msgstr "Nepřipojeno"
+
+#: src/ui/accounts.rs:211 src/ui/accounts.rs:329
+msgid "Mute notifications"
+msgstr "Ztlumit oznámení"
+
+#: src/ui/accounts.rs:327
+msgid "Unmute notifications"
+msgstr "Zapnout oznámení"
+
+#: src/ui/accounts.rs:343
+#, rust-format
+msgid "{count} unread chats"
+msgstr "Nepřečtené chaty: {count}"
+
+#: src/ui/accounts.rs:349
+msgid "notifications muted"
+msgstr "oznámení jsou ztlumena"
+
+#: src/ui/accounts.rs:383
+msgid "Use another account"
+msgstr "Použít jiný účet"
+
+#: src/ui/info.rs:61
+msgid "Media, links and docs"
+msgstr "Média, odkazy a dokumenty"
+
+#: src/ui/info.rs:333
+msgid "Community info"
+msgstr "Informace o komunitě"
+
+#: src/ui/info.rs:335
+msgid "Group info"
+msgstr "Informace o skupině"
+
+#: src/ui/info.rs:337
+msgid "Channel info"
+msgstr "Informace o kanálu"
+
+#: src/ui/info.rs:339
+msgid "Contact info"
+msgstr "Informace o kontaktu"
+
+#: src/ui/info.rs:397 src/ui/info.rs:2573
+msgid "View photo"
+msgstr "Zobrazit fotografii"
+
+#: src/ui/info.rs:428
+msgid "Edit group name"
+msgstr "Upravit název skupiny"
+
+#: src/ui/info.rs:535 src/ui/info.rs:2808
+msgid "Save name (Enter)"
+msgstr "Uložit název (Enter)"
+
+#: src/ui/info.rs:560 src/ui/info.rs:697 src/ui/info.rs:2405
+msgid "Saving…"
+msgstr "Ukládání…"
+
+#: src/ui/info.rs:588
+msgid "Muted"
+msgstr "Ztlumeno"
+
+#: src/ui/info.rs:590
+#, rust-format
+msgid "Muted until {}"
+msgstr "Ztlumeno do {}"
+
+#: src/ui/info.rs:732
+msgid "Add group description"
+msgstr "Přidat popis skupiny"
+
+#: src/ui/info.rs:742
+msgid "Description"
+msgstr "Popis"
+
+#: src/ui/info.rs:753
+msgid "Edit group description"
+msgstr "Upravit popis skupiny"
+
+#: src/ui/info.rs:771
+#, fuzzy
+msgid "Read more"
+msgstr "Načíst další"
+
+#: src/ui/info.rs:802 src/ui/info.rs:2350
+msgid "Group permissions"
+msgstr "Oprávnění skupiny"
+
+#: src/ui/info.rs:866
+msgid "Rename"
+msgstr "Přejmenovat"
+
+#: src/ui/info.rs:868
+msgid "Add to contacts"
+msgstr "Přidat do kontaktů"
+
+#: src/ui/info.rs:907
+msgid "Pin"
+msgstr "Připnout"
+
+#: src/ui/info.rs:1155
+#, rust-format
+msgid "Options for {name}"
+msgstr "Možnosti pro {name}"
+
+#: src/ui/info.rs:1205
+msgid "Group admin"
+msgstr "Správce skupiny"
+
+#: src/ui/info.rs:1266
+#, rust-format
+msgid "Members ({})"
+msgstr "Členové ({})"
+
+#: src/ui/info.rs:1271 src/ui/new_group.rs:150
+msgid "Add members"
+msgstr "Přidat členy"
+
+#: src/ui/info.rs:1298 src/ui/info.rs:1512
+#, fuzzy, rust-format
+msgid "View all ({} more)"
+msgid_plural "View all ({} more)"
+msgstr[0] "Videohovor s {name}"
+msgstr[1] "Videohovor s {name}"
+msgstr[2] "Videohovor s {name}"
+
+#: src/ui/info.rs:1332
+#, fuzzy
+msgid "Members"
+msgstr "Členové ({})"
+
+#: src/ui/info.rs:1440
+#, rust-format
+msgid "{} group in common"
+msgid_plural "{} groups in common"
+msgstr[0] "{} společná skupina"
+msgstr[1] "{} společné skupiny"
+msgstr[2] "{} společných skupin"
+
+#: src/ui/info.rs:1599
+#, rust-format
+msgid "{}+"
+msgstr "{}+"
+
+#: src/ui/info.rs:1653
+msgid "Could not list the media."
+msgstr "Média se nepodařilo načíst."
+
+#: src/ui/info.rs:1773
+msgid "No media"
+msgstr "Žádná média"
+
+#: src/ui/info.rs:1776
+msgid "Photos and videos shared in this chat will show here."
+msgstr "Zde se zobrazí fotografie a videa sdílená v tomto chatu."
+
+#: src/ui/info.rs:1950
+msgid "No documents"
+msgstr "Žádné dokumenty"
+
+#: src/ui/info.rs:1951
+msgid "Files shared in this chat will show here."
+msgstr "Zde se zobrazí soubory sdílené v tomto chatu."
+
+#: src/ui/info.rs:1991
+msgid "No links"
+msgstr "Žádné odkazy"
+
+#: src/ui/info.rs:1992
+msgid "Links shared in this chat will show here."
+msgstr "Zde se zobrazí odkazy sdílené v tomto chatu."
+
+#: src/ui/info.rs:2075
+msgid "Only the newest items are listed."
+msgstr "Zobrazují se pouze nejnovější položky."
+
+#: src/ui/info.rs:2091
+msgctxt "info tab"
+msgid "Media"
+msgstr "Média"
+
+#: src/ui/info.rs:2092
+msgctxt "info tab"
+msgid "Docs"
+msgstr "Dokumenty"
+
+#: src/ui/info.rs:2093
+msgctxt "info tab"
+msgid "Links"
+msgstr "Odkazy"
+
+#: src/ui/info.rs:2219
+msgid "Invite via link"
+msgstr "Pozvat pomocí odkazu"
+
+#: src/ui/info.rs:2229
+msgid "Getting the link…"
+msgstr "Získává se odkaz…"
+
+#: src/ui/info.rs:2329
+msgid "Make group admin"
+msgstr "Udělat správcem skupiny"
+
+#: src/ui/info.rs:2333
+msgid "Dismiss as admin"
+msgstr "Odebrat roli správce"
+
+#: src/ui/info.rs:2337
+msgid "Remove from group"
+msgstr "Odebrat ze skupiny"
+
+#: src/ui/info.rs:2389
+msgid "Admins can:"
+msgstr "Správci mohou:"
+
+#: src/ui/info.rs:2391
+msgid "Members can:"
+msgstr "Členové mohou:"
+
+#: src/ui/info.rs:2566
+msgid "Change group photo"
+msgstr "Změnit fotografii skupiny"
+
+#: src/ui/info.rs:2574 src/ui/new_group.rs:390
+msgid "Change photo"
+msgstr "Změnit fotografii"
+
+#: src/ui/info.rs:2575 src/ui/new_group.rs:391
+msgid "Remove photo"
+msgstr "Odebrat fotografii"
+
+#: src/ui/info.rs:2676
+msgid "Group description"
+msgstr "Popis skupiny"
+
+#: src/ui/info.rs:2718
+msgid "Save description"
+msgstr "Uložit popis"
+
+#: src/ui/info.rs:2762
+msgid "Group name"
+msgstr "Název skupiny"
+
+#: src/ui/info.rs:2820
+msgid "Cancel (Escape)"
+msgstr "Zrušit (Escape)"
+
+#: src/ui/login.rs:17
+msgid "A native WhatsApp client."
+msgstr "Nativní klient WhatsAppu."
+
+#: src/ui/login.rs:93 src/ui/mod.rs:626
+msgid "Connecting to WhatsApp…"
+msgstr "Připojování k WhatsAppu…"
+
+#: src/ui/login.rs:100
+msgid "Linked. Waiting for your chats…"
+msgstr "Propojeno. Čeká se na vaše chaty…"
+
+#: src/ui/login.rs:109
+msgid "This computer was unlinked from your phone. Requesting a new code."
+msgstr "Tento počítač byl odpojen od telefonu. Žádá se o nový kód."
+
+#: src/ui/login.rs:118
+msgid "Requesting a new code…"
+msgstr "Žádá se o nový kód…"
+
+#: src/ui/login.rs:147
+msgid "Start over…"
+msgstr "Začít znovu…"
+
+#: src/ui/login.rs:165
+#, rust-format
+msgid "Requesting a code for +{phone}…"
+msgstr "Žádá se o kód pro +{phone}…"
+
+#: src/ui/login.rs:174
+msgid "Waiting for a code from WhatsApp…"
+msgstr "Čeká se na kód od WhatsAppu…"
+
+#: src/ui/login.rs:185
+msgid "Unofficial client. Using it may be against WhatsApp's terms of service."
+msgstr ""
+"Neoficiální klient. Jeho používání může být v rozporu s podmínkami služby "
+"WhatsApp."
+
+#: src/ui/login.rs:211
+msgid "Link this computer"
+msgstr "Propojit tento počítač"
+
+#: src/ui/login.rs:225 src/ui/login.rs:281
+msgid "Open WhatsApp on your phone"
+msgstr "Otevřete WhatsApp v telefonu"
+
+#: src/ui/login.rs:226 src/ui/login.rs:282
+msgid "Tap Menu or Settings, then Linked devices"
+msgstr "Klepněte na Nabídka nebo Nastavení a poté na Propojená zařízení"
+
+#: src/ui/login.rs:227
+msgid "Tap Link a device and point the phone at this code"
+msgstr "Klepněte na Propojit zařízení a namiřte telefon na tento kód"
+
+#: src/ui/login.rs:244
+msgid "Link with phone number instead"
+msgstr "Místo toho propojit pomocí telefonního čísla"
+
+#: src/ui/login.rs:259
+msgid "Enter this code on your phone"
+msgstr "Zadejte tento kód v telefonu"
+
+#: src/ui/login.rs:264
+#, rust-format
+msgid "for +{phone}"
+msgstr "pro +{phone}"
+
+#: src/ui/login.rs:285
+msgid "Tap Link a device, then Link with phone number instead"
+msgstr ""
+"Klepněte na Propojit zařízení a poté na Propojit pomocí telefonního čísla"
+
+#: src/ui/rail.rs:369
+msgid "Show the chat list (Ctrl+B)"
+msgstr "Zobrazit seznam chatů (Ctrl+B)"
+
+#: src/ui/rail.rs:443
+msgid "Unread in every account"
+msgstr "Nepřečtené ve všech účtech"
+
+#: src/ui/rail.rs:449
+msgid "Starred messages"
+msgstr "Označené zprávy"
+
+#: src/ui/rail.rs:463
+msgid "Locked"
+msgstr "Uzamčené"
+
+#: src/ui/rail.rs:468
+msgid "Close settings (Ctrl+,)"
+msgstr "Zavřít nastavení (Ctrl+,)"
+
+#: src/ui/rail.rs:470
+msgid "Settings (Ctrl+,)"
+msgstr "Nastavení (Ctrl+,)"
+
+#: src/ui/rail.rs:555
+#, fuzzy
+msgid "Mark all as read"
+msgstr "Označit jako přečtené"
+
+#: src/ui/mod.rs:582
+#, rust-format
+msgid "Drop to send to {name}"
+msgstr "Přetažením odešlete uživateli {name}"
+
+#: src/ui/mod.rs:603
+#, rust-format
+msgid "Loading chat history… {percent}%"
+msgstr "Načítá se historie chatu… {percent} %"
+
+#: src/ui/mod.rs:606
+msgid "Loading chat history…"
+msgstr "Načítá se historie chatu…"
+
+#: src/ui/mod.rs:616
+#, rust-format
+msgid "ZapFast {version} is available"
+msgstr "Je dostupný ZapFast {version}"
+
+#: src/ui/mod.rs:633
+#, rust-format
+msgid "Offline ({reason}). Reconnecting…"
+msgstr "Offline ({reason}). Probíhá opětovné připojení…"
+
+#: src/ui/mod.rs:648
+msgid "Not linked to a phone"
+msgstr "Není propojeno s telefonem"
+
+#: src/ui/mod.rs:690
+msgid "Update"
+msgstr "Aktualizovat"
+
+#: src/ui/mod.rs:820
+msgid "Dismiss"
+msgstr "Zavřít"
+
+#: src/ui/mod.rs:835
+msgid "Copy this message"
+msgstr "Zkopírovat tuto zprávu"
+
+#: src/ui/mod.rs:1035
+msgid "Minimize"
+msgstr "Minimalizovat"
+
+#: src/ui/mod.rs:1036
+msgid "Maximize"
+msgstr "Maximalizovat"
+
+#: src/ui/mod.rs:1037
+msgid "Restore"
+msgstr "Obnovit"
+
+#: src/ui/new_group.rs:112
+msgctxt "add group members"
+msgid "Add"
+msgstr "Přidat"
+
+#: src/ui/new_group.rs:116
+msgid "Choose at least one person"
+msgstr "Vyberte alespoň jednu osobu"
+
+#: src/ui/new_group.rs:152
+msgid "Add group members"
+msgstr "Přidat členy skupiny"
+
+#: src/ui/new_group.rs:220
+#, rust-format
+msgid "Remove {name}"
+msgstr "Odebrat {name}"
+
+#: src/ui/new_group.rs:340
+msgid "Creating the group…"
+msgstr "Vytváří se skupina…"
+
+#: src/ui/new_group.rs:389
+msgid "Add group photo"
+msgstr "Přidat fotografii skupiny"
+
+#: src/ui/new_group.rs:420
+msgid "Group name (required)"
+msgstr "Název skupiny (povinný)"
+
+#: src/ui/new_group.rs:520
+#, rust-format
+msgid "{count} member besides you"
+msgid_plural "{count} members besides you"
+msgstr[0] "{count} člen kromě vás"
+msgstr[1] "{count} členové kromě vás"
+msgstr[2] "{count} členů kromě vás"
+
+#: src/group_admin.rs:60
+msgid "Edit group settings"
+msgstr "Upravit nastavení skupiny"
+
+#: src/group_admin.rs:61
+msgid "Send new messages"
+msgstr "Odesílat nové zprávy"
+
+#: src/group_admin.rs:62
+msgid "Add other members"
+msgstr "Přidávat další členy"
+
+#: src/group_admin.rs:63
+msgid "Approve new members"
+msgstr "Schvalovat nové členy"
+
+#: src/group_admin.rs:73
+msgid "Change the group's name, photo, description and disappearing messages."
+msgstr "Měnit název a fotografii skupiny, její popis a mizející zprávy."
+
+#: src/group_admin.rs:75
+msgid "Write in the group."
+msgstr "Psát do skupiny."
+
+#: src/group_admin.rs:76
+msgid "Add people to the group."
+msgstr "Přidávat lidi do skupiny."
+
+#: src/group_admin.rs:79
+msgid "When turned on, admins must approve anyone who wants to join."
+msgstr "Je-li zapnuto, správci musí schválit každého, kdo se chce připojit."
+
+#: src/group_admin.rs:216
+msgid "Connect to WhatsApp to change the group."
+msgstr "Pro změnu skupiny se připojte k WhatsAppu."
+
+#: src/group_admin.rs:217
+msgid "WhatsApp did not answer in time. Try again."
+msgstr "WhatsApp včas neodpověděl. Zkuste to znovu."
+
+#: src/group_admin.rs:218
+msgid "Only group admins can do that."
+msgstr "Tuto akci mohou provést pouze správci skupiny."
+
+#: src/group_admin.rs:219
+msgid "Too many changes at once. Try again later."
+msgstr "Příliš mnoho změn najednou. Zkuste to později."
+
+#: src/group_admin.rs:220
+msgid "Could not change the group. Try again."
+msgstr "Skupinu se nepodařilo změnit. Zkuste to znovu."
+
+#: src/group_admin.rs:228
+msgid "Connect to WhatsApp to see the invite link."
+msgstr "Pro zobrazení odkazu s pozvánkou se připojte k WhatsAppu."
+
+#: src/group_admin.rs:229
+msgid "Only group admins can see the invite link."
+msgstr "Odkaz s pozvánkou mohou zobrazit pouze správci skupiny."
+
+#: src/group_admin.rs:230
+msgid "Could not get the invite link."
+msgstr "Odkaz s pozvánkou se nepodařilo získat."
+
+#: src/group_admin.rs:291
+#, rust-format
+msgid ""
+"{names} could not be added to the group. Their privacy settings may not "
+"allow it. You can send them the invite link."
+msgstr ""
+"{names} se nepodařilo přidat do skupiny. Jejich nastavení soukromí to možná "
+"neumožňuje. Můžete jim poslat odkaz s pozvánkou."
+
+#: src/group_admin.rs:295
+#, rust-format
+msgid "{names} left the group recently and cannot be added back yet."
+msgstr "{names} nedávno skupinu opustil(a) a zatím jej nelze znovu přidat."
+
+#: src/group_admin.rs:297
+#, rust-format
+msgid "The group is full. {names} could not be added."
+msgstr "Skupina je plná. {names} se nepodařilo přidat."
+
+#: src/group_admin.rs:298
+#, rust-format
+msgid "{names} could not be added to the group."
+msgstr "{names} se nepodařilo přidat do skupiny."
+
+#: src/group_admin.rs:308
+#, rust-format
+msgid "{name} is now a group admin."
+msgstr "{name} je nyní správcem skupiny."
+
+#: src/group_admin.rs:309
+#, rust-format
+msgid "{name} is no longer a group admin."
+msgstr "{name} už není správcem skupiny."
+
+#: src/group_admin.rs:310
+#, rust-format
+msgid "{name} was removed from the group."
+msgstr "{name} byl(a) odebrán(a) ze skupiny."
+
+#: src/ui/polls.rs:40
+msgid "Question"
+msgstr "Otázka"
+
+#: src/ui/polls.rs:53
+msgid "Ask a question"
+msgstr "Položit otázku"
+
+#: src/ui/polls.rs:68
+msgid "Answers"
+msgstr "Odpovědi"
+
+#: src/ui/polls.rs:91
+#, rust-format
+msgid "Answer {index}"
+msgstr "Odpověď {index}"
+
+#: src/ui/polls.rs:111
+msgid "Remove answer"
+msgstr "Odebrat odpověď"
+
+#: src/ui/polls.rs:128
+msgid "Add answer"
+msgstr "Přidat odpověď"
+
+#: src/ui/polls.rs:140
+msgid "Allow multiple answers"
+msgstr "Povolit více odpovědí"
+
+#: src/ui/polls.rs:167
+msgid "Sending…"
+msgstr "Odesílání…"
+
+#: src/ui/polls.rs:169
+msgid "Send poll"
+msgstr "Odeslat anketu"
+
+#: src/ui/polls.rs:219
+msgid "Select one answer"
+msgstr "Vyberte jednu odpověď"
+
+#: src/ui/polls.rs:221
+msgid "Select answers"
+msgstr "Vyberte odpovědi"
+
+#: src/ui/polls.rs:323
+msgid "Sending vote…"
+msgstr "Odesílá se hlas…"
+
+#: src/ui/polls.rs:327
+msgid "Waiting for your phone · earlier votes may be missing"
+msgstr "Čeká se na telefon · starší hlasy mohou chybět"
+
+#: src/ui/polls.rs:330
+msgid "Loading earlier votes from your phone…"
+msgstr "Načítají se starší hlasy z telefonu…"
+
+#: src/ui/polls.rs:332
+msgid "Earlier votes have not been loaded yet"
+msgstr "Starší hlasy zatím nebyly načteny"
+
+#: src/ui/polls.rs:334
+#, rust-format
+msgid "{} voter"
+msgid_plural "{} voters"
+msgstr[0] "{} hlasující"
+msgstr[1] "{} hlasující"
+msgstr[2] "{} hlasujících"
+
+#: src/ui/polls.rs:353
+msgid "Voting key unavailable · use your phone"
+msgstr "Hlasovací klíč není dostupný · použijte telefon"
+
+#: src/ui/polls.rs:360
+msgid "Reconnect to vote"
+msgstr "Pro hlasování se znovu připojte"
+
+#: src/ui/polls.rs:403 src/ui/polls.rs:432
+msgid "Show votes"
+msgstr "Zobrazit hlasy"
+
+#: src/ui/polls.rs:459
+msgid "Poll results"
+msgstr "Výsledky ankety"
+
+#: src/ui/polls.rs:486
+msgid "This poll is no longer available."
+msgstr "Tato anketa už není dostupná."
+
+#: src/ui/polls.rs:507
+msgid "Earlier votes may still be missing. Results update as they arrive."
+msgstr ""
+"Některé starší hlasy mohou stále chybět. Výsledky se aktualizují s jejich "
+"načítáním."
+
+#: src/ui/polls.rs:539
+#, rust-format
+msgid "{} vote"
+msgid_plural "{} votes"
+msgstr[0] "{} hlas"
+msgstr[1] "{} hlasy"
+msgstr[2] "{} hlasů"
+
+#: src/ui/polls.rs:583
+msgid "Participant details are not available yet"
+msgstr "Podrobnosti o účastnících zatím nejsou dostupné"
+
+#: src/ui/update.rs:25 src/ui/update.rs:38
+msgid "Update ZapFast"
+msgstr "Aktualizovat ZapFast"
+
+#: src/ui/update.rs:49
+msgid "Close update"
+msgstr "Zavřít aktualizaci"
+
+#: src/ui/update.rs:63
+msgid "Release notes"
+msgstr "Poznámky k vydání"
+
+#: src/ui/update.rs:70
+msgid "Checking download…"
+msgstr "Kontroluje se stahování…"
+
+#: src/ui/update.rs:72
+msgid "Downloading update…"
+msgstr "Stahuje se aktualizace…"
+
+#: src/ui/update.rs:85
+#, rust-format
+msgid "{received} of {total} MB"
+msgstr "{received} z {total} MB"
+
+#: src/ui/update.rs:104
+msgid "Ready to install"
+msgstr "Připraveno k instalaci"
+
+#: src/ui/update.rs:112
+msgid ""
+"Finish any unsent messages or recordings before restarting. ZapFast will "
+"briefly disconnect, then reconnect automatically."
+msgstr ""
+"Před restartem dokončete odesílání zpráv a nahrávání. ZapFast se na chvíli "
+"odpojí a pak se automaticky znovu připojí."
+
+#: src/ui/update.rs:118
+msgid "Restart to update"
+msgstr "Restartovat a aktualizovat"
+
+#: src/ui/update.rs:127
+msgid "Preparing to restart…"
+msgstr "Připravuje se restart…"
+
+#: src/ui/update.rs:145
+msgid "Download from GitHub"
+msgstr "Stáhnout z GitHubu"
+
+#: src/ui/update.rs:150
+msgid "Retry download"
+msgstr "Zkusit stahování znovu"
+
+#: src/ui/update.rs:152
+msgid "Download update"
+msgstr "Stáhnout aktualizaci"
+
+#: src/ui/update.rs:208
+#, fuzzy
+msgid "The update server answered with an error page. Try again later."
+msgstr "V poslední době jste vytvořili příliš mnoho skupin. Zkuste to později."
+
+#: src/a11y.rs:97
+#, rust-format
+msgid "Messages in {name}"
+msgstr "Zprávy v chatu {name}"
+
+#: src/a11y.rs:99
+#, rust-format
+msgid "Messages with {name}"
+msgstr "Zprávy s kontaktem {name}"
+
+#: src/a11y.rs:112
+#, fuzzy
+msgctxt "message status"
+msgid "Unread"
+msgstr "Nepřečtené"
+
+#: src/a11y.rs:122
+#, rust-format
+msgid "replying to {name}: {text}"
+msgstr "odpovídá uživateli {name}: {text}"
+
+#: src/a11y.rs:130
+msgid "forwarded"
+msgstr "přeposláno"
+
+#: src/a11y.rs:136
+msgid "starred"
+msgstr "označeno"
+
+#: src/a11y.rs:139
+msgid "pinned"
+msgstr "připnuto"
+
+#: src/a11y.rs:149
+#, rust-format
+msgid "reactions: {reactions}"
+msgstr "reakce: {reactions}"
+
+#: src/a11y.rs:167
+#, rust-format
+msgid "{count} photo"
+msgid_plural "{count} photos"
+msgstr[0] "{count} fotografie"
+msgstr[1] "{count} fotografie"
+msgstr[2] "{count} fotografií"
+
+#: src/a11y.rs:173
+#, rust-format
+msgid "{count} video"
+msgid_plural "{count} videos"
+msgstr[0] "{count} video"
+msgstr[1] "{count} videa"
+msgstr[2] "{count} videí"
+
+#: src/a11y.rs:277
+#, rust-format
+msgid "Poll: {question}, {count} option"
+msgid_plural "Poll: {question}, {count} options"
+msgstr[0] "Anketa: {question}, {count} možnost"
+msgstr[1] "Anketa: {question}, {count} možnosti"
+msgstr[2] "Anketa: {question}, {count} možností"
+
+#: src/a11y.rs:293
+#, rust-format
+msgid "Unsupported message ({what})"
+msgstr "Nepodporovaná zpráva ({what})"
+
+#: src/a11y.rs:366
+msgid "downloading"
+msgstr "stahuje se"
+
+#: src/a11y.rs:370
+msgid "download failed"
+msgstr "stahování se nezdařilo"
+
+#: src/a11y.rs:375
+msgid "not downloaded"
+msgstr "nestáhnuto"
+
+#: src/a11y.rs:384
+msgid "sending"
+msgstr "odesílá se"
+
+#: src/a11y.rs:385
+msgid "sent"
+msgstr "odesláno"
+
+#: src/a11y.rs:386
+msgid "delivered"
+msgstr "doručeno"
+
+#: src/a11y.rs:387
+msgid "read"
+msgstr "přečteno"
+
+#: src/a11y.rs:388
+msgid "played"
+msgstr "přehráno"
+
+#: src/a11y.rs:389
+msgid "not sent"
+msgstr "neodesláno"
+
+#: src/blocking.rs:17 src/ui/blocking.rs:119
+msgid "Connect to WhatsApp to block or unblock contacts."
+msgstr "Chcete-li blokovat nebo odblokovat kontakty, připojte se k WhatsAppu."
+
+#: src/blocking.rs:21
+msgid ""
+"Could not change this contact's block. Try again, or use WhatsApp on your "
+"phone."
+msgstr ""
+"Blokování tohoto kontaktu se nepodařilo změnit. Zkuste to znovu nebo "
+"použijte WhatsApp v telefonu."
+
+#: src/ui/attachment_preview.rs:152 src/ui/attachment_preview.rs:158
+msgid "Add attachments"
+msgstr "Přidat přílohy"
+
+#: src/ui/attachment_preview.rs:234
+#, rust-format
+msgid "Photo {}"
+msgstr "Fotka {}"
+
+#: src/ui/attachment_preview.rs:238
+#, rust-format
+msgid "Attachment {}"
+msgstr "Příloha {}"
+
+#: src/ui/attachment_preview.rs:276
+msgid "Remove attachment"
+msgstr "Odebrat přílohu"
+
+#: src/ui/attachment_preview.rs:317
+msgid "Discard attachments"
+msgstr "Zahodit přílohy"
+
+#: src/ui/attachment_preview.rs:328
+msgid "Edit picture"
+msgstr "Upravit obrázek"
+
+#: src/ui/blocking.rs:14
+msgid "Unblock contact"
+msgstr "Odblokovat kontakt"
+
+#: src/ui/blocking.rs:16
+msgid "Block contact"
+msgstr "Blokovat kontakt"
+
+#: src/ui/blocking.rs:76
+msgid "Block contact?"
+msgstr "Blokovat kontakt?"
+
+#: src/ui/blocking.rs:78
+msgid "Unblock contact?"
+msgstr "Odblokovat kontakt?"
+
+#: src/ui/blocking.rs:81
+#, rust-format
+msgid ""
+"Block {name}? You will no longer receive their direct messages or calls. "
+"This keeps your chat history."
+msgstr ""
+"Blokovat kontakt {name}? Přestanete dostávat jeho přímé zprávy a hovory. "
+"Historie chatu zůstane zachována."
+
+#: src/ui/blocking.rs:83
+#, rust-format
+msgid "Unblock {name}? You will be able to exchange messages and calls again."
+msgstr ""
+"Odblokovat kontakt {name}? Znovu si budete moci vyměňovat zprávy a hovory."
+
+#: src/ui/blocking.rs:86
+msgid "Block"
+msgstr "Blokovat"
+
+#: src/ui/blocking.rs:88 src/ui/blocking.rs:152
+msgid "Unblock"
+msgstr "Odblokovat"
+
+#: src/ui/blocking.rs:128
+msgid "Could not load blocked contacts."
+msgstr "Blokované kontakty se nepodařilo načíst."
+
+#: src/ui/blocking.rs:147
+msgid "No blocked contacts"
+msgstr "Žádné blokované kontakty"
+
+#: src/ui/chat_export.rs:25
+msgid ""
+"Save all messages stored on this computer. Missing history and attachments "
+"will not be downloaded."
+msgstr ""
+"Uloží všechny zprávy uložené v tomto počítači. Chybějící historie a přílohy "
+"se nestáhnou."
+
+#: src/ui/chat_export.rs:32
+msgid "Exported files are not encrypted. Locked chats cannot be exported."
+msgstr "Exportované soubory nejsou šifrované. Uzamčené chaty nelze exportovat."
+
+#: src/ui/chat_export.rs:37
+msgid "Include downloaded attachments (ZIP)"
+msgstr "Zahrnout stažené přílohy (ZIP)"
+
+#: src/ui/chat_export.rs:55
+msgid "Exporting…"
+msgstr "Exportování…"
+
+#: src/ui/chat_export.rs:61
+#, rust-format
+msgid "{messages} messages, {files} attachments; {missing} unavailable"
+msgstr "Zpráv: {messages}, příloh: {files}; nedostupných: {missing}"
+
+#: src/ui/chat_export.rs:75
+msgid "Export…"
+msgstr "Exportovat…"
+
+#: src/ui/communities.rs:20
+#, rust-format
+msgid "{} group"
+msgid_plural "{} groups"
+msgstr[0] "{} skupina"
+msgstr[1] "{} skupiny"
+msgstr[2] "{} skupin"
+
+#: src/ui/communities.rs:162
+msgid "Loading communities"
+msgstr "Načítání komunit"
+
+#: src/ui/communities.rs:163
+msgid "Fetching your WhatsApp Communities and subgroups…"
+msgstr "Načítání vašich komunit WhatsAppu a jejich podskupin…"
+
+#: src/ui/communities.rs:170
+msgid "No communities yet"
+msgstr "Zatím žádné komunity"
+
+#: src/ui/communities.rs:173
+msgid "Communities you participate in on WhatsApp appear here."
+msgstr "Komunity, ve kterých jste ve WhatsAppu, se zobrazí tady."
+
+#: src/ui/communities.rs:202
+msgid "No matching communities"
+msgstr "Žádné odpovídající komunity"
+
+#: src/ui/communities.rs:203
+msgid "Try another community or group name."
+msgstr "Zkuste jiný název komunity nebo skupiny."
+
+#: src/ui/communities.rs:396 src/ui/communities.rs:738
+#: src/ui/communities.rs:1014 src/ui/communities.rs:1194
+msgid "Community"
+msgstr "Komunita"
+
+#: src/ui/communities.rs:484
+msgid "View all"
+msgstr "Zobrazit vše"
+
+#: src/ui/communities.rs:555 src/ui/communities.rs:557
+#: src/ui/communities.rs:1136
+msgid "Not joined"
+msgstr "Nepřipojeno"
+
+#: src/ui/communities.rs:648
+msgid "Back to communities"
+msgstr "Zpět na komunity"
+
+#: src/ui/communities.rs:730
+msgid "Choose a community on the left to inspect its announcements and groups."
+msgstr "Vyberte vlevo komunitu a zobrazí se její oznámení a skupiny."
+
+#: src/ui/communities.rs:771 src/ui/communities.rs:1239
+msgid "Open Announcements"
+msgstr "Otevřít oznámení"
+
+#: src/ui/communities.rs:787
+msgid "Refreshing…"
+msgstr "Obnovování…"
+
+#: src/ui/communities.rs:789
+msgid "Refresh"
+msgstr "Obnovit"
+
+#: src/ui/communities.rs:840
+msgid "Groups you're in"
+msgstr "Skupiny, ve kterých jste"
+
+#: src/ui/communities.rs:854
+msgid "Groups you can join"
+msgstr "Skupiny, ke kterým se můžete připojit"
+
+#: src/ui/communities.rs:1267
+msgid "Other groups"
+msgstr "Další skupiny"
+
+#: src/ui/voice_bar.rs:76
+msgid "Stop"
+msgstr "Zastavit"
+
+#: src/ui/voice_bar.rs:136
+#, rust-format
+msgid "Voice message playing in {chat}"
+msgstr "Přehrává se hlasová zpráva v chatu {chat}"
+
+#: src/ui/viewfinder.rs:84
+msgid "The camera could not open"
+msgstr "Kameru se nepodařilo otevřít"
+
+#: src/ui/viewfinder.rs:97
+msgid "Opening the camera…"
+msgstr "Otevírání kamery…"
+
+#: src/ui/viewfinder.rs:110
+msgid "Close (Esc)"
+msgstr "Zavřít (Esc)"
+
+#: src/ui/viewfinder.rs:130
+msgid "Take photo (Enter)"
+msgstr "Vyfotit (Enter)"
+
+#~ msgid "Devices"
+#~ msgstr "Zařízení"
+
+#~ msgid "Keep this crop"
+#~ msgstr "Ponechat tento ořez"

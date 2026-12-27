@@ -25,11 +25,15 @@ pub enum Stop {
     ChatSearchDate,
     ChatSearchField,
     ChatSearchDay,
+    /// Show older matches, under a list that was cut.
+    ChatSearchMore,
     /// The info panel's close or back button, then its buttons and tabs
     /// in reading order. Its members, pictures, documents and links are
     /// pointer and accessibility targets, like chat rows.
     InfoClose,
     InfoControl(u8),
+    /// The link that asks the phone for an empty or short chat's history.
+    HistoryLink,
     /// The open chat's message list: one stop, the arrows walk its messages.
     Messages,
     /// The rail on the left, top to bottom, then the list header's Back
@@ -46,6 +50,7 @@ pub enum Stop {
     Settings,
     Profile,
     Back,
+    ClearCallLog,
     NewChat,
     Sidebar,
     Search,
@@ -243,6 +248,19 @@ pub fn finish(ctx: &Context, active: bool) {
             memory.request_focus(target);
         });
     }
+}
+
+/// Whether `stop` is the focused control this pass.
+pub fn focused(ctx: &Context, stop: Stop) -> bool {
+    let focused = ctx.memory(|memory| memory.focused());
+    ctx.data(|data| {
+        data.get_temp::<Order>(order_id()).is_some_and(|order| {
+            order
+                .controls
+                .iter()
+                .any(|(known, id)| *known == stop && Some(*id) == focused)
+        })
+    })
 }
 
 fn next(controls: &[(Stop, Id)], movement: Move) -> Option<Id> {
