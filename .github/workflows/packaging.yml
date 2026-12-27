@@ -50,6 +50,20 @@ permissions:
   contents: read
 
 jobs:
+  rpm-metainfo:
+    name: RPM AppStream metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install AppStream validator
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes appstream
+      - name: Validate RPM AppStream metadata
+        run: |
+          appstreamcli validate packaging/rpm/me.paolino.zapfast.metainfo.xml
+          python3 packaging/rpm/test-metainfo.py
+
   packaging:
     permissions:
       contents: write
