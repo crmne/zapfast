@@ -116,6 +116,8 @@ fn loads_chat_history(sync_type: i32) -> bool {
 /// Maximum attachment-preview dimension.
 const THUMBNAIL_SIDE: u32 = 96;
 /// Neighbours read on each side of an album member to find its source row.
+/// WhatsApp albums are far smaller than this bound; if a row ever exceeded it,
+/// `forward_batches` would see a truncated row and forward standalone.
 const FORWARD_ALBUM_NEIGHBORS: usize = 128;
 /// WhatsApp's profile pictures are 640 pixels square.
 const PROFILE_PICTURE_SIDE: u32 = 640;
@@ -2392,6 +2394,12 @@ impl ForwardJob {
     fn is_album_parent(&self) -> bool {
         matches!(self.album, Some(AlbumJobRole::Parent))
     }
+
+    /// Hidden album parents have no archived chat row, so they must not record
+    /// a group audience; every other forward keeps the existing behavior.
+    fn records_group_recipients(&self) -> bool {
+        !self.is_album_parent()
+    }
 }
 
 /// One prepared archived forward row and its outgoing body, before storage.
@@ -2463,8 +2471,8 @@ impl<T> ForwardQueue<T> {
         }
     }
 
-    /// Removes and returns queued jobs matching `predicate`, keeping the rest
-    /// in order.
+    /// Removes and returns queued jobs matching `predicate`, keeping both the
+    /// kept jobs and the removed jobs in their original queue order.
     fn remove_remaining(&mut self, mut predicate: impl FnMut(&T) -> bool) -> Vec<(String, T)> {
         let mut kept = VecDeque::with_capacity(self.remaining.len());
         let mut removed = Vec::new();
@@ -12116,7 +12124,7 @@ impl Worker {
             // A batch is already going: these follow it, in order.
             return;
         };
-        let album_parent = job.is_album_parent();
+        let records_group_recipients = job.records_group_recipients();
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
@@ -12126,7 +12134,7 @@ impl Worker {
             job.message,
             job.expiration,
             None,
-            !album_parent,
+            records_group_recipients,
         ));
     }
 
@@ -12151,8 +12159,13 @@ impl Worker {
     ) -> HashMap<String, Vec<String>> {
         let mut memberships = HashMap::new();
         for id in selected {
+            if memberships.contains_key(id) {
+                continue;
+            }
             if let Some(members) = self.forward_album_members(from_chat, id) {
-                memberships.insert(id.clone(), members);
+                for member in &members {
+                    memberships.insert(member.clone(), members.clone());
+                }
             }
         }
         memberships
@@ -12220,6 +12233,8 @@ impl Worker {
                         match &item.row.content {
                             Content::Image { .. } => images += 1,
                             Content::Video { note: false, .. } => videos += 1,
+                            // protocol_album_at only groups these two kinds;
+                            // the arm keeps the count exhaustive.
                             _ => {}
                         }
                     }
@@ -12301,7 +12316,7 @@ impl Worker {
             self.fail_forwards(failed);
             return;
         };
-        let album_parent = job.is_album_parent();
+        let records_group_recipients = job.records_group_recipients();
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
@@ -12311,7 +12326,7 @@ impl Worker {
             job.message,
             job.expiration,
             None,
-            !album_parent,
+            records_group_recipients,
         ));
     }
 
@@ -25510,6 +25525,11 @@ mod tests {
             "an already-forwarded message keeps the mark"
         );
         assert_eq!(worker.forward_limit(&from, &ids), 1);
+        assert_eq!(
+            worker.forward_limit(&from, &["own0".to_owned()]),
+            crate::model::FORWARD_LIMIT,
+            "a partial selection limits only the selected members"
+        );
     }
 
     /// A failed album parent drops its queued children instead of sending a
@@ -25585,6 +25605,154 @@ mod tests {
             event,
             Event::Error(error) if error.contains("Message not sent: offline")
         )));
+    }
+
+    /// A member that disappears or cannot be decoded mid-album aborts the
+    /// whole album before any destination row or queue job is created, and
+    /// reports the preparation error.
+    #[tokio::test]
+    async fn a_member_that_cannot_be_prepared_aborts_the_album_batch() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let directory = tempfile::tempdir().unwrap();
+        let client = offline_client(&directory).await;
+        worker.client = Some(client.clone());
+        let from = PEER.to_owned();
+        let to = "15550009993@s.whatsapp.net".to_owned();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(to.clone(), "Destination".into()))
+            .unwrap();
+        let base = 1_700_000_000;
+        for (index, id) in ["a0", "a1", "a2"].iter().enumerate() {
+            let (row, raw) = album_source(
+                &from,
+                id,
+                Some("source-album"),
+                "alice@s.whatsapp.net",
+                false,
+                base + index as i64,
+                AlbumSourceKind::Image {
+                    mime: "image/jpeg",
+                    caption: None,
+                },
+            );
+            if *id == "a1" {
+                // The row still groups as an album member, but its raw
+                // protobuf cannot be decoded while preparing it.
+                insert_source(&worker, &from, &row, b"not protobuf");
+            } else {
+                insert_source(&worker, &from, &row, &raw);
+            }
+        }
+        let jobs = worker.forward_jobs(
+            client.as_ref(),
+            &from,
+            vec!["a0".into(), "a1".into(), "a2".into()],
+            &to,
+            &Jid::pn(&to),
+        );
+        assert!(jobs.is_empty(), "the whole album batch is dropped");
+        assert!(
+            worker.archive.messages(&to, None, 100).unwrap().is_empty(),
+            "no destination row is stored for an aborted album"
+        );
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_))),
+            "the preparation failure is reported"
+        );
+    }
+
+    #[test]
+    fn failed_parent_cleanup_ignores_a_missing_queue_and_unrelated_children() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker.fail_queued_album_children("missing");
+        let job = |album| ForwardJob {
+            chat: PEER.to_owned(),
+            jid: Jid::pn(PEER),
+            message: wa::Message::default(),
+            expiration: None,
+            album,
+        };
+        let mut queue = ForwardQueue::new();
+        queue
+            .push(vec![
+                ("running".to_owned(), job(None)),
+                (
+                    "other-child".to_owned(),
+                    job(Some(AlbumJobRole::Child {
+                        parent: "other".into(),
+                    })),
+                ),
+            ])
+            .expect("running job");
+        worker.forward_queue = Some(queue);
+        worker.fail_queued_album_children("missing");
+        let queue = worker.forward_queue.as_ref().expect("queue stays");
+        assert_eq!(queue.current.as_deref(), Some("running"));
+        assert_eq!(
+            queue
+                .remaining
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["other-child"]
+        );
+    }
+
+    #[test]
+    fn album_parent_recording_roles_and_timer_none() {
+        let job = |album| ForwardJob {
+            chat: PEER.to_owned(),
+            jid: Jid::pn(PEER),
+            message: wa::Message::default(),
+            expiration: None,
+            album,
+        };
+        assert!(!job(Some(AlbumJobRole::Parent)).records_group_recipients());
+        assert!(job(None).records_group_recipients());
+        assert!(job(Some(AlbumJobRole::Child { parent: "p".into() })).records_group_recipients());
+        let (parent, expiration) = album_parent_message(2, 1, None);
+        assert_eq!(expiration, None);
+        let album = parent.album_message.as_option().expect("album parent");
+        assert_eq!(album.expected_image_count, Some(2));
+        assert_eq!(album.expected_video_count, Some(1));
+        assert_eq!(
+            album
+                .context_info
+                .as_option()
+                .and_then(|context| context.expiration),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_album_parent_sent_to_a_group_skips_group_recipient_lookup() {
+        let directory = tempfile::tempdir().unwrap();
+        let client = offline_client(&directory).await;
+        let (commands, mut inbox) = mpsc::unbounded_channel();
+        let group_chat = "123-456@g.us".to_owned();
+        let jid: Jid = group_chat.parse().unwrap();
+        send_outgoing(
+            client,
+            commands,
+            group_chat,
+            jid,
+            "parent".into(),
+            wa::Message::default(),
+            None,
+            None,
+            false,
+        )
+        .await;
+        let mut saw_group_recipients = false;
+        while let Ok(command) = inbox.try_recv() {
+            if matches!(command, Command::GroupRecipients { .. }) {
+                saw_group_recipients = true;
+            }
+        }
+        assert!(!saw_group_recipients);
     }
 
     /// Checks that forwarding retains content while removing source conversation delivery and quote state.

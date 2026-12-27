@@ -6326,4 +6326,42 @@ mod tests {
         assert!(listed.links_truncated, "600 addresses do not fit");
         assert!(!listed.media_truncated && !listed.docs_truncated);
     }
+
+    #[test]
+    fn an_empty_album_id_is_not_a_protocol_album() {
+        let picture = |id: &str| super::Message {
+            id: id.into(),
+            chat: "chat@example".into(),
+            sender: "alice".into(),
+            sender_name: None,
+            from_me: false,
+            timestamp: 1,
+            history_order: None,
+            content: super::Content::Image {
+                motion: None,
+                caption: None,
+                media: super::Media {
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: Some(640),
+                    height: Some(480),
+                    album: Some(String::new()),
+                    path: None,
+                    state: super::MediaState::Idle,
+                },
+            },
+            status: super::Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        let rows = vec![picture("one"), picture("two")];
+        assert_eq!(super::album_id(&rows[0]), None);
+        assert!(super::protocol_album_at(&rows, 0).is_none());
+    }
 }

@@ -3427,24 +3427,6 @@ impl Archive {
     /// Returns the messages around `id` in `chat`, oldest first: up to
     /// `limit` before it, `id` itself, and up to `limit` after it.
     pub fn messages_around(&self, chat: &str, id: &str, limit: usize) -> Result<Vec<Message>> {
-        let anchor = self
-            .connection
-            .query_row(
-                "SELECT timestamp, COALESCE(history_order, 9223372036854775807), rowid
-                 FROM messages WHERE chat = ?1 AND id = ?2",
-                params![chat, id],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((timestamp, order, rowid)) = anchor else {
-            return Ok(Vec::new());
-        };
         let map = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Message> {
             let content: String = row.get(5)?;
             let quoted: Option<String> = row.get(7)?;
@@ -3472,6 +3454,28 @@ impl Archive {
                 thumbnail: row.get(10)?,
             })
         };
+        // Read the anchor once, together with the ordering tuple the before
+        // and after queries bracket on, so a concurrent delete cannot drop it
+        // from the returned neighbourhood after the first query saw it.
+        let mut anchor_statement = self.connection.prepare(
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order,
+                    COALESCE(history_order, 9223372036854775807), rowid
+             FROM messages WHERE chat = ?1 AND id = ?2",
+        )?;
+        let anchor = anchor_statement
+            .query_row(params![chat, id], |row| {
+                let message = map(row)?;
+                let timestamp = message.timestamp;
+                let order = row.get::<_, i64>(16)?;
+                let rowid = row.get::<_, i64>(17)?;
+                Ok((message, timestamp, order, rowid))
+            })
+            .optional()?;
+        let Some((anchor, timestamp, order, rowid)) = anchor else {
+            return Ok(Vec::new());
+        };
+        // SQLite allows ORDER BY on rowid without selecting it; rowid breaks
+        // the final tie when timestamp and history_order are equal.
         let mut before_statement = self.connection.prepare(
             "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
              FROM messages
@@ -3483,9 +3487,7 @@ impl Archive {
             .query_map(params![chat, timestamp, order, rowid, limit as i64], &map)?
             .collect::<Result<_>>()?;
         around.reverse();
-        if let Some(anchor) = self.message(chat, id)? {
-            around.push(anchor);
-        }
+        around.push(anchor);
         let mut after_statement = self.connection.prepare(
             "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
              FROM messages
@@ -9069,5 +9071,40 @@ mod media_path_tests {
             );
         }
         assert_eq!(names(), ("New community".into(), "Renamed there".into()));
+    }
+
+    #[test]
+    fn messages_around_keeps_the_anchor_and_orders_same_timestamp_rows() {
+        use crate::archive::tests::message;
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        let mut first = message(chat, "first", 100, false);
+        first.history_order = Some(1);
+        let mut anchor = message(chat, "anchor", 100, false);
+        anchor.history_order = Some(5);
+        let mut after = message(chat, "after", 100, false);
+        after.history_order = Some(5);
+        let mut late = message(chat, "late", 100, false);
+        late.history_order = None;
+        for row in [&first, &anchor, &after, &late] {
+            archive.insert_message(row, None).unwrap();
+        }
+        let ids = |rows: Vec<Message>| rows.into_iter().map(|row| row.id).collect::<Vec<String>>();
+        assert_eq!(
+            ids(archive.messages_around(chat, "anchor", 10).unwrap()),
+            ["first", "anchor", "after", "late"]
+        );
+        assert_eq!(
+            ids(archive.messages_around(chat, "anchor", 1).unwrap()),
+            ["first", "anchor", "after"],
+            "the limit truncates each side around the anchor"
+        );
+        assert!(
+            archive
+                .messages_around(chat, "missing", 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

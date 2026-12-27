@@ -157,8 +157,9 @@ as one album here too. The menu's other actions still act on the tile under the
 pointer. In a selection, an album goes as one only when every member of its
 album row is selected; a partial or mixed selection forwards only the chosen
 messages separately, in order, and two complete albums stay separate albums.
-Four or more loose pictures that ZapFast only draws together stay separate when
-forwarded, and the image viewer's Forward sends only the opened photo or video.
+Four or more loose pictures that ZapFast only draws together forward one at a
+time, not as an album, and the image viewer's Forward sends only the opened
+photo or video.
 Each member keeps its caption, and forwarding reuses the stored media without
 uploading or re-encoding it.
 In a large window the dialog takes more of the window, so more recipients fit

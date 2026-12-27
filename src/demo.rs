@@ -11401,6 +11401,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn forward_request_ignores_a_message_missing_from_the_conversation() {
+        let mut app = app();
+        media_album_sample(&mut app, true);
+        let chat = app.open_chat.clone().unwrap();
+        let messages = &app.conversations.get(&chat).unwrap().messages;
+        let mut missing = messages[0].clone();
+        missing.id = "gone".into();
+        assert_eq!(
+            crate::ui::conversation::forward_request(messages, &missing),
+            None
+        );
+    }
+
     /// F on an album member forwards the whole protocol album in source order.
     #[test]
     fn f_on_an_album_member_forwards_the_whole_album() {
@@ -24867,6 +24881,14 @@ mod tests {
                 *caption = None;
             }
         }
+        assert_eq!(
+            crate::ui::conversation::row_starts(
+                &app.conversations.get(&chat).unwrap().messages,
+                false
+            ),
+            [0],
+            "the four captionless pictures form one loose row"
+        );
         let ctx = egui::Context::default();
         app.attach(&ctx);
         render(&mut app, &ctx);
