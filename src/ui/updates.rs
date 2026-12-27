@@ -360,23 +360,11 @@ fn row_summary(locale: Locale, group: &Group) -> String {
 /// One poster's row, laid out as a chat row is: their picture with a ring
 /// (the accent's while something is unseen), their name, what they posted,
 /// and when.
-fn row(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    group: &Group,
-    actions: &mut Vec<Action>,
-    kept: bool,
-) {
+fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>, kept: bool) {
     super::mirror::row(ui, |ui| row_ltr(app, ui, group, actions, kept))
 }
 
-fn row_ltr(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    group: &Group,
-    actions: &mut Vec<Action>,
-    kept: bool,
-) {
+fn row_ltr(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action>, kept: bool) {
     use super::chats::row_layout as layout;
     let palette = app.palette;
     let locale = app.locale;
@@ -1009,8 +997,7 @@ fn reply_bar(app: &mut App, ui: &mut egui::Ui, status: &StatusUpdate) {
                         // a sticker or a GIF picked from the same panel still
                         // answers this status instead of the chat behind it.
                         app.status_reply_picker = Some(status.sender.clone());
-                        app.status_like_picker =
-                            Some((status.sender.clone(), status.id.clone()));
+                        app.status_like_picker = Some((status.sender.clone(), status.id.clone()));
                         app.actions.push(Action::TogglePicker(PickerTab::Emoji));
                     }
                     // The picture and the smile sit to the left of the field, where a
@@ -1392,11 +1379,7 @@ fn save_button(
     {
         actions.push(Action::SaveAttachmentAs {
             path: path.to_owned(),
-            name: crate::ui::conversation::attachment_name(
-                &status.content,
-                status.timestamp,
-                path,
-            ),
+            name: crate::ui::conversation::attachment_name(&status.content, status.timestamp, path),
         });
     }
 }
@@ -1660,7 +1643,8 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                 theme::paint_icon(ui, Icon::Video, area, 28.0, palette.dim);
             }
             let disc = Rect::from_center_size(area.center(), Vec2::splat(48.0));
-            ui.painter().circle_filled(disc.center(), 24.0, palette.shadow);
+            ui.painter()
+                .circle_filled(disc.center(), 24.0, palette.shadow);
             theme::paint_icon(ui, Icon::Play, disc, 22.0, palette.text);
             if let Some(seconds) = app.status_video_seconds {
                 let galley = ui.painter().layout_no_wrap(

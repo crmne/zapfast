@@ -488,10 +488,7 @@ impl Worker {
             chat: Some(crate::model::STATUS_BROADCAST.to_owned()),
             id: id.to_owned(),
             sender: sender.clone(),
-            sender_name: status
-                .sender_name
-                .clone()
-                .or_else(|| self.name_for(sender)),
+            sender_name: status.sender_name.clone().or_else(|| self.name_for(sender)),
             summary: status.content.summary(),
             labelled: Some(status.content.labelled()),
             mentions: Vec::new(),
@@ -515,8 +512,7 @@ impl Worker {
         };
         let Some(jid) = Self::jid_of(&sender) else {
             self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "This status has nobody to like")
-                    .into_owned(),
+                crate::i18n::gettext(self.locale, "This status has nobody to like").into_owned(),
             ));
             return;
         };
@@ -559,7 +555,11 @@ impl Worker {
             // An empty reaction is how WhatsApp takes a like back. A like he
             // has not changed sends WhatsApp's own, which its apps draw green.
             let reaction = if liking {
-                if emoji.is_empty() { STATUS_LIKE } else { &emoji }
+                if emoji.is_empty() {
+                    STATUS_LIKE
+                } else {
+                    &emoji
+                }
             } else {
                 ""
             };
@@ -780,7 +780,10 @@ impl Worker {
                     proto
                 });
                 mark_repost(&mut message);
-                client.status().send_raw(message, &recipients, options).await
+                client
+                    .status()
+                    .send_raw(message, &recipients, options)
+                    .await
             } else {
                 client
                     .status()
@@ -851,7 +854,10 @@ impl Worker {
                     picture.jpeg_thumbnail = Some(thumbnail);
                     let mut message = whatsapp_rust::media::image_message(upload, picture);
                     mark_repost(&mut message);
-                    client.status().send_raw(message, &recipients, options).await
+                    client
+                        .status()
+                        .send_raw(message, &recipients, options)
+                        .await
                 } else {
                     client
                         .status()
@@ -1092,7 +1098,10 @@ impl Worker {
                     locale,
                     "Choose a video for your status",
                 ))
-                .add_filter(crate::i18n::gettext(locale, "Videos"), &["mp4", "m4v", "mov"])
+                .add_filter(
+                    crate::i18n::gettext(locale, "Videos"),
+                    &["mp4", "m4v", "mov"],
+                )
                 .pick_file();
             let (thumbnail, seconds) = match &path {
                 Some(path) => {

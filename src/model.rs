@@ -3989,7 +3989,10 @@ pub enum Action {
     OpenStatusSender(ChatId),
     /// Opens the viewer on one person's post, for a quote that answers a
     /// status rather than a message in a chat.
-    OpenStatusPost { sender: ChatId, id: String },
+    OpenStatusPost {
+        sender: ChatId,
+        id: String,
+    },
     /// Closes the status viewer.
     CloseStatusViewer,
     /// Steps through the open poster's statuses.

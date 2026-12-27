@@ -8947,10 +8947,8 @@ fn context_menu(
             // Greyed with the reason, rather than missing: a feature he was
             // told about should not vanish without a word.
             StatusShare::VideoNotYet => {
-                let label = crate::i18n::gettext(
-                    view.locale,
-                    "Share to my status (not for videos yet)",
-                );
+                let label =
+                    crate::i18n::gettext(view.locale, "Share to my status (not for videos yet)");
                 let _ = widgets::menu_item_enabled(
                     ui,
                     &view.palette,
@@ -14478,10 +14476,8 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
                     }
                 }
                 Some((_, StatusShare::VideoNotYet)) => {
-                    let label = crate::i18n::gettext(
-                        locale,
-                        "Share to my status (not for videos yet)",
-                    );
+                    let label =
+                        crate::i18n::gettext(locale, "Share to my status (not for videos yet)");
                     let _ = ui.add_enabled_ui(false, |ui| {
                         theme::pill_button(ui, &palette, &label, false)
                     });

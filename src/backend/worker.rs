@@ -26790,7 +26790,7 @@ mod receipt_tests {
             older_ids_match: false,
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
-        status_like_acks: HashMap::new(),
+            status_like_acks: HashMap::new(),
             send_turns: HashMap::new(),
             sticker_turns: HashMap::new(),
             sticker_filings: HashMap::new(),

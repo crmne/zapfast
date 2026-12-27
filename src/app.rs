@@ -3991,7 +3991,10 @@ impl App {
         let Some(here) = people.iter().position(|id| id == &sender) else {
             return;
         };
-        let Some(at) = here.checked_add_signed(step).filter(|at| *at < people.len()) else {
+        let Some(at) = here
+            .checked_add_signed(step)
+            .filter(|at| *at < people.len())
+        else {
             return;
         };
         self.status_index = self.first_unseen(&people[at]);
@@ -10125,11 +10128,8 @@ impl App {
                 if self.page != Page::Updates {
                     self.apply(Action::Open(Page::Updates), ctx);
                 }
-                let run = crate::ui::updates::run(
-                    &self.statuses,
-                    &sender,
-                    self.settings.keep_statuses,
-                );
+                let run =
+                    crate::ui::updates::run(&self.statuses, &sender, self.settings.keep_statuses);
                 match run.iter().position(|status| status.id == id) {
                     Some(at) => {
                         self.status_index = at;
@@ -10295,8 +10295,10 @@ impl App {
                     self.status_reply_media = None;
                 } else {
                     self.status_reply_pick = true;
-                    self.backend
-                        .send(Command::PickFiles { chat: sender, documents: false });
+                    self.backend.send(Command::PickFiles {
+                        chat: sender,
+                        documents: false,
+                    });
                 }
             }
             Action::MarkStatusViewed { id, sender } => {

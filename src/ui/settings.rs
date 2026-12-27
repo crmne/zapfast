@@ -174,7 +174,8 @@ impl Section {
             description: description.into(),
             keywords: Vec::new(),
         };
-        self.entries.push((row, Control::Stacked(Box::new(control))));
+        self.entries
+            .push((row, Control::Stacked(Box::new(control))));
     }
 
     fn toggle(
@@ -840,7 +841,10 @@ fn sections(app: &App) -> Vec<Section> {
         receipts_note,
         |settings| &mut settings.send_read_receipts,
     );
-    let like_note = translated(locale, "A short, quiet pop when WhatsApp takes a like on a status.");
+    let like_note = translated(
+        locale,
+        "A short, quiet pop when WhatsApp takes a like on a status.",
+    );
     privacy.toggle(
         translated(locale, "Sound when a like lands"),
         like_note,

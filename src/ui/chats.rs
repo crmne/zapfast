@@ -2385,9 +2385,7 @@ fn paint_row_head(
             ui,
             palette,
             avatar_rect.center(),
-            avatar_rect.width() / 2.0
-                + super::updates::RING_GAP
-                + super::updates::RING_WIDTH / 2.0,
+            avatar_rect.width() / 2.0 + super::updates::RING_GAP + super::updates::RING_WIDTH / 2.0,
             unseen,
         );
     }
