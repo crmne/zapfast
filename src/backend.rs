@@ -1501,6 +1501,9 @@ pub enum OlderOutcome {
     /// A page already shown as late advanced the retry's archive anchor
     /// and was its only answer by the deadline.
     DeliveredAtDeadline,
+    /// Rows arrived but the stop may belong to an earlier request. Pause
+    /// automatic continuation without declaring the phone exhausted.
+    UnconfirmedEnd,
     /// A full local page or identified recovery reply advanced the submitted
     /// cursor, even if a late reply already showed those rows.
     DeliveredFromCursor,

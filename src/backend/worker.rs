@@ -8243,7 +8243,8 @@ impl Worker {
             {
                 let _ = self.archive.history_marked_unread(&id, marked);
             }
-            if chat.more_on_phone == Some(false) {
+            // On-demand markers must wait for attribution in answer_older.
+            if metadata && chat.more_on_phone == Some(false) {
                 // The phone holds nothing older (or will not share it): later
                 // sessions skip asking instead of waiting out a silent phone.
                 let _ = self.archive.set_history_start(&id);
@@ -8317,6 +8318,9 @@ impl Worker {
         for (chat, count, more_on_phone) in filed {
             let more = more_on_phone != Some(false);
             let owner = self.owner_of_answer(&chat, session, count, more);
+            if !more && matches!(owner, AnswerOwner::Pending | AnswerOwner::Late(_)) {
+                let _ = self.archive.set_history_start(&chat);
+            }
             if count > 0 && !matches!(owner, AnswerOwner::Cleared | AnswerOwner::PossiblyCleared) {
                 // The phone answers for this chat again; a later silence is news.
                 self.older_warned.remove(&chat);
@@ -8366,9 +8370,9 @@ impl Worker {
                         if count == 0 {
                             pending.defer_until_deadline = true;
                         } else {
-                            // The rows can prove progress, but a stop marker
-                            // for the pre-clear anchor cannot end a new run.
-                            pending.fallback_more = Some(true);
+                            // Rows prove progress. An ambiguous stop can
+                            // pause continuation but cannot mark exhaustion.
+                            pending.fallback_more = Some(more);
                             if pending.purpose == HistoryPurpose::Prefetch {
                                 pending.defer_until_deadline = true;
                             } else {
@@ -8633,6 +8637,7 @@ impl Worker {
                     let (time, ref id) = request.before;
                     let outcome = match self.archive.messages(&chat, Some((time, id)), 1) {
                         Ok(rows) if rows.is_empty() => OlderOutcome::Empty,
+                        Ok(_) if !more => OlderOutcome::UnconfirmedEnd,
                         Ok(_) => OlderOutcome::DeliveredAtDeadline,
                         Err(error) => {
                             log::warn!("could not check older history: {error}");
@@ -8641,7 +8646,7 @@ impl Worker {
                     };
                     self.emit(Event::OlderFetched {
                         chat: chat.clone(),
-                        more,
+                        more: true,
                         outcome,
                     });
                 }
@@ -34807,6 +34812,26 @@ mod older_history_tests {
     }
 
     #[test]
+    fn only_an_attributed_stop_survives_an_on_demand_import_after_clear() {
+        for session in [None, Some("old"), Some("fresh")] {
+            let (mut worker, _, _, _) = receipt_tests::worker();
+            worker.apply_history(chat_removal_tests::history(CHAT, &[50, 100]), false);
+            asked(&mut worker, true, false, 1, Some("old"));
+            assert!(worker.empty_chat(CHAT, 50, false, true));
+            asked(&mut worker, true, false, 2, Some("fresh"));
+            let mut history = chat_removal_tests::history(CHAT, &[50]);
+            history.chats[0].more_on_phone = Some(false);
+            let filed = worker.apply_history(history, false);
+            assert!(!worker.archive.history_start(CHAT).unwrap());
+            worker.answer_older(filed, session);
+            assert_eq!(
+                worker.archive.history_start(CHAT).unwrap(),
+                session == Some("fresh")
+            );
+        }
+    }
+
+    #[test]
     fn a_pre_clear_reply_cannot_end_a_fresh_recovery() {
         for session in [None, Some("old")] {
             let (mut worker, events, _, _) = receipt_tests::worker();
@@ -34859,7 +34884,7 @@ mod older_history_tests {
             assert!(matches!(
                 drain(&events).as_slice(),
                 [Event::OlderFetched {
-                    outcome: OlderOutcome::DeliveredAtDeadline,
+                    outcome: OlderOutcome::UnconfirmedEnd,
                     more: true,
                     ..
                 }]

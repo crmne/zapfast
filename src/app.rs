@@ -6156,6 +6156,7 @@ impl App {
                     outcome,
                     OlderOutcome::Delivered
                         | OlderOutcome::DeliveredAtDeadline
+                        | OlderOutcome::UnconfirmedEnd
                         | OlderOutcome::DeliveredFromCursor
                 );
                 conversation.phone_quiet = !delivered;
@@ -6175,7 +6176,7 @@ impl App {
                     .first()
                     .map(|m| (m.timestamp, m.id.clone()));
                 let advanced = match outcome {
-                    OlderOutcome::DeliveredAtDeadline => true,
+                    OlderOutcome::DeliveredAtDeadline | OlderOutcome::UnconfirmedEnd => true,
                     OlderOutcome::DeliveredFromCursor => oldest != conversation.recovery_cursor,
                     OlderOutcome::Delivered => oldest != conversation.recovery_oldest,
                     _ => false,
@@ -6188,7 +6189,10 @@ impl App {
                     conversation.recovery_timeouts += 1;
                 }
                 let retry = outcome == OlderOutcome::TimedOut && conversation.recovery_timeouts < 5;
-                conversation.recovering_history = connected && more && (advanced || retry);
+                conversation.recovering_history = connected
+                    && more
+                    && outcome != OlderOutcome::UnconfirmedEnd
+                    && (advanced || retry);
                 if conversation.recovering_history {
                     conversation.phone_answered = None;
                     conversation.fetching_phone = true;
@@ -21190,6 +21194,32 @@ mod tests {
             assert!(!app.conversations[chat].recovering_history);
             assert!(commands.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn history_recovery_pauses_on_an_uncertain_stop_without_marking_exhaustion() {
+        let mut app = app();
+        app.link = LinkStatus::Connected;
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "peer@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.messages.push(message(chat, "shown", 50));
+        conversation.recovering_history = true;
+        conversation.fetching_phone = true;
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                outcome: OlderOutcome::UnconfirmedEnd,
+            })
+            .unwrap();
+        app.handle_events();
+        let conversation = &app.conversations[chat];
+        assert_eq!(conversation.recovered_pages, 1);
+        assert!(!conversation.recovering_history);
+        assert!(!conversation.phone_exhausted);
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]
