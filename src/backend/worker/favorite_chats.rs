@@ -28,6 +28,9 @@ pub(super) struct FavoriteChats {
     /// The phone's list arrived while ours was being sent, so ours may lack
     /// its change: the queue is kept and the merged list goes out again.
     overtaken: bool,
+    /// The phone's list came and could not be stored. Ours lacks it, so it is
+    /// not sent, and one still unknown after a snapshot is not an empty one.
+    unstored: bool,
     retry_at: Option<Instant>,
     failures: u32,
 }
@@ -97,6 +100,8 @@ impl Worker {
         let at = update.timestamp.as_millis();
         match self.archive.apply_phone_favorites(&list, at) {
             Ok(Some(touched)) => {
+                // It is the whole list: what was missed before is in it.
+                self.favorite_chats.unstored = false;
                 if self.favorite_chats.sending {
                     self.favorite_chats.overtaken = true;
                 }
@@ -106,7 +111,15 @@ impl Worker {
                 self.pump_favorite_chats();
             }
             Ok(None) => log::debug!("ignored an older favorites list"),
-            Err(error) => log::warn!("could not apply the phone's favorites: {error}"),
+            Err(error) => {
+                self.favorite_chats.unstored = true;
+                // The phone keeps its newer list, so ours is sent again on
+                // top of it once it is known.
+                if self.favorite_chats.sending {
+                    self.favorite_chats.overtaken = true;
+                }
+                log::warn!("could not apply the phone's favorites: {error}");
+            }
         }
     }
 
@@ -134,6 +147,9 @@ impl Worker {
     /// The list to send and the newest queued change it holds, when the
     /// phone's list is known and something waits for it.
     pub(super) fn favorites_to_send(&self) -> Option<(i64, Vec<Favorite>)> {
+        if self.favorite_chats.unstored {
+            return None;
+        }
         self.archive.favorites_synced_at().ok().flatten()?;
         let through = self.archive.pending_favorites().ok().flatten()?;
         Some((through, self.archive.favorites().ok()?))
@@ -148,8 +164,20 @@ impl Worker {
         let Some(client) = self.client.clone() else {
             return;
         };
-        if self.archive.favorites_synced_at().ok().flatten().is_none() {
+        let synced = match self.archive.favorites_synced_at() {
+            Ok(synced) => synced,
+            // Not knowing is not the same as knowing of none: a snapshot
+            // replays every star, deletion and favorite the phone has, and
+            // asking for one each time would never end.
+            Err(error) => {
+                log::warn!("could not read the favorites sync: {error}");
+                self.favorite_chats.settle(false, now);
+                return;
+            }
+        };
+        if synced.is_none() || self.favorite_chats.unstored {
             self.favorite_chats.reading = true;
+            self.favorite_chats.unstored = false;
             let sender = self.wa_sender.clone();
             let generation = self.privacy_generation;
             tokio::spawn(async move {
@@ -204,21 +232,35 @@ impl Worker {
             return;
         }
         self.favorite_chats.reading = false;
-        self.favorite_chats.settle(complete, Instant::now());
-        if !complete {
-            return;
+        let stored = complete && !self.favorite_chats.unstored && self.settle_unknown_favorites();
+        // Still missing, so still held back until one is read.
+        self.favorite_chats.unstored = !stored;
+        self.favorite_chats.settle(stored, Instant::now());
+        if stored {
+            self.pump_favorite_chats();
         }
-        if self.archive.favorites_synced_at().ok().flatten().is_none() {
-            match self.archive.apply_phone_favorites(&[], 0) {
-                Ok(touched) => {
-                    for chat in touched.unwrap_or_default() {
-                        self.emit_chat(&chat);
-                    }
+    }
+
+    /// Records an empty list where the phone had none; false when the archive
+    /// could not say or take it.
+    fn settle_unknown_favorites(&mut self) -> bool {
+        let settled = match self.archive.favorites_synced_at() {
+            Ok(Some(_)) => return true,
+            Ok(None) => self.archive.apply_phone_favorites(&[], 0),
+            Err(error) => Err(error),
+        };
+        match settled {
+            Ok(touched) => {
+                for chat in touched.unwrap_or_default() {
+                    self.emit_chat(&chat);
                 }
-                Err(error) => log::warn!("could not record the favorites sync: {error}"),
+                true
+            }
+            Err(error) => {
+                log::warn!("could not record the favorites sync: {error}");
+                false
             }
         }
-        self.pump_favorite_chats();
     }
 
     pub(super) fn favorites_sent(&mut self, through: i64, at: i64, success: bool) {
@@ -277,6 +319,21 @@ mod tests {
             .into_iter()
             .map(|favorite| favorite.chat)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_list_that_overtakes_ours_unstored_keeps_our_change() {
+        let (mut worker, _events, _, _) = worker();
+        phone_list(&mut worker, &[], 1_000);
+        worker.set_favorite_chat(PEER, true);
+        let (through, _) = worker.favorites_to_send().unwrap();
+        worker.favorite_chats.sending = true;
+        worker.archive.execute_for_tests("PRAGMA query_only = ON");
+        phone_list(&mut worker, &[GROUP], 3_000);
+        worker.archive.execute_for_tests("PRAGMA query_only = OFF");
+        worker.favorites_sent(through, 2_000, true);
+        phone_list(&mut worker, &[GROUP], 3_000);
+        assert_eq!(chats(&worker), [GROUP, PEER]);
     }
 
     #[tokio::test]
@@ -384,5 +441,97 @@ mod tests {
         phone_list(&mut worker, &[CHANNEL], 1_000);
         assert!(chats(&worker).is_empty());
         assert!(worker.archive.pending_favorites().unwrap().is_none());
+    }
+
+    /// With the archive failing, each finished snapshot asked for the next at
+    /// once, and every one replays all the phone's stars and deletions.
+    #[tokio::test]
+    async fn an_archive_that_fails_does_not_ask_for_the_snapshot_over_and_over() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE meta RENAME TO away");
+        worker.favorite_chats.reading = true;
+        worker.favorite_chats_read(worker.privacy_generation, true);
+        assert!(!worker.favorite_chats.ready(Instant::now()), "it waits");
+        assert!(
+            worker
+                .favorite_chats
+                .ready(Instant::now() + Duration::from_secs(31))
+        );
+    }
+
+    /// A list that came and could not be stored is not an empty list.
+    #[tokio::test]
+    async fn favorites_that_could_not_be_stored_are_not_taken_for_none() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Ada").unwrap();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE favorites RENAME TO away");
+        phone_list(&mut worker, &[PEER], 1_000);
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE away RENAME TO favorites");
+        worker.favorite_chats.reading = true;
+        worker.favorite_chats_read(worker.privacy_generation, true);
+        assert_eq!(worker.archive.favorites_synced_at().unwrap(), None);
+        assert!(
+            !worker.favorite_chats.ready(Instant::now()),
+            "asked again later"
+        );
+    }
+
+    /// Sending ours then would take away what the phone added.
+    #[tokio::test]
+    async fn a_list_that_could_not_be_stored_holds_ours_back() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Ada").unwrap();
+        phone_list(&mut worker, &[PEER], 1_000);
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE favorites RENAME TO away");
+        phone_list(&mut worker, &[PEER, GROUP], 2_000);
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE away RENAME TO favorites");
+        worker.set_favorite_chat(PEER, false);
+        assert!(worker.favorites_to_send().is_none());
+
+        // The snapshot brings it again, and ours goes out on top of it.
+        worker.favorite_chats.unstored = false;
+        phone_list(&mut worker, &[PEER, GROUP], 2_000);
+        let (_, list) = worker.favorites_to_send().expect("merged");
+        let sent: Vec<&str> = list.iter().map(|favorite| favorite.chat.as_str()).collect();
+        assert_eq!(sent, [GROUP]);
+    }
+
+    #[tokio::test]
+    async fn a_newer_list_that_is_stored_makes_up_for_one_that_was_not() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Ada").unwrap();
+        worker.favorite_chats.reading = true;
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE favorites RENAME TO away");
+        phone_list(&mut worker, &[PEER], 1_000);
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE away RENAME TO favorites");
+        phone_list(&mut worker, &[PEER], 2_000);
+        worker.favorite_chats_read(worker.privacy_generation, true);
+        assert!(worker.favorite_chats.ready(Instant::now()));
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_that_fails_keeps_ours_back() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Ada").unwrap();
+        phone_list(&mut worker, &[PEER], 1_000);
+        worker.set_favorite_chat(PEER, false);
+        assert!(worker.favorites_to_send().is_some());
+        worker.favorite_chats.reading = true;
+        worker.favorite_chats_read(worker.privacy_generation, false);
+        assert!(worker.favorites_to_send().is_none());
     }
 }
