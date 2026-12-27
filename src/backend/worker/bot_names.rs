@@ -126,11 +126,15 @@ impl Worker {
 /// Whether a chat is a bot's still showing no name from its profile: none,
 /// its bare id, a push name (`~Name`), or the generic placeholder.
 pub(super) fn needs_bot_name(chat: &Chat) -> bool {
-    crate::model::is_bot(&chat.id)
-        && (chat.name.trim().is_empty()
-            || chat.name == fallback_name(&chat.id)
-            || chat.name.starts_with('~')
-            || chat.name.eq_ignore_ascii_case("AI assistant"))
+    needs_bot_name_parts(&chat.id, &chat.name)
+}
+
+pub(super) fn needs_bot_name_parts(id: &str, name: &str) -> bool {
+    crate::model::is_bot(id)
+        && (name.trim().is_empty()
+            || name == fallback_name(id)
+            || name.starts_with('~')
+            || name.eq_ignore_ascii_case("AI assistant"))
 }
 
 #[cfg(test)]

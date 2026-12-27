@@ -140,7 +140,7 @@ impl Archive {
 
     /// The label ids a chat wears, in creation order.
     pub fn chat_labels(&self, chat: &str) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT local_chat_labels.label FROM local_chat_labels
              JOIN local_labels ON local_labels.id = local_chat_labels.label
              WHERE local_chat_labels.chat = ?1
