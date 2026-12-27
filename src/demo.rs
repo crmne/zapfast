@@ -6999,12 +6999,10 @@ mod tests {
         }
     }
 
-    /// Message info names the people a photo's caption mentions, as the
-    /// chat does, privacy ids included, instead of showing their number.
-    #[test]
-    fn message_info_names_mentions() {
-        let mut app = app();
-        apply_flags(&mut app, Some("message-info"));
+    /// What "Message info" draws for `content`, which mentions Grace Hopper
+    /// by a privacy id.
+    fn message_info_text(app: &mut App, content: Content) -> Vec<String> {
+        apply_flags(app, Some("message-info"));
         let Some(Dialog::MessageInfo { chat, message }) = app.dialog.clone() else {
             panic!("no message info");
         };
@@ -7016,11 +7014,7 @@ mod tests {
             .iter_mut()
             .find(|m| m.id == message)
             .unwrap();
-        shown.content = Content::Image {
-            motion: None,
-            caption: Some("@987654321012345 well done".into()),
-            media: media("image/jpeg", 100, None, None),
-        };
+        shown.content = content;
         shown.mentions = vec![crate::model::MentionRef {
             user: "987654321012345".into(),
             id: SAMPLES[2].id.into(),
@@ -7028,14 +7022,64 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let size = (900.0, 700.0);
-        info_frame(&mut app, &ctx, size, Vec::new());
-        let drawn = drawn_text(&info_frame(&mut app, &ctx, size, Vec::new()));
-        let expected = format!("Photo: @{} well done", app.mention_name(SAMPLES[2].id));
-        assert!(drawn.contains(&expected), "{expected:?} in {drawn:?}");
+        info_frame(app, &ctx, size, Vec::new());
+        drawn_text(&info_frame(app, &ctx, size, Vec::new()))
+    }
+
+    /// Message info names the people a message mentions, as the chat does,
+    /// privacy ids included, instead of showing their number.
+    #[test]
+    fn message_info_names_mentions() {
+        let photo = Content::Image {
+            motion: None,
+            caption: Some("@987654321012345 well done".into()),
+            media: media("image/jpeg", 100, None, None),
+        };
+        let drawn = message_info_text(&mut app(), photo);
+        assert!(
+            drawn.contains(&"Photo: @Grace Hopper well done".to_owned()),
+            "{drawn:?}"
+        );
         assert!(
             drawn.iter().all(|text| !text.contains("987654321012345")),
             "{drawn:?}"
         );
+    }
+
+    /// Only the message's own mentions are named, once: a contact whose name
+    /// is another contact's number keeps it, and web addresses and file names
+    /// stay as they are.
+    #[test]
+    fn message_info_leaves_other_text_alone() {
+        let mut app = app();
+        let ada = SAMPLES[0].id.split('@').next().unwrap();
+        for chat in app.chats.iter_mut().filter(|chat| chat.id == SAMPLES[2].id) {
+            chat.name = ada.into();
+        }
+        app.contacts.insert(
+            SAMPLES[2].id.into(),
+            Contact {
+                id: SAMPLES[2].id.into(),
+                full_name: Some(ada.into()),
+                saved: true,
+                ..Contact::default()
+            },
+        );
+        let text = format!("@987654321012345 see https://example.com/@{ada}");
+        let drawn = message_info_text(&mut app, Content::text(text));
+        let expected = format!("@{ada} see https://example.com/@{ada}");
+        assert!(drawn.contains(&expected), "{expected:?} in {drawn:?}");
+
+        let name = format!("*final* @{ada}.pdf");
+        let file = Content::Document {
+            file_name: name.clone(),
+            caption: None,
+            media: media("application/pdf", 100, None, None),
+            pages: None,
+        };
+        let drawn = message_info_text(&mut app, file);
+        let expected = format!("Document: {name}");
+        assert!(drawn.contains(&expected), "{expected:?} in {drawn:?}");
     }
 
     #[test]

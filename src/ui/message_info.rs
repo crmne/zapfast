@@ -7,7 +7,7 @@ use super::widgets;
 use crate::app::App;
 use crate::bidi::PainterExt as _;
 use crate::i18n::{gettext, ngettext};
-use crate::model::{Action, Delivery, Message, MessageReceipts, Recipient};
+use crate::model::{Action, Content, Delivery, Message, MessageReceipts, Recipient};
 use crate::theme::{self, Icon, Palette};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
@@ -80,7 +80,16 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
         crate::model::ChatKind::from_id(chat),
         app.account_receipts_off,
     );
-    let text = app.preview_line(&message.content.summary_in(app.locale), message);
+    let summary = message.content.summary_in(app.locale);
+    // Only text and captions carry mentions and formatting: a file's name is
+    // shown as it is.
+    let text = match &message.content {
+        Content::Text { .. }
+        | Content::Interactive { .. }
+        | Content::Image { .. }
+        | Content::Video { .. } => crate::markup::plain(&summary, &app.mention_list(message)),
+        _ => summary,
+    };
     preview(ui, &palette, message, &text, delivery);
     if crate::model::ChatKind::from_id(chat) != crate::model::ChatKind::Group {
         direct(app, ui, message);
