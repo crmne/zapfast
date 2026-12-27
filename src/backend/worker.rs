@@ -115,9 +115,9 @@ fn loads_chat_history(sync_type: i32) -> bool {
 }
 /// Maximum attachment-preview dimension.
 const THUMBNAIL_SIDE: u32 = 96;
-/// Neighbours read on each side of an album member to find its source row.
-/// WhatsApp albums are far smaller than this bound; if a row ever exceeded it,
-/// `forward_batches` would see a truncated row and forward standalone.
+/// Initial neighbours read on each side of an album member to find its source
+/// row. The lookup widens this window until both album edges are whole; above
+/// the 4096 cap it declines grouping instead of caching a truncated row.
 const FORWARD_ALBUM_NEIGHBORS: usize = 128;
 /// WhatsApp's profile pictures are 640 pixels square.
 const PROFILE_PICTURE_SIDE: u32 = 640;
