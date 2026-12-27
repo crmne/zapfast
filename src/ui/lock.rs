@@ -42,7 +42,7 @@ pub fn unlink_refused(app: &App) -> std::borrow::Cow<'static, str> {
     }
     gettext(
         app.locale,
-        "ZapFast cannot read its message archive, so it cannot clear it. Quit ZapFast, start it again, and unlink then",
+        "ZapFast cannot read its message archive, so it cannot clear it. Unlock your keyring if it is locked, quit ZapFast, start it again, and unlink then",
     )
 }
 

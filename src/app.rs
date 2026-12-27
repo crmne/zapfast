@@ -6896,7 +6896,8 @@ impl App {
                     self.viewer_media_state.clear();
                 }
                 self.link = status;
-                self.app_lock.forget_with_last = true;
+                self.emptied = true;
+                self.app_lock.forget_with_last = self.settings.app_lock_hash.is_some();
                 self.forget_app_lock_with_last();
                 self.toast_error(crate::i18n::gettext(
                     self.locale,
@@ -6908,6 +6909,9 @@ impl App {
                 self.toast_error(message.clone())
             }
             _ => {}
+        }
+        if matches!(status, LinkStatus::Connecting | LinkStatus::Connected) {
+            self.emptied = false;
         }
         self.link = status;
         self.forget_app_lock_with_last();
@@ -13602,6 +13606,8 @@ impl App {
                     return;
                 }
                 self.settings.app_lock_hash = Some(verifier);
+                // A logout from before it does not take this one along.
+                self.app_lock.forget_with_last = false;
                 self.app_lock.note_input();
                 self.save_settings();
                 self.toast(crate::i18n::gettext(self.locale, "App lock password saved"));
@@ -13624,10 +13630,11 @@ impl App {
         if self.app_lock.forget_with_last
             && !self.any_linked()
             && self.accounts.iter().all(|account| {
-                matches!(
-                    account.link,
-                    LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
-                )
+                account.emptied
+                    || matches!(
+                        account.link,
+                        LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+                    )
             })
         {
             self.forget_app_lock();
@@ -36235,6 +36242,66 @@ mod app_lock_tests {
         app.apply_backend_event(Event::Link(LinkStatus::LoggedOut), false);
         assert!(app.app_lock.is_locked());
         assert!(app.settings.app_lock_hash.is_some());
+    }
+
+    /// WhatsApp may not start again for a number that was unlinked. Its chats
+    /// are gone all the same.
+    #[test]
+    fn an_unlinked_account_that_cannot_start_again_does_not_keep_the_lock() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (mut second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        second.link = LinkStatus::Connected;
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.handle_link(LinkStatus::Failed("device store".into()), true);
+        assert!(app.app_lock.is_locked(), "the other one has its chats");
+        app.active = 1;
+        app.handle_link(LinkStatus::LoggedOut, false);
+        assert!(!app.app_lock.is_locked());
+        assert_eq!(app.settings.app_lock_hash, None);
+        // Linked again, it can have chats that its archive does not show.
+        for linked in [LinkStatus::Connecting, LinkStatus::Connected] {
+            app.emptied = true;
+            app.handle_link(linked, false);
+            assert!(!app.emptied);
+        }
+    }
+
+    #[test]
+    fn a_password_set_after_a_logout_is_not_forgotten_with_it() {
+        for had_one in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = app_with(settings(had_one.then_some(PASSWORD)));
+            app.app_lock.release();
+            let (second, _events) = Account::detached(
+                &app.dirs,
+                AccountId::parse("2").unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            app.accounts.push(second);
+            app.link = LinkStatus::Connected;
+            app.handle_link(LinkStatus::LoggedOut, true);
+            app.app_lock.form = Some(Form::new(FormMode::Set));
+            app.app_lock_outcome(crate::app_lock::Outcome::Set("another".into()));
+            app.apply_actions(&ctx);
+            app.active = 1;
+            app.handle_link(
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                },
+                false,
+            );
+            assert_eq!(app.settings.app_lock_hash.as_deref(), Some("another"));
+        }
     }
 
     /// Its archive may take longer to open than another number to unlink.

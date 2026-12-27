@@ -31,6 +31,9 @@ pub struct Account {
     pub(crate) settings_dirty: bool,
     pub backend: Backend,
     pub link: LinkStatus,
+    /// Its number was unlinked and its chats are gone, until one is linked
+    /// again. A link that cannot start meanwhile does not change that.
+    pub emptied: bool,
     pub syncing: bool,
     pub sync_percent: Option<u32>,
     pub me: Option<String>,
@@ -265,6 +268,7 @@ impl Account {
             settings_dirty: false,
             backend,
             link: LinkStatus::Starting,
+            emptied: false,
             syncing: false,
             sync_percent: None,
             me: None,

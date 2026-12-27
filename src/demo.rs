@@ -5994,7 +5994,7 @@ mod tests {
         }
         let failed = crate::backend::LinkStatus::Failed("unreadable".into());
         let key_lost = crate::backend::LinkStatus::KeyLost("no key".into());
-        for (link, helps) in [(failed, "Quit ZapFast"), (key_lost, "original keyring")] {
+        for (link, helps) in [(failed, "quit ZapFast"), (key_lost, "original keyring")] {
             let mut app = app();
             let ctx = egui::Context::default();
             app.attach(&ctx);

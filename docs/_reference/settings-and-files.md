@@ -408,11 +408,11 @@ password? Unlink this computer** is the only way back in without it: it
 unlinks this computer and deletes the chats stored here. The app lock turns
 off once no account is left here, also when you unlink from your phone. If the
 message archive of an account does not open, ZapFast cannot delete its chats:
-the app lock stays on and the lock screen says so. Quit ZapFast, start it
-again, and unlink then. Closing the window can leave it running. If the key of
-that archive is missing, restore the original keyring first, as described under
-[Archive encryption](#archive-encryption); **Start over…** is there only while
-ZapFast is unlocked.
+the app lock stays on and the lock screen says so. Unlock the keyring if it is
+locked, or restore the original one if the archive's key is missing, as described
+under [Archive encryption](#archive-encryption). Then quit ZapFast, start it
+again, and unlink. Closing the window can leave it running, and **Start over…**
+is there only while ZapFast is unlocked.
 
 The app lock keeps people using this computer out of your chats; it encrypts
 nothing beyond the archive, and someone who can edit your files can remove it
