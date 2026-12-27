@@ -6999,6 +6999,45 @@ mod tests {
         }
     }
 
+    /// Message info names the people a photo's caption mentions, as the
+    /// chat does, privacy ids included, instead of showing their number.
+    #[test]
+    fn message_info_names_mentions() {
+        let mut app = app();
+        apply_flags(&mut app, Some("message-info"));
+        let Some(Dialog::MessageInfo { chat, message }) = app.dialog.clone() else {
+            panic!("no message info");
+        };
+        let shown = app
+            .conversations
+            .get_mut(&chat)
+            .unwrap()
+            .messages
+            .iter_mut()
+            .find(|m| m.id == message)
+            .unwrap();
+        shown.content = Content::Image {
+            motion: None,
+            caption: Some("@987654321012345 well done".into()),
+            media: media("image/jpeg", 100, None, None),
+        };
+        shown.mentions = vec![crate::model::MentionRef {
+            user: "987654321012345".into(),
+            id: SAMPLES[2].id.into(),
+        }];
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let size = (900.0, 700.0);
+        info_frame(&mut app, &ctx, size, Vec::new());
+        let drawn = drawn_text(&info_frame(&mut app, &ctx, size, Vec::new()));
+        let expected = format!("Photo: @{} well done", app.mention_name(SAMPLES[2].id));
+        assert!(drawn.contains(&expected), "{expected:?} in {drawn:?}");
+        assert!(
+            drawn.iter().all(|text| !text.contains("987654321012345")),
+            "{drawn:?}"
+        );
+    }
+
     #[test]
     fn list_dialog_dismissal_and_connection_changes_do_not_send_replies() {
         for state in ["escape", "disconnected", "pending", "edited", "removed"] {

@@ -80,7 +80,8 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
         crate::model::ChatKind::from_id(chat),
         app.account_receipts_off,
     );
-    preview(ui, &palette, app.locale, message, delivery);
+    let text = app.preview_line(&message.content.summary_in(app.locale), message);
+    preview(ui, &palette, message, &text, delivery);
     if crate::model::ChatKind::from_id(chat) != crate::model::ChatKind::Group {
         direct(app, ui, message);
         return;
@@ -101,17 +102,18 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
     group(app, ui, &receipts);
 }
 
-/// The message as its bubble shows it, shortened to a few lines.
+/// The message as its bubble shows it, with `text` (its summary, mentions
+/// named) shortened to a few lines.
 fn preview(
     ui: &mut egui::Ui,
     palette: &Palette,
-    locale: crate::i18n::Locale,
     message: &Message,
+    text: &str,
     delivery: Delivery,
 ) {
     let text = widgets::line(
         ui,
-        &message.content.summary_in(locale),
+        text,
         theme::regular(14.0),
         palette.text,
         (ui.available_width() * 0.85 - 24.0).max(1.0),
