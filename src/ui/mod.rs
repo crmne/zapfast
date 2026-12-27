@@ -50,6 +50,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
     mirror::set_rtl(ctx, app.locale.rtl());
+    // The caption buttons ZapFast draws stay opposite the rail, as they are
+    // when it is on the left.
+    fastframe_titlebar::set_mirrored(ctx, app.locale.rtl());
     track_keyboard_focus(ctx);
     info::release_thumbnails(app, ctx);
     picker::release_gif_animations(app, ctx);
@@ -1101,6 +1104,11 @@ fn window_chrome(app: &App, ui: &mut egui::Ui) {
     // media viewer and dialogs do; a newer area there would cover them, and a
     // modal one would take their clicks.
     let layout = fastframe_titlebar::layout();
+    let layout = if mirror::rtl(ui.ctx()) {
+        layout.mirrored()
+    } else {
+        layout.clone()
+    };
     for (area, buttons) in CAPTION_AREAS.into_iter().zip([&layout.left, &layout.right]) {
         if buttons.is_empty() {
             continue;
