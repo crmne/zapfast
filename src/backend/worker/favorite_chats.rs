@@ -461,6 +461,31 @@ mod tests {
         );
     }
 
+    /// An archive that cannot say when the list was synced is not one that
+    /// never had it, which is the only reason to ask for a snapshot.
+    #[tokio::test]
+    async fn an_unreadable_sync_time_waits_and_asks_for_no_snapshot() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let directory = tempfile::tempdir().unwrap();
+        worker.client = Some(super::super::tests::offline_client(&directory).await);
+        worker.status = LinkStatus::Connected;
+        worker.pump_favorite_chats();
+        assert!(worker.favorite_chats.reading, "never synced, so it asks");
+
+        worker.favorite_chats = FavoriteChats::default();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE meta RENAME TO away");
+        worker.pump_favorite_chats();
+        assert!(!worker.favorite_chats.reading, "it does not know");
+        assert!(!worker.favorite_chats.ready(Instant::now()), "it waits");
+        assert!(
+            worker
+                .favorite_chats
+                .ready(Instant::now() + Duration::from_secs(31))
+        );
+    }
+
     /// A list that came and could not be stored is not an empty list.
     #[tokio::test]
     async fn favorites_that_could_not_be_stored_are_not_taken_for_none() {
