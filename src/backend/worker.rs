@@ -2496,8 +2496,6 @@ enum AnswerOwner {
     Late(usize),
     /// An untagged reply that could predate a clear.
     PossiblyCleared,
-    /// An ambiguous repeat of a page already shown to the reader.
-    Duplicate,
     /// No request here asked for it.
     Unclaimed,
 }
@@ -8333,21 +8331,18 @@ impl Worker {
                         outcome,
                     });
                 }
-                AnswerOwner::Duplicate => {
-                    self.emit(Event::OlderFetched {
-                        chat,
-                        more: true,
-                        outcome: OlderOutcome::Silent,
-                    });
-                }
                 AnswerOwner::PossiblyCleared => {
-                    // A filtered pre-clear page cannot end a new run. But
-                    // surviving rows may be the new request's only answer.
-                    // Display them from its own anchor and let a tagged
-                    // answer take precedence until its deadline.
-                    if count > 0
-                        && let Some(pending) = self.pending_older.get_mut(&chat)
-                    {
+                    // A matching id still takes precedence until the deadline.
+                    // Without one, even an empty page could be the current
+                    // request's only answer, regardless of queue eviction.
+                    let Some(pending) = self.pending_older.get_mut(&chat) else {
+                        continue;
+                    };
+                    if count == 0 {
+                        if pending.purpose != HistoryPurpose::Prefetch {
+                            pending.ambiguous_empty = true;
+                        }
+                    } else {
                         pending.fallback_more = Some(more);
                         if pending.purpose != HistoryPurpose::Prefetch {
                             let before = pending.before.clone();
@@ -8436,14 +8431,6 @@ impl Worker {
         // Exact ids take priority. Otherwise consume one outstanding
         // pre-clear answer, including any displaced from the bounded queue.
         if let Some(remaining) = self.cleared_overflow.get_mut(chat) {
-            if count == 0
-                && let Some(pending) = self.pending_older.get_mut(chat)
-                && pending.purpose != HistoryPurpose::Prefetch
-            {
-                // With the id evicted this may be the only answer to
-                // the current request. Don't count it as phone silence.
-                pending.ambiguous_empty = true;
-            }
             *remaining -= 1;
             if *remaining == 0 {
                 self.cleared_overflow.remove(chat);
@@ -8504,9 +8491,7 @@ impl Worker {
                     .is_ok_and(|rows| rows.is_empty())
             {
                 pending.ambiguous_empty = true;
-                self.late_older.remove(index);
-                self.prefetch.answered_late(chat);
-                return AnswerOwner::Duplicate;
+                return AnswerOwner::Late(index);
             }
             // An empty reply could belong to any previous request for this chat.
             if count == 0
@@ -34635,7 +34620,7 @@ mod older_history_tests {
             assert!(drain(&events).is_empty());
             let pending = &worker.pending_older[CHAT];
             assert_eq!(pending.serial, 2);
-            assert!(!pending.ambiguous_empty);
+            assert_eq!(pending.ambiguous_empty, session.is_none());
             assert_eq!(pending.fallback_more, None);
             worker.answer_older(vec![(CHAT.into(), 1, Some(true))], session.map(|_| "fresh"));
             assert_eq!(silences(&drain(&events)), [false]);
@@ -34747,9 +34732,12 @@ mod older_history_tests {
         assert_eq!(silences(&drain(&events)), [false]);
         asked(&mut worker, true, false, 3, Some("next"));
         worker.pending_older.get_mut(CHAT).unwrap().before = (50, "m50".into());
-        let repeat = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        let mut repeat = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        repeat[0].2 = Some(false);
         worker.answer_older(repeat, None);
-        assert_eq!(silences(&drain(&events)), [true]);
+        let duplicate = drain(&events);
+        assert_eq!(silences(&duplicate), [true]);
+        assert_eq!(fetched(&duplicate), Some(false));
         assert_eq!(worker.pending_older[CHAT].serial, 3);
         let next = worker.apply_history(chat_removal_tests::history(CHAT, &[40]), false);
         worker.answer_older(next, None);
