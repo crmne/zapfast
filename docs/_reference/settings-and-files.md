@@ -125,6 +125,11 @@ If the keyring is locked or unavailable, unlock it and click **Retry**;
 ZapFast keeps the archive intact and waits before connecting. It never saves
 a replacement plaintext archive.
 
+If reading the archive fails while ZapFast runs, for example because the disk
+stopped answering for a moment, ZapFast opens it again and stores the messages
+that came meanwhile. While it cannot be opened, ZapFast disconnects, so that
+WhatsApp keeps new messages for it, and tries again every 30 seconds.
+
 A missing key is different from a locked keyring. Restore the original
 credential store or profile location if you can. Deleting the archive or
 creating new credentials will not help: neither can decrypt the existing
