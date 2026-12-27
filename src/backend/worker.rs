@@ -958,6 +958,16 @@ pub const PLUS_PINNED_CHATS: usize = 20;
 /// Seven days: fallback pin length when a synced pin carries no duration.
 const PIN_SECS: i64 = crate::model::PinDuration::Days7.secs();
 
+/// When a pin made at `at` ends. WhatsApp writes "Always" as a duration of
+/// zero, so that one never does; only a pin without a duration falls back.
+fn pin_expiry(at: i64, duration: Option<u32>) -> i64 {
+    match duration {
+        Some(0) => i64::MAX,
+        Some(secs) => at.saturating_add(i64::from(secs)),
+        None => at.saturating_add(PIN_SECS),
+    }
+}
+
 fn wire_pin_duration(duration: crate::model::PinDuration) -> PinDuration {
     match duration {
         crate::model::PinDuration::Hours24 => PinDuration::Hours24,
@@ -2531,7 +2541,8 @@ struct HistoryPollUpdate {
 struct HistoryPin {
     target: String,
     pinned: bool,
-    duration_secs: u32,
+    /// `None` when the phone names no duration, zero for one that never ends.
+    duration_secs: Option<u32>,
     at: i64,
     /// Who pinned it, for the notice the chat shows.
     pinner: crate::archive::Pinner,
@@ -8172,16 +8183,11 @@ impl Worker {
             let had_pins = !chat.pins.is_empty();
             for pin in chat.pins {
                 let written = if pin.pinned {
-                    let secs = if pin.duration_secs == 0 {
-                        PIN_SECS
-                    } else {
-                        i64::from(pin.duration_secs)
-                    };
                     self.archive.pin_from(
                         &id,
                         &pin.target,
                         pin.at,
-                        pin.at.saturating_add(secs),
+                        pin_expiry(pin.at, pin.duration_secs),
                         &pin.pinner,
                     )
                 } else {
@@ -15039,8 +15045,7 @@ impl Worker {
         let duration = base
             .message_context_info
             .as_option()
-            .and_then(|context| context.message_add_on_duration_in_secs)
-            .unwrap_or(0);
+            .and_then(|context| context.message_add_on_duration_in_secs);
         let Some((id, pinned, duration)) = pin_action(pin, duration) else {
             return;
         };
@@ -15050,13 +15055,8 @@ impl Worker {
             sender: sender.to_owned(),
         };
         let written = if pinned {
-            let secs = if duration == 0 {
-                PIN_SECS
-            } else {
-                i64::from(duration)
-            };
             self.archive
-                .pin_from(chat, &id, at, at.saturating_add(secs), &by)
+                .pin_from(chat, &id, at, pin_expiry(at, duration), &by)
         } else {
             // The notice names whoever made it, so an unpin keeps it too.
             self.archive.set_pin(chat, &id, false, at, 0, &by)
@@ -18038,8 +18038,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             let duration = base
                 .message_context_info
                 .as_option()
-                .and_then(|context| context.message_add_on_duration_in_secs)
-                .unwrap_or(0);
+                .and_then(|context| context.message_add_on_duration_in_secs);
             if let Some((target, pinned, duration_secs)) = pin_action(pin, duration) {
                 pins.push(HistoryPin {
                     target,
@@ -18252,7 +18251,10 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
 }
 
 /// The message a pin names, whether it pins or unpins it, and for how long.
-fn pin_action(pin: &wa::message::PinInChatMessage, duration: u32) -> Option<(String, bool, u32)> {
+fn pin_action(
+    pin: &wa::message::PinInChatMessage,
+    duration: Option<u32>,
+) -> Option<(String, bool, Option<u32>)> {
     let id = pin
         .key
         .as_option()
@@ -18318,8 +18320,7 @@ fn read_attached_history_pins(
                 pin.sender_timestamp_ms,
                 pin.message_add_on_context_info
                     .as_option()
-                    .and_then(duration_of)
-                    .unwrap_or(0),
+                    .and_then(duration_of),
                 pin.key.as_option(),
             ));
         }
@@ -18357,8 +18358,7 @@ fn read_attached_history_pins(
                     .message_context_info
                     .as_option()
                     .and_then(|context| context.message_add_on_duration_in_secs)
-            })
-            .unwrap_or(0);
+            });
         pins.extend(snapshot_pin(
             pinned,
             add_on.server_timestamp_ms,
@@ -26581,12 +26581,15 @@ mod receipt_tests {
     fn pin_action_reads_the_target_and_unpin_type() {
         let pin = target_pin();
         assert_eq!(
-            pin_action(&pin, 604_800),
-            Some(("target".into(), true, 604_800))
+            pin_action(&pin, Some(604_800)),
+            Some(("target".into(), true, Some(604_800)))
         );
         let mut unpin = pin;
         unpin.r#type = Some(wa::message::pin_in_chat_message::Type::UnpinForAll);
-        assert_eq!(pin_action(&unpin, 0), Some(("target".into(), false, 0)));
+        assert_eq!(
+            pin_action(&unpin, Some(0)),
+            Some(("target".into(), false, Some(0)))
+        );
     }
 
     #[test]
@@ -26622,7 +26625,7 @@ mod receipt_tests {
         assert_eq!(parsed.pins.len(), 1);
         assert_eq!(parsed.pins[0].target, "target");
         assert!(parsed.pins[0].pinned);
-        assert_eq!(parsed.pins[0].duration_secs, 604_800);
+        assert_eq!(parsed.pins[0].duration_secs, Some(604_800));
         assert!(
             parsed.pins[0].pinner.by_me,
             "the notice says who pinned it, and this one is ours"
@@ -26660,6 +26663,68 @@ mod receipt_tests {
         worker.archive.unpin(PEER, "target", now).unwrap();
         file_history_entries(&mut worker, vec![entry]);
         assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+    }
+
+    /// WhatsApp's "Always" is a duration of zero, said out loud. A pin that
+    /// says nothing about its length still ends after seven days.
+    #[test]
+    fn a_pin_made_to_last_always_does_not_end_after_a_week() {
+        let now = crate::util::now();
+        let made = now - 30 * 86_400;
+        let context = |duration| {
+            let mut context = wa::MessageContextInfo::default();
+            context.message_add_on_duration_in_secs = duration;
+            MessageField::some(context)
+        };
+        let pinned = |worker: &Worker| worker.archive.chat_pins(PEER, now).unwrap().len();
+        for (duration, expected) in [(Some(0), 1), (None, 0), (Some(86_400), 0)] {
+            let mut body = wa::Message::default();
+            body.conversation = Some("A pinned message".into());
+            let target = history_entry(PEER, "target", false, None, body, vec![], None);
+            let mut action = wa::Message::default();
+            action.pin_in_chat_message = MessageField::some(target_pin());
+            action.message_context_info = context(duration);
+
+            // Pinned while ZapFast was connected.
+            let (mut worker, _, _, _) = worker();
+            file_history_entries(&mut worker, vec![target.clone()]);
+            worker.ingest_pin(PEER, &target_pin(), &action, made, PEER, false);
+            assert_eq!(pinned(&worker), expected, "live, {duration:?}");
+
+            // From the phone's history, as a message of its own.
+            let (mut worker, _, _, _) = self::worker();
+            let mut entry = history_entry(PEER, "pin", false, None, action.clone(), vec![], None);
+            entry.message.get_or_insert_default().message_timestamp = Some(made as u64);
+            file_history_entries(&mut worker, vec![target.clone(), entry]);
+            assert_eq!(pinned(&worker), expected, "history, {duration:?}");
+
+            // From the phone's history, attached to the message it pins.
+            let mut attached = target.clone();
+            let info = attached.message.get_or_insert_default();
+            info.pin_in_chat = MessageField::some({
+                let mut pin = wa::PinInChat::default();
+                pin.r#type = Some(wa::pin_in_chat::Type::PinForAll);
+                pin.server_timestamp_ms = Some(made * 1000);
+                let mut context = wa::MessageAddOnContextInfo::default();
+                context.message_add_on_duration_in_secs = duration;
+                pin.message_add_on_context_info = MessageField::some(context);
+                pin
+            });
+            let mut add_on_entry = target;
+            let info = add_on_entry.message.get_or_insert_default();
+            info.message_add_ons.push({
+                let mut add_on = wa::MessageAddOn::default();
+                add_on.message_add_on_type = Some(wa::message_add_on::MessageAddOnType::PinInChat);
+                add_on.message_add_on = MessageField::some(action);
+                add_on.server_timestamp_ms = Some(made * 1000);
+                add_on
+            });
+            for (format, entry) in [("attached", attached), ("add-on", add_on_entry)] {
+                let (mut worker, _, _, _) = self::worker();
+                file_history_entries(&mut worker, vec![entry]);
+                assert_eq!(pinned(&worker), expected, "{format}, {duration:?}");
+            }
+        }
     }
 
     #[test]
