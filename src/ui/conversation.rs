@@ -8434,8 +8434,14 @@ pub(crate) fn menu_width(
         &[crate::i18n::gettext(locale, "Pin message").as_ref()],
         true,
     ) + 24.0;
+    let late_edit = widgets::menu_off_width(
+        ui,
+        &crate::i18n::gettext(locale, "Edit"),
+        &crate::i18n::gettext(locale, "Too late"),
+    );
     widgets::menu_width(ui, &refs, true)
         .max(pin_submenu)
+        .max(late_edit)
         .max(quick * 36.0 + 12.0)
 }
 
@@ -9010,9 +9016,8 @@ fn context_menu(
         actions.push(Action::CopyText(selected.unwrap_or(whole)));
     }
     let age = view.now - message.timestamp;
-    let can_edit = message.from_me
-        && message.content.editable_text().is_some()
-        && age <= crate::app::EDIT_WINDOW.as_secs() as i64;
+    let editable = message.from_me && message.content.editable_text().is_some();
+    let can_edit = editable && age <= crate::app::EDIT_WINDOW.as_secs() as i64;
     let can_revoke = revoke_blocker(message, view.now, view.chat.can_manage_group()).is_none();
     if can_edit
         && widgets::menu_item(
@@ -9029,6 +9034,15 @@ fn context_menu(
             });
         }
         actions.push(Action::Edit(message.id.clone()));
+    }
+    if editable && !can_edit {
+        widgets::menu_item_off(
+            ui,
+            &palette,
+            Icon::Pencil,
+            &crate::i18n::gettext(view.locale, "Edit"),
+            &crate::i18n::gettext(view.locale, "Too late"),
+        );
     }
     if can_revoke
         && widgets::menu_item(

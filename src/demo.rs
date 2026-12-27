@@ -5415,6 +5415,19 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // With "voice": the menu of a playable voice message, which
             // lists every playback speed.
             "voice-menu" => app.open_message_menu = message_menu(app, "ada-voice"),
+            // The menu of a text of ours that can still be edited, and of one
+            // that no longer can.
+            "edit-menu" | "edit-menu-late" => {
+                let chat = SAMPLES[0].id;
+                let age = if part == "edit-menu" { 60 } else { 3600 };
+                let at = crate::util::now() - age;
+                let text = Content::text("Lunch at one, by the *old* bridge?");
+                app.conversations.get_mut(chat).unwrap().messages =
+                    vec![message(chat, "edit-menu", true, at, text)];
+                app.open_chat = Some(chat.into());
+                app.typing.clear();
+                app.open_message_menu = message_menu(app, "edit-menu");
+            }
             "react-menu" => {
                 app.open_message_menu = message_menu(app, "ada-link");
                 if let Some(row) = app
@@ -31466,6 +31479,36 @@ mod tests {
             labels.iter().any(|label| label == "Edit"),
             "the menu for a recent own captioned photo offers Edit: {labels:?}"
         );
+    }
+
+    /// A message of ours that is too old to edit says so in its menu, at the
+    /// end of the greyed Edit, clear of the word itself.
+    #[test]
+    fn a_message_too_old_to_edit_says_so() {
+        use crate::i18n::Locale;
+        for locale in [Locale::English, Locale::Arabic, Locale::German] {
+            for (page, late) in [("edit-menu", false), ("edit-menu-late", true)] {
+                let mut app = app();
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                app.attach(&ctx);
+                apply_flags(&mut app, Some(page));
+                app.locale = locale;
+                for _ in 0..4 {
+                    render(&mut app, &ctx);
+                }
+                let edit = crate::i18n::gettext(locale, "Edit");
+                let reason = crate::i18n::gettext(locale, "Too late");
+                let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+                let named = |name: &str| nodes.iter().any(|(label, _, _)| label == name);
+                assert_eq!(
+                    named(&format!("{edit}, {reason}")),
+                    late,
+                    "{page} {locale:?}"
+                );
+                assert_eq!(named(&edit), !late, "{page} {locale:?}");
+            }
+        }
     }
 
     /// Send saves an edit; files staged before it wait for the next message.
