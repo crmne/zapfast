@@ -223,6 +223,23 @@ impl State {
         }
     }
 
+    /// An empty untagged answer across a clear proves neither exhaustion
+    /// nor silence. Give other chats a turn without spending a page.
+    pub fn defer_history(&mut self, chat: &str, now: Instant) {
+        if self.history_chat.as_deref() != Some(chat) {
+            return;
+        }
+        self.history_chat = None;
+        self.history_retries
+            .entry(chat.to_owned())
+            .or_insert(HistoryRetry {
+                failures: 0,
+                due: now,
+            })
+            .due = now + HISTORY_GAP;
+        self.rotate(chat);
+    }
+
     /// Backs off only the chat whose background request went unanswered.
     pub fn timeout_history(&mut self, chat: &str, now: Instant) -> bool {
         if self.history_chat.as_deref() != Some(chat) {
@@ -363,6 +380,24 @@ mod tests {
         chat.pinned_at = pinned_at;
         chat.archived = archived;
         chat
+    }
+
+    #[test]
+    fn deferring_an_ambiguous_answer_leaves_other_chats_and_budgets_alone() {
+        let mut state = State::default();
+        state.configure(true, None);
+        state.set_chats(&[
+            chat("a", 20, false, 0, false),
+            chat("b", 10, false, 0, false),
+        ]);
+        let now = Instant::now();
+        state.start_history("a".into());
+        state.defer_history("a", now);
+        assert_eq!(state.next_history(now, false).as_deref(), Some("b"));
+        assert_eq!(state.history_retries["a"].failures, 0);
+        assert_eq!(state.history_retries["a"].due, now + HISTORY_GAP);
+        assert!(state.pages.is_empty());
+        assert!(state.exhausted.is_empty());
     }
 
     /// A chat is asked for the pages it is allowed and no more, and it leaves
