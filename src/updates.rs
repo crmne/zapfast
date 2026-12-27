@@ -11,6 +11,20 @@ pub use fastframe_update::{
 };
 use fastframe_update::{MacConfig, ReqwestTransport, UpdateConfig};
 
+/// How the last check for a newer release went. A release it found is
+/// `App::update`, which outlives later checks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CheckState {
+    /// No check has finished since ZapFast started.
+    #[default]
+    Unchecked,
+    Checking,
+    /// GitHub answered.
+    Checked,
+    /// GitHub could not be asked, and why.
+    Failed(String),
+}
+
 /// ZapFast's releases and the names its installations have had.
 pub const CONFIG: UpdateConfig = UpdateConfig {
     // Cask and bundle names from before the rename. This also accepts

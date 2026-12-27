@@ -34,14 +34,14 @@ const PHOTO_STOP: u8 = 0;
 const PENCIL_STOP: u8 = 1;
 const NAME_CHECK_STOP: u8 = 2;
 const ACTION_STOP: u8 = 3;
-pub const MEDIA_ROW_STOP: u8 = 10;
-const PERMISSIONS_STOP: u8 = 11;
-const ADD_MEMBERS_STOP: u8 = 12;
-const COPY_LINK_STOP: u8 = 13;
-const RESET_LINK_STOP: u8 = 14;
-const VIEW_MEMBERS_STOP: u8 = 15;
-const READ_MORE_STOP: u8 = 16;
-const MEMBER_SEARCH_STOP: u8 = 17;
+pub const MEDIA_ROW_STOP: u8 = 11;
+const PERMISSIONS_STOP: u8 = 12;
+const ADD_MEMBERS_STOP: u8 = 13;
+const COPY_LINK_STOP: u8 = 14;
+const RESET_LINK_STOP: u8 = 15;
+const VIEW_MEMBERS_STOP: u8 = 16;
+const READ_MORE_STOP: u8 = 17;
+const MEMBER_SEARCH_STOP: u8 = 18;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -473,8 +473,12 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             });
         } else if let Some((first, last)) = editing.as_mut() {
             let mut submit = false;
+            // Both fields and the check fill the panel, whatever its width.
+            let row = ui.available_width().min(400.0);
+            let check = 18.0 + theme::ICON_BUTTON_PAD;
+            let field_width = (row - check) / 2.0 - ui.spacing().item_spacing.x;
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 288.0).max(0.0) / 2.0);
+                ui.add_space((ui.available_width() - row) / 2.0);
                 let name_field = |ui: &mut egui::Ui, buffer: &mut String, salt: &str, hint| {
                     let format = egui::TextFormat::simple(theme::semibold(15.0), palette.text);
                     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
@@ -491,7 +495,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                         .inner_margin(Margin::symmetric(10, 5))
                         .show(ui, |ui| {
                             ui.add(
-                                egui::TextEdit::singleline(buffer)
+                                widgets::one_line(buffer)
                                     .id(egui::Id::unique(salt))
                                     .bidi_hint_text(
                                         ui,
@@ -503,8 +507,8 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                                     .font(theme::semibold(15.0))
                                     .text_color(palette.text)
                                     .frame(Frame::NONE)
-                                    .desired_width(108.0)
-                                    .align(egui::Align2([align, egui::Align::TOP]))
+                                    .desired_width(field_width - 20.0)
+                                    .align(egui::Align2([align, Align::Center]))
                                     .layouter(&mut layouter),
                             )
                             .bidi_hint(hint)
@@ -539,6 +543,20 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                 {
                     submit = true;
                 }
+            });
+            // The same choice as for a new contact, starting from the last
+            // one: without it, nothing said where a new name goes (#1716).
+            let to_phone = crate::i18n::gettext(locale, "Also save to your phone's contacts");
+            let below = egui::Layout::top_down(Align::Min);
+            ui.allocate_ui_with_layout(vec2(row, 0.0), below, |ui| {
+                ui.set_width(row);
+                super::mirror::in_place(ui, |ui| {
+                    ui.add(egui::Checkbox::new(
+                        &mut app.new_contact_to_phone,
+                        crate::bidi::atom(&*to_phone),
+                    ))
+                })
+                .bidi_name(&to_phone);
             });
             if submit && !(first.trim().is_empty() && last.trim().is_empty()) {
                 saved = Some((first.trim().to_owned(), last.trim().to_owned()));
@@ -707,6 +725,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             id: id.to_owned(),
             first,
             last,
+            to_phone: app.new_contact_to_phone,
         });
     }
     app.contact_edit = editing;
@@ -925,10 +944,13 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
     }
     let block_label = crate::blocking::eligible(id, app.me.as_deref(), app.me_lid.as_deref())
         .then(|| super::blocking::label(app, id));
+    let delete_label = (editable && app.is_saved_contact(id))
+        .then(|| crate::i18n::gettext(locale, "Delete contact"));
     let widths: Vec<_> = buttons
         .iter()
         .map(|(_, label, _)| label.as_str())
         .chain(block_label.as_deref())
+        .chain(delete_label.as_deref())
         .map(|label| theme::soft_button_width(ui, label, true))
         .collect();
     let spacing = ui.spacing().item_spacing.x;
@@ -957,7 +979,13 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
             for index in start..end {
                 let stop = Stop::InfoControl(ACTION_STOP + index as u8);
                 let Some((icon, label, actions)) = buttons.get(index) else {
-                    super::blocking::button(app, ui, id, stop);
+                    // Block, then Delete, which are off while disconnected.
+                    match &delete_label {
+                        Some(label) if index + 1 == widths.len() => {
+                            delete_button(app, ui, id, label, stop);
+                        }
+                        _ => super::blocking::button(app, ui, id, stop),
+                    }
                     continue;
                 };
                 if theme::soft_button(ui, &palette, Some(*icon), label, false)
@@ -972,6 +1000,23 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
     }
     if let Some(actions) = fired {
         app.actions.extend(actions);
+    }
+}
+
+/// Offers to delete a saved contact, which WhatsApp has to accept.
+fn delete_button(app: &mut App, ui: &mut egui::Ui, id: &str, label: &str, stop: Stop) {
+    if ui
+        .add_enabled_ui(app.is_connected(), |ui| {
+            theme::soft_button(ui, &app.palette, Some(Icon::Trash), label, false)
+        })
+        .inner
+        .tab_stop(stop)
+        .clicked()
+    {
+        app.actions
+            .push(Action::ShowDialog(Dialog::ConfirmRemoveContact(
+                id.to_owned(),
+            )));
     }
 }
 
@@ -2766,7 +2811,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
             .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.add(
-                    egui::TextEdit::singleline(draft)
+                    widgets::one_line(draft)
                         .id(group_name_field_id())
                         .bidi_hint_text(
                             ui,
@@ -2781,7 +2826,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
                         // WhatsApp refuses longer names.
                         .char_limit(crate::model::GROUP_NAME_LIMIT)
                         .desired_width(width - 20.0)
-                        .align(egui::Align2([align, egui::Align::TOP]))
+                        .align(egui::Align2([align, egui::Align::Center]))
                         .layouter(&mut layouter),
                 )
                 .bidi_hint(&hint)
@@ -2955,6 +3000,116 @@ mod tests {
                         }],
                     );
                     assert!(ctx.memory(|memory| memory.has_focus(block_id)));
+                }
+            }
+        }
+    }
+
+    /// Delete contact shares the rows of the other actions, right after Block
+    /// contact, and wraps with them, whichever way the language reads (#1670).
+    #[test]
+    fn deleting_a_contact_joins_the_rows_after_blocking() {
+        use super::{ACTION_STOP, MEDIA_ROW_STOP, Shown, actions};
+        use crate::app::App;
+        use crate::i18n::Locale;
+        use crate::model::{Action, Chat, Contact, Dialog};
+        use crate::paths::AppDirs;
+        use crate::settings::Settings;
+        use crate::ui::focus::{Stop, control};
+        use crate::ui::mirror;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(directory.path()), Settings::default());
+        let id = "15550002222@s.whatsapp.net";
+        app.chats.push(Chat::new(id.into(), "Contact".into()));
+        app.contacts.insert(
+            id.into(),
+            Contact {
+                id: id.into(),
+                full_name: Some("Contact".into()),
+                saved: true,
+                ..Contact::default()
+            },
+        );
+        app.blocklist.ids = Some(Default::default());
+        let shown = Shown::of(&app, id);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        crate::theme::apply(&ctx, &app.palette);
+        let frame = |app: &mut App, width, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::focus::begin(ui.ctx(), true);
+                    mirror::set_rtl(ui.ctx(), app.locale.rtl());
+                    mirror::column(ui, |ui| actions(app, ui, &shown, false, true));
+                    crate::ui::focus::finish(ui.ctx(), true);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        // Message, Rename, Copy number, Mute, Pin, Archive, Block, Delete.
+        let count = 8;
+        assert!(ACTION_STOP + count <= MEDIA_ROW_STOP, "each has a Tab stop");
+
+        for locale in [Locale::English, Locale::Arabic] {
+            app.locale = locale;
+            for (width, one_row) in [(1200.0, true), (272.0, false), (165.0, false)] {
+                app.link = crate::backend::LinkStatus::Connected;
+                // The second frame reads the responses at the new width.
+                frame(&mut app, width, Vec::new());
+                frame(&mut app, width, Vec::new());
+                let rects: Vec<_> = (0..count)
+                    .map(|index| {
+                        let widget = control(&ctx, Stop::InfoControl(ACTION_STOP + index))
+                            .expect("an action's Tab stop");
+                        ctx.read_response(widget).expect("its response").rect
+                    })
+                    .collect();
+                let what = format!("{locale:?} at {width}: {rects:?}");
+                for rect in &rects {
+                    assert!(rect.left() >= 0.0 && rect.right() <= width, "{what}");
+                }
+                for pair in rects.windows(2) {
+                    let beside = if locale.rtl() {
+                        pair[1].right() <= pair[0].left()
+                    } else {
+                        pair[1].left() >= pair[0].right()
+                    };
+                    let level = (pair[1].center().y - pair[0].center().y).abs() < 1.0;
+                    let below = pair[1].top() >= pair[0].bottom();
+                    assert!((level && beside) || (below && !one_row), "{what}");
+                }
+
+                let pos = rects[7].center();
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let ask = Action::ShowDialog(Dialog::ConfirmRemoveContact(id.to_owned()));
+                for link in [
+                    crate::backend::LinkStatus::Connected,
+                    crate::backend::LinkStatus::Connecting,
+                ] {
+                    app.link = link;
+                    app.actions.clear();
+                    frame(&mut app, width, vec![egui::Event::PointerMoved(pos)]);
+                    frame(&mut app, width, vec![button(true)]);
+                    frame(&mut app, width, vec![button(false)]);
+                    assert_eq!(
+                        app.actions.contains(&ask),
+                        app.is_connected(),
+                        "only a connected account can delete anyone"
+                    );
                 }
             }
         }

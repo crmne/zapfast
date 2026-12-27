@@ -83,6 +83,8 @@ page keeps the earlier results and offers **Retry**; pressing Enter with the
 same search also retries that page. GIF search results play when they come into
 view and pause when they scroll away. A GIF or sticker that stopped more than
 five seconds ago may show its first frame for a moment when it plays again.
+In a conversation, holding the pointer over a GIF or animated sticker plays it,
+also while another window is in front.
 
 When you write a new text message with a web link and pause, ZapFast fetches
 that page, and its picture from wherever the page says it is, directly, through
@@ -115,6 +117,9 @@ someone reacts to one of your messages, the chat moves to the top of the list.
 A sticker or round video message sent as a reply stays free of a bubble, as
 WhatsApp draws it: the quote sits on a small card of its own just above it.
 
+**Development builds** show a small picture of the photo, video, GIF or sticker
+you are answering, both above the message field and in the quote once sent.
+
 **Development builds** show a compact badge with the three most-used reaction
 emojis and the total count. Hover for a quick list, or click the badge to see
 every person grouped by emoji, each with their emoji at the right when people
@@ -124,7 +129,9 @@ ringed, and clicking it takes your reaction back), or click **You** in the
 list to remove your reaction. Members can react in groups where only
 admins can post, too. A reaction shows at once; if WhatsApp does not get it,
 the one you had before comes back and ZapFast says so.
-Editing uses the composer. Press Escape to cancel. What you were writing
+Editing uses the composer, for your own text messages and the captions of
+photos, videos, and documents within 15 minutes of sending (media sent without
+a caption cannot gain one). Press Escape to cancel. What you were writing
 before, and the message it replies to, come back when the edit ends. If an edit
 can't be sent, the message keeps its earlier text and the edit opens again with
 your new one. If you are in another chat or have started writing something else
@@ -519,9 +526,9 @@ If the location cannot be sent, the dialog comes back with the spot in it; if
 you have moved to another chat or opened something else since, the coordinates
 wait in that chat's message field instead.
 
-A location shows in a chat as a card with the place name and address when the
-sender's phone sent them (otherwise its coordinates), and a link that opens in
-your browser's map.
+A location shows in a chat as a card with a small map, and the place name and
+address when the sender's phone sent them (otherwise its coordinates). **Open
+in a map** at the foot of the card opens it in your browser.
 
 ## Interactive messages
 
@@ -762,7 +769,9 @@ call** and a hang-up button, and you can read and write in any chat meanwhile.
 Clicking the banner itself (the peer and duration area, not the hang-up
 button) also returns to the call.
 Escape does the same, and leaves full screen first. Only hanging up ends a
-call; closing the window to the tray keeps it running. A call you hang up or
+call; closing the window to the tray keeps it running. The computer does not go
+to sleep by itself during a call, and the screen stays on in a video call.
+Closing the lid or choosing to suspend still puts it to sleep. A call you hang up or
 decline leaves the screen at once; one the other side ends, declines, or
 misses, or one that could not connect, says so for a second and a half.
 
@@ -808,6 +817,10 @@ also turns down steady background noise, such as a fan, and raises a quiet
 microphone (by at most the same amount voice messages are raised), but it never
 changes your system's microphone volume. With headphones there is no echo to
 take out and your voice goes out as it is; there is nothing to switch.
+The other side's voice is evened out before the speaker plays it: a quiet one is
+raised by at most 18 dB (up to 15 dB that adapts to the voice, plus 3 dB
+fixed), and a limiter holds a loud one back. This only changes what you hear;
+your microphone and what is sent stay as they are.
 
 ### Group calls
 
@@ -916,6 +929,9 @@ only the selected messages, in chat order, using the same sharing format,
 even if some have scrolled off-screen. Attachments contribute a text label and
 any caption; their files are not copied. Copying keeps the selection open.
 
+**Copy text** in a message's right-click menu copies the whole message, or only
+the words you had selected in it.
+
 On Wayland, copied text stays on the clipboard after the window closes to the
 tray, so it can be pasted into other apps while ZapFast keeps running in the
 background. This needs a desktop that supports clipboard data-control
@@ -923,6 +939,11 @@ background. This needs a desktop that supports clipboard data-control
 the clipboard is only available while the window is open.
 
 ## Chats
+
+To delete a contact, open their **Contact info** and choose **Delete contact**.
+They leave your phone's contacts too, and the chat stays. A contact deleted on
+the phone loses its saved name in ZapFast as well, and keeps the name they gave
+themselves.
 
 Someone without a saved contact or profile name shows as their phone number. In
 a group that hides numbers, WhatsApp sends only a masked one such as
@@ -1094,7 +1115,9 @@ Right-click a chat to pin, favorite, archive, mark as unread, or mute it for
 eight hours, one week, or indefinitely. These changes also apply on your
 phone. **Clear chat** is in this menu and in the chat header's menu; it needs a
 connection and asks first. It clears messages on this computer and your phone,
-removes cached media from this computer, and keeps the chat. Media saved in
+removes cached media from this computer, and keeps the chat and its starred
+messages. Clearing a chat on the phone deletes its starred messages here too
+only if you chose that there. Media saved in
 your configured download folder stays there. **Delete chat** in
 the same menu also needs a connection and confirmation. A deleted chat keeps
 its mute, so if a new message brings it back it stays quiet. Groups and
@@ -1123,12 +1146,14 @@ beside the chat. It shows the picture, the number or the members, and the
 chat's actions. Links in a group's description open when clicked, as they do
 in messages. When WhatsApp lets you edit a group's info, change its description with the
 pencil beside it, and rename it with the
-pencil beside its name and click its photo to view, change or remove it. Clicking a
+pencil beside its name and click its photo to view, change or remove it. For a
+person, **Rename** changes the name you see; tick **Also save to your phone's
+contacts** there to change it on your phone as well. Clicking a
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
 ZapFast. A private invitation shows the group name and picture on a card, with
 the sender’s note below it. Choose **View invite**, then **Join group** to
-accept an incoming invitation. Once an invitation expires, the card shows
-**Invite expired** and you can still read the note.
+accept an incoming invitation. Once an invitation expires, the card says
+**Invite expired** instead and you can still read the note.
 
 A group's details list its first ten members; when it has more, **View all**
 opens a page with every member and a search by name or number. Click a
@@ -1366,11 +1391,13 @@ asks once for permission to show notifications. On Linux, a notification that ar
 window is open behind others also highlights ZapFast in the taskbar until you
 switch to it. GNOME and Hyprland get no highlight: GNOME would show a second
 notice, and Hyprland can bring the window to the front instead. Muted chats do not send notifications, and
-archived chats stay quiet while they remain archived. You can change both settings.
+archived chats stay quiet while they remain archived, except when someone mentions
+you or replies to you in a group. You can change both settings.
 With several numbers linked, turning a mouse wheel over your picture moves to
 the next or previous number. The bell beside a number in the account switcher
 mutes all of that number's notifications while it stays connected, and leaves
-its unread chats out of the app icon's badge, as a muted chat's are.
+its unread chats out of the app icon's badge, as a muted chat's are. With
+notifications off for every number, the badge counts them all.
 Each number keeps its own theme: the one picked in **Settings > Appearance**
 applies to the number on screen, and switching numbers switches the theme. A
 number linked later starts in the theme on screen, and the lock screen shows
@@ -1381,7 +1408,8 @@ notifications** in Settings: notifications then say only "New message". A chat
 with a sound of its own keeps it, except while ZapFast is locked.
 Messages that arrive within 5 seconds of a chat's notification make no new
 notification or sound, so a burst of messages announces itself once; in a group,
-a mention of you or a reply to you still makes its own notification.
+a mention of you or a reply to you still makes its own notification, even when
+the group is muted or archived.
 To hear less from busy chats, set **Limit repeat notifications** in
 **Settings > Notifications** to direct messages, groups, or both: a chat then
 sends one notification, then stays quiet for 10 minutes or until you read it,

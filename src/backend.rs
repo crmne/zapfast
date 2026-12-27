@@ -1097,6 +1097,14 @@ pub enum Command {
         first_name: Option<String>,
         to_phone: bool,
     },
+    /// Deletes a contact here and on the phone.
+    RemoveContact(String),
+    /// Internal contact-deletion result.
+    ContactDeleted {
+        generation: u64,
+        id: String,
+        error: Option<String>,
+    },
     /// Internal contact-save result.
     ContactSaved {
         generation: u64,
@@ -1743,6 +1751,8 @@ pub enum Event {
     ChatCleared {
         chat: ChatId,
         through: i64,
+        delete_starred: bool,
+        kept_starred: bool,
     },
     /// GIF search results or failure.
     Gifs {
@@ -1985,11 +1995,9 @@ pub enum Event {
     Info(String),
     /// A decoded image ready to be written to the clipboard on the interface thread.
     ClipboardImage(Result<crate::model::DecodedImage, String>),
-    /// A newer release than this build exists.
-    UpdateAvailable {
-        version: String,
-        url: String,
-    },
+    /// A check for a newer release than this build ended: the release if
+    /// there is one, or why GitHub could not be asked.
+    UpdateChecked(Result<Option<crate::updates::Release>, String>),
     UpdateSupport(Result<crate::updates::Installation, String>),
     UpdateProgress {
         received: u64,

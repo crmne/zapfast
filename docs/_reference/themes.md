@@ -90,6 +90,9 @@ appearance.
 
 On Omarchy, **Follow system** already uses your current Omarchy colours, and
 ZapFast follows each theme change as it happens.
-Elsewhere on Linux it takes the light or dark preference your desktop
-publishes through its settings portal (GNOME, KDE, and Flatpak), and
-switches as soon as you change it.
+
+On other Linux desktops, **Follow system** picks up changes to the light or
+dark appearance and accent colour through the desktop settings portal.
+ZapFast adjusts the shade if needed to keep labels readable against the panel.
+If the desktop provides no accent or you clear it, ZapFast uses its usual
+green. Light, Dark, Messages and custom themes keep their own colours.

@@ -1874,6 +1874,31 @@ impl Content {
         }
     }
 
+    /// The text body or media caption that can be edited after sending.
+    ///
+    /// WhatsApp allows editing text messages and captions already present on
+    /// photos, ordinary videos (not round video notes), and documents. Media
+    /// sent without a caption cannot gain one.
+    pub fn editable_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text, .. } => Some(text.as_str()),
+            Self::Image {
+                caption: Some(text),
+                ..
+            }
+            | Self::Video {
+                caption: Some(text),
+                note: false,
+                ..
+            }
+            | Self::Document {
+                caption: Some(text),
+                ..
+            } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
     /// Keeps the sound file `old`, another copy of this audio sticker,
     /// downloaded where this copy has none.
     fn keep_sticker_audio(&mut self, old: &Content) {
@@ -1945,6 +1970,30 @@ impl Content {
             if new.album.is_none() {
                 new.album.clone_from(&old.album);
             }
+        }
+    }
+
+    /// Replaces the editable text or caption in place, keeping any attachment.
+    /// Returns `false` when this content cannot be edited.
+    pub fn set_edited_text(&mut self, edited: String) -> bool {
+        match self {
+            Self::Text { .. } => {
+                *self = Self::text(edited);
+                true
+            }
+            Self::Image { caption, .. }
+            | Self::Video {
+                caption,
+                note: false,
+                ..
+            }
+            | Self::Document { caption, .. }
+                if caption.as_deref().is_some_and(|text| !text.is_empty()) =>
+            {
+                *caption = Some(edited);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -3577,6 +3626,8 @@ pub enum Dialog {
     },
     /// Manages the local labels.
     Labels,
+    /// Confirms deleting a saved contact. The chat stays.
+    ConfirmRemoveContact(ChatId),
     /// Confirms deleting a chat, which cannot be undone.
     ConfirmDeleteChat(ChatId),
     /// Confirms clearing a chat's messages, which cannot be undone.
@@ -4353,12 +4404,16 @@ pub enum Action {
         name: String,
     },
     /// Saves a contact through WhatsApp contact sync. `first` is the short
-    /// display name and `last` completes the full name.
+    /// display name and `last` completes the full name. `to_phone` is the
+    /// editor's "Also save to your phone's contacts" box.
     SaveContact {
         id: String,
         first: String,
         last: String,
+        to_phone: bool,
     },
+    /// Deletes a saved contact, here and on the phone.
+    RemoveContact(String),
     /// Checks a number, optionally saves it, and opens its chat.
     /// `to_phone` is the dialog's "Save to phone" choice; `None` uses the
     /// last one.
@@ -4570,6 +4625,8 @@ pub enum Action {
     GoToReplied(String),
     /// Updates chat-list search text.
     Search(String),
+    /// Asks GitHub for a newer release now, whatever the setting says.
+    CheckForUpdates,
     ShowUpdate,
     CloseUpdate,
     DownloadUpdate,

@@ -1222,6 +1222,13 @@ pub fn ink_middle(galley: &egui::Galley) -> Option<f32> {
         .then(|| row.pos.y + (top + bottom) / 2.0)
 }
 
+/// A one-line text field with its text in the middle of its height. egui's
+/// own style starts every field's text at the top, and a field is at least a
+/// button tall. A field that aligns its text itself keeps `Align::Center`.
+pub fn one_line(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
 /// Where a search field's text was laid out last frame, for layout tests.
 pub fn search_galley_id(field: egui::Id) -> egui::Id {
     field.with("galley")

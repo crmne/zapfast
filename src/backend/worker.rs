@@ -2982,6 +2982,8 @@ impl Worker {
                         self.emit(Event::ChatCleared {
                             chat: chat.to_owned(),
                             through,
+                            delete_starred: true,
+                            kept_starred: false,
                         });
                         self.emit_chat(chat);
                         // The older pictures, documents and links went with
@@ -2997,11 +2999,19 @@ impl Worker {
         }
     }
 
-    /// Empties a chat while keeping it listed.
     /// Empties a chat through `through`; false when the archive could not.
-    fn empty_chat(&mut self, chat: &str, through: i64, delete_media: bool) -> bool {
+    fn empty_chat(
+        &mut self,
+        chat: &str,
+        through: i64,
+        delete_media: bool,
+        delete_starred: bool,
+    ) -> bool {
         self.cancel_chat_export_for(chat);
-        match self.archive.remove_chat_through(chat, through, false) {
+        match self
+            .archive
+            .clear_chat_through(chat, through, delete_starred)
+        {
             Ok(removed) => {
                 self.pending_older.remove(chat);
                 self.late_older.retain(|late| late.chat != chat);
@@ -3013,6 +3023,8 @@ impl Worker {
                     self.emit(Event::ChatCleared {
                         chat: chat.to_owned(),
                         through,
+                        delete_starred,
+                        kept_starred: removed.kept_starred,
                     });
                     self.emit_chat(chat);
                     self.emit(Event::ChatSharedChanged(chat.to_owned()));
@@ -5760,7 +5772,7 @@ impl Worker {
                         .and_then(|range| range.last_message_timestamp),
                     update.timestamp.as_secs(),
                 );
-                let _ = self.empty_chat(&chat, through, update.delete_media);
+                let _ = self.empty_chat(&chat, through, update.delete_media, update.delete_starred);
             }
             E::DeleteMessageForMeUpdate(update) => {
                 self.canonical_sync_chat(&update.chat_jid).await;
@@ -6197,17 +6209,83 @@ impl Worker {
         self.refresh_chat_name(&id);
     }
 
-    /// The phone's address book no longer has this person: they leave a
-    /// status audience made of saved contacts. Their name stays, as the
-    /// chat list still shows it.
+    /// The phone's address book no longer has this person.
     fn on_contact_removed(&mut self, jid: &Jid) {
         let id = self.canonical(jid);
-        if let Some(contact) = self.contacts.get_mut(&id) {
-            contact.saved = false;
+        let _ = self.forget_contact(&id);
+    }
+
+    /// Drops a person's saved name: they leave a status audience made of
+    /// saved contacts, and their chat shows their number again. A name the
+    /// archive could not let go stays on screen too, still to be deleted,
+    /// rather than coming back with the next start.
+    fn forget_contact(&mut self, id: &str) -> rusqlite::Result<()> {
+        let forgotten = self.archive.forget_contact(id);
+        if let Err(error) = &forgotten {
+            log::warn!("could not remove a contact: {error}");
         }
-        if let Err(error) = self.archive.set_contact_saved(&id, false) {
-            log::warn!("could not mark a contact removed: {error}");
+        let Some(contact) = self.contacts.get_mut(id) else {
+            return forgotten;
+        };
+        contact.saved = false;
+        if forgotten.is_ok() {
+            contact.full_name = None;
+            contact.first_name = None;
         }
+        let contact = contact.clone();
+        self.emit(Event::Contacts(vec![contact]));
+        self.refresh_chat_name(id);
+        forgotten
+    }
+
+    /// Ends a deletion asked for here: WhatsApp accepted it, or had nothing
+    /// left to delete.
+    fn contact_deleted(&mut self, id: &str) {
+        if let Err(error) = self.forget_contact(id) {
+            self.contact_not_deleted(&error.to_string());
+        }
+    }
+
+    fn contact_not_deleted(&self, error: &str) {
+        self.emit(Event::Error(
+            crate::i18n::gettext(self.locale, "Could not delete contact: {error}")
+                .replace("{error}", error),
+        ));
+    }
+
+    /// Deletes a contact here and on the phone.
+    fn remove_contact(&mut self, id: String) {
+        // The phone already dropped this one, and only its name stayed here.
+        // Until its whole address book was read, that cannot be told: a new
+        // link knows nobody as saved before its first sync brings the book.
+        if self.first_names_recovered
+            && self.contacts.get(&id).is_some_and(|known| !known.saved)
+            && self.contacts.values().any(|known| known.saved)
+        {
+            self.contact_deleted(&id);
+            return;
+        }
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&id)) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let commands = self.commands.clone();
+        let generation = self.contact_generation;
+        tokio::spawn(async move {
+            let error = client
+                .chat_actions()
+                .remove_contact(&jid)
+                .await
+                .err()
+                .map(|error| error.to_string());
+            let _ = commands.send(Command::ContactDeleted {
+                generation,
+                id,
+                error,
+            });
+        });
     }
 
     fn on_receipt(&mut self, receipt: &wa_events::Receipt) {
@@ -8015,7 +8093,11 @@ impl Worker {
                         // A channel may be titled `24-7`; only a direct chat's is a number.
                         let number_only = ChatKind::from_id(&id) == ChatKind::Direct
                             && crate::model::is_number_only(&name);
-                        if contact.full_name.is_none() && !number_only {
+                        // Nor does history name a contact deleted since.
+                        if contact.full_name.is_none()
+                            && !number_only
+                            && !self.archive.contact_removed(&id).unwrap_or(false)
+                        {
                             contact.full_name = Some(name.clone());
                             let contact = contact.clone();
                             let _ = self.archive.upsert_contact(&contact);
@@ -10150,6 +10232,20 @@ impl Worker {
             } => {
                 self.save_contact(id, full_name, first_name, to_phone);
             }
+            Command::RemoveContact(id) => self.remove_contact(id),
+            Command::ContactDeleted {
+                generation,
+                id,
+                error,
+            } => {
+                if generation != self.contact_generation {
+                    return;
+                }
+                match error {
+                    Some(error) => self.contact_not_deleted(&error),
+                    None => self.contact_deleted(&id),
+                }
+            }
             Command::ContactSaved {
                 generation,
                 id,
@@ -10555,19 +10651,18 @@ impl Worker {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
                 tokio::task::spawn_blocking(move || {
-                    match crate::updates::updater().and_then(|updater| updater.check()) {
-                        Ok(Some(release)) => {
-                            let _ = events.send(Event::UpdateAvailable {
-                                version: release.version,
-                                url: release.url,
-                            });
-                            waker.wake();
-                        }
+                    let result = crate::updates::updater()
+                        .and_then(|updater| updater.check())
+                        .map_err(|error| format!("{error:#}"));
+                    match &result {
+                        Ok(Some(_)) => {}
                         Ok(None) => log::debug!("this is the newest release"),
                         Err(error) => {
-                            log::debug!("could not check for a newer release: {error:#}")
+                            log::debug!("could not check for a newer release: {error}")
                         }
                     }
+                    let _ = events.send(Event::UpdateChecked(result));
+                    waker.wake();
                 });
             }
             Command::GifResults {
@@ -10766,7 +10861,7 @@ impl Worker {
                         .clear_chat_with_options(
                             &jid,
                             whatsapp_rust::ClearChatOptions::default()
-                                .with_starred_messages(whatsapp_rust::StarredMessages::Delete)
+                                .with_starred_messages(whatsapp_rust::StarredMessages::Keep)
                                 .with_media(whatsapp_rust::MediaDeletion::Delete),
                             Some(whatsapp_rust::message_range(through, None, Vec::new())),
                         )
@@ -10785,7 +10880,7 @@ impl Worker {
                 through,
             } => {
                 if cleared {
-                    if !self.empty_chat(&chat, through, true) {
+                    if !self.empty_chat(&chat, through, true, false) {
                         // The phone has cleared it; say so rather than leave
                         // the messages here looking as if nothing happened.
                         self.emit(Event::Error(
@@ -13834,8 +13929,8 @@ impl Worker {
         };
         let (message, content, mention_rows) =
             match self.prepare_text_edit(&chat, &id, text.clone(), mentions) {
-                Ok(prepared) => prepared,
-                Err(_) => {
+                Ok(Some(prepared)) => prepared,
+                Ok(None) | Err(_) => {
                     self.emit(Event::Error(
                         crate::i18n::gettext(self.locale, "Could not prepare the message edit")
                             .into_owned(),
@@ -13907,22 +14002,27 @@ impl Worker {
         id: &str,
         text: String,
         mut mentions: Vec<String>,
-    ) -> crate::archive::Result<(wa::Message, Content, Vec<MentionRef>)> {
-        let already_mentioned_everyone = self
-            .archive
-            .message(chat, id)?
-            .is_some_and(|message| message.mentions.iter().any(crate::mentions::is_everyone));
+    ) -> crate::archive::Result<Option<(wa::Message, Content, Vec<MentionRef>)>> {
+        let Some(existing) = self.archive.message(chat, id)? else {
+            return Ok(None);
+        };
+        let already_mentioned_everyone = existing.mentions.iter().any(crate::mentions::is_everyone);
+        let mut content = existing.content;
+        if !content.set_edited_text(text.clone()) {
+            return Ok(None);
+        }
         if self.wants_mention_all(chat, &text) {
             crate::mentions::push_everyone_id(&mut mentions);
         }
-        let content = Content::text(text.clone());
         let mention_rows = self.mentions_of(&mentions);
         if already_mentioned_everyone {
             mentions.retain(|id| id != crate::mentions::ALL_ID);
         }
-        let mut message = outgoing_text(text, None, &mentions);
-        self.apply_ephemeral(chat, &mut message);
-        Ok((message, content, mention_rows))
+        let expiration = self.ephemeral_expiration(chat);
+        let Some(message) = outgoing_edit(&content, text, &mentions, expiration) else {
+            return Ok(None);
+        };
+        Ok(Some((message, content, mention_rows)))
     }
 
     /// Applies an accepted edit unless a newer one was applied already or the
@@ -13941,9 +14041,12 @@ impl Worker {
         let chat = self.canonical_str(&key.0);
         let edits = self.edits.get_mut(&key);
         match (accepted, edits) {
-            (Ok((content, mentions)), Some(edits)) if generation > edits.applied => {
+            (Ok((mut content, mentions)), Some(edits)) if generation > edits.applied => {
                 edits.applied = generation;
                 let old = self.archive.message(&chat, &id).ok().flatten();
+                if let Some(old) = &old {
+                    content.keep_local_paths(&old.content);
+                }
                 if let Ok(true) = self
                     .archive
                     .set_edited_content(&chat, &id, &content, &mentions)
@@ -15869,15 +15972,14 @@ fn non_empty(text: &Option<String>) -> Option<String> {
     text.clone().filter(|text| !text.trim().is_empty())
 }
 
-/// Builds a text body with optional quote and mention context.
+/// Adds participant and everyone mentions to an optional message context.
 ///
 /// [`crate::mentions::ALL_ID`] in `mentions` sets the everyone bit and is not
 /// written as a participant JID.
-fn outgoing_text(
-    text: String,
+fn mention_context(
     mut context: Option<wa::ContextInfo>,
     mentions: &[String],
-) -> wa::Message {
+) -> Option<wa::ContextInfo> {
     let (jids, mention_all) = participant_mentions(mentions);
     if !jids.is_empty() || mention_all {
         let ctx = context.get_or_insert_default();
@@ -15888,10 +15990,89 @@ fn outgoing_text(
             ctx.non_jid_mentions = Some(crate::mentions::with_flag(ctx.non_jid_mentions));
         }
     }
-    match context {
+    context
+}
+
+/// Builds a text body with optional quote and mention context.
+///
+/// [`crate::mentions::ALL_ID`] in `mentions` sets the everyone bit and is not
+/// written as a participant JID.
+fn outgoing_text(
+    text: String,
+    context: Option<wa::ContextInfo>,
+    mentions: &[String],
+) -> wa::Message {
+    match mention_context(context, mentions) {
         Some(context) => wa::Message::text_with_context(text, context),
         None => wa::Message::text(text),
     }
+}
+
+/// Builds the inner `editedMessage` body for an outgoing edit of `content`.
+///
+/// Text edits carry a plain or extended text body. Media caption edits carry
+/// only the new caption and `contextInfo` in the original's message kind
+/// (`imageMessage`, `videoMessage`, or `documentMessage` inside
+/// `documentWithCaptionMessage`), matching WhatsApp Web's
+/// `WAWebBuildEditedMessageProto`.
+fn outgoing_edit(
+    content: &Content,
+    text: String,
+    mentions: &[String],
+    expiration: Option<u32>,
+) -> Option<wa::Message> {
+    let mut message = match content {
+        Content::Text { .. } => outgoing_text(text, None, mentions),
+        Content::Image { .. } => {
+            let mut proto = wa::Message::default();
+            proto.image_message = MessageField::some({
+                let mut image = wa::message::ImageMessage::default();
+                image.caption = Some(text);
+                if let Some(context) = mention_context(None, mentions) {
+                    image.context_info = MessageField::some(context);
+                }
+                image
+            });
+            proto
+        }
+        Content::Video { note: false, .. } => {
+            let mut proto = wa::Message::default();
+            proto.video_message = MessageField::some({
+                let mut video = wa::message::VideoMessage::default();
+                video.caption = Some(text);
+                if let Some(context) = mention_context(None, mentions) {
+                    video.context_info = MessageField::some(context);
+                }
+                video
+            });
+            proto
+        }
+        Content::Document { .. } => {
+            let mut inner = wa::Message::default();
+            inner.document_message = MessageField::some({
+                let mut document = wa::message::DocumentMessage::default();
+                document.caption = Some(text);
+                if let Some(context) = mention_context(None, mentions) {
+                    document.context_info = MessageField::some(context);
+                }
+                document
+            });
+            // `set_ephemeral_expiration` does not look inside the
+            // `documentWithCaptionMessage` wrapper, so attach the timer on
+            // the inner document message before wrapping.
+            apply_ephemeral_expiration(&mut inner, expiration);
+            let mut proto = wa::Message::default();
+            proto.document_with_caption_message = MessageField::some({
+                let mut wrapper = wa::message::FutureProofMessage::default();
+                wrapper.message = MessageField::some(inner);
+                wrapper
+            });
+            return Some(proto);
+        }
+        _ => return None,
+    };
+    apply_ephemeral_expiration(&mut message, expiration);
+    Some(message)
 }
 
 /// Puts a link preview on an outgoing text, keeping its quote and mentions.
@@ -18887,7 +19068,161 @@ mod tests {
         assert!(worker.contacts[id].saved, "the cache knows at once");
         worker.on_contact_removed(&id.parse().expect("a jid"));
         assert!(!worker.contacts[id].saved);
-        assert!(!worker.archive.contact(id).unwrap().expect("kept").saved);
+        let stored = worker.archive.contact(id).unwrap().expect("kept");
+        assert!(!stored.saved);
+        assert_eq!(stored.full_name, None, "the saved name goes too");
+        assert_eq!(worker.contacts[id].full_name, None);
+    }
+
+    /// A refused deletion keeps the contact, and an accepted one drops its
+    /// name. A name left over from a contact the phone already deleted goes
+    /// at once, but only when the phone's address book is known.
+    #[tokio::test]
+    async fn deleting_a_contact_forgets_its_name_once_accepted() {
+        let (mut worker, _events, _, _) = super::receipt_tests::worker();
+        let id = "15550000001@s.whatsapp.net";
+        let contact = Contact {
+            id: id.into(),
+            full_name: Some("Fixture".into()),
+            saved: true,
+            ..Contact::default()
+        };
+        worker.archive.upsert_contact(&contact).unwrap();
+        worker.contacts.insert(id.into(), contact);
+        let generation = worker.contact_generation;
+        let deleted = |error: Option<String>| Command::ContactDeleted {
+            generation,
+            id: id.into(),
+            error,
+        };
+        worker.handle_command(deleted(Some("refused".into()))).await;
+        assert!(worker.contacts[id].full_name.is_some());
+        worker.handle_command(deleted(None)).await;
+        assert_eq!(worker.contacts[id].full_name, None);
+
+        worker.contacts.get_mut(id).unwrap().full_name = Some("Fixture".into());
+        worker.first_names_recovered = false;
+        let remove = || Command::RemoveContact(id.into());
+        worker.handle_command(remove()).await;
+        assert!(
+            worker.contacts[id].full_name.is_some(),
+            "the phone may still have them, so it is asked first"
+        );
+        worker.first_names_recovered = true;
+        worker.handle_command(remove()).await;
+        assert!(
+            worker.contacts[id].full_name.is_some(),
+            "a new link has read nobody's contacts yet, so it asks too"
+        );
+        let other = Contact {
+            id: "15550000002@s.whatsapp.net".into(),
+            saved: true,
+            ..Contact::default()
+        };
+        worker.contacts.insert(other.id.clone(), other);
+        worker.handle_command(remove()).await;
+        assert_eq!(worker.contacts[id].full_name, None);
+    }
+
+    /// History the phone wrote before a contact was deleted still names them.
+    /// The name stays gone until the address book saves them again, and the
+    /// one they gave themselves is kept throughout.
+    #[tokio::test]
+    async fn older_history_does_not_bring_back_a_deleted_contacts_name() {
+        let (mut worker, _events, _, _) = super::receipt_tests::worker();
+        let id = "15550000001@s.whatsapp.net";
+        let contact = Contact {
+            id: id.into(),
+            full_name: Some("Fixture".into()),
+            push_name: Some("Profile".into()),
+            saved: true,
+            ..Contact::default()
+        };
+        worker.archive.upsert_contact(&contact).unwrap();
+        worker.contacts.insert(id.into(), contact);
+        worker.archive.ensure_chat(id, "Fixture").unwrap();
+        worker.on_contact_removed(&id.parse().expect("a jid"));
+
+        let mut conversation = wa::Conversation::default();
+        conversation.id = id.into();
+        conversation.name = Some("Fixture".into());
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parse_conversation(conversation)],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            true,
+        );
+        let number = crate::util::phone("15550000001");
+        assert_eq!(worker.contacts[id].full_name, None);
+        let stored = worker.archive.contact(id).unwrap().expect("kept");
+        assert_eq!(stored.full_name, None);
+        assert_eq!(stored.push_name.as_deref(), Some("Profile"));
+        assert_eq!(worker.archive.chat(id).unwrap().unwrap().name, number);
+
+        worker
+            .handle_command(Command::ContactSaved {
+                generation: worker.contact_generation,
+                id: id.into(),
+                name: "Saved Again".into(),
+                first_name: None,
+                error: None,
+            })
+            .await;
+        assert!(!worker.archive.contact_removed(id).unwrap());
+        assert_eq!(
+            worker.contacts[id].full_name.as_deref(),
+            Some("Saved Again")
+        );
+    }
+
+    /// A deletion the archive could not record is reported, and the contact
+    /// can still be deleted: the name would be back after a restart.
+    #[tokio::test]
+    async fn a_deletion_the_archive_refuses_is_reported_and_can_be_tried_again() {
+        use crate::archive::tests::set_contact_removal_failure;
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        let id = "15550000001@s.whatsapp.net";
+        for id in [id, "15550000002@s.whatsapp.net"] {
+            let contact = Contact {
+                id: id.into(),
+                full_name: Some("Fixture".into()),
+                saved: true,
+                ..Contact::default()
+            };
+            worker.archive.upsert_contact(&contact).unwrap();
+            worker.contacts.insert(id.into(), contact);
+        }
+        worker.first_names_recovered = true;
+        let errors = || {
+            events
+                .try_iter()
+                .filter(|event| matches!(event, Event::Error(_)))
+                .count()
+        };
+        set_contact_removal_failure(&worker.archive, true);
+        worker
+            .handle_command(Command::ContactDeleted {
+                generation: worker.contact_generation,
+                id: id.into(),
+                error: None,
+            })
+            .await;
+        assert_eq!(errors(), 1);
+        assert_eq!(worker.contacts[id].full_name.as_deref(), Some("Fixture"));
+        assert!(!worker.contacts[id].saved, "no status is meant for them");
+
+        set_contact_removal_failure(&worker.archive, false);
+        worker
+            .handle_command(Command::RemoveContact(id.into()))
+            .await;
+        assert_eq!(errors(), 0, "WhatsApp is not asked a second time");
+        assert_eq!(worker.contacts[id].full_name, None);
+        let stored = worker.archive.contact(id).unwrap().expect("kept");
+        assert_eq!(stored.full_name, None);
+        assert!(!stored.saved);
     }
 
     /// A reconnect preserves valid lookups belonging to the same account.
@@ -23203,6 +23538,7 @@ mod tests {
                     "Edited @all @12025550123".into(),
                     vec![member.clone()],
                 )
+                .unwrap()
                 .unwrap();
             assert_eq!(message.text_content(), Some("Edited @all @12025550123"));
             let context = context_of(&message).unwrap();
@@ -23243,6 +23579,7 @@ mod tests {
 
             let (removed, content, mentions) = worker
                 .prepare_text_edit(&chat, &original.id, "No mentions".into(), vec![])
+                .unwrap()
                 .unwrap();
             assert!(recorded_mention_ids(&removed).is_empty());
             let generation = worker.begin_edit(&chat, &original.id);
@@ -23379,6 +23716,304 @@ mod tests {
             Content::text("Newest"),
             "the phone's edit since stays"
         );
+    }
+
+    #[test]
+    fn caption_edits_build_media_wire_bodies_and_keep_attachment_state() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "123@g.us".to_owned();
+        let member = "12025550123@s.whatsapp.net".to_owned();
+        worker.archive.ensure_chat(&chat, "Group").unwrap();
+        worker
+            .archive
+            .set_group_info(&chat, None, std::slice::from_ref(&member), false)
+            .unwrap();
+        worker.archive.set_ephemeral(&chat, 86_400, 1).unwrap();
+
+        let make_media = |mime: &str| Media {
+            mime: mime.into(),
+            size: 4096,
+            width: Some(1280),
+            height: Some(720),
+            path: None,
+            album: None,
+            state: crate::model::MediaState::default(),
+        };
+
+        let mut photo = receipt_tests::own_message("edit-photo", 1);
+        photo.chat = chat.clone();
+        photo.content = Content::Image {
+            caption: Some("Old photo caption".into()),
+            media: make_media("image/jpeg"),
+            motion: None,
+        };
+        worker.archive.insert_message(&photo, None).unwrap();
+
+        let (wire, content, mentions) = worker
+            .prepare_text_edit(
+                &chat,
+                &photo.id,
+                "New photo @12025550123".into(),
+                vec![member.clone()],
+            )
+            .unwrap()
+            .unwrap();
+        let image = wire.image_message.as_option().expect("imageMessage body");
+        assert_eq!(image.caption.as_deref(), Some("New photo @12025550123"));
+        assert!(image.mimetype.is_none());
+        assert!(image.url.is_none());
+        let ctx = image.context_info.as_option().expect("contextInfo");
+        assert_eq!(ctx.mentioned_jid, vec![member.clone()]);
+        assert_eq!(ctx.expiration, Some(86_400));
+
+        // Simulate the photo finishing its download while the edit is in flight.
+        let downloaded = std::path::Path::new("/synthetic/photo-downloaded.jpg");
+        worker
+            .archive
+            .set_media_path(&chat, &photo.id, downloaded)
+            .unwrap();
+        let generation = worker.begin_edit(&chat, &photo.id);
+        worker.edit_settled(
+            chat.clone(),
+            photo.id.clone(),
+            generation,
+            "New photo @12025550123".into(),
+            Ok((content, mentions)),
+        );
+        let stored = worker.archive.message(&chat, &photo.id).unwrap().unwrap();
+        assert!(stored.edited);
+        match stored.content {
+            Content::Image { caption, media, .. } => {
+                assert_eq!(caption.as_deref(), Some("New photo @12025550123"));
+                assert_eq!(media.mime, "image/jpeg");
+                assert_eq!(media.size, 4096);
+                assert_eq!(media.width, Some(1280));
+                assert_eq!(media.height, Some(720));
+                assert_eq!(media.path.as_deref(), Some(downloaded));
+            }
+            other => panic!("expected photo content, got {other:?}"),
+        }
+
+        let mut video = receipt_tests::own_message("edit-video", 2);
+        video.chat = chat.clone();
+        video.content = Content::Video {
+            caption: Some("Old video caption".into()),
+            media: make_media("video/mp4"),
+            seconds: Some(15),
+            gif: false,
+            note: false,
+        };
+        worker.archive.insert_message(&video, None).unwrap();
+        let (wire, content, _) = worker
+            .prepare_text_edit(&chat, &video.id, "New video".into(), vec![])
+            .unwrap()
+            .unwrap();
+        let vid = wire.video_message.as_option().expect("videoMessage body");
+        assert_eq!(vid.caption.as_deref(), Some("New video"));
+        assert!(vid.mimetype.is_none());
+        assert_eq!(
+            vid.context_info.as_option().and_then(|c| c.expiration),
+            Some(86_400)
+        );
+        assert!(matches!(
+            content,
+            Content::Video {
+                caption: Some(ref c),
+                seconds: Some(15),
+                gif: false,
+                note: false,
+                ..
+            } if c == "New video"
+        ));
+
+        let mut doc = receipt_tests::own_message("edit-doc", 3);
+        doc.chat = chat.clone();
+        doc.content = Content::Document {
+            media: make_media("application/pdf"),
+            file_name: "invoice.pdf".into(),
+            caption: Some("Old doc caption".into()),
+            pages: Some(4),
+        };
+        worker.archive.insert_message(&doc, None).unwrap();
+        let (wire, content, _) = worker
+            .prepare_text_edit(
+                &chat,
+                &doc.id,
+                "New doc @12025550123".into(),
+                vec![member.clone()],
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            wire.document_message.is_unset(),
+            "document caption edits travel inside documentWithCaptionMessage"
+        );
+        let inner = wire
+            .document_with_caption_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .expect("documentWithCaptionMessage wrapper");
+        let doc_proto = inner
+            .document_message
+            .as_option()
+            .expect("inner documentMessage");
+        assert_eq!(doc_proto.caption.as_deref(), Some("New doc @12025550123"));
+        assert!(doc_proto.mimetype.is_none());
+        let doc_ctx = doc_proto.context_info.as_option().expect("inner context");
+        assert_eq!(doc_ctx.mentioned_jid, vec![member]);
+        assert_eq!(doc_ctx.expiration, Some(86_400));
+        assert!(matches!(
+            content,
+            Content::Document {
+                ref file_name,
+                caption: Some(ref c),
+                pages: Some(4),
+                ..
+            } if file_name == "invoice.pdf" && c == "New doc @12025550123"
+        ));
+
+        let mut bare = receipt_tests::own_message("bare-photo", 4);
+        bare.chat = chat.clone();
+        bare.content = Content::Image {
+            caption: None,
+            media: make_media("image/jpeg"),
+            motion: None,
+        };
+        worker.archive.insert_message(&bare, None).unwrap();
+        assert!(
+            worker
+                .prepare_text_edit(&chat, &bare.id, "Added".into(), vec![])
+                .unwrap()
+                .is_none(),
+            "uncaptioned media cannot be edited"
+        );
+        assert!(
+            worker
+                .prepare_text_edit(&chat, "missing", "Text".into(), vec![])
+                .unwrap()
+                .is_none(),
+            "missing messages cannot be edited"
+        );
+    }
+
+    #[test]
+    fn caption_edit_echo_keeps_video_and_document_details() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "123@g.us".to_owned();
+        let chat_jid: Jid = chat.parse().unwrap();
+        worker.archive.ensure_chat(&chat, "Group").unwrap();
+
+        let video_path = std::path::PathBuf::from("/synthetic/clip.mp4");
+        let mut video = receipt_tests::own_message("echo-video", 1);
+        video.chat = chat.clone();
+        video.content = Content::Video {
+            caption: Some("Old video".into()),
+            media: Media {
+                mime: "video/mp4".into(),
+                size: 8192,
+                width: Some(1280),
+                height: Some(720),
+                path: Some(video_path.clone()),
+                album: None,
+                state: crate::model::MediaState::default(),
+            },
+            seconds: Some(15),
+            gif: false,
+            note: false,
+        };
+        worker.archive.insert_message(&video, None).unwrap();
+
+        let doc_path = std::path::PathBuf::from("/synthetic/invoice.pdf");
+        let mut doc = receipt_tests::own_message("echo-doc", 2);
+        doc.chat = chat.clone();
+        doc.content = Content::Document {
+            media: Media {
+                mime: "application/pdf".into(),
+                size: 4096,
+                width: None,
+                height: None,
+                path: Some(doc_path.clone()),
+                album: None,
+                state: crate::model::MediaState::default(),
+            },
+            file_name: "invoice.pdf".into(),
+            caption: Some("Old doc".into()),
+            pages: Some(4),
+        };
+        worker.archive.insert_message(&doc, None).unwrap();
+
+        let echo_edit = |worker: &mut Worker, target: &str, wire: wa::Message, edit_id: &str| {
+            let mut key = wa::MessageKey::default();
+            key.id = Some(target.into());
+            let mut protocol = wa::message::ProtocolMessage::default();
+            protocol.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+            protocol.key = MessageField::some(key);
+            protocol.edited_message = MessageField::some(wire);
+            let mut proto = wa::Message::default();
+            proto.protocol_message = MessageField::some(protocol);
+
+            let mut info = whatsapp_rust::types::message::MessageInfo {
+                id: edit_id.into(),
+                ..Default::default()
+            };
+            info.source.chat = chat_jid.clone();
+            info.source.sender = chat_jid.clone();
+            info.source.is_from_me = true;
+            info.source.is_group = true;
+            worker.ingest(&Arc::new(proto), &info);
+        };
+
+        let (video_wire, _, _) = worker
+            .prepare_text_edit(&chat, &video.id, "New video".into(), vec![])
+            .unwrap()
+            .unwrap();
+        echo_edit(&mut worker, &video.id, video_wire, "echo-video-edit");
+        let stored_video = worker.archive.message(&chat, &video.id).unwrap().unwrap();
+        assert!(stored_video.edited);
+        match stored_video.content {
+            Content::Video {
+                caption,
+                media,
+                seconds,
+                gif,
+                note,
+            } => {
+                assert_eq!(caption.as_deref(), Some("New video"));
+                assert_eq!(seconds, Some(15));
+                assert!(!gif);
+                assert!(!note);
+                assert_eq!(media.mime, "video/mp4");
+                assert_eq!(media.size, 8192);
+                assert_eq!(media.width, Some(1280));
+                assert_eq!(media.height, Some(720));
+                assert_eq!(media.path.as_deref(), Some(video_path.as_path()));
+            }
+            other => panic!("expected video content, got {other:?}"),
+        }
+
+        let (doc_wire, _, _) = worker
+            .prepare_text_edit(&chat, &doc.id, "New doc".into(), vec![])
+            .unwrap()
+            .unwrap();
+        echo_edit(&mut worker, &doc.id, doc_wire, "echo-doc-edit");
+        let stored_doc = worker.archive.message(&chat, &doc.id).unwrap().unwrap();
+        assert!(stored_doc.edited);
+        match stored_doc.content {
+            Content::Document {
+                media,
+                file_name,
+                caption,
+                pages,
+            } => {
+                assert_eq!(caption.as_deref(), Some("New doc"));
+                assert_eq!(file_name, "invoice.pdf");
+                assert_eq!(pages, Some(4));
+                assert_eq!(media.mime, "application/pdf");
+                assert_eq!(media.size, 4096);
+                assert_eq!(media.path.as_deref(), Some(doc_path.as_path()));
+            }
+            other => panic!("expected document content, got {other:?}"),
+        }
     }
 
     #[test]
@@ -27561,7 +28196,7 @@ mod receipt_tests {
         assert_eq!(changes(&events), [PEER], "a deleted document");
         worker.delete_message_here(PEER, "plain");
         assert!(changes(&events).is_empty(), "a deleted plain text");
-        assert!(worker.empty_chat(PEER, i64::MAX, false));
+        assert!(worker.empty_chat(PEER, i64::MAX, false, false));
         assert_eq!(changes(&events), [PEER], "a cleared chat");
     }
 
@@ -32942,7 +33577,7 @@ mod chat_removal_tests {
         let (mut worker, _events, _, _) = receipt_tests::worker();
         worker.apply_history(history(CHAT, &[100, 200]), true);
 
-        assert!(worker.empty_chat(CHAT, 200, false));
+        assert!(worker.empty_chat(CHAT, 200, false, false));
         worker.apply_history(history(CHAT, &[150]), false);
         assert!(worker.archive.chat(CHAT).expect("chat").is_some());
         assert!(stored(&worker, CHAT).is_empty());
@@ -33407,6 +34042,52 @@ mod chat_removal_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::ChatCleared { chat, .. } if chat == CHAT))
         );
+    }
+
+    #[tokio::test]
+    async fn clearing_a_chat_preserves_starred_messages_and_honors_delete_starred() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100, 200, 300]), true);
+        worker.archive.star(CHAT, "m200", 250).expect("star");
+
+        worker
+            .handle_command(Command::ChatCleared {
+                chat: CHAT.into(),
+                cleared: true,
+                through: 300,
+            })
+            .await;
+        assert_eq!(stored(&worker, CHAT), ["m200"]);
+        assert!(
+            worker
+                .archive
+                .starred_ids(CHAT)
+                .expect("stars")
+                .contains("m200")
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::ChatCleared {
+                chat,
+                delete_starred: false,
+                kept_starred: true,
+                ..
+            } if chat == CHAT
+        )));
+
+        // A phone clear that explicitly asks to delete starred messages removes them too.
+        assert!(worker.empty_chat(CHAT, 300, false, true));
+        assert!(stored(&worker, CHAT).is_empty());
+        assert!(worker.archive.starred_ids(CHAT).expect("stars").is_empty());
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::ChatCleared {
+                chat,
+                delete_starred: true,
+                kept_starred: false,
+                ..
+            } if chat == CHAT
+        )));
     }
 
     /// A boundary that cannot be read is not `now`: clearing the phone through

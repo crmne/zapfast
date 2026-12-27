@@ -1037,7 +1037,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         }
                         let hint = gettext(locale, "Caption");
                         ui.add(
-                            egui::TextEdit::singleline(&mut app.status_caption)
+                            super::widgets::one_line(&mut app.status_caption)
                                 .bidi_hint_text(ui, &*hint, egui::FontSelection::Default)
                                 .desired_width(ui.available_width()),
                         )

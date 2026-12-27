@@ -20,6 +20,7 @@ use super::{App, CALL_FAREWELL, notification_sound};
 use crate::backend::{Backend, Command};
 use crate::call_tones::Tone;
 use crate::calls::{CallPhase, CallUpdate};
+use crate::keep_awake::Awake;
 use crate::model::{AccountId, Action, CallDirection, Chat, ChatId, Dialog};
 use crate::settings::NotificationSound;
 
@@ -377,7 +378,7 @@ impl App {
         if ringing {
             self.notify_incoming_call();
         }
-        self.sync_call_tone();
+        self.follow_call_phase();
     }
 
     /// The effective WhatsApp proxy, including the environment fallback.
@@ -514,14 +515,15 @@ impl App {
         self.call_placed = None;
         self.call_rings = None;
         self.drop_call_frames();
-        self.sync_call_tone();
+        self.follow_call_phase();
         self.request_call_repaint();
     }
 
     /// Plays the tone the call's phase calls for, and stops the one it no
     /// longer does: the ringback only while the peer's phone rings, the
     /// ringtone only while a call to us waits and its notification may sound.
-    fn sync_call_tone(&mut self) {
+    /// Keeps the computer awake for as long as the call needs it.
+    fn follow_call_phase(&mut self) {
         let tone = match &self.call {
             Some(call)
                 if call.phase == CallPhase::Ringing
@@ -538,6 +540,28 @@ impl App {
             _ => None,
         };
         self.call_tones.set(tone);
+        let awake = self.call_awake();
+        self.keep_awake.set(awake);
+    }
+
+    /// What the call keeps awake: the computer from the moment we call or
+    /// answer until the call is over, and the screen too while there is video
+    /// to look at. A call that rings here unanswered keeps nothing awake.
+    fn call_awake(&self) -> Option<Awake> {
+        let call = self.call.as_ref()?;
+        if !call.phase.is_live() || call.phase == CallPhase::Incoming {
+            return None;
+        }
+        let members_video = call
+            .group
+            .iter()
+            .flat_map(|group| &group.participants)
+            .any(|person| person.video);
+        Some(if call.camera_on || call.remote_video || members_video {
+            Awake::Screen
+        } else {
+            Awake::Computer
+        })
     }
 
     /// The tone playing for the call now, if any.
@@ -731,7 +755,7 @@ impl App {
         if self.call_fullscreen && !self.call_surface_open() {
             self.set_call_fullscreen(ctx, false);
         }
-        self.sync_call_tone();
+        self.follow_call_phase();
         if let Some(until) = self.call_surface_until {
             // The farewell goes on time even with nothing else to draw.
             ctx.request_repaint_after(until.saturating_duration_since(now));
@@ -882,7 +906,7 @@ impl App {
             self.call_cancel = None;
             self.call_placed = None;
             self.drop_call_frames();
-            self.sync_call_tone();
+            self.follow_call_phase();
         }
     }
 }
@@ -1707,6 +1731,47 @@ mod tests {
         app.call_surface_until = Some(Instant::now() - Duration::from_millis(1));
         app.tick_call(&ctx);
         assert!(app.call.is_none(), "and then it goes");
+    }
+
+    /// The computer stays awake from our press or answer until the call is
+    /// over, the screen only while there is video (#1677).
+    #[test]
+    fn a_call_keeps_the_computer_awake_and_video_the_screen() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        assert_eq!(app.keep_awake.current(), None);
+        let (generation, _) = press_call(&mut app, &mut commands, false);
+        assert_eq!(app.keep_awake.current(), Some(Awake::Computer));
+        let mut call = outgoing(generation, CallPhase::Active);
+        app.handle_call_update(call.clone());
+        assert_eq!(app.keep_awake.current(), Some(Awake::Computer));
+        for (ours, theirs) in [(true, false), (false, true), (true, true)] {
+            call.camera_on = ours;
+            call.remote_video = theirs;
+            app.handle_call_update(call.clone());
+            assert_eq!(app.keep_awake.current(), Some(Awake::Screen));
+        }
+        call.camera_on = false;
+        call.remote_video = false;
+        app.handle_call_update(call.clone());
+        assert_eq!(app.keep_awake.current(), Some(Awake::Computer));
+        call.phase = CallPhase::Ended;
+        call.outcome = Some(CallOutcome::Answered);
+        app.handle_call_update(call);
+        assert!(app.call.is_some(), "the farewell is still on screen");
+        assert_eq!(app.keep_awake.current(), None, "but nothing is held");
+
+        // One that rings here holds nothing until it is answered, and hanging
+        // up lets go at once.
+        let mut ringing = outgoing(generation + 1, CallPhase::Incoming);
+        ringing.direction = CallDirection::Incoming;
+        app.handle_call_update(ringing.clone());
+        assert_eq!(app.keep_awake.current(), None);
+        ringing.phase = CallPhase::Accepted;
+        app.handle_call_update(ringing);
+        assert_eq!(app.keep_awake.current(), Some(Awake::Computer));
+        app.apply(Action::HangupCall, &egui::Context::default());
+        assert_eq!(app.keep_awake.current(), None);
     }
 
     #[test]

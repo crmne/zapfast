@@ -293,6 +293,10 @@ pub struct Conversation {
     pub phone_misses: u32,
     /// Whether messages arrived after the latest phone request.
     pub phone_delivered: bool,
+    /// Whether the latest request brought nothing. A short chat would ask
+    /// again for as long as it is open, so from then on only the reader asks,
+    /// until the chat is opened again or the phone reconnects.
+    pub phone_quiet: bool,
     /// The height each row last took, keyed by message id, so the transcript
     /// can skip rows far from the viewport instead of laying them out.
     pub(crate) rows: HashMap<String, RowHeight>,
@@ -1059,6 +1063,7 @@ pub struct App {
     events_hidden: bool,
     /// A newer release than this build, once GitHub has said so.
     pub update: Option<crate::updates::Release>,
+    pub update_check: crate::updates::CheckState,
     last_update_check: Option<Instant>,
     pub show_update: bool,
     pub update_download: crate::updates::DownloadState,
@@ -1154,6 +1159,7 @@ pub struct App {
     /// The ringback and ringtone, played on the default output in the real
     /// app and only tracked in tests and demos.
     call_tones: crate::call_tones::Tones,
+    keep_awake: crate::keep_awake::KeepAwake,
     /// The call the reader hung up or declined here: it left the screen at
     /// once, and the worker's last updates about it are not drawn again.
     call_dismissed: Option<u64>,
@@ -1778,6 +1784,7 @@ impl App {
         app.clear_stale_call_proxy();
         app.pauses_media = true;
         app.call_tones = crate::call_tones::Tones::new(true);
+        app.keep_awake = crate::keep_awake::KeepAwake::new(true);
         app.badge = Some(crate::notify::Badge::new(fastframe_desktop::desktop_entry(
             "zapfast",
         )));
@@ -2172,6 +2179,7 @@ impl App {
             deferred_account_actions: Vec::new(),
             events_hidden: false,
             update: None,
+            update_check: crate::updates::CheckState::default(),
             last_update_check: None,
             show_update: false,
             update_download: Default::default(),
@@ -2210,6 +2218,7 @@ impl App {
             call_answering: None,
             call_proxy_asked: None,
             call_tones: Default::default(),
+            keep_awake: Default::default(),
             call_dismissed: None,
             call_cancel: None,
             call_placed: None,
@@ -2298,11 +2307,23 @@ impl App {
     }
 
     /// Unread chats across every account, for the taskbar and the tray. A
-    /// muted account is left out, as a muted chat is.
+    /// muted account is left out beside one that notifies, as a muted chat
+    /// is. With notifications off everywhere the count is all that tells of a
+    /// message, so every account counts (#865). An account that is not linked
+    /// has nothing to notify of, so it does not decide.
     pub fn unread_chat_count_everywhere(&self) -> u32 {
+        let any_notifies = self.accounts.iter().enumerate().any(|(index, account)| {
+            let adding = self.adding_account && index == self.active && !account.is_linked();
+            // One whose archive did not open is linked all the same.
+            let unlinked = matches!(
+                account.link,
+                LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+            );
+            account.settings.notifications && !adding && !unlinked
+        });
         self.accounts
             .iter()
-            .filter(|account| account.settings.notifications)
+            .filter(|account| account.settings.notifications || !any_notifies)
             .map(Account::unread_chat_count)
             .fold(0, u32::saturating_add)
     }
@@ -3239,7 +3260,8 @@ impl App {
         let Some(chat) = self.chat(chat_id) else {
             return;
         };
-        if !notification_eligible(chat, crate::util::now(), message.timestamp) {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !notification_eligible(chat, crate::util::now(), message.timestamp, for_us) {
             return;
         }
         if self.reading_chat(chat_id, self.window_focused) {
@@ -3324,7 +3346,8 @@ impl App {
             return;
         };
         let now = crate::util::now();
-        if !chat_notifiable(chat, now) || now - message.timestamp > max_age {
+        let for_us = chat.is_group() && self.addresses_us(message);
+        if !chat_notifiable(chat, now, for_us) || now - message.timestamp > max_age {
             return;
         }
         if self.reading_chat(chat_id, window_focused) {
@@ -3333,7 +3356,6 @@ impl App {
         // A chat notifies once for a burst of messages, and a limited chat
         // once for ten minutes; opening it ends the wait. A mention of us or
         // a reply to us always notifies and leaves the wait alone.
-        let for_us = chat.is_group() && self.addresses_us(message);
         let quiet = if for_us {
             crate::notify::Quiet::Never
         } else if self
@@ -3692,6 +3714,7 @@ impl App {
                     | Dialog::SendLocation(chat)
                     | Dialog::SendContact(chat)
                     | Dialog::ConfirmDeleteChat(chat)
+                    | Dialog::ConfirmRemoveContact(chat)
                     | Dialog::ConfirmClearChat(chat)
             ) if chat == id
         ) || matches!(
@@ -4716,7 +4739,7 @@ impl App {
     /// Whether an outgoing message is still editable.
     pub fn can_edit(&self, message: &Message) -> bool {
         message.from_me
-            && matches!(message.content, Content::Text { .. })
+            && message.content.editable_text().is_some()
             && crate::util::now() - message.timestamp <= EDIT_WINDOW.as_secs() as i64
     }
 
@@ -5947,12 +5970,37 @@ impl App {
                 self.stars.remove(&chat);
                 self.reload_lists();
             }
-            Event::ChatCleared { chat, through } => {
-                self.handle_chat_cleared(&chat, through, live);
-                self.stars.remove(&chat);
-                // Clearing the chat clears its pins in the archive too.
-                self.pins.remove(&chat);
-                self.chat_pins.remove(&chat);
+            Event::ChatCleared {
+                chat,
+                through,
+                delete_starred,
+                kept_starred,
+            } => {
+                self.handle_chat_cleared(&chat, through, delete_starred, kept_starred, live);
+                if delete_starred {
+                    self.stars.remove(&chat);
+                    // Clearing the chat clears its pins in the archive too.
+                    self.pins.remove(&chat);
+                    self.chat_pins.remove(&chat);
+                } else {
+                    let starred = self.stars.get(&chat).cloned();
+                    if let Some(ids) = self.pins.get_mut(&chat) {
+                        ids.retain(|id| starred.as_ref().is_some_and(|stars| stars.contains(id)));
+                        if ids.is_empty() {
+                            self.pins.remove(&chat);
+                        }
+                    }
+                    if let Some(rows) = self.chat_pins.get_mut(&chat) {
+                        rows.retain(|row| {
+                            starred
+                                .as_ref()
+                                .is_some_and(|stars| stars.contains(&row.id))
+                        });
+                        if rows.is_empty() {
+                            self.chat_pins.remove(&chat);
+                        }
+                    }
+                }
                 self.reload_lists();
             }
             Event::Media {
@@ -6079,6 +6127,7 @@ impl App {
                 conversation.phone_explicit = false;
                 conversation.phone_exhausted = !more;
                 conversation.phone_answered = Some(Instant::now());
+                conversation.phone_quiet = !conversation.phone_delivered;
                 if conversation.phone_delivered {
                     conversation.phone_misses = 0;
                 } else {
@@ -6460,19 +6509,20 @@ impl App {
                     }
                 }
             }
-            Event::UpdateAvailable { version, url } => {
-                let notice = crate::updates::Release {
-                    version,
-                    url,
-                    published_at: None,
-                };
-                if self.update.as_ref() != Some(&notice) {
-                    self.toast(
-                        crate::i18n::gettext(self.locale, "ZapFast {} is available")
-                            .replace("{}", &notice.version),
-                    );
+            Event::UpdateChecked(Ok(found)) => {
+                self.update_check = crate::updates::CheckState::Checked;
+                if let Some(release) = found {
+                    if self.update.as_ref() != Some(&release) {
+                        self.toast(
+                            crate::i18n::gettext(self.locale, "ZapFast {} is available")
+                                .replace("{}", &release.version),
+                        );
+                    }
+                    self.update = Some(release);
                 }
-                self.update = Some(notice);
+            }
+            Event::UpdateChecked(Err(error)) => {
+                self.update_check = crate::updates::CheckState::Failed(error);
             }
             Event::UpdateSupport(result) => {
                 self.update_support = Some(result);
@@ -6719,6 +6769,7 @@ impl App {
             LinkStatus::Connected => {
                 self.clear_connection_error();
                 for conversation in self.conversations.values_mut() {
+                    conversation.phone_quiet = false;
                     for message in &mut conversation.messages {
                         if let Content::Poll { state, .. } = &mut message.content {
                             state.refresh_needed = true;
@@ -6746,6 +6797,12 @@ impl App {
                 }
             }
             LinkStatus::LoggedOut => {
+                // Settings can stay open without an account, so the linking
+                // screen would wait unseen behind them. Someone who opened
+                // them there stays.
+                if self.is_linked() && !self.events_hidden {
+                    self.page = Page::Chats;
+                }
                 if live {
                     self.invalidate_composer_undo();
                     // An invite previewed by this account must not be joined
@@ -7014,7 +7071,14 @@ impl App {
     /// Empties a chat that stays listed. Search hits and anything pointing at
     /// one of its messages would otherwise refer to rows that are gone, and a
     /// pending edit would send `EditText` for a message that no longer exists.
-    fn handle_chat_cleared(&mut self, id: &str, through: i64, live: bool) {
+    fn handle_chat_cleared(
+        &mut self,
+        id: &str,
+        through: i64,
+        delete_starred: bool,
+        kept_starred: bool,
+        live: bool,
+    ) {
         // A confirmation that is open for this chat is about messages that are
         // already gone: clearing again would take what arrived since.
         if matches!(&self.dialog, Some(Dialog::ConfirmClearChat(chat)) if chat == id) {
@@ -7030,8 +7094,17 @@ impl App {
         let origin = self.account().id.clone();
         self.link_history
             .retain(|(account, chat)| account != &origin || chat.as_str() != id);
+        let starred = (!delete_starred)
+            .then(|| self.stars.get(id).cloned())
+            .flatten();
+        let kept = |message: &Message| {
+            message.timestamp > through
+                || starred
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&message.id))
+        };
         self.search_hits
-            .retain(|message| message.chat != id || message.timestamp > through);
+            .retain(|message| message.chat != id || kept(message));
         // Nothing earlier is left here, and the phone no longer has it either.
         let open = self.open_chat.as_deref() == Some(id);
         let editing = self.editing.clone();
@@ -7040,15 +7113,30 @@ impl App {
             .clone()
             .or_else(|| self.edit_draft.as_ref()?.reply.clone());
         let reaction = self.reaction_target.clone();
-        let (editing_gone, reply_gone, reaction_gone) = {
+        let mut reload_starred = false;
+        let (editing_gone, reply_gone, reaction_gone) = if delete_starred
+            || self.conversations.contains_key(id)
+        {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
-            conversation
-                .messages
-                .retain(|message| message.timestamp > through);
-            conversation.requested = true;
-            conversation.complete = true;
-            conversation.phone_exhausted = true;
-            conversation.loading_older = false;
+            conversation.messages.retain(kept);
+            let unloaded_starred = kept_starred
+                && starred.as_ref().is_none_or(|ids| {
+                    ids.is_empty() || ids.iter().any(|star| conversation.message(star).is_none())
+                });
+            if unloaded_starred {
+                conversation.complete = false;
+                conversation.loading_older = false;
+                if open {
+                    reload_starred = true;
+                } else {
+                    conversation.requested = false;
+                }
+            } else {
+                conversation.requested = true;
+                conversation.complete = true;
+                conversation.phone_exhausted = true;
+                conversation.loading_older = false;
+            }
             (
                 editing
                     .as_ref()
@@ -7060,7 +7148,15 @@ impl App {
                     .as_ref()
                     .is_some_and(|(_, target)| conversation.message(target).is_none()),
             )
+        } else {
+            (false, false, false)
         };
+        if reload_starred {
+            self.backend.send(Command::LoadChat {
+                chat: id.to_owned(),
+                before: None,
+            });
+        }
         if open && live {
             if editing_gone {
                 self.end_edit();
@@ -7911,7 +8007,7 @@ impl App {
         let Some(conversation) = account.conversations.get_mut(chat) else {
             return false;
         };
-        if conversation.phone_exhausted {
+        if conversation.phone_exhausted || (!explicit && conversation.phone_quiet) {
             return false;
         }
         if conversation.fetching_phone {
@@ -8232,6 +8328,9 @@ impl App {
                 conversation.key_scroll = None;
             }
         }
+        if let Some(conversation) = self.conversations.get_mut(&id) {
+            conversation.phone_quiet = false;
+        }
         self.emoji_start = None;
         self.mention_start = None;
         self.set_open_chat(Some(id.clone()));
@@ -8306,9 +8405,8 @@ impl App {
         }
     }
 
-    /// The most recent own text message in the open chat, for Arrow-Up
-    /// editing. Non-text and revoked messages cannot be edited and are
-    /// skipped.
+    /// The most recent own editable message in the open chat, for Arrow-Up
+    /// editing. Messages without editable text or captions are skipped.
     pub(crate) fn previous_own_editable(&self) -> Option<String> {
         let conversation = self.conversations.get(self.open_chat.as_deref()?)?;
         conversation
@@ -8601,8 +8699,8 @@ impl App {
                 .conversations
                 .get_mut(&chat)
                 .and_then(|conversation| conversation.message_mut(&id))
+                && message.content.set_edited_text(text.clone())
             {
-                message.content = Content::text(text.clone());
                 message.edited = true;
                 message.mentions = mention_refs(&mentions);
                 if mention_everyone {
@@ -8953,8 +9051,7 @@ impl App {
                 .last_update_check
                 .is_none_or(|at| at.elapsed() >= crate::updates::CHECK_INTERVAL)
         {
-            self.last_update_check = Some(now);
-            self.backend.send(Command::CheckForUpdates);
+            self.check_for_updates(now);
         }
         self.maybe_download_update();
         if self.settings_dirty && self.last_settings_save.elapsed() > SETTINGS_SAVE_DELAY {
@@ -8993,6 +9090,27 @@ impl App {
                 rows.iter()
                     .any(|row| row.id == *id && row.expires_at > stamp)
             });
+        }
+    }
+
+    /// Asks GitHub for a newer release, and starts the wait for the next
+    /// automatic check over. Finding one downloads nothing by itself: a copy
+    /// a package manager owns is still told to update through it.
+    fn check_for_updates(&mut self, now: Instant) {
+        if self.backend.is_offline() {
+            return;
+        }
+        self.last_update_check = Some(now);
+        self.update_check = crate::updates::CheckState::Checking;
+        self.backend.send(Command::CheckForUpdates);
+    }
+
+    /// Whether the last contact was saved on the phone too starts the next
+    /// one, new or renamed.
+    fn remember_to_phone(&mut self, to_phone: bool) {
+        if to_phone != self.account().settings.save_contacts_to_phone {
+            self.account_mut().settings.save_contacts_to_phone = to_phone;
+            self.account_mut().mark_settings_dirty();
         }
     }
 
@@ -9255,10 +9373,44 @@ impl App {
                 } else {
                     Palette::messages_light()
                 }
-            } else if dark {
-                Palette::dark()
             } else {
-                Palette::light()
+                let palette = if dark {
+                    Palette::dark()
+                } else {
+                    Palette::light()
+                };
+                #[cfg(target_os = "linux")]
+                if self.settings.theme == ThemeChoice::System
+                    && self.settings.custom_theme.is_none()
+                    && !self.custom_themes.follows_omarchy()
+                    && let Some(accent) = self.system_appearance.as_ref().and_then(|a| a.accent())
+                {
+                    use egui::Color32;
+                    // The same colour also draws section headings on the panel.
+                    let accent =
+                        crate::theme::readable_on(palette.panel, accent, palette.text, 4.5);
+                    let on_accent = if crate::theme::contrast(accent, Color32::WHITE)
+                        > crate::theme::contrast(accent, Color32::BLACK)
+                    {
+                        Color32::WHITE
+                    } else {
+                        Color32::BLACK
+                    };
+                    return Palette {
+                        accent,
+                        on_accent,
+                        accent_hover: accent.lerp_to_gamma(
+                            if on_accent == Color32::WHITE {
+                                Color32::BLACK
+                            } else {
+                                Color32::WHITE
+                            },
+                            0.12,
+                        ),
+                        ..palette
+                    };
+                }
+                palette
             }
         });
         if crate::theme::apply_text_rendering_change(ctx) {
@@ -10572,20 +10724,15 @@ impl App {
                     open.as_deref()
                         .and_then(|chat| self.conversations.get(chat))
                         .and_then(|conversation| conversation.message(&id))
-                        .and_then(|message| match &message.content {
-                            Content::Text { text, .. } => Some(text.clone()),
-                            _ => None,
-                        })
+                        .and_then(|message| message.content.editable_text())
                         .or_else(|| {
                             let chat = open.as_deref()?;
                             let entry = self.starred.iter().find(|entry| {
                                 entry.message.chat == chat && entry.message.id == id
                             })?;
-                            match &entry.message.content {
-                                Content::Text { text, .. } => Some(text.clone()),
-                                _ => None,
-                            }
-                        });
+                            entry.message.content.editable_text()
+                        })
+                        .map(str::to_owned);
                 if let Some((chat, text)) = open.zip(text) {
                     let text = self
                         .unsent_edits
@@ -11511,21 +11658,32 @@ impl App {
                 self.refocus_composer(ctx);
             }
             Action::EditContact { id, name } => {
+                self.new_contact_to_phone = self.account().settings.save_contacts_to_phone;
                 let first = self.contacts.get(&id).and_then(Contact::first_name);
                 self.contact_edit = Some(crate::util::editor_names(&name, first));
             }
-            Action::SaveContact { id, first, last } => {
+            Action::SaveContact {
+                id,
+                first,
+                last,
+                to_phone,
+            } => {
                 self.contact_edit = None;
                 let (full_name, first_name) = compose_name(&first, &last);
                 let Some(full_name) = full_name else {
                     return;
                 };
+                self.remember_to_phone(to_phone);
                 self.backend.send(Command::SaveContact {
                     id,
                     full_name,
                     first_name,
-                    to_phone: self.account().settings.save_contacts_to_phone,
+                    to_phone,
                 });
+            }
+            Action::RemoveContact(id) => {
+                self.contact_edit = None;
+                self.backend.send(Command::RemoveContact(id));
             }
             Action::NewContact {
                 phone,
@@ -11552,13 +11710,10 @@ impl App {
                 self.new_contact_dialog_request =
                     matches!(self.dialog, Some(Dialog::NewContact)).then_some(request);
                 let (full_name, first_name) = compose_name(&first, &last);
-                // The dialog's choice starts the next one.
                 if let Some(to_phone) = to_phone
                     && full_name.is_some()
-                    && to_phone != self.account().settings.save_contacts_to_phone
                 {
-                    self.account_mut().settings.save_contacts_to_phone = to_phone;
-                    self.account_mut().mark_settings_dirty();
+                    self.remember_to_phone(to_phone);
                 }
                 self.backend.send(Command::NewContact {
                     request,
@@ -12050,6 +12205,11 @@ impl App {
                     self.chat_search_month = day;
                 }
                 self.request_chat_search();
+            }
+            Action::CheckForUpdates => {
+                if self.update_check != crate::updates::CheckState::Checking {
+                    self.check_for_updates(Instant::now());
+                }
             }
             Action::ShowUpdate => {
                 self.show_update = self.update.is_some();
@@ -15034,6 +15194,7 @@ impl App {
 
     pub fn shutdown(&mut self) {
         self.call_tones.set(None);
+        self.keep_awake.set(None);
         self.save_state();
         self.flush_open_draft();
         self.recording = None;
@@ -15796,12 +15957,15 @@ impl PendingMaximize {
     }
 }
 
-fn chat_notifiable(chat: &Chat, now: i64) -> bool {
-    !chat.archived && chat.unread > 0 && !chat.muted(now) && !chat.locked
+/// Whether a chat may notify of a message. One `for_us`, a mention of us or a
+/// reply to us in a group, notifies from a muted or archived group too, as on
+/// WhatsApp (#1564); a locked chat never does.
+fn chat_notifiable(chat: &Chat, now: i64, for_us: bool) -> bool {
+    chat.unread > 0 && !chat.locked && (for_us || !chat.archived && !chat.muted(now))
 }
 
-fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
-    chat_notifiable(chat, now) && now - message_at <= NOTIFY_MAX_AGE
+fn notification_eligible(chat: &Chat, now: i64, message_at: i64, for_us: bool) -> bool {
+    chat_notifiable(chat, now, for_us) && now - message_at <= NOTIFY_MAX_AGE
 }
 
 mod calls;
@@ -16096,7 +16260,7 @@ mod tests {
         assert_eq!(app.reply_to.as_deref(), Some("first"));
 
         let mut app = editing();
-        app.handle_chat_cleared(chat, 1, true);
+        app.handle_chat_cleared(chat, 1, false, false, true);
         app.apply(Action::CancelEdit, &ctx);
         assert!(app.reply_to.is_none(), "the message replied to is gone");
 
@@ -17914,7 +18078,7 @@ mod tests {
         app.stage_files(vec!["Cleared.pdf".into()]);
         app.open_chat("other".into());
         assert!(app.has_draft("cleared"));
-        app.handle_chat_cleared("cleared", 1, true);
+        app.handle_chat_cleared("cleared", 1, false, false, true);
         assert!(!app.has_draft("cleared"));
         app.open_chat("deleted".into());
         app.stage_files(vec!["Deleted.pdf".into()]);
@@ -19431,7 +19595,7 @@ mod tests {
             match close {
                 "emoji tab" => app.apply(Action::TogglePicker(PickerTab::Emoji), &ctx),
                 "composer tools" => app.apply(Action::SetComposerTools(true), &ctx),
-                _ => app.handle_chat_cleared(chat, 100, true),
+                _ => app.handle_chat_cleared(chat, 100, false, false, true),
             }
             assert_eq!(app.reaction_target, None, "{close} closes the picker");
             app.focus_messages = false;
@@ -19724,8 +19888,40 @@ mod tests {
         app.accounts[1].settings.notifications = false;
         assert_eq!(app.unread_chat_count_everywhere(), 1);
         assert_eq!(app.unread_chat_count_elsewhere(), 0);
+        // With notifications off everywhere, the badge still counts (#865).
         app.accounts[0].settings.notifications = false;
-        assert_eq!(app.unread_chat_count_everywhere(), 0);
+        assert_eq!(app.unread_chat_count_everywhere(), 3);
+        assert_eq!(app.unread_chat_count_elsewhere(), 0);
+
+        // An account being added starts with notifications on, but notifies
+        // of nothing until it is linked.
+        let adding = Account::detached(
+            &AppDirs::under(directory.path()),
+            AccountId::parse("3").unwrap(),
+            crate::settings::AccountSettings::default(),
+        )
+        .unwrap()
+        .0;
+        assert!(adding.settings.notifications && !adding.is_linked());
+        app.accounts.push(adding);
+        app.active = 2;
+        app.adding_account = true;
+        assert_eq!(app.unread_chat_count_everywhere(), 3);
+        app.accounts[2].link = LinkStatus::Connected;
+        assert_eq!(app.unread_chat_count_everywhere(), 0, "it notifies now");
+
+        // Linked but unreadable still counts as linked; unlinked does not.
+        app.active = 0;
+        app.adding_account = false;
+        for (link, unread) in [
+            (LinkStatus::Starting, 0),
+            (LinkStatus::KeyLost("no key".into()), 0),
+            (LinkStatus::Failed("no archive".into()), 0),
+            (LinkStatus::LoggedOut, 3),
+        ] {
+            app.accounts[2].link = link.clone();
+            assert_eq!(app.unread_chat_count_everywhere(), unread, "{link:?}");
+        }
     }
 
     /// The switcher's bell mutes one account without showing it: that
@@ -20350,6 +20546,8 @@ mod tests {
             .send(Event::ChatCleared {
                 chat: chat.into(),
                 through: 100,
+                delete_starred: false,
+                kept_starred: false,
             })
             .unwrap();
         app.handle_events();
@@ -20804,6 +21002,67 @@ mod tests {
         assert_eq!(asked(), [true], "the reader's link still asks");
     }
 
+    /// A chat with a single message has nothing older, and a phone often
+    /// leaves the question unanswered: asking on its own once is enough, or
+    /// its spinner comes back for as long as the chat is open (#1581).
+    #[test]
+    fn a_silent_phone_is_asked_again_only_by_the_reader() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        app.link = LinkStatus::Connected;
+        app.account_mut().settings.history_prefetch = true;
+        let chat = "4915700000007@s.whatsapp.net";
+        app.chats
+            .push(Chat::new(chat.into(), "Note to self".into()));
+        app.open_chat(chat.into());
+        let conversation = app.conversations.get_mut(chat).unwrap();
+        conversation.merge(vec![message(chat, "only", 100)], false);
+        conversation.complete = true;
+        let mut asked = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::FetchOlder { explicit, .. } => Some(explicit),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let unanswered = |app: &mut App| {
+            let chat = chat.into();
+            let (more, silent) = (true, false);
+            let answer = Event::OlderFetched { chat, more, silent };
+            events.send(answer).unwrap();
+            app.handle_events();
+            let conversation = app.conversations.get_mut("4915700000007@s.whatsapp.net");
+            let conversation = conversation.unwrap();
+            conversation.complete = true;
+            conversation.phone_answered = None;
+        };
+
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "a short chat asks on its own");
+        unanswered(&mut app);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false; 0], "and only once");
+        app.fetch_older(chat, true);
+        assert_eq!(asked(), [true], "the reader still can");
+        unanswered(&mut app);
+
+        app.open_chat(chat.into());
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "opening the chat again asks again");
+        unanswered(&mut app);
+        app.handle_link(LinkStatus::Connected, true);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false], "and so does a new connection");
+
+        // A phone that does send messages is asked for the ones before them.
+        app.conversations.get_mut(chat).unwrap().phone_delivered = true;
+        unanswered(&mut app);
+        app.load_older(chat, false);
+        assert_eq!(asked(), [false]);
+    }
+
     /// The reader's scroll is spent by the request it sends: when the phone's
     /// cooldown repaints the link, a stale intent must not ask again (#842).
     #[test]
@@ -20945,6 +21204,46 @@ mod tests {
         // A shared contact's Add follows the last choice.
         app.apply(add(None, "Bob"), &ctx);
         assert!(!to_phone(&mut commands));
+    }
+
+    /// Renaming shows where the name goes, starting from the last choice, and
+    /// follows the box (#1716).
+    #[test]
+    fn a_rename_goes_to_the_phone_when_its_box_says_so() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.account_mut().settings.save_contacts_to_phone = false;
+        let ctx = egui::Context::default();
+        let id = "15550002222@s.whatsapp.net";
+        let edit = || Action::EditContact {
+            id: id.into(),
+            name: "Ada".into(),
+        };
+        let mut save = |app: &mut App, to_phone| {
+            app.apply(
+                Action::SaveContact {
+                    id: id.into(),
+                    first: "Ada".into(),
+                    last: "King".into(),
+                    to_phone,
+                },
+                &ctx,
+            );
+            std::iter::from_fn(|| commands.try_recv().ok()).find_map(|command| match command {
+                Command::SaveContact { to_phone, .. } => Some(to_phone),
+                _ => None,
+            })
+        };
+        app.new_contact_to_phone = true;
+        app.apply(edit(), &ctx);
+        assert!(!app.new_contact_to_phone, "the box shows the last choice");
+        assert_eq!(save(&mut app, true), Some(true), "the box decides");
+        assert!(app.account().settings.save_contacts_to_phone);
+        app.apply(edit(), &ctx);
+        assert!(app.new_contact_to_phone, "and starts the next rename");
+        assert_eq!(save(&mut app, false), Some(false));
+        assert!(!app.account().settings.save_contacts_to_phone);
     }
 
     #[test]
@@ -22293,11 +22592,31 @@ mod tests {
             chat.unread = 1;
 
             chat.archived = true;
-            assert!(!notification_eligible(&chat, now, now), "{id} archived");
+            assert!(
+                !notification_eligible(&chat, now, now, false),
+                "{id} archived"
+            );
 
             chat.archived = false;
-            assert!(notification_eligible(&chat, now, now), "{id} unarchived");
+            assert!(
+                notification_eligible(&chat, now, now, false),
+                "{id} unarchived"
+            );
         }
+    }
+
+    #[test]
+    fn a_message_for_us_notifies_from_a_muted_or_archived_group() {
+        let now = crate::util::now();
+        let mut chat = Chat::new("2@g.us".into(), "Fixture".into());
+        chat.unread = 1;
+        chat.muted_until = Some(i64::MAX);
+        assert!(!notification_eligible(&chat, now, now, false));
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.archived = true;
+        assert!(notification_eligible(&chat, now, now, true));
+        chat.locked = true;
+        assert!(!notification_eligible(&chat, now, now, true));
     }
 
     /// A chat whose album holds `count` pictures.
@@ -24720,10 +25039,53 @@ mod tests {
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         assert_eq!(app.palette, Palette::dark());
 
+        app.system_appearance =
+            Some(crate::appearance::SystemAppearance::fixed(true).with_accent((0., 1., 0.)));
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette.accent, egui::Color32::GREEN);
+        assert_eq!(app.palette.on_accent, egui::Color32::BLACK);
+
+        app.settings.theme = ThemeChoice::Messages;
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette, Palette::messages());
+
+        app.settings.theme = ThemeChoice::System;
+        app.custom_themes = crate::theme::Catalog::preview(Vec::new(), true);
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette, Palette::dark());
+        app.custom_themes = crate::theme::Catalog::default();
+
         app.settings.theme = ThemeChoice::Light;
         app.apply_theme(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Light, "a chosen theme wins");
         assert_eq!(app.palette, Palette::light());
+
+        app.settings.theme = ThemeChoice::System;
+        app.system_appearance =
+            Some(crate::appearance::SystemAppearance::fixed(false).with_accent((0., 0., 1.)));
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette.accent, egui::Color32::BLUE);
+        app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(false));
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette, Palette::light());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_accent_keeps_labels_and_buttons_readable() {
+        for dark in [false, true] {
+            for rgb in [(1., 1., 1.), (0., 0., 0.), (1., 0.95, 0.8)] {
+                let mut app = app();
+                app.settings.theme = ThemeChoice::System;
+                app.system_appearance =
+                    Some(crate::appearance::SystemAppearance::fixed(dark).with_accent(rgb));
+                app.apply_theme(&egui::Context::default());
+                let p = app.palette;
+                assert!(crate::theme::contrast(p.accent, p.panel) >= 4.5);
+                assert!(crate::theme::contrast(p.on_accent, p.accent) >= 4.5);
+                assert!(crate::theme::contrast(p.on_accent, p.accent_hover) >= 4.5);
+            }
+        }
     }
 
     /// A change of colours keeps the old palette while the window's picture
@@ -24768,6 +25130,53 @@ mod tests {
             Palette::light(),
             "no picture came: applied anyway"
         );
+    }
+
+    fn update_checks(commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> usize {
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| matches!(command, Command::CheckForUpdates))
+            .count()
+    }
+
+    /// Check now asks once per answer, even with automatic checks off, and
+    /// each answer says how it went.
+    #[test]
+    fn check_now_asks_once_and_keeps_the_answer() {
+        use crate::updates::{CheckState, Release};
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        app.settings.check_for_updates = false;
+        let ctx = egui::Context::default();
+        app.apply(Action::CheckForUpdates, &ctx);
+        app.apply(Action::CheckForUpdates, &ctx);
+        assert_eq!(update_checks(&mut commands), 1, "one check at a time");
+        assert_eq!(app.update_check, CheckState::Checking);
+        assert!(app.last_update_check.is_some(), "the timer starts over");
+
+        events
+            .send(Event::UpdateChecked(Err("no network".into())))
+            .unwrap();
+        app.handle_events();
+        assert_eq!(app.update_check, CheckState::Failed("no network".into()));
+        assert!(app.toasts.is_empty(), "a failed check does not interrupt");
+
+        let newer = Release {
+            version: "99.0.0".into(),
+            url: "https://example.org/99".into(),
+            published_at: None,
+        };
+        for _ in 0..2 {
+            app.apply(Action::CheckForUpdates, &ctx);
+            assert_eq!(update_checks(&mut commands), 1, "asked again");
+            events
+                .send(Event::UpdateChecked(Ok(Some(newer.clone()))))
+                .unwrap();
+            app.handle_events();
+            assert_eq!(app.update_check, CheckState::Checked);
+            assert_eq!(app.update.as_ref(), Some(&newer));
+            assert_eq!(app.toasts.len(), 1, "a release is announced once");
+        }
     }
 
     #[test]
@@ -25773,6 +26182,8 @@ mod tests {
             .send(Event::ChatCleared {
                 chat: chat.into(),
                 through: 100,
+                delete_starred: false,
+                kept_starred: false,
             })
             .unwrap();
         app.handle_events();
@@ -26160,6 +26571,8 @@ mod tests {
             .send(Event::ChatCleared {
                 chat: chat.into(),
                 through: 100,
+                delete_starred: false,
+                kept_starred: false,
             })
             .unwrap();
         app.handle_events();
@@ -26178,6 +26591,87 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_chat_keeps_starred_messages_in_the_open_chat() {
+        let mut app = app();
+        let (backend, events) = Backend::detached();
+        app.backend = backend;
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Peer".into()));
+        app.conversations.entry(chat.into()).or_default().merge(
+            vec![message(chat, "m1", 100), message(chat, "m2", 200)],
+            false,
+        );
+        app.stars
+            .insert(chat.into(), ["m2".to_owned()].into_iter().collect());
+        app.open_chat = Some(chat.into());
+        app.search_hits.push(message(chat, "m1", 100));
+        app.search_hits.push(message(chat, "m2", 200));
+
+        events
+            .send(Event::ChatCleared {
+                chat: chat.into(),
+                through: 200,
+                delete_starred: false,
+                kept_starred: true,
+            })
+            .unwrap();
+        app.handle_events();
+
+        let ids: Vec<&str> = app.conversations[chat]
+            .messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(ids, ["m2"]);
+        assert_eq!(app.search_hits.len(), 1);
+        assert_eq!(app.search_hits[0].id, "m2");
+        assert!(app.stars.get(chat).is_some_and(|s| s.contains("m2")));
+
+        events
+            .send(Event::ChatCleared {
+                chat: chat.into(),
+                through: 200,
+                delete_starred: true,
+                kept_starred: false,
+            })
+            .unwrap();
+        app.handle_events();
+
+        assert!(app.conversations[chat].messages.is_empty());
+        assert!(app.search_hits.is_empty());
+        assert!(!app.stars.contains_key(chat));
+
+        // Closed chat with an unloaded starred message (or unloaded star set)
+        // resets `requested` and `complete` so reopening reloads retained rows.
+        let closed = "closed@s.whatsapp.net";
+        app.chats.push(Chat::new(closed.into(), "Closed".into()));
+        app.conversations
+            .entry(closed.into())
+            .or_default()
+            .merge(vec![message(closed, "m200", 200)], false);
+        app.conversations.get_mut(closed).unwrap().requested = true;
+        app.conversations.get_mut(closed).unwrap().complete = true;
+        app.stars
+            .insert(closed.into(), ["m100".to_owned()].into_iter().collect());
+        app.handle_chat_cleared(closed, 200, false, true, true);
+        assert!(!app.conversations[closed].requested);
+        assert!(!app.conversations[closed].complete);
+
+        let unknown_stars = "unknown@s.whatsapp.net";
+        app.chats
+            .push(Chat::new(unknown_stars.into(), "Unknown".into()));
+        app.conversations
+            .entry(unknown_stars.into())
+            .or_default()
+            .merge(vec![message(unknown_stars, "m200", 200)], false);
+        app.conversations.get_mut(unknown_stars).unwrap().requested = true;
+        app.conversations.get_mut(unknown_stars).unwrap().complete = true;
+        app.handle_chat_cleared(unknown_stars, 200, false, true, true);
+        assert!(!app.conversations[unknown_stars].requested);
+        assert!(!app.conversations[unknown_stars].complete);
+    }
+
+    #[test]
     fn clearing_a_chat_preserves_a_surviving_edit_and_other_account_composer() {
         let chat = "peer@s.whatsapp.net";
         for live in [true, false] {
@@ -26189,16 +26683,16 @@ mod tests {
                 .entry(chat.into())
                 .or_default()
                 .merge(vec![message(chat, "newer", 200)], false);
-            app.handle_chat_cleared(chat, 100, live);
+            app.handle_chat_cleared(chat, 100, false, false, live);
             assert_eq!(app.composer, "Synthetic edited text");
             assert_eq!(app.editing.as_deref(), Some("newer"));
         }
         let mut app = app();
         app.open_chat = Some(chat.into());
         app.composer = "Other account draft".into();
-        app.handle_chat_cleared(chat, 100, false);
+        app.handle_chat_cleared(chat, 100, false, false, false);
         assert_eq!(app.composer, "Other account draft");
-        app.handle_chat_cleared("another@s.whatsapp.net", 100, true);
+        app.handle_chat_cleared("another@s.whatsapp.net", 100, false, false, true);
         assert_eq!(app.composer, "Other account draft");
     }
 
@@ -26246,6 +26740,8 @@ mod tests {
             .send(Event::ChatCleared {
                 chat: chat.into(),
                 through: 100,
+                delete_starred: false,
+                kept_starred: false,
             })
             .unwrap();
         let ctx = egui::Context::default();
@@ -28840,6 +29336,185 @@ mod tests {
                 .expect("the editor opens once the edit lands");
             assert_eq!(again.origin(), kept, "on the edit that was written");
         }
+    }
+
+    #[test]
+    fn captions_of_own_media_are_editable_within_the_window() {
+        let mut app = app();
+        let chat = "fixture@s.whatsapp.net";
+        let now = crate::util::now();
+        let own = |id: &str, timestamp: i64, content: Content| {
+            let mut row = message(chat, id, timestamp);
+            row.from_me = true;
+            row.content = content;
+            row
+        };
+        let media = |mime: &str| Media {
+            mime: mime.into(),
+            size: 1234,
+            width: Some(640),
+            height: Some(480),
+            path: None,
+            album: None,
+            state: crate::model::MediaState::default(),
+        };
+        let captioned_photo = own(
+            "photo",
+            now - 60,
+            Content::Image {
+                caption: Some("Initial caption".into()),
+                media: media("image/jpeg"),
+                motion: None,
+            },
+        );
+        let captioned_video = own(
+            "video",
+            now - 60,
+            Content::Video {
+                caption: Some("Video caption".into()),
+                media: media("video/mp4"),
+                seconds: Some(9),
+                gif: false,
+                note: false,
+            },
+        );
+        let captioned_doc = own(
+            "doc",
+            now - 60,
+            Content::Document {
+                media: media("application/pdf"),
+                file_name: "notes.pdf".into(),
+                caption: Some("Doc caption".into()),
+                pages: Some(3),
+            },
+        );
+        let bare_photo = own(
+            "bare-photo",
+            now - 60,
+            Content::Image {
+                caption: None,
+                media: media("image/jpeg"),
+                motion: None,
+            },
+        );
+        let video_note = own(
+            "ptv",
+            now - 60,
+            Content::Video {
+                caption: Some("Round".into()),
+                media: media("video/mp4"),
+                seconds: Some(5),
+                gif: false,
+                note: true,
+            },
+        );
+        let view_once = own(
+            "once",
+            now - 60,
+            Content::PhoneOnly {
+                view_once: true,
+                live_location: false,
+                once: Some(crate::model::OnceMedia::Photo),
+            },
+        );
+        let mut incoming_photo = captioned_photo.clone();
+        incoming_photo.id = "incoming".into();
+        incoming_photo.from_me = false;
+        let mut expired_photo = captioned_photo.clone();
+        expired_photo.id = "expired".into();
+        expired_photo.timestamp = now - EDIT_WINDOW.as_secs() as i64 - 1;
+
+        assert!(app.can_edit(&captioned_photo));
+        assert!(app.can_edit(&captioned_video));
+        assert!(app.can_edit(&captioned_doc));
+        assert!(!app.can_edit(&bare_photo));
+        assert!(!app.can_edit(&video_note));
+        assert!(!app.can_edit(&view_once));
+        assert!(!app.can_edit(&incoming_photo));
+        assert!(!app.can_edit(&expired_photo));
+
+        app.open_chat = Some(chat.into());
+        app.conversations.insert(
+            chat.into(),
+            Conversation {
+                messages: vec![captioned_photo, bare_photo, video_note],
+                requested: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.previous_own_editable().as_deref(), Some("photo"));
+    }
+
+    #[test]
+    fn editing_a_caption_keeps_the_media_attachment() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "fixture@s.whatsapp.net";
+        let now = crate::util::now();
+        app.chats.push(Chat::new(chat.into(), "Fixture".into()));
+        let mut photo = message(chat, "photo-1", now - 30);
+        photo.from_me = true;
+        photo.content = Content::Image {
+            caption: Some("Before".into()),
+            media: Media {
+                mime: "image/jpeg".into(),
+                size: 2048,
+                width: Some(800),
+                height: Some(600),
+                path: Some(std::path::PathBuf::from("/synthetic/photo.jpg")),
+                album: None,
+                state: crate::model::MediaState::default(),
+            },
+            motion: None,
+        };
+        app.conversations.insert(
+            chat.into(),
+            Conversation {
+                messages: vec![photo],
+                requested: true,
+                ..Default::default()
+            },
+        );
+        app.open_chat = Some(chat.into());
+
+        app.apply(Action::Edit("photo-1".into()), &ctx);
+        assert_eq!(app.editing.as_deref(), Some("photo-1"));
+        assert_eq!(app.composer, "Before");
+
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "After".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        assert!(app.editing.is_none());
+        let updated = app.conversations[chat]
+            .message("photo-1")
+            .expect("the photo stays in the conversation");
+        assert!(updated.edited);
+        match &updated.content {
+            Content::Image { caption, media, .. } => {
+                assert_eq!(caption.as_deref(), Some("After"));
+                assert_eq!(media.mime, "image/jpeg");
+                assert_eq!(media.size, 2048);
+                assert_eq!(media.width, Some(800));
+                assert_eq!(media.height, Some(600));
+                assert_eq!(
+                    media.path.as_deref(),
+                    Some(std::path::Path::new("/synthetic/photo.jpg"))
+                );
+            }
+            other => panic!("caption edit must preserve the photo, got {other:?}"),
+        }
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::EditText { chat: c, id, text, .. })
+                if c == chat && id == "photo-1" && text == "After"
+        ));
     }
 
     /// Only pixelating asks for the block colours, once, and only the answer
@@ -35813,6 +36488,69 @@ mod app_lock_tests {
         assert!(app.notifications.shown.is_empty());
     }
 
+    /// A mention of us and a reply to us get all the way to a notification
+    /// from a muted or archived group; other messages there, and anything in
+    /// a locked one, stay quiet (#1564).
+    #[test]
+    fn a_muted_or_archived_group_notifies_only_of_messages_for_us() {
+        const GROUP: &str = "2@g.us";
+        const ME: &str = "15550009999@s.whatsapp.net";
+        let shown = |change: fn(&mut Chat), message: fn(&mut Message)| {
+            let mut app = unlocked_app();
+            app.me = Some(ME.into());
+            let mut incoming = Message {
+                chat: GROUP.into(),
+                ..incoming(&mut app)
+            };
+            message(&mut incoming);
+            let mut group = Chat::new(GROUP.into(), "Engineers".into());
+            group.unread = 1;
+            change(&mut group);
+            app.chats.push(group);
+            app.apply_backend_event(
+                Event::Incoming {
+                    chat: GROUP.into(),
+                    message: Box::new(incoming),
+                    notify: true,
+                },
+                true,
+            );
+            app.flush_pending_notifications(
+                Instant::now() + READ_SYNC_GRACE + Duration::from_secs(1),
+            );
+            app.notifications.shown.len()
+        };
+        let plain: fn(&mut Message) = |_| {};
+        let mention: fn(&mut Message) = |message| {
+            message.mentions = vec![crate::model::MentionRef {
+                user: "15550009999".into(),
+                id: ME.into(),
+            }];
+        };
+        let reply: fn(&mut Message) = |message| {
+            message.quoted = Some(crate::model::Quoted {
+                chat: None,
+                id: "ours".into(),
+                sender: ME.into(),
+                sender_name: None,
+                summary: "Is it ready?".into(),
+                labelled: Some(false),
+                mentions: Vec::new(),
+            });
+        };
+        let muted: fn(&mut Chat) = |chat| chat.muted_until = Some(i64::MAX);
+        let archived: fn(&mut Chat) = |chat| chat.archived = true;
+        let locked: fn(&mut Chat) = |chat| chat.locked = true;
+        for quiet in [muted, archived] {
+            assert_eq!(shown(quiet, plain), 0);
+            assert_eq!(shown(quiet, mention), 1);
+            assert_eq!(shown(quiet, reply), 1);
+        }
+        for message in [plain, mention, reply] {
+            assert_eq!(shown(locked, message), 0);
+        }
+    }
+
     #[test]
     fn pending_notification_fires_once_grace_period_elapses() {
         let mut app = unlocked_app();
@@ -36280,6 +37018,8 @@ mod app_lock_tests {
             Event::ChatCleared {
                 chat: CHAT.into(),
                 through: now_ts,
+                delete_starred: false,
+                kept_starred: false,
             },
             true,
         );

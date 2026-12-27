@@ -53,6 +53,29 @@ fn translated(locale: Locale, source: &'static str) -> Text {
     }
 }
 
+/// How the last check for a newer release went, in a sentence.
+fn update_status(app: &App) -> Text {
+    use crate::updates::CheckState;
+    let locale = app.locale;
+    let filled = |source, value: &str| {
+        let text = translated(locale, source);
+        Text {
+            shown: text.shown.replace("{}", value).into(),
+            source: text.source.replace("{}", value).into(),
+        }
+    };
+    match (&app.update_check, &app.update) {
+        (CheckState::Checking, _) => translated(locale, "Checking…"),
+        (CheckState::Failed(error), _) => filled("Could not check: {}", error),
+        (_, Some(release)) => filled("ZapFast {} is available", &release.version),
+        (CheckState::Checked, None) => filled(
+            "ZapFast {} is the newest version",
+            env!("CARGO_PKG_VERSION"),
+        ),
+        (CheckState::Unchecked, None) => filled("You have ZapFast {}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 /// The words a settings row is found by: its title and description, and for
 /// rows that draw themselves, the labels of what they contain.
 #[derive(Debug, Default)]
@@ -602,7 +625,7 @@ fn sections(app: &App) -> Vec<Section> {
             let hint = crate::i18n::gettext(app.locale, "Secret code");
             let response = ui
                 .add(
-                    egui::TextEdit::singleline(&mut code)
+                    widgets::one_line(&mut code)
                         .font(theme::regular(13.0))
                         .text_color(palette.text)
                         .desired_width(220.0)
@@ -722,27 +745,34 @@ fn sections(app: &App) -> Vec<Section> {
         |settings| &mut settings.send_typing,
     );
     app_lock_rows(app, &mut privacy);
-    privacy.row(
-        translated(locale, "Blocked contacts"),
-        "",
-        move |ui, app| {
-            if theme::pill_button(
-                ui,
-                &app.palette,
-                &crate::i18n::gettext(locale, "Manage"),
-                false,
-            )
-            .clicked()
-            {
-                app.actions
-                    .push(Action::ShowDialog(Dialog::BlockedContacts));
-            }
-        },
-    );
+    // Before linking there is no account to block contacts on, name or
+    // unlink; the linking screen itself switches and removes accounts.
+    let linked = app.is_linked();
+    if linked {
+        privacy.row(
+            translated(locale, "Blocked contacts"),
+            "",
+            move |ui, app| {
+                if theme::pill_button(
+                    ui,
+                    &app.palette,
+                    &crate::i18n::gettext(locale, "Manage"),
+                    false,
+                )
+                .clicked()
+                {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::BlockedContacts));
+                }
+            },
+        );
+    }
     // The account values live on the phone: they are shown once fetched and
     // edited only while connected with a fresh snapshot.
     let editable = app.is_connected() && app.account_privacy.editable();
-    let note = if app.account_privacy.fetch_failed {
+    let note = if !linked {
+        None
+    } else if app.account_privacy.fetch_failed {
         Some(crate::i18n::gettext(
             locale,
             "Could not load your account privacy. Trying again when ZapFast reconnects.",
@@ -856,6 +886,22 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.check_for_updates,
     );
+    system.row(
+        translated(locale, "Check for updates now"),
+        update_status(app),
+        move |ui, app| {
+            let checking = app.update_check == crate::updates::CheckState::Checking;
+            let label = crate::i18n::gettext(locale, "Check now");
+            let clicked = ui
+                .add_enabled_ui(!checking, |ui| {
+                    theme::pill_button(ui, &app.palette, &label, false).clicked()
+                })
+                .inner;
+            if clicked {
+                app.actions.push(Action::CheckForUpdates);
+            }
+        },
+    );
     system.toggle(
         translated(locale, "Download updates automatically"),
         translated(
@@ -894,7 +940,7 @@ fn sections(app: &App) -> Vec<Section> {
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| app.settings.proxy.clone());
         let response = ui.add(
-            egui::TextEdit::singleline(&mut draft)
+            widgets::one_line(&mut draft)
                 .bidi_hint_text(ui, "socks5h://127.0.0.1:9050", theme::regular(13.0))
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
@@ -922,7 +968,7 @@ fn sections(app: &App) -> Vec<Section> {
         },
         move |ui, app| {
             let response = ui.add(
-                egui::TextEdit::singleline(&mut app.settings.giphy_key)
+                widgets::one_line(&mut app.settings.giphy_key)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
                     .desired_width(220.0),
@@ -934,20 +980,22 @@ fn sections(app: &App) -> Vec<Section> {
     );
 
     let mut account_section = Section::new(translated(locale, "Account"));
-    account_section.block(
-        vec![
-            translated(locale, "Your name"),
-            Text {
-                shown: crate::i18n::pgettext(locale, "profile", "About"),
-                source: "About".into(),
-            },
-            translated(locale, "Change profile picture"),
-            translated(locale, "Unlink this computer"),
-            translated(locale, "Add account"),
-            translated(locale, "Remove this account"),
-        ],
-        |ui, app| account(app, ui),
-    );
+    if linked {
+        account_section.block(
+            vec![
+                translated(locale, "Your name"),
+                Text {
+                    shown: crate::i18n::pgettext(locale, "profile", "About"),
+                    source: "About".into(),
+                },
+                translated(locale, "Change profile picture"),
+                translated(locale, "Unlink this computer"),
+                translated(locale, "Add account"),
+                translated(locale, "Remove this account"),
+            ],
+            |ui, app| account(app, ui),
+        );
+    }
 
     let mut files = Section::new(translated(locale, "Files"));
     // The account on screen: each number keeps its own archive and media.
@@ -1186,7 +1234,7 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
         let response = ui
             .add_enabled(
                 !busy,
-                egui::TextEdit::singleline(text)
+                widgets::one_line(text)
                     .id(id)
                     .password(true)
                     .bidi_hint_text(ui, &*hint, theme::regular(13.0))
@@ -2019,7 +2067,7 @@ fn profile_field(
 ) -> bool {
     theme::text(ui, label, theme::medium(12.5), palette.secondary);
     let response = ui.add(
-        egui::TextEdit::singleline(value)
+        widgets::one_line(value)
             .font(theme::regular(14.0))
             .text_color(palette.text)
             .char_limit(limit)

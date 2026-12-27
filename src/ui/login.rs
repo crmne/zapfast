@@ -15,8 +15,47 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui,
         "login",
         &crate::i18n::gettext(app.locale, "A native WhatsApp client."),
-        body,
+        |app, ui| {
+            settings_button(app, ui);
+            body(app, ui);
+        },
     );
+}
+
+/// Opens Settings before anything is linked: where WhatsApp is blocked, only
+/// a proxy set there brings a code to scan (#1705). It sits in the card's own
+/// corner, clear of the window's buttons.
+fn settings_button(app: &mut App, ui: &mut egui::Ui) {
+    const SIDE: f32 = 32.0;
+    // How far the button reaches into the card's margin.
+    const OUT: f32 = 18.0;
+    let content = ui.max_rect();
+    let left = if app.locale.rtl() {
+        content.left() - OUT
+    } else {
+        content.right() + OUT - SIDE
+    };
+    let corner = egui::Rect::from_min_size(
+        egui::pos2(left, ui.min_rect().top() - OUT),
+        Vec2::splat(SIDE),
+    );
+    let label = super::keys::label(&crate::i18n::gettext(app.locale, "Settings (Ctrl+,)"));
+    let mut corner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(corner)
+            .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+    );
+    let response = theme::icon_button(
+        &mut corner,
+        Icon::Settings,
+        18.0,
+        app.palette.secondary,
+        app.palette.text,
+        &label,
+    );
+    if response.clicked() {
+        app.actions.push(Action::Open(crate::model::Page::Settings));
+    }
 }
 
 /// The centred card of the linking and lock screens: the logo, the name,

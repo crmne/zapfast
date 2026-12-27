@@ -212,6 +212,8 @@ protocol. These notes are for coding agents and new contributors.
   `src/call_tones.rs` synthesises the ETSI ringback (while `Ringing`) and
   the incoming ringtone (while the call's notification may sound) on the
   default output, and only tracks them in tests and demos;
+  `src/keep_awake.rs` keeps the computer from sleeping while the call is up,
+  and the screen on while there is video (`App::call_awake`), the same way;
   `src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;

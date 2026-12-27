@@ -795,12 +795,16 @@ mod tests {
         assert_eq!(meta.description, None);
     }
 
+    /// How long the tests read a page that stalls. Its first bytes must arrive
+    /// within it, which took over 300 ms on a busy machine.
+    const STALL_TIME: Duration = Duration::from_secs(2);
+
     const STALLED: &str = "<html><head><meta property=\"og:title\" content=\"Slow\">\
         <meta property=\"og:description\" content=\"Half a desc";
 
     #[tokio::test]
     async fn a_head_cut_short_by_the_deadline_is_still_read() {
-        let html = read_local(STALLED.to_owned(), 100_000, Duration::from_millis(300)).await;
+        let html = read_local(STALLED.to_owned(), 100_000, STALL_TIME).await;
         assert!(html.ends_with("content=\"Slow\">"), "{html}");
         let meta = parse_page(&html, &base());
         assert_eq!(meta.title.as_deref(), Some("Slow"));
@@ -816,8 +820,8 @@ mod tests {
             "<html><head><meta property=\"og:image\" content=\"http://127.0.0.1/v.jpg\">{STALLED}"
         );
         let url = local_page(sent, 100_000).await;
-        // Reading stops `PARSE_TIME` before this, 300 ms from now.
-        let deadline = tokio::time::Instant::now() + PARSE_TIME + Duration::from_millis(300);
+        // Reading stops `PARSE_TIME` before this, `STALL_TIME` from now.
+        let deadline = tokio::time::Instant::now() + PARSE_TIME + STALL_TIME;
         let preview = preview_from(&test_client(), url.to_string(), url.clone(), deadline)
             .await
             .expect("a preview from what came");

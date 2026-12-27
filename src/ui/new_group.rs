@@ -447,7 +447,7 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
                 let response = ui
                     .add_enabled(
                         !draft.creating,
-                        egui::TextEdit::singleline(&mut name)
+                        super::widgets::one_line(&mut name)
                             .id(name_field_id())
                             .bidi_hint_text(
                                 ui,
@@ -461,7 +461,7 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
                             .frame(Frame::NONE)
                             .char_limit(crate::model::GROUP_NAME_LIMIT)
                             .desired_width(width)
-                            .align(egui::Align2([align, egui::Align::TOP]))
+                            .align(egui::Align2([align, egui::Align::Center]))
                             .layouter(&mut layouter),
                     )
                     .bidi_hint(&hint);
