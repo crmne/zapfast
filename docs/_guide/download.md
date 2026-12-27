@@ -163,9 +163,10 @@ standard egui libraries, ALSA and libpipewire 0.3.53 or newer: `libglvnd`,
 `libxkbcommon`, `wayland`, `libx11`, `alsa-lib` and `libpipewire` (on Debian
 or Ubuntu: `libasound2t64`, `libpipewire-0.3-0t64`, `libgl1`,
 `libxkbcommon0`, `libwayland-client0`). Sound goes to PipeWire, else to
-PulseAudio, else to ALSA. Emoji come from the desktop's colour emoji font
-when one is installed (`noto-fonts-emoji`, or `fonts-noto-color-emoji` on
-Debian), else from the copy {{ app }} bundles. The file picker uses
+PulseAudio, else to ALSA. Emoji come from {{ app }}'s bundled offline sprite-sheet atlas first, falling
+back to the desktop's colour emoji font when one is installed
+(`noto-fonts-emoji`, or `fonts-noto-color-emoji` on Debian) and to the copy of
+Noto Color Emoji {{ app }} bundles. The file picker uses
 `xdg-desktop-portal`.
 
 ### Build from source

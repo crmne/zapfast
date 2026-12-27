@@ -1,18 +1,21 @@
-//! Colour emoji rendered from an offline 4-page Apple/iOS sprite-sheet atlas
-//! (`assets/emoji/emoji_atlas_0.png`..`emoji_atlas_3.png` +
-//! `assets/emoji/emoji_atlas.json`) built with `E:\RYZ_M\flutter_emoji_atlas`,
-//! with seamless fallback to `fastframe-emoji` (the platform's emoji font and
-//! bundled Noto Color Emoji) for any glyph absent from the atlas (such as
-//! brand-new Unicode 17/18 emoji or rare multi-tone sequences).
+//! Colour emoji rendered from an offline 4-page Noto Color Emoji (SIL Open
+//! Font License 1.1) sprite-sheet atlas (`assets/emoji/emoji_atlas_0.png`..
+//! `emoji_atlas_3.png` + `assets/emoji/emoji_atlas.json`), with seamless
+//! fallback to `fastframe-emoji` (the platform's emoji font and bundled Noto
+//! Color Emoji) for any glyph absent from the atlas (such as brand-new Unicode
+//! 17/18 emoji or rare multi-tone sequences).
 //!
-//! Each atlas page is kept within 2048×2048 pixels at full 72 px Retina cell
-//! resolution so it loads cleanly on every GPU, software renderer, and
-//! headless egui context.
+//! Each atlas page is kept within 2048x2048 pixels at 72 px cell resolution so
+//! it fits on every GPU, software renderer, and headless egui context. Pages
+//! are decoded lazily on first use, uploaded to a single GPU texture per page
+//! (after checking `max_texture_side`), and their temporary CPU pixel buffers
+//! are dropped immediately.
 //!
 //! Layout replaces each emoji sequence with a transparent placeholder, and
 //! its picture is painted over it. For all other egui text (labels, buttons,
 //! menus, tooltips, chat list, names), [`AtlasEmojiPlugin`] intercepts glyphs
-//! from the atlas before delegating remaining emoji to `fastframe-emoji`.
+//! from loaded atlas pages before delegating remaining emoji to
+//! `fastframe-emoji`.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,13 +30,13 @@ use egui::{
 
 pub use fastframe_emoji::{PLACEHOLDER, only_emoji};
 
-/// Noto Color Emoji, behind the platform's font (and behind the iOS atlas).
+/// Noto Color Emoji, behind the platform's font (and behind the atlas).
 const BUNDLED: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji.ttf");
 
-/// Number of sprite-sheet pages in the bundled Apple/iOS emoji atlas.
+/// Number of sprite-sheet pages in the bundled emoji atlas.
 const ATLAS_PAGE_COUNT: usize = 4;
 
-/// Offline Apple/iOS emoji sprite-sheet pages and manifest.
+/// Offline emoji sprite-sheet pages and manifest.
 const ATLAS_PAGES: [&[u8]; ATLAS_PAGE_COUNT] = [
     include_bytes!("../assets/emoji/emoji_atlas_0.png"),
     include_bytes!("../assets/emoji/emoji_atlas_1.png"),
@@ -77,8 +80,7 @@ struct AtlasEntry {
 }
 
 struct AtlasManifest {
-    #[cfg(test)]
-    pages: Vec<(u32, u32)>,
+    page_dims: [(u32, u32); ATLAS_PAGE_COUNT],
     exact: HashMap<String, AtlasEntry>,
     plain: HashMap<String, AtlasEntry>,
 }
@@ -99,11 +101,13 @@ impl AtlasManifest {
             );
             return None;
         }
-        for page in &raw.pages {
+        let mut page_dims = [(0, 0); ATLAS_PAGE_COUNT];
+        for (idx, page) in raw.pages.iter().enumerate() {
             if page.columns == 0 || page.width == 0 || page.height == 0 {
                 log::warn!("emoji atlas manifest has zero-sized page");
                 return None;
             }
+            page_dims[idx] = (page.width, page.height);
         }
         let cell = raw.cell_size as f32;
         let mut exact = HashMap::with_capacity(raw.index.len());
@@ -130,8 +134,7 @@ impl AtlasManifest {
             exact.insert(emoji, entry);
         }
         Some(Self {
-            #[cfg(test)]
-            pages: raw.pages.iter().map(|p| (p.width, p.height)).collect(),
+            page_dims,
             exact,
             plain,
         })
@@ -164,52 +167,57 @@ fn atlas_manifest() -> Option<&'static AtlasManifest> {
     MANIFEST.get_or_init(AtlasManifest::load).as_ref()
 }
 
-fn decoded_atlas_page(page: usize) -> Option<&'static DecodedAtlas> {
-    static DECODED: [OnceLock<Option<DecodedAtlas>>; ATLAS_PAGE_COUNT] = [
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-    ];
-    let slot = DECODED.get(page)?;
-    slot.get_or_init(|| {
-        let bytes = ATLAS_PAGES.get(page)?;
-        match image::load_from_memory_with_format(bytes, image::ImageFormat::Png) {
-            Ok(img) => {
-                let rgba = img.into_rgba8();
-                let (w, h) = rgba.dimensions();
-                log::info!("loaded iOS emoji atlas page {page} ({w}x{h})");
-                Some(DecodedAtlas {
-                    size: [w as usize, h as usize],
-                    rgba: rgba.into_raw(),
-                })
-            }
-            Err(error) => {
-                log::warn!("failed to decode iOS emoji atlas page {page} PNG: {error}");
-                None
-            }
+/// Decodes one atlas page into a temporary CPU buffer so it can be dropped
+/// immediately after uploading to the GPU texture.
+fn decode_atlas_page(page: usize) -> Option<DecodedAtlas> {
+    let bytes = ATLAS_PAGES.get(page)?;
+    match image::load_from_memory_with_format(bytes, image::ImageFormat::Png) {
+        Ok(img) => {
+            let rgba = img.into_rgba8();
+            let (w, h) = rgba.dimensions();
+            log::info!("loaded emoji atlas page {page} ({w}x{h})");
+            Some(DecodedAtlas {
+                size: [w as usize, h as usize],
+                rgba: rgba.into_raw(),
+            })
         }
-    })
-    .as_ref()
+        Err(error) => {
+            log::warn!("failed to decode emoji atlas page {page} PNG: {error}");
+            None
+        }
+    }
 }
 
+/// Returns the cached GPU texture handle for `page` on `ctx`, or `None` when
+/// the page exceeds `max_texture_side` or fails to decode. Both successes and
+/// failures are cached per context so oversized/broken pages fall back cleanly
+/// without retrying every frame.
 fn atlas_texture(ctx: &egui::Context, page: usize) -> Option<TextureHandle> {
     if page >= ATLAS_PAGE_COUNT {
         return None;
     }
     let id = egui::Id::unique(("zapfast-emoji-atlas", page));
-    if let Some(handle) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
-        return Some(handle);
+    if let Some(cached) = ctx.data(|data| data.get_temp::<Option<TextureHandle>>(id)) {
+        return cached;
     }
-    let decoded = decoded_atlas_page(page)?;
-    let image = ColorImage::from_rgba_unmultiplied(decoded.size, &decoded.rgba);
-    let handle = ctx.load_texture(
-        format!("zapfast-ios-emoji-atlas-{page}"),
-        image,
-        TextureOptions::LINEAR,
-    );
+    let max_side = ctx.input(|input| input.max_texture_side);
+    let handle = atlas_manifest()
+        .filter(|manifest| {
+            let (w, h) = manifest.page_dims[page];
+            (w as usize) <= max_side && (h as usize) <= max_side
+        })
+        .and_then(|_| decode_atlas_page(page))
+        .filter(|decoded| decoded.size[0] <= max_side && decoded.size[1] <= max_side)
+        .map(|decoded| {
+            let image = ColorImage::from_rgba_unmultiplied(decoded.size, &decoded.rgba);
+            ctx.load_texture(
+                format!("zapfast-emoji-atlas-{page}"),
+                image,
+                TextureOptions::LINEAR,
+            )
+        });
     ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
-    Some(handle)
+    handle
 }
 
 fn fit_square(rect: Rect) -> Rect {
@@ -255,20 +263,18 @@ pub fn available() -> bool {
     atlas_manifest().is_some() || fastframe_emoji::available()
 }
 
-/// Decodes all iOS emoji atlas pages and maps fallback emoji fonts before the
-/// first frame needs them.
+/// Parses the emoji atlas manifest and maps fallback emoji fonts before the
+/// first frame needs them. Individual atlas pages are decoded lazily on first
+/// use so unused pages consume no CPU RAM.
 pub fn warm_up() {
     setup();
     let _ = atlas_manifest();
-    for page in 0..ATLAS_PAGE_COUNT {
-        let _ = decoded_atlas_page(page);
-    }
     fastframe_emoji::warm_up();
 }
 
-/// The egui plugin that renders Apple/iOS emoji from the bundled atlas in
-/// every other text (labels, buttons, menus, tooltips and text fields) and
-/// delegates any missing glyphs to `fastframe-emoji`. It leaves the
+/// The egui plugin that renders emoji from the bundled atlas in every other
+/// text (labels, buttons, menus, tooltips and text fields) and delegates any
+/// missing or unavailable glyphs to `fastframe-emoji`. It leaves the
 /// placeholders `append` lays out and the glyphs `editor_job` hides to the
 /// paint calls below, so message bodies keep their selectable, copyable
 /// placeholders.
@@ -278,18 +284,19 @@ pub fn plugin() -> AtlasEmojiPlugin {
 }
 
 /// Queues pictures for fallback emoji off the interface thread before a frame
-/// shows them. Emoji present in the iOS atlas are uploaded once with their
-/// page sprite sheet and need no per-glyph worker job.
+/// shows them. Emoji whose atlas page loads on `ctx` need no per-glyph worker
+/// job.
 pub fn prewarm<'a>(ctx: &egui::Context, clusters: impl IntoIterator<Item = &'a str>) {
     setup();
     let manifest = atlas_manifest();
     let mut missing = Vec::new();
-    let mut touched = [false; ATLAS_PAGE_COUNT];
+    let mut loaded: [Option<bool>; ATLAS_PAGE_COUNT] = [None; ATLAS_PAGE_COUNT];
     for cluster in clusters {
         if let Some(entry) = manifest.and_then(|m| m.lookup(cluster)) {
-            if !touched[entry.page] {
-                touched[entry.page] = true;
-                let _ = atlas_texture(ctx, entry.page);
+            let ready =
+                *loaded[entry.page].get_or_insert_with(|| atlas_texture(ctx, entry.page).is_some());
+            if !ready {
+                missing.push(cluster);
             }
         } else {
             missing.push(cluster);
@@ -312,8 +319,8 @@ pub fn append(
     fastframe_emoji::append(ui, job, placements, text, format)
 }
 
-/// Paints one emoji over `rect` from the iOS atlas when available, else
-/// falls back to `fastframe-emoji`.
+/// Paints one emoji over `rect` from the bundled atlas when its page loads,
+/// else falls back to `fastframe-emoji`.
 pub fn paint_cluster(ui: &egui::Ui, cluster: &str, rect: Rect) {
     setup();
     if let Some(entry) = atlas_manifest().and_then(|manifest| manifest.lookup(cluster))
@@ -336,8 +343,8 @@ pub fn editor_job(
     fastframe_emoji::editor_job(text, format)
 }
 
-/// Paints the emoji over a galley's placeholders, using the iOS atlas first
-/// and falling back to `fastframe-emoji` for anything absent from it.
+/// Paints the emoji over a galley's placeholders, using the bundled atlas
+/// first and falling back to `fastframe-emoji` for anything absent from it.
 pub fn paint(ui: &egui::Ui, galley: &egui::Galley, origin: Pos2, placements: &[String]) {
     if placements.is_empty() {
         return;
@@ -350,7 +357,7 @@ pub fn paint(ui: &egui::Ui, galley: &egui::Galley, origin: Pos2, placements: &[S
 
 // --- egui plugin -------------------------------------------------------------
 
-/// Intercepts visible emoji present in the bundled Apple/iOS atlas and paints
+/// Intercepts visible emoji whose bundled atlas page is available and paints
 /// them from the shared page textures, then delegates any remaining emoji to
 /// `fastframe_emoji::EmojiPlugin`.
 #[derive(Default)]
@@ -377,8 +384,8 @@ struct Seen {
 #[derive(Clone)]
 struct Coloured {
     galley: Arc<Galley>,
-    /// `(page, local_rect, uv)` for each intercepted emoji.
-    pictures: Vec<(usize, Rect, Rect)>,
+    /// `(texture_id, local_rect, uv)` for each intercepted emoji.
+    pictures: Vec<(TextureId, Rect, Rect)>,
     baked: bool,
 }
 
@@ -389,8 +396,14 @@ impl egui::Plugin for AtlasEmojiPlugin {
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut FullOutput) {
         if let Some(manifest) = atlas_manifest() {
-            let mut tex_ids: [Option<TextureId>; ATLAS_PAGE_COUNT] = [None; ATLAS_PAGE_COUNT];
-            let changed = self.colour(ctx, manifest, &mut tex_ids, &mut output.shapes);
+            let mut tex_ids: [Option<Option<TextureId>>; ATLAS_PAGE_COUNT] =
+                [None; ATLAS_PAGE_COUNT];
+            let mut resolve_page = |page: usize| -> Option<TextureId> {
+                *tex_ids
+                    .get_mut(page)?
+                    .get_or_insert_with(|| atlas_texture(ctx, page).map(|handle| handle.id()))
+            };
+            let changed = self.colour(manifest, &mut resolve_page, &mut output.shapes);
             if changed {
                 let uploaded = ctx.tex_manager().write().take_delta();
                 output.textures_delta.append(uploaded);
@@ -403,15 +416,14 @@ impl egui::Plugin for AtlasEmojiPlugin {
 impl AtlasEmojiPlugin {
     fn colour(
         &mut self,
-        ctx: &egui::Context,
         manifest: &AtlasManifest,
-        tex_ids: &mut [Option<TextureId>; ATLAS_PAGE_COUNT],
+        resolve_page: &mut impl FnMut(usize) -> Option<TextureId>,
         shapes: &mut Vec<ClippedShape>,
     ) -> bool {
         let mut previous = std::mem::take(&mut self.seen);
         let mut inserts: Vec<(usize, ClippedShape)> = Vec::new();
         for (index, clipped) in shapes.iter_mut().enumerate() {
-            for picture in self.visit(ctx, manifest, tex_ids, &mut clipped.shape, &mut previous) {
+            for picture in self.visit(manifest, resolve_page, &mut clipped.shape, &mut previous) {
                 inserts.push((
                     index,
                     ClippedShape {
@@ -429,18 +441,17 @@ impl AtlasEmojiPlugin {
 
     fn visit(
         &mut self,
-        ctx: &egui::Context,
         manifest: &AtlasManifest,
-        tex_ids: &mut [Option<TextureId>; ATLAS_PAGE_COUNT],
+        resolve_page: &mut impl FnMut(usize) -> Option<TextureId>,
         shape: &mut Shape,
         previous: &mut HashMap<Key, Seen>,
     ) -> Vec<Shape> {
         match shape {
-            Shape::Text(text) => self.text(ctx, manifest, tex_ids, text, previous),
+            Shape::Text(text) => self.text(manifest, resolve_page, text, previous),
             Shape::Vec(shapes) => {
                 let mut inserts = Vec::new();
                 for (index, inner) in shapes.iter_mut().enumerate() {
-                    for picture in self.visit(ctx, manifest, tex_ids, inner, previous) {
+                    for picture in self.visit(manifest, resolve_page, inner, previous) {
                         inserts.push((index, picture));
                     }
                 }
@@ -453,9 +464,8 @@ impl AtlasEmojiPlugin {
 
     fn text(
         &mut self,
-        ctx: &egui::Context,
         manifest: &AtlasManifest,
-        tex_ids: &mut [Option<TextureId>; ATLAS_PAGE_COUNT],
+        resolve_page: &mut impl FnMut(usize) -> Option<TextureId>,
         text: &mut TextShape,
         previous: &mut HashMap<Key, Seen>,
     ) -> Vec<Shape> {
@@ -468,7 +478,12 @@ impl AtlasEmojiPlugin {
             self.seen.insert(key, seen);
             coloured
         } else {
-            let coloured = colour_galley(manifest, &text.galley, text.override_text_color);
+            let coloured = colour_galley(
+                manifest,
+                &text.galley,
+                text.override_text_color,
+                resolve_page,
+            );
             self.seen.insert(
                 key,
                 Seen {
@@ -481,33 +496,18 @@ impl AtlasEmojiPlugin {
         let Some(coloured) = coloured else {
             return Vec::new();
         };
+        text.galley = coloured.galley;
+        if coloured.baked {
+            text.override_text_color = None;
+        }
         let tint = Color32::WHITE.gamma_multiply(text.opacity_factor);
-        let mut shapes = Vec::with_capacity(coloured.pictures.len());
-        for &(page, rect, uv) in &coloured.pictures {
-            let tex_id = match tex_ids[page] {
-                Some(id) => Some(id),
-                None => {
-                    let loaded = atlas_texture(ctx, page).map(|handle| handle.id());
-                    tex_ids[page] = loaded;
-                    loaded
-                }
-            };
-            if let Some(tex_id) = tex_id {
-                shapes.push(Shape::image(
-                    tex_id,
-                    rect.translate(text.pos.to_vec2()),
-                    uv,
-                    tint,
-                ));
-            }
-        }
-        if !shapes.is_empty() {
-            text.galley = coloured.galley;
-            if coloured.baked {
-                text.override_text_color = None;
-            }
-        }
-        shapes
+        coloured
+            .pictures
+            .iter()
+            .map(|&(tex_id, rect, uv)| {
+                Shape::image(tex_id, rect.translate(text.pos.to_vec2()), uv, tint)
+            })
+            .collect()
     }
 }
 
@@ -534,6 +534,7 @@ fn colour_galley(
     manifest: &AtlasManifest,
     galley: &Arc<Galley>,
     override_color: Option<Color32>,
+    resolve_page: &mut impl FnMut(usize) -> Option<TextureId>,
 ) -> Option<Coloured> {
     let text = &galley.job.text;
     let clusters: Vec<(Range<usize>, &str)> = {
@@ -585,7 +586,13 @@ fn colour_galley(
         let Some(rect) = cluster_rect(galley, &mine) else {
             continue;
         };
-        pictures.push((entry.page, fit_square(rect), entry.uv));
+        // Only hide the original glyph vertices after confirming its atlas page
+        // texture is actually available, preserving fallback for failed or
+        // oversized pages in mixed labels.
+        let Some(tex_id) = resolve_page(entry.page) else {
+            continue;
+        };
+        pictures.push((tex_id, fit_square(rect), entry.uv));
         for &(row, glyph) in &visible {
             let first_vertex = galley.rows[row].row.glyphs[glyph].first_vertex as usize;
             hide.push((row, first_vertex));
@@ -695,12 +702,33 @@ mod tests {
             .load()
     }
 
+    fn has_atlas_subrect(shapes: &[ClippedShape]) -> bool {
+        shapes.iter().any(|clipped| match &clipped.shape {
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                let (min_u, max_u, min_v, max_v) = mesh.vertices.iter().fold(
+                    (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+                    |(mu, xu, mv, xv), v| {
+                        (
+                            mu.min(v.uv.x),
+                            xu.max(v.uv.x),
+                            mv.min(v.uv.y),
+                            xv.max(v.uv.y),
+                        )
+                    },
+                );
+                let du = max_u - min_u;
+                let dv = max_v - min_v;
+                du > 0.0 && du < 0.1 && dv > 0.0 && dv < 0.1
+            }
+            _ => false,
+        })
+    }
+
     #[test]
-    fn ios_atlas_loads_and_covers_common_emoji() {
-        let manifest = atlas_manifest().expect("iOS emoji atlas manifest loads");
-        assert_eq!(manifest.pages.len(), ATLAS_PAGE_COUNT);
-        for (page, &(w, h)) in manifest.pages.iter().enumerate() {
-            let decoded = decoded_atlas_page(page).expect("iOS emoji atlas PNG page decodes");
+    fn atlas_loads_and_covers_common_emoji() {
+        let manifest = atlas_manifest().expect("emoji atlas manifest loads");
+        for (page, &(w, h)) in manifest.page_dims.iter().enumerate() {
+            let decoded = decode_atlas_page(page).expect("emoji atlas PNG page decodes");
             assert_eq!(decoded.size[0] as u32, w, "page {page} width");
             assert_eq!(decoded.size[1] as u32, h, "page {page} height");
             assert!(w <= 2048 && h <= 2048, "page {page} exceeds 2048: {w}x{h}");
@@ -723,7 +751,7 @@ mod tests {
         ] {
             let entry = manifest
                 .lookup(sample)
-                .unwrap_or_else(|| panic!("missing {sample:?} in iOS atlas"));
+                .unwrap_or_else(|| panic!("missing {sample:?} in emoji atlas"));
             assert!(entry.page < ATLAS_PAGE_COUNT);
             let uv = entry.uv;
             assert!(
@@ -735,33 +763,36 @@ mod tests {
     }
 
     #[test]
-    fn atlas_plugin_paints_ios_atlas_subrect_for_labels() {
+    fn atlas_plugin_paints_atlas_subrect_for_labels() {
         let ctx = egui::Context::default();
         ctx.add_plugin(plugin());
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             crate::bidi::label(ui, "hello 😀");
         });
         output.textures_delta.clear();
-        let found = output.shapes.iter().any(|clipped| match &clipped.shape {
-            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
-                let (min_u, max_u, min_v, max_v) = mesh.vertices.iter().fold(
-                    (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
-                    |(mu, xu, mv, xv), v| {
-                        (
-                            mu.min(v.uv.x),
-                            xu.max(v.uv.x),
-                            mv.min(v.uv.y),
-                            xv.max(v.uv.y),
-                        )
-                    },
-                );
-                let du = max_u - min_u;
-                let dv = max_v - min_v;
-                du > 0.0 && du < 0.1 && dv > 0.0 && dv < 0.1
-            }
-            _ => false,
+        assert!(
+            has_atlas_subrect(&output.shapes),
+            "expected a sub-rect atlas mesh for label emoji"
+        );
+    }
+
+    #[test]
+    fn oversized_atlas_page_falls_back_without_panicking() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(plugin());
+        let input = egui::RawInput {
+            max_texture_side: Some(1024),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::bidi::label(ui, "hello 😀");
         });
-        assert!(found, "expected a sub-rect atlas mesh for label emoji");
+        output.textures_delta.clear();
+        assert!(atlas_texture(&ctx, 0).is_none());
+        assert!(
+            !has_atlas_subrect(&output.shapes),
+            "oversized atlas page must not emit an atlas mesh"
+        );
     }
 
     #[test]
