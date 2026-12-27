@@ -20391,6 +20391,39 @@ mod tests {
         assert!(app.open_chat.is_none());
     }
 
+    /// A ringing call covers the composer, which keeps its focus and its
+    /// selection underneath.
+    #[test]
+    fn composer_format_bar_hides_under_the_call_screen() {
+        let (mut app, ctx, _) = selected_draft(app(), (3, 9));
+        assert_eq!(format_bar(&mut app, &ctx).len(), 4);
+        call_sample(&mut app, true, false);
+        app.call_surface_hidden = false;
+        render(&mut app, &ctx);
+        assert!(format_bar(&mut app, &ctx).is_empty());
+        app.call_surface_hidden = true;
+        render(&mut app, &ctx);
+        assert_eq!(format_bar(&mut app, &ctx).len(), 4);
+    }
+
+    /// Another draft can have the same characters selected.
+    #[test]
+    fn a_closed_format_bar_stays_closed_only_for_its_draft() {
+        let (mut app, ctx, _) = selected_draft(app(), (3, 9));
+        frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+        assert!(format_bar(&mut app, &ctx).is_empty());
+        app.composer = "Another draft".into();
+        render(&mut app, &ctx);
+        assert_eq!(crate::ui::format_bar::selection(&ctx), Some((3, 9)));
+        assert_eq!(format_bar(&mut app, &ctx).len(), 4);
+    }
+
     /// The buttons follow the interface's reading direction.
     #[test]
     fn composer_format_bar_is_mirrored_in_a_right_to_left_language() {

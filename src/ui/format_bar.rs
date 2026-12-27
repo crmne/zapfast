@@ -71,7 +71,12 @@ pub fn restore_focus(ctx: &Context, before: SurrenderFocusOn) {
 pub fn show(app: &mut App, ui: &Ui, galley: &Arc<Galley>, galley_pos: Pos2) {
     let ctx = ui.ctx();
     let selected = selection(ctx);
-    if app.format_bar_closed != selected {
+    // Another chat's draft can come with the same characters selected.
+    if app
+        .format_bar_closed
+        .as_ref()
+        .is_some_and(|(draft, range)| *draft != app.composer || Some(*range) != selected)
+    {
         app.format_bar_closed = None;
     }
     let Some((start, end)) = selected else {
@@ -83,6 +88,8 @@ pub fn show(app: &mut App, ui: &Ui, galley: &Arc<Galley>, galley_pos: Pos2) {
     let covered = egui::Popup::is_any_open(ctx)
         || app.dialog.is_some()
         || app.show_update
+        // The call screen, a ringing one included, covers the whole window.
+        || (app.call.is_some() && !app.call_surface_hidden)
         || app.picker.is_some()
         || app.reaction_target.is_some()
         || app.emoji_suggestions_open()
