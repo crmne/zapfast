@@ -1137,7 +1137,10 @@ mod tests {
     /// protocol offers nothing that points at the post it came from.
     #[test]
     fn a_repost_is_marked_as_one() {
+        // The context attaches to the post's own body, so the message needs
+        // one, as every real status has.
         let mut message = wa::Message::default();
+        message.image_message = MessageField::some(wa::message::ImageMessage::default());
         mark_repost(&mut message);
         let context = message.context_info().expect("a context");
         assert_eq!(
