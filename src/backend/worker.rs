@@ -1398,6 +1398,7 @@ pub async fn run(
             && archive
                 .set_meta(contact_names::FIRST_NAMES_RECOVERED, "complete")
                 .is_ok());
+    let favorite_chats = favorite_chats::FavoriteChats::at_start(&archive);
     // Only stars synced before ZapFast followed them were consumed unseen.
     let stars_recovered = archive
         .meta(star_recovery::STARS_RECOVERED)
@@ -1539,7 +1540,7 @@ pub async fn run(
         motion_downloads: HashMap::new(),
         status_downloads: HashSet::new(),
         read_sync: ReadSync::default(),
-        favorite_chats: Default::default(),
+        favorite_chats,
         poll_decrypting: 0,
         poll_history: Default::default(),
         poll_sending: HashSet::new(),

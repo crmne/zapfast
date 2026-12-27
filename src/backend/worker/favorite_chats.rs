@@ -39,6 +39,16 @@ pub(super) struct FavoriteChats {
 }
 
 impl FavoriteChats {
+    /// As ZapFast starts. A change still queued may come from before a list of
+    /// the phone's that could not be stored then, so the phone's is read before
+    /// ours goes out.
+    pub(super) fn at_start(archive: &crate::archive::Archive) -> Self {
+        Self {
+            unstored: !matches!(archive.pending_favorites(), Ok(None)),
+            ..Self::default()
+        }
+    }
+
     fn ready(&self, now: Instant) -> bool {
         !self.reading && !self.sending && self.retry_at.is_none_or(|retry| now >= retry)
     }
@@ -539,6 +549,27 @@ mod tests {
         let (_, list) = worker.favorites_to_send().expect("merged");
         let sent: Vec<&str> = list.iter().map(|favorite| favorite.chat.as_str()).collect();
         assert_eq!(sent, [GROUP]);
+    }
+
+    #[tokio::test]
+    async fn a_change_queued_before_a_restart_waits_for_the_phones_list() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Ada").unwrap();
+        phone_list(&mut worker, &[PEER], 1_000);
+        worker.favorite_chats = FavoriteChats::at_start(&worker.archive);
+        assert!(!worker.favorite_chats.unstored, "nothing is queued");
+
+        worker.set_favorite_chat(PEER, false);
+        worker.archive.execute_for_tests("PRAGMA query_only = ON");
+        phone_list(&mut worker, &[PEER, GROUP], 3_000);
+        worker.archive.execute_for_tests("PRAGMA query_only = OFF");
+        worker.favorite_chats = FavoriteChats::at_start(&worker.archive);
+        assert!(worker.favorites_to_send().is_none());
+
+        phone_list(&mut worker, &[PEER, GROUP], 3_000);
+        let (_, list) = worker.favorites_to_send().expect("merged");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].chat, GROUP);
     }
 
     /// It lacks what the newer one added.
