@@ -8299,12 +8299,21 @@ impl Worker {
         self.retract_phone_silence();
         for (chat, count, more_on_phone) in filed {
             let more = more_on_phone != Some(false);
+            let owner = self.owner_of_answer(&chat, session, count, more);
+            // A known pre-clear reply cannot reset a newer run's backoff
+            // or send its end marker to the current transcript.
+            if let AnswerOwner::Late(index) = owner
+                && self.late_older[index].cleared
+            {
+                self.late_older.remove(index);
+                continue;
+            }
             if count > 0 {
                 // The phone answers for this chat again; a later silence is news.
                 self.older_warned.remove(&chat);
                 self.older_timeouts.remove(&chat);
             }
-            match self.owner_of_answer(&chat, session, count, more) {
+            match owner {
                 AnswerOwner::Pending => {
                     let Some(request) = self.pending_older.remove(&chat) else {
                         continue;
@@ -8339,7 +8348,9 @@ impl Worker {
                         continue;
                     };
                     if count == 0 {
-                        if pending.purpose != HistoryPurpose::Prefetch {
+                        if pending.purpose == HistoryPurpose::Prefetch {
+                            pending.fallback_more = Some(false);
+                        } else {
                             pending.ambiguous_empty = true;
                         }
                     } else {
@@ -8357,10 +8368,6 @@ impl Worker {
                 }
                 AnswerOwner::Late(index) => {
                     if let Some(late) = self.late_older.remove(index) {
-                        // Even a silent end marker would stop a fresh recovery.
-                        if late.cleared {
-                            continue;
-                        }
                         if late.purpose == HistoryPurpose::Prefetch {
                             self.prefetch.answered_late(&chat);
                         } else if count > 0 {
@@ -34605,6 +34612,40 @@ mod older_history_tests {
         worker.older_sent(CHAT.into(), 2, "sent".into());
         worker.expire_older_requests();
         assert!(worker.pending_older.contains_key(CHAT));
+    }
+
+    #[test]
+    fn a_known_pre_clear_page_preserves_the_new_recovery_backoff() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        asked(&mut worker, true, false, 1, Some("old"));
+        worker.retire_chat_history(CHAT);
+        worker.older_timeouts.insert(CHAT.into(), 2);
+        asked(&mut worker, true, false, 2, Some("fresh"));
+        worker.answer_older(vec![(CHAT.into(), 1, Some(false))], Some("old"));
+        assert!(drain(&events).is_empty());
+        assert_eq!(worker.older_timeouts[CHAT], 2);
+        assert_eq!(worker.pending_older[CHAT].serial, 2);
+        worker.answer_older(vec![(CHAT.into(), 1, Some(true))], Some("fresh"));
+        assert!(!worker.older_timeouts.contains_key(CHAT));
+    }
+
+    #[test]
+    fn an_empty_untagged_prefetch_after_clear_finishes_at_the_deadline() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        asked(&mut worker, true, false, 1, Some("old"));
+        worker.retire_chat_history(CHAT);
+        prefetching(&mut worker);
+        worker
+            .prefetch
+            .set_chats(&[Chat::new(CHAT.into(), "Peer".into())]);
+        asked(&mut worker, false, true, 2, Some("background"));
+        worker.answer_older(vec![(CHAT.into(), 0, None)], None);
+        assert!(worker.prefetch.holds(CHAT));
+        worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+        worker.expire_older_requests();
+        assert!(!worker.prefetch.holds(CHAT));
+        assert!(worker.pending_older.is_empty());
+        assert!(drain(&events).is_empty());
     }
 
     #[test]
