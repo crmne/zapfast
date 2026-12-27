@@ -149,6 +149,18 @@ several, **Review recipients** lists them for you to confirm, and **Back**
 returns to the picker without losing the selection. If a destination becomes
 locked or read-only, ZapFast returns to selection instead of sending a partial
 batch. Switching accounts discards the open forwarding selection.
+
+An album forwarded from the chat goes as one WhatsApp album: hover Forward on
+any tile, right-click any tile and choose Forward, or press F on an album
+member. The recipient sees one Forwarded album, and the forwarded items draw
+as one album here too. The menu's other actions still act on the tile under the
+pointer. In a selection, an album goes as one only when every member of its
+album row is selected; a partial or mixed selection forwards only the chosen
+messages separately, in order, and two complete albums stay separate albums.
+Four or more loose pictures that ZapFast only draws together stay separate when
+forwarded, and the image viewer's Forward sends only the opened photo or video.
+Each member keeps its caption, and forwarding reuses the stored media without
+uploading or re-encoding it.
 In a large window the dialog takes more of the window, so more recipients fit
 at once; it still stays inside a narrow or short one, and searching or changing
 the selection does not collapse the list.
@@ -217,7 +229,9 @@ message it passes, scrolling when you hold the pointer at the top or bottom
 edge. A drag that starts beside the bubbles, off the text, starts a selection
 too. A drag over the text outside a selection still selects the text to copy.
 **Forward…** sends the selected messages together, in their original
-order, and **Delete…** deletes them all. Unticking the last message keeps the selection open; Escape or the
+order, and **Delete…** deletes them all. A selection holding every member of a
+protocol album row sends that album as one album; a partial album or a
+selection mixed with other messages sends the chosen messages separately. Unticking the last message keeps the selection open; Escape or the
 close button ends it. A batch goes out one message at a time, each starting
 once the one before it reached WhatsApp, so a picture cannot overtake the
 text that came before it. Deleted or unsupported messages, phone-only content,
@@ -473,8 +487,9 @@ individual failures; **Save all…** copies downloaded files to a folder
 without replacing existing files, named by kind and send time as **Save as…**
 names them, with a number added to items sent in the same second. Open an
 item to view it individually, and
-right-click it to reply to, react to, forward or delete that item alone. A
-download that fails marks only its own item; click it to retry.
+right-click it to reply to, react to or delete that item alone; Forward on any
+tile forwards the whole album. A download that fails marks only its own item;
+click it to retry.
 
 A document shows its name on up to two lines, so files whose long names start
 alike can be told apart. A name longer than that is cut at the end of the

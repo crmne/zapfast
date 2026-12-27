@@ -3858,6 +3858,41 @@ pub enum Scroll {
     Bottom,
 }
 
+/// Protocol album parent carried by pictures and ordinary videos.
+pub fn album_id(message: &Message) -> Option<&str> {
+    match &message.content {
+        Content::Image { media, .. }
+        | Content::Video {
+            media, note: false, ..
+        } => media.album.as_deref().filter(|id| !id.is_empty()),
+        _ => None,
+    }
+}
+
+/// The consecutive messages belonging to the protocol album around `index`:
+/// the same non-empty album id, sender, direction and local calendar day.
+/// `None` when the message has no album id or stands alone.
+pub fn protocol_album_at(messages: &[Message], index: usize) -> Option<(usize, &[Message])> {
+    let first = messages.get(index)?;
+    let album = album_id(first)?;
+    let continues = |earlier: &Message, later: &Message| {
+        album_id(earlier) == Some(album)
+            && album_id(later) == Some(album)
+            && earlier.from_me == later.from_me
+            && earlier.sender == later.sender
+            && crate::util::day_key(earlier.timestamp) == crate::util::day_key(later.timestamp)
+    };
+    let mut start = index;
+    while start > 0 && continues(&messages[start - 1], &messages[start]) {
+        start -= 1;
+    }
+    let mut end = index + 1;
+    while end < messages.len() && continues(&messages[end - 1], &messages[end]) {
+        end += 1;
+    }
+    (end > start + 1).then(|| (start, &messages[start..end]))
+}
+
 /// How many chats a message may be forwarded to at once, as on WhatsApp.
 pub const FORWARD_LIMIT: usize = 5;
 

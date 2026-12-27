@@ -3053,13 +3053,7 @@ fn download_fraction(view: &View<'_>, message: &Message) -> Option<f32> {
 
 /// Protocol album parent carried by pictures and ordinary videos.
 fn album_id(message: &Message) -> Option<&str> {
-    match &message.content {
-        Content::Image { media, .. }
-        | Content::Video {
-            media, note: false, ..
-        } => media.album.as_deref(),
-        _ => None,
-    }
+    crate::model::album_id(message)
 }
 
 /// The fewest pictures in a row that draw as an album without being marked
@@ -3152,23 +3146,11 @@ pub fn row_of(starts: &[usize], index: usize) -> usize {
 /// The consecutive messages belonging to the album beginning at `start`.
 /// A single marked item is rendered normally because there is nothing to group.
 fn album_run(messages: &[Message], start: usize) -> Option<&[Message]> {
-    let first = messages.get(start)?;
     if let Some(run) = loose_run(messages, start) {
         return (run.start == start).then(|| &messages[run]);
     }
-    let album = album_id(first)?;
-    let mut end = start + 1;
-    while let Some(message) = messages.get(end) {
-        if album_id(message) != Some(album)
-            || message.from_me != first.from_me
-            || message.sender != first.sender
-            || crate::util::day_key(message.timestamp) != crate::util::day_key(first.timestamp)
-        {
-            break;
-        }
-        end += 1;
-    }
-    (end > start + 1).then_some(&messages[start..end])
+    let (album_start, run) = crate::model::protocol_album_at(messages, start)?;
+    (album_start == start).then_some(run)
 }
 
 /// A row height to assume for a message that has not been laid out yet. Rows
@@ -5505,7 +5487,8 @@ fn reaction_affordance(
     let target = hovered
         .and_then(|id| album?.iter().find(|member| member.id == id))
         .unwrap_or(message);
-    let forward_fits = crate::app::can_forward(target) && bounds.contains_rect(forward_rect);
+    let forward_messages = forward_targets(album, target);
+    let forward_fits = forward_messages.is_some() && bounds.contains_rect(forward_rect);
     let reach = if forward_fits {
         rect.union(forward_rect)
     } else if reply_fits {
@@ -5604,16 +5587,11 @@ fn reaction_affordance(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .bidi_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
             .clicked()
+            && let Some(messages) = forward_messages
         {
-            // An album forwards the item the control is beside, not always
-            // its first member.
-            let target = ui
-                .ctx()
-                .data(|data| data.get_temp::<String>(album_target))
-                .unwrap_or_else(|| message.id.clone());
             actions.push(Action::ShowDialog(Dialog::Forward {
                 chat: view.chat.id.clone(),
-                messages: vec![target],
+                messages,
             }));
         }
     }
@@ -6980,7 +6958,7 @@ fn bubble_frame(
         popup.at_pointer_fixed()
     };
     let menu = popup.show(|ui| {
-        context_menu(ui, view, menu_target, MenuOrigin::Chat, actions);
+        context_menu(ui, view, menu_target, album, MenuOrigin::Chat, actions);
     });
     if let Some(menu) = &menu {
         ui.ctx()
@@ -8575,7 +8553,7 @@ pub(crate) fn list_menu(
         pins: app.pins.get(&message.chat),
         pin_notices: &[],
     };
-    context_menu(ui, &view, message, MenuOrigin::List, actions);
+    context_menu(ui, &view, message, None, MenuOrigin::List, actions);
 }
 
 /// Quick reactions plus our current reaction when needed.
@@ -8702,6 +8680,7 @@ fn context_menu(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
+    album: Option<&[Message]>,
     origin: MenuOrigin,
     actions: &mut Vec<Action>,
 ) {
@@ -8895,14 +8874,17 @@ fn context_menu(
             });
         }
     }
-    if crate::app::can_forward(message)
+    if let Some(messages) = forward_targets(album, message)
         && item(
             ui,
             Icon::ForwardAll,
             &crate::i18n::gettext(view.locale, "Forward"),
         )
     {
-        actions.push(forward_action(chat, &message.id));
+        actions.push(Action::ShowDialog(Dialog::Forward {
+            chat: chat.clone(),
+            messages,
+        }));
     }
     // A photo opens the viewer on its own click; a clip plays in its bubble
     // there, so this is how the album is reached from a chat that holds no
@@ -9385,12 +9367,26 @@ pub(crate) fn can_reply(content: &Content) -> bool {
     !matches!(content, Content::Revoked | Content::Call { .. })
 }
 
-/// The message menu's Forward: the forward dialog for this one message.
-pub(crate) fn forward_action(chat: &str, message: &str) -> Action {
-    Action::ShowDialog(Dialog::Forward {
-        chat: chat.to_owned(),
-        messages: vec![message.to_owned()],
-    })
+/// The forward dialog's messages for `message`: its whole protocol album row
+/// in source order when every member can be forwarded, otherwise the message
+/// alone when it can. Loose photo runs are only a display grouping and keep
+/// forwarding their own message.
+pub(crate) fn forward_targets(album: Option<&[Message]>, message: &Message) -> Option<Vec<String>> {
+    if let Some(members) = album
+        && crate::model::album_id(message).is_some()
+    {
+        return members
+            .iter()
+            .all(crate::app::can_forward)
+            .then(|| members.iter().map(|member| member.id.clone()).collect());
+    }
+    crate::app::can_forward(message).then(|| vec![message.id.clone()])
+}
+
+/// [`forward_targets`] for a message among the whole conversation.
+pub(crate) fn forward_request(messages: &[Message], message: &Message) -> Option<Vec<String>> {
+    let index = messages.iter().position(|item| item.id == message.id)?;
+    forward_targets(album_run(messages, index), message)
 }
 
 /// The message menu's "Delete for me": its confirmation, never the deletion.

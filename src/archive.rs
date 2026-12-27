@@ -3424,6 +3424,82 @@ impl Archive {
         }
     }
 
+    /// Returns the messages around `id` in `chat`, oldest first: up to
+    /// `limit` before it, `id` itself, and up to `limit` after it.
+    pub fn messages_around(&self, chat: &str, id: &str, limit: usize) -> Result<Vec<Message>> {
+        let anchor = self
+            .connection
+            .query_row(
+                "SELECT timestamp, COALESCE(history_order, 9223372036854775807), rowid
+                 FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((timestamp, order, rowid)) = anchor else {
+            return Ok(Vec::new());
+        };
+        let map = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Message> {
+            let content: String = row.get(5)?;
+            let quoted: Option<String> = row.get(7)?;
+            let reactions: String = row.get(8)?;
+            let mentions: String = row.get(11)?;
+            Ok(Message {
+                id: row.get(0)?,
+                chat: chat.to_owned(),
+                sender: row.get(1)?,
+                sender_name: row.get(2)?,
+                from_me: row.get(3)?,
+                timestamp: row.get(4)?,
+                content: serde_json::from_str(&content).unwrap_or(Content::Unsupported {
+                    what: "unreadable".into(),
+                }),
+                status: status_from_rank(row.get(6)?),
+                delivered_at: row.get(13)?,
+                read_at: row.get(14)?,
+                quoted: quoted.and_then(|quoted| serde_json::from_str(&quoted).ok()),
+                reactions: serde_json::from_str(&reactions).unwrap_or_default(),
+                history_order: row.get(15)?,
+                edited: row.get(9)?,
+                mentions: serde_json::from_str(&mentions).unwrap_or_default(),
+                forwarded: row.get(12)?,
+                thumbnail: row.get(10)?,
+            })
+        };
+        let mut before_statement = self.connection.prepare(
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+             FROM messages
+             WHERE chat = ?1 AND (timestamp < ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) < (?3, ?4)))
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             LIMIT ?5",
+        )?;
+        let mut around: Vec<Message> = before_statement
+            .query_map(params![chat, timestamp, order, rowid, limit as i64], &map)?
+            .collect::<Result<_>>()?;
+        around.reverse();
+        if let Some(anchor) = self.message(chat, id)? {
+            around.push(anchor);
+        }
+        let mut after_statement = self.connection.prepare(
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+             FROM messages
+             WHERE chat = ?1 AND (timestamp > ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) > (?3, ?4)))
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             LIMIT ?5",
+        )?;
+        let after: Vec<Message> = after_statement
+            .query_map(params![chat, timestamp, order, rowid, limit as i64], &map)?
+            .collect::<Result<_>>()?;
+        around.extend(after);
+        Ok(around)
+    }
+
     /// Returns a message's raw protobuf for attachment downloads.
     pub fn raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
         self.connection

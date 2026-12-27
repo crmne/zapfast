@@ -3005,6 +3005,14 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 });
             }
             "media-album" => media_album_sample(app, true),
+            "album-forward" => {
+                media_album_sample(app, true);
+                app.dialog = Some(Dialog::Forward {
+                    chat: SAMPLES[0].id.to_owned(),
+                    messages: (0..4).map(|index| format!("album-{index}")).collect(),
+                });
+                app.forward_limit = crate::model::FORWARD_LIMIT;
+            }
             "media-album-replies" => {
                 app.settings.theme = ThemeChoice::Dark;
                 media_album_sample(app, true);
@@ -11393,6 +11401,28 @@ mod tests {
         );
     }
 
+    /// F on an album member forwards the whole protocol album in source order.
+    #[test]
+    fn f_on_an_album_member_forwards_the_whole_album() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let ids = album_fixture(&mut app, 3);
+        let chat = app.open_chat.clone().unwrap();
+        render(&mut app, &ctx);
+        focus_messages(&mut app, &ctx);
+        app.message_cursor.insert(chat.clone(), ids[2].clone());
+        press_key(&mut app, &ctx, egui::Key::F, egui::Modifiers::NONE);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Forward {
+                chat,
+                messages: ids,
+            })
+        );
+    }
+
     /// A call in the chat is a record, with no replies, reactions or
     /// deletion in its menu: only Space, Enter and Shift+F10 act on it, each
     /// opening that menu with focus on calling back.
@@ -12451,6 +12481,8 @@ mod tests {
             "new-contact-number",
             "carousel-viewer",
             "media-album",
+            "album-forward",
+            "album-forward,light",
             "media-album-three",
             "media-album-three,light",
             "media-album-five",
@@ -24729,24 +24761,20 @@ mod tests {
         );
     }
 
-    /// In an album the hover Forward acts on the hovered photo, so that photo,
-    /// not the first, decides whether it is offered.
+    /// In an album the hover Forward sends the whole protocol album in
+    /// source order once every member can be forwarded; a pending member
+    /// keeps the album from being offered.
     #[test]
-    fn album_hover_forward_follows_the_hovered_photo() {
-        let forwards = |first: Delivery, hovered: Delivery| {
+    fn album_hover_forward_sends_the_whole_album() {
+        let forward_from = |statuses: [Delivery; 4], hovered: &str| {
             let mut app = app();
             media_album_sample(&mut app, true);
             let chat = app.open_chat.clone().unwrap();
-            for (id, status) in [
-                ("album-0", first),
-                ("album-1", first),
-                ("album-2", hovered),
-                ("album-3", first),
-            ] {
+            for (index, status) in statuses.into_iter().enumerate() {
                 let row = app
                     .conversations
                     .get_mut(&chat)
-                    .and_then(|chat| chat.message_mut(id))
+                    .and_then(|chat| chat.message_mut(&format!("album-{index}")))
                     .expect("member");
                 row.from_me = true;
                 row.status = status;
@@ -24758,10 +24786,10 @@ mod tests {
             let tile = ctx
                 .data(|data| {
                     data.get_temp::<egui::Rect>(crate::ui::conversation::album_tile_id(
-                        &chat, "album-2",
+                        &chat, hovered,
                     ))
                 })
-                .expect("the third member's tile was drawn");
+                .expect("the hovered member's tile was drawn");
             for _ in 0..2 {
                 frame_with(
                     &mut app,
@@ -24786,16 +24814,281 @@ mod tests {
                 vec![egui::Event::PointerMoved(pos), press(true)],
             );
             frame_with(&mut app, &ctx, vec![press(false)]);
-            matches!(
-                &app.dialog,
-                Some(Dialog::Forward { messages, .. }) if messages == &["album-2".to_owned()]
-            )
+            app.dialog
         };
-        assert!(
-            !forwards(Delivery::Sent, Delivery::Pending),
-            "an uploading photo"
+        let whole_album: Vec<String> = (0..4).map(|index| format!("album-{index}")).collect();
+        for hovered in ["album-0", "album-1", "album-2", "album-3"] {
+            assert_eq!(
+                forward_from([Delivery::Sent; 4], hovered),
+                Some(Dialog::Forward {
+                    chat: SAMPLES[0].id.to_owned(),
+                    messages: whole_album.clone(),
+                }),
+                "hovering {hovered}"
+            );
+        }
+        assert_eq!(
+            forward_from(
+                [
+                    Delivery::Sent,
+                    Delivery::Pending,
+                    Delivery::Sent,
+                    Delivery::Sent
+                ],
+                "album-2"
+            ),
+            None,
+            "an uploading member keeps the album from forwarding"
         );
-        assert!(forwards(Delivery::Pending, Delivery::Sent), "a sent photo");
+        assert_eq!(
+            forward_from(
+                [
+                    Delivery::Pending,
+                    Delivery::Sent,
+                    Delivery::Sent,
+                    Delivery::Sent
+                ],
+                "album-2"
+            ),
+            None,
+            "the hovered member no longer decides alone"
+        );
+    }
+
+    /// Four loose pictures are only drawn as an album: Forward sends the
+    /// hovered picture alone.
+    #[test]
+    fn loose_album_hover_forward_sends_only_the_hovered_photo() {
+        let mut app = app();
+        media_album_sample(&mut app, false);
+        let chat = app.open_chat.clone().unwrap();
+        for row in &mut app.conversations.get_mut(&chat).unwrap().messages {
+            if let crate::model::Content::Image { caption, .. } = &mut row.content {
+                *caption = None;
+            }
+        }
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        let tile = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::conversation::album_tile_id(
+                    &chat, "album-2",
+                ))
+            })
+            .expect("the third member's tile was drawn");
+        for _ in 0..2 {
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(tile.center())],
+            );
+        }
+        let bubble = crate::ui::conversation::bubble_id(&chat, "album-0");
+        let pos = ctx
+            .data(|data| data.get_temp::<egui::Rect>(bubble.with("forward-rect")))
+            .expect("the forward slot is published")
+            .center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pos), press(true)],
+        );
+        frame_with(&mut app, &ctx, vec![press(false)]);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Forward {
+                chat,
+                messages: vec!["album-2".to_owned()],
+            })
+        );
+    }
+
+    /// The context menu's Forward on any album tile forwards the whole album.
+    #[test]
+    fn album_context_menu_forward_selects_the_whole_album() {
+        let mut app = app();
+        media_album_sample(&mut app, true);
+        let chat = app.open_chat.clone().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        let tile = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::conversation::album_tile_id(
+                    &chat, "album-2",
+                ))
+            })
+            .expect("the third member's tile was drawn");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: tile.center(),
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(tile.center()), press(true)],
+        );
+        frame_with(&mut app, &ctx, vec![press(false)]);
+        let forward = accessible_nodes(&mut app, &ctx, Vec::new())
+            .into_iter()
+            .find(|(label, _, _)| label == "Forward")
+            .expect("the menu offers Forward")
+            .2;
+        for pressed in [true, false] {
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(forward),
+                    egui::Event::PointerButton {
+                        pos: forward,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        render(&mut app, &ctx);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Forward {
+                chat,
+                messages: (0..4).map(|index| format!("album-{index}")).collect(),
+            })
+        );
+    }
+
+    /// The selection bar forwards the selected ids in order; the worker only
+    /// groups an album when the selection holds every member.
+    #[test]
+    fn selection_bar_forward_keeps_the_selected_ids_for_album_grouping() {
+        let forward = |selected: &[&str]| {
+            let mut app = app();
+            media_album_sample(&mut app, true);
+            let chat = app.open_chat.clone().unwrap();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            app.actions
+                .push(crate::model::Action::SelectMessage(selected[0].to_owned()));
+            render(&mut app, &ctx);
+            for id in &selected[1..] {
+                app.actions
+                    .push(crate::model::Action::ToggleSelected((*id).to_owned()));
+                render(&mut app, &ctx);
+            }
+            let button = accessible_nodes(&mut app, &ctx, Vec::new())
+                .into_iter()
+                .find(|(label, role, _)| {
+                    label == "Forward…" && *role == egui::accesskit::Role::Button
+                })
+                .expect("the selection bar offers Forward…")
+                .2;
+            for pressed in [true, false] {
+                frame_with(
+                    &mut app,
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(button),
+                        egui::Event::PointerButton {
+                            pos: button,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            render(&mut app, &ctx);
+            (chat, app.dialog)
+        };
+        let (chat, partial) = forward(&["album-1", "album-3"]);
+        assert_eq!(
+            partial,
+            Some(Dialog::Forward {
+                chat: chat.clone(),
+                messages: vec!["album-1".to_owned(), "album-3".to_owned()],
+            })
+        );
+        let (chat, whole) = forward(&["album-0", "album-1", "album-2", "album-3"]);
+        assert_eq!(
+            whole,
+            Some(Dialog::Forward {
+                chat,
+                messages: (0..4).map(|index| format!("album-{index}")).collect(),
+            })
+        );
+    }
+
+    /// The image viewer's Forward keeps sending only the opened item.
+    #[test]
+    fn image_viewer_forward_keeps_sending_only_the_opened_member() {
+        let mut app = app();
+        media_album_sample(&mut app, true);
+        let chat = app.open_chat.clone().unwrap();
+        let (photo, _) = sample_files(&app);
+        let rows = &mut app.conversations.get_mut(&chat).unwrap().messages;
+        if let crate::model::Content::Image { media, .. } = &mut rows[2].content {
+            media.path = Some(photo.clone());
+        }
+        app.viewer_media = rows
+            .iter()
+            .flat_map(crate::model::MediaItem::of_message)
+            .collect();
+        app.viewer_media_chat = Some(chat.clone());
+        app.image_preview = Some(crate::image_preview::PreviewState::new(
+            Some(photo),
+            chat.clone(),
+            "album-2".to_owned(),
+        ));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        assert!(app.image_preview.is_some(), "the viewer is open");
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        let forward = nodes
+            .iter()
+            .find(|(label, _, _)| label == "Forward")
+            .unwrap_or_else(|| panic!("the viewer offers Forward: {nodes:?}"))
+            .2;
+        for pressed in [true, false] {
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(forward),
+                    egui::Event::PointerButton {
+                        pos: forward,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        render(&mut app, &ctx);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Forward {
+                chat,
+                messages: vec!["album-2".to_owned()],
+            })
+        );
     }
 
     /// The hover control is beside the bubble, so double-click reply and the
