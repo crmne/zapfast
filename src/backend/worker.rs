@@ -2149,10 +2149,9 @@ struct Worker {
     /// first and bounded. A late answer is matched to one of these instead of
     /// being taken for a newer request of the same chat.
     late_older: VecDeque<LateOlder>,
-    /// Only serial, chat and request id survive a clear, until the send
-    /// fails, its answer arrives or the session ends. Serial order lets
-    /// untagged replies consume the oldest outstanding request first.
-    cleared_older: BTreeMap<u64, (ChatId, Option<String>)>,
+    /// Keep identities across a clear only through the send and answer
+    /// windows. Untagged replies consume the oldest serial first.
+    cleared_older: BTreeMap<u64, ClearedOlder>,
     /// Whether an answer has carried the id of the request it answers. Until
     /// one has, an answer with an unknown id is still matched by its chat.
     older_ids_match: bool,
@@ -2452,9 +2451,10 @@ struct OlderRequest {
     asked: Instant,
     /// Fixed at send time. A late answer can reset backoff for future requests.
     patience: Duration,
-    /// An untagged empty page may belong to this request or a previous one.
-    /// Give a matching page the rest of the wait before settling as empty.
-    ambiguous_empty: bool,
+    /// An ambiguous page may belong to this request or a previous one.
+    /// Wait for an identified answer before settling a foreground miss
+    /// or deferring an uncertain background turn.
+    defer_until_deadline: bool,
     /// Whether a possible prefetch or recovery reply has more pages. Used only
     /// if no clearer answer arrives before the original deadline.
     fallback_more: Option<bool>,
@@ -2473,6 +2473,14 @@ impl OlderRequest {
     fn deadline(&self) -> Option<Instant> {
         self.request.as_ref().map(|_| self.asked + self.patience)
     }
+}
+
+/// A request cancelled by a chat clear can still receive its send result
+/// and a late answer. Never keep its transcript anchor.
+struct ClearedOlder {
+    chat: ChatId,
+    request: Option<String>,
+    expires: Instant,
 }
 
 /// A retired request kept in case its answer still arrives.
@@ -5253,6 +5261,7 @@ impl Worker {
                 // A new connection may reach a phone that was away before.
                 self.older_warned.clear();
                 self.older_timeouts.clear();
+                self.prune_cleared_history(Instant::now());
                 self.refresh_legacy_preferences();
                 self.retry_avatars();
                 self.pump_read_sync();
@@ -8299,6 +8308,7 @@ impl Worker {
         // Any answer, even one with nothing older, shows the phone is online:
         // the warning that it may not be no longer holds for any chat.
         self.retract_phone_silence();
+        self.prune_cleared_history(Instant::now());
         for (chat, count, more_on_phone) in filed {
             let more = more_on_phone != Some(false);
             let owner = self.owner_of_answer(&chat, session, count, more);
@@ -8342,20 +8352,18 @@ impl Worker {
                     let Some(pending) = self.pending_older.get_mut(&chat) else {
                         continue;
                     };
-                    if count == 0 {
-                        pending.ambiguous_empty = true;
-                    } else {
-                        pending.fallback_more = Some(more);
-                        if pending.purpose != HistoryPurpose::Prefetch {
-                            let before = pending.before.clone();
-                            self.show_older_page(&chat, before, count);
-                        }
-                        self.emit(Event::OlderFetched {
-                            chat,
-                            more: true,
-                            outcome: OlderOutcome::Silent,
-                        });
+                    if count == 0 || pending.purpose == HistoryPurpose::Prefetch {
+                        pending.defer_until_deadline = true;
+                        continue;
                     }
+                    pending.fallback_more = Some(more);
+                    let before = pending.before.clone();
+                    self.show_older_page(&chat, before, count);
+                    self.emit(Event::OlderFetched {
+                        chat,
+                        more: true,
+                        outcome: OlderOutcome::Silent,
+                    });
                 }
                 AnswerOwner::Late(index) => {
                     if let Some(late) = self.late_older.remove(index) {
@@ -8419,7 +8427,7 @@ impl Worker {
             if let Some((&serial, _)) = self
                 .cleared_older
                 .iter()
-                .find(|(_, (owner, request))| owner == chat && request.as_deref() == Some(id))
+                .find(|(_, old)| old.chat == chat && old.request.as_deref() == Some(id))
             {
                 self.older_ids_match = true;
                 self.cleared_older.remove(&serial);
@@ -8435,11 +8443,7 @@ impl Worker {
                 };
             }
         }
-        if let Some((&serial, _)) = self
-            .cleared_older
-            .iter()
-            .find(|(_, (owner, _))| owner == chat)
-        {
+        if let Some((&serial, _)) = self.cleared_older.iter().find(|(_, old)| old.chat == chat) {
             self.cleared_older.remove(&serial);
             return AnswerOwner::PossiblyCleared;
         }
@@ -8488,7 +8492,7 @@ impl Worker {
                     .messages(chat, Some((pending.before.0, &pending.before.1)), 1)
                     .is_ok_and(|rows| rows.is_empty())
             {
-                pending.ambiguous_empty = true;
+                pending.defer_until_deadline = true;
                 return AnswerOwner::Late(index);
             }
             // An empty reply could belong to any previous request for this chat.
@@ -8496,7 +8500,7 @@ impl Worker {
                 && pending.purpose != HistoryPurpose::Prefetch
                 && let Some(index) = self.late_older.iter().position(|late| late.chat == chat)
             {
-                pending.ambiguous_empty = true;
+                pending.defer_until_deadline = true;
                 return AnswerOwner::Late(index);
             }
             return AnswerOwner::Pending;
@@ -8511,20 +8515,40 @@ impl Worker {
     /// Drop its page anchor and keep enough to reconcile send callbacks
     /// and replies independently of the bounded late queue.
     fn retire_chat_history(&mut self, chat: &str) {
+        let now = Instant::now();
+        self.prune_cleared_history(now);
+        // A send may still be in progress, followed by a full reply window.
+        let expires = now + PHONE_PATIENCE * 2;
         self.late_older.retain_mut(|late| {
             if late.chat != chat {
                 return true;
             }
-            self.cleared_older
-                .insert(late.serial, (late.chat.clone(), late.request.take()));
+            self.cleared_older.insert(
+                late.serial,
+                ClearedOlder {
+                    chat: late.chat.clone(),
+                    request: late.request.take(),
+                    expires,
+                },
+            );
             false
         });
         if let Some(request) = self.pending_older.remove(chat) {
-            self.cleared_older
-                .insert(request.serial, (chat.to_owned(), request.request));
+            self.cleared_older.insert(
+                request.serial,
+                ClearedOlder {
+                    chat: chat.to_owned(),
+                    request: request.request,
+                    expires,
+                },
+            );
         }
         self.older_timeouts.remove(chat);
         self.prefetch.forget_chat(chat);
+    }
+
+    fn prune_cleared_history(&mut self, now: Instant) {
+        self.cleared_older.retain(|_, old| old.expires > now);
     }
 
     /// Remembers a retired request in case its answer still comes.
@@ -8549,6 +8573,7 @@ impl Worker {
     /// Times out unanswered phone-history requests.
     fn expire_older_requests(&mut self) {
         let now = Instant::now();
+        self.prune_cleared_history(now);
         let expired: Vec<ChatId> = self
             .pending_older
             .iter()
@@ -8586,7 +8611,7 @@ impl Worker {
                 self.remember_late(chat, request);
                 continue;
             }
-            if request.ambiguous_empty {
+            if request.defer_until_deadline {
                 if request.purpose == HistoryPurpose::Prefetch {
                     self.prefetch.defer_history(&chat, now);
                     self.remember_late(chat, request);
@@ -8705,6 +8730,7 @@ impl Worker {
             if request.purpose == HistoryPurpose::Prefetch && purpose != HistoryPurpose::Prefetch {
                 self.prefetch.promote(&chat);
                 request.fallback_more = None;
+                request.defer_until_deadline = false;
                 request.purpose = purpose;
             } else if request.purpose == HistoryPurpose::Automatic && purpose.explicit() {
                 request.purpose = purpose;
@@ -8792,7 +8818,7 @@ impl Worker {
             chat.clone(),
             OlderRequest {
                 asked: Instant::now(),
-                ambiguous_empty: false,
+                defer_until_deadline: false,
                 fallback_more: None,
                 patience: if purpose == HistoryPurpose::Recovery {
                     self.history_patience(&chat)
@@ -8859,8 +8885,8 @@ impl Worker {
             .find(|late| late.serial == serial)
         {
             late.request = Some(request);
-        } else if let Some((_, id)) = self.cleared_older.get_mut(&serial) {
-            *id = Some(request);
+        } else if let Some(old) = self.cleared_older.get_mut(&serial) {
+            old.request = Some(request);
         }
     }
 
@@ -34386,7 +34412,7 @@ mod older_history_tests {
             CHAT.to_owned(),
             OlderRequest {
                 asked: Instant::now(),
-                ambiguous_empty: false,
+                defer_until_deadline: false,
                 fallback_more: None,
                 patience: worker.history_patience(CHAT),
                 before: (100, "m100".into()),
@@ -34635,35 +34661,63 @@ mod older_history_tests {
     }
 
     #[test]
-    fn an_empty_untagged_prefetch_after_clear_defers_only_its_own_chat() {
-        let (mut worker, events, _, _) = receipt_tests::worker();
+    fn an_untagged_prefetch_after_clear_defers_only_its_own_chat() {
+        for count in [0, 1] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            asked(&mut worker, true, false, 1, Some("old"));
+            worker.retire_chat_history(CHAT);
+            prefetching(&mut worker);
+            worker
+                .prefetch
+                .set_chats(&[Chat::new(CHAT.into(), "Peer".into())]);
+            asked(&mut worker, false, true, 2, Some("background"));
+            worker.answer_older(vec![(CHAT.into(), count, Some(true))], None);
+            assert!(worker.prefetch.holds(CHAT));
+            worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+            worker.expire_older_requests();
+            assert!(worker.prefetch.holds(CHAT));
+            assert!(
+                worker
+                    .prefetch
+                    .next_history(Instant::now(), false)
+                    .is_none()
+            );
+            assert_eq!(
+                worker
+                    .prefetch
+                    .next_history(Instant::now() + prefetch::HISTORY_GAP, false)
+                    .as_deref(),
+                Some(CHAT)
+            );
+            assert!(worker.pending_older.is_empty());
+            assert!(drain(&events).is_empty());
+        }
+    }
+
+    #[test]
+    fn promoting_a_deferred_prefetch_does_not_imply_an_empty_foreground_answer() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
         asked(&mut worker, true, false, 1, Some("old"));
         worker.retire_chat_history(CHAT);
         prefetching(&mut worker);
-        worker
-            .prefetch
-            .set_chats(&[Chat::new(CHAT.into(), "Peer".into())]);
         asked(&mut worker, false, true, 2, Some("background"));
+        worker.answer_older(vec![(CHAT.into(), 1, None)], None);
+        assert!(worker.pending_older[CHAT].defer_until_deadline);
+        worker.fetch_older(CHAT.into(), HistoryPurpose::Recovery);
+        assert!(!worker.pending_older[CHAT].defer_until_deadline);
+    }
+
+    #[test]
+    fn an_unanswered_cleared_request_stops_claiming_new_replies() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        asked(&mut worker, true, false, 1, Some("old"));
+        worker.retire_chat_history(CHAT);
+        worker.cleared_older.get_mut(&1).unwrap().expires = Instant::now();
+        asked(&mut worker, true, false, 2, Some("fresh"));
         worker.answer_older(vec![(CHAT.into(), 0, None)], None);
-        assert!(worker.prefetch.holds(CHAT));
-        worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
-        worker.expire_older_requests();
-        assert!(worker.prefetch.holds(CHAT));
-        assert!(
-            worker
-                .prefetch
-                .next_history(Instant::now(), false)
-                .is_none()
-        );
-        assert_eq!(
-            worker
-                .prefetch
-                .next_history(Instant::now() + prefetch::HISTORY_GAP, false)
-                .as_deref(),
-            Some(CHAT)
-        );
+        assert!(worker.cleared_older.is_empty());
         assert!(worker.pending_older.is_empty());
-        assert!(drain(&events).is_empty());
+        assert_eq!(silences(&drain(&events)), [false]);
     }
 
     #[test]
@@ -34679,7 +34733,7 @@ mod older_history_tests {
             assert!(drain(&events).is_empty());
             let pending = &worker.pending_older[CHAT];
             assert_eq!(pending.serial, 2);
-            assert_eq!(pending.ambiguous_empty, session.is_none());
+            assert_eq!(pending.defer_until_deadline, session.is_none());
             assert_eq!(pending.fallback_more, None);
             worker.answer_older(vec![(CHAT.into(), 1, Some(true))], session.map(|_| "fresh"));
             assert_eq!(silences(&drain(&events)), [false]);
@@ -34762,9 +34816,8 @@ mod older_history_tests {
     #[test]
     fn an_empty_reply_after_clear_eviction_is_not_a_phone_timeout() {
         let (mut worker, events, _, _) = receipt_tests::worker();
-        worker
-            .cleared_older
-            .insert(42, (CHAT.into(), Some("old".into())));
+        asked(&mut worker, true, false, 42, Some("old"));
+        worker.retire_chat_history(CHAT);
         waiting(&mut worker, true);
         worker.answer_older(vec![(CHAT.into(), 0, None)], None);
         assert!(drain(&events).is_empty());

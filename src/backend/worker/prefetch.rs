@@ -223,7 +223,7 @@ impl State {
         }
     }
 
-    /// An empty untagged answer across a clear proves neither exhaustion
+    /// An untagged answer across a clear proves neither progress
     /// nor silence. Give other chats a turn without spending a page.
     pub fn defer_history(&mut self, chat: &str, now: Instant) {
         if self.history_chat.as_deref() != Some(chat) {
