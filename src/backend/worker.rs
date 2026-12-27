@@ -9491,7 +9491,7 @@ impl Worker {
                 chat,
                 path,
                 quoting,
-            } => self.send_sticker(chat, path, quoting),
+            } => self.send_sticker(chat, path, quoting, None),
             Command::ReplyToStatusSticker { id, sender, path } => {
                 self.reply_to_status_sticker(id, sender, path)
             }
@@ -14858,68 +14858,6 @@ impl Worker {
                 .await
             {
                 log::debug!("played receipt not sent: {error}");
-            }
-        });
-    }
-
-    /// Dispatches a sticker with its explicit quote and returns both on refusal.
-    fn send_sticker(
-        &mut self,
-        chat: ChatId,
-        path: PathBuf,
-        quoting: Option<crate::model::ReplyTarget>,
-        status_quote: Option<(wa::ContextInfo, crate::model::Quoted)>,
-    ) {
-        // A sticker answering a status carries the post's quote, built from the
-        // post's own protobuf; every other sticker resolves what it replies to
-        // in the chat.
-        let quote = match status_quote {
-            Some(quote) => Some(quote),
-            None => match self.quote_target(&chat, quoting.as_ref()) {
-                Ok(quote) => quote,
-                Err(reason) => {
-                    self.refuse(chat, quoting, Unsent::Sticker, reason);
-                    return;
-                }
-            },
-        };
-        let Some(client) = self.connected_client() else {
-            self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);
-            return;
-        };
-        let commands = self.commands.clone();
-        let dir = self.dirs.media_cache_dir();
-        let me = self.me();
-        let locale = self.locale;
-
-        tokio::spawn(async move {
-            let outcome = async {
-                let bytes = tokio::fs::read(&path)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
-            }
-            .await;
-            match outcome {
-                Ok((row, raw)) => {
-                    let _ = commands.send(Command::Outbound {
-                        chat,
-                        row: Box::new(row),
-                        raw,
-                        turn: None,
-                    });
-                }
-                Err(error) => {
-                    let _ = commands.send(Command::Sent {
-                        chat,
-                        id: String::new(),
-                        error: Some(
-                            crate::i18n::gettext(locale, "Could not send the sticker: {error}")
-                                .replace("{error}", &failure_text(locale, &error.to_string())),
-                        ),
-                    });
-                }
             }
         });
     }

@@ -1601,18 +1601,25 @@ async fn prepare_in_order(
 
 impl Worker {
     /// Dispatches a sticker with its explicit quote and returns both on refusal.
+    /// `status_quote` is a reply to a status, whose quote is built from the
+    /// post's own protobuf; every other sticker resolves what it replies to in
+    /// the chat.
     pub(super) fn send_sticker(
         &mut self,
         chat: ChatId,
         path: PathBuf,
         quoting: Option<crate::model::ReplyTarget>,
+        status_quote: Option<(wa::ContextInfo, crate::model::Quoted)>,
     ) {
-        let quote = match self.quote_target(&chat, quoting.as_ref()) {
-            Ok(quote) => quote,
-            Err(reason) => {
-                self.refuse(chat, quoting, Unsent::Sticker, reason);
-                return;
-            }
+        let quote = match status_quote {
+            Some(quote) => Some(quote),
+            None => match self.quote_target(&chat, quoting.as_ref()) {
+                Ok(quote) => quote,
+                Err(reason) => {
+                    self.refuse(chat, quoting, Unsent::Sticker, reason);
+                    return;
+                }
+            },
         };
         let Some(client) = self.connected_client() else {
             self.refuse(chat, quoting, Unsent::Sticker, Refusal::Offline);

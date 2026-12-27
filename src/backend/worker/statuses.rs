@@ -34,7 +34,7 @@ fn mark_repost(message: &mut wa::Message) {
     context.status_attribution_type =
         Some(wa::context_info::StatusAttributionType::RESHARED_FROM_POST);
     context.status_attributions = vec![attribution];
-    message.context_info = MessageField::some(context);
+    message.set_context_info(context);
 }
 
 /// Why a status has nobody to go to.

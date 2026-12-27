@@ -502,10 +502,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             || app.page == Page::Communities
         {
             actions.push(Action::Open(Page::Chats));
-        } else if app.show_gallery {
-            // The gallery takes the list column, so Escape goes back to the
-            // chats it covered.
-            actions.push(Action::ToggleGallery);
         } else if search_focused || !app.search.is_empty() {
             if !app.search.is_empty() {
                 actions.push(Action::Search(String::new()));
