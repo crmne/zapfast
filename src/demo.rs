@@ -7055,6 +7055,94 @@ mod tests {
         }
     }
 
+    /// What "Message info" draws for `content`, which mentions Grace Hopper
+    /// by a privacy id. The chat behind the dialog is drawn too, so look for
+    /// the summary with its label ("Photo: …"), which only the dialog shows.
+    fn message_info_text(app: &mut App, content: Content) -> Vec<String> {
+        apply_flags(app, Some("message-info"));
+        let Some(Dialog::MessageInfo { chat, message }) = app.dialog.clone() else {
+            panic!("no message info");
+        };
+        let shown = app
+            .conversations
+            .get_mut(&chat)
+            .unwrap()
+            .messages
+            .iter_mut()
+            .find(|m| m.id == message)
+            .unwrap();
+        shown.content = content;
+        shown.mentions = vec![crate::model::MentionRef {
+            user: "987654321012345".into(),
+            id: SAMPLES[2].id.into(),
+        }];
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let size = (900.0, 700.0);
+        info_frame(app, &ctx, size, Vec::new());
+        drawn_text(&info_frame(app, &ctx, size, Vec::new()))
+    }
+
+    /// Message info names the people a message mentions, as the chat does,
+    /// privacy ids included, instead of showing their number.
+    #[test]
+    fn message_info_names_mentions() {
+        let photo = Content::Image {
+            motion: None,
+            caption: Some("@987654321012345 well done".into()),
+            media: media("image/jpeg", 100, None, None),
+        };
+        let drawn = message_info_text(&mut app(), photo);
+        assert!(
+            drawn.contains(&"Photo: @Grace Hopper well done".to_owned()),
+            "{drawn:?}"
+        );
+        assert!(
+            drawn.iter().all(|text| !text.contains("987654321012345")),
+            "{drawn:?}"
+        );
+    }
+
+    /// Only the message's own mentions are named, once: a contact whose name
+    /// is another contact's number keeps it, and web addresses and file names
+    /// stay as they are.
+    #[test]
+    fn message_info_leaves_other_text_alone() {
+        let mut app = app();
+        let ada = SAMPLES[0].id.split('@').next().unwrap();
+        for chat in app.chats.iter_mut().filter(|chat| chat.id == SAMPLES[2].id) {
+            chat.name = ada.into();
+        }
+        app.contacts.insert(
+            SAMPLES[2].id.into(),
+            Contact {
+                id: SAMPLES[2].id.into(),
+                full_name: Some(ada.into()),
+                saved: true,
+                ..Contact::default()
+            },
+        );
+        let photo = Content::Image {
+            motion: None,
+            caption: Some(format!("@987654321012345 see https://example.com/@{ada}")),
+            media: media("image/jpeg", 100, None, None),
+        };
+        let drawn = message_info_text(&mut app, photo);
+        let expected = format!("Photo: @{ada} see https://example.com/@{ada}");
+        assert!(drawn.contains(&expected), "{expected:?} in {drawn:?}");
+
+        let name = format!("*final* @{ada}.pdf");
+        let file = Content::Document {
+            file_name: name.clone(),
+            caption: None,
+            media: media("application/pdf", 100, None, None),
+            pages: None,
+        };
+        let drawn = message_info_text(&mut app, file);
+        let expected = format!("Document: {name}");
+        assert!(drawn.contains(&expected), "{expected:?} in {drawn:?}");
+    }
+
     #[test]
     fn list_dialog_dismissal_and_connection_changes_do_not_send_replies() {
         for state in ["escape", "disconnected", "pending", "edited", "removed"] {

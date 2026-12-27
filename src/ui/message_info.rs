@@ -7,7 +7,7 @@ use super::widgets;
 use crate::app::App;
 use crate::bidi::PainterExt as _;
 use crate::i18n::{gettext, ngettext};
-use crate::model::{Action, Delivery, Message, MessageReceipts, Recipient};
+use crate::model::{Action, Content, Delivery, Message, MessageReceipts, Recipient};
 use crate::theme::{self, Icon, Palette};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
@@ -80,7 +80,17 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
         crate::model::ChatKind::from_id(chat),
         app.account_receipts_off,
     );
-    preview(ui, &palette, app.locale, message, delivery);
+    let summary = message.content.summary_in(app.locale);
+    // Only text and captions carry mentions and formatting: a file's name is
+    // shown as it is.
+    let text = match &message.content {
+        Content::Text { .. }
+        | Content::Interactive { .. }
+        | Content::Image { .. }
+        | Content::Video { .. } => crate::markup::plain(&summary, &app.mention_list(message)),
+        _ => summary,
+    };
+    preview(ui, &palette, message, &text, delivery);
     if crate::model::ChatKind::from_id(chat) != crate::model::ChatKind::Group {
         direct(app, ui, message);
         return;
@@ -101,17 +111,18 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
     group(app, ui, &receipts);
 }
 
-/// The message as its bubble shows it, shortened to a few lines.
+/// The message as its bubble shows it, with `text` (its summary, mentions
+/// named) shortened to a few lines.
 fn preview(
     ui: &mut egui::Ui,
     palette: &Palette,
-    locale: crate::i18n::Locale,
     message: &Message,
+    text: &str,
     delivery: Delivery,
 ) {
     let text = widgets::line(
         ui,
-        &message.content.summary_in(locale),
+        text,
         theme::regular(14.0),
         palette.text,
         (ui.available_width() * 0.85 - 24.0).max(1.0),
