@@ -403,11 +403,11 @@ impl egui::Plugin for AtlasEmojiPlugin {
                     .get_mut(page)?
                     .get_or_insert_with(|| atlas_texture(ctx, page).map(|handle| handle.id()))
             };
-            let changed = self.colour(manifest, &mut resolve_page, &mut output.shapes);
-            if changed {
-                let uploaded = ctx.tex_manager().write().take_delta();
-                output.textures_delta.append(uploaded);
-            }
+            self.colour(manifest, &mut resolve_page, &mut output.shapes);
+            // Always flush pending texture deltas: replacements inside nested
+            // `Shape::Vec` groups load pages without adding top-level inserts.
+            let uploaded = ctx.tex_manager().write().take_delta();
+            output.textures_delta.append(uploaded);
         }
         self.fallback.output_hook(ctx, output);
     }
@@ -419,7 +419,7 @@ impl AtlasEmojiPlugin {
         manifest: &AtlasManifest,
         resolve_page: &mut impl FnMut(usize) -> Option<TextureId>,
         shapes: &mut Vec<ClippedShape>,
-    ) -> bool {
+    ) {
         let mut previous = std::mem::take(&mut self.seen);
         let mut inserts: Vec<(usize, ClippedShape)> = Vec::new();
         for (index, clipped) in shapes.iter_mut().enumerate() {
@@ -434,9 +434,7 @@ impl AtlasEmojiPlugin {
                 ));
             }
         }
-        let changed = !inserts.is_empty();
         splice_after(shapes, inserts);
-        changed
     }
 
     fn visit(
@@ -702,8 +700,8 @@ mod tests {
             .load()
     }
 
-    fn has_atlas_subrect(shapes: &[ClippedShape]) -> bool {
-        shapes.iter().any(|clipped| match &clipped.shape {
+    fn shape_has_atlas_subrect(shape: &Shape) -> bool {
+        match shape {
             Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
                 let (min_u, max_u, min_v, max_v) = mesh.vertices.iter().fold(
                     (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
@@ -720,8 +718,15 @@ mod tests {
                 let dv = max_v - min_v;
                 du > 0.0 && du < 0.1 && dv > 0.0 && dv < 0.1
             }
+            Shape::Vec(shapes) => shapes.iter().any(shape_has_atlas_subrect),
             _ => false,
-        })
+        }
+    }
+
+    fn has_atlas_subrect(shapes: &[ClippedShape]) -> bool {
+        shapes
+            .iter()
+            .any(|clipped| shape_has_atlas_subrect(&clipped.shape))
     }
 
     #[test]
@@ -773,6 +778,41 @@ mod tests {
         assert!(
             has_atlas_subrect(&output.shapes),
             "expected a sub-rect atlas mesh for label emoji"
+        );
+    }
+
+    #[test]
+    fn atlas_plugin_flushes_texture_delta_for_grouped_shapes() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(plugin());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            use crate::bidi::PainterExt as _;
+            let galley = ui.painter().bidi_layout_no_wrap(
+                "grouped 😀".to_owned(),
+                egui::FontId::proportional(14.0),
+                Color32::WHITE,
+            );
+            ui.painter().add(Shape::Vec(vec![Shape::Text(TextShape::new(
+                Pos2::ZERO,
+                galley,
+                Color32::WHITE,
+            ))]));
+        });
+        let uploaded_atlas = output
+            .textures_delta
+            .set
+            .values()
+            .flatten()
+            .any(|delta| delta.image.width() == 2016 && delta.image.height() == 1440);
+        let subrect = has_atlas_subrect(&output.shapes);
+        output.textures_delta.clear();
+        assert!(
+            uploaded_atlas,
+            "expected newly loaded atlas page delta to be flushed for grouped Shape::Vec text"
+        );
+        assert!(
+            subrect,
+            "expected a sub-rect atlas mesh inside grouped Shape::Vec"
         );
     }
 
