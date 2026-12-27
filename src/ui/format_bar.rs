@@ -9,7 +9,7 @@ use egui::{Align2, Context, Galley, Id, LayerId, Order, Pos2, SurrenderFocusOn, 
 
 use crate::app::App;
 use crate::i18n::gettext;
-use crate::model::{Action, ComposerFormat};
+use crate::model::{AccountId, Action, ChatId, ComposerFormat};
 use crate::theme::{self, Icon};
 
 use super::{mirror, widgets};
@@ -35,6 +35,30 @@ pub fn selection(ctx: &Context) -> Option<(usize, usize)> {
         .char_range()?
         .as_sorted_char_range();
     (range.start < range.end).then_some((range.start.0, range.end.0))
+}
+
+/// What the bar was put away for. Every chat's draft shares one field, whose
+/// selection outlives a change of chat, so the draft's owner counts too.
+#[derive(PartialEq, Eq)]
+pub struct Closed {
+    account: AccountId,
+    chat: Option<ChatId>,
+    editing: Option<String>,
+    draft: String,
+    selection: (usize, usize),
+}
+
+impl Closed {
+    /// The draft and selection on screen, if any of it is selected.
+    pub fn now(app: &App, ctx: &Context) -> Option<Self> {
+        Some(Self {
+            account: app.account().id.clone(),
+            chat: app.open_chat.clone(),
+            editing: app.editing.clone(),
+            draft: app.composer.clone(),
+            selection: selection(ctx)?,
+        })
+    }
 }
 
 /// Whether the pointer is on the bar, or was when its button went down.
@@ -71,12 +95,7 @@ pub fn restore_focus(ctx: &Context, before: SurrenderFocusOn) {
 pub fn show(app: &mut App, ui: &Ui, galley: &Arc<Galley>, galley_pos: Pos2) {
     let ctx = ui.ctx();
     let selected = selection(ctx);
-    // Another chat's draft can come with the same characters selected.
-    if app
-        .format_bar_closed
-        .as_ref()
-        .is_some_and(|(draft, range)| *draft != app.composer || Some(*range) != selected)
-    {
+    if app.format_bar_closed.is_some() && app.format_bar_closed != Closed::now(app, ctx) {
         app.format_bar_closed = None;
     }
     let Some((start, end)) = selected else {

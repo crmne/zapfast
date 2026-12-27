@@ -20418,8 +20418,16 @@ mod tests {
         );
         render(&mut app, &ctx);
         assert!(format_bar(&mut app, &ctx).is_empty());
-        app.composer = "Another draft".into();
+        // The next chat's draft can even read the same.
+        let other = SAMPLES[1].id;
+        assert_ne!(app.open_chat.as_deref(), Some(other));
+        let draft = app.composer.clone();
+        app.drafts.insert(other.into(), draft);
+        app.actions
+            .push(crate::model::Action::OpenChat(other.into()));
         render(&mut app, &ctx);
+        assert_eq!(app.open_chat.as_deref(), Some(other));
+        assert_eq!(app.composer, "Hi 👋 café!");
         assert_eq!(crate::ui::format_bar::selection(&ctx), Some((3, 9)));
         assert_eq!(format_bar(&mut app, &ctx).len(), 4);
     }
