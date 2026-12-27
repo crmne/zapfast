@@ -2457,6 +2457,9 @@ struct OlderRequest {
     /// Wait for an identified answer before settling a foreground miss
     /// or deferring an uncertain background turn.
     defer_until_deadline: bool,
+    /// The first untagged reply may have been ours even if it consumed a
+    /// cleared predecessor. A later untagged stop is still ambiguous.
+    crossed_clear: bool,
     /// Whether a possible prefetch or recovery reply has more pages. Used only
     /// if no clearer answer arrives before the original deadline.
     fallback_more: Option<bool>,
@@ -8391,6 +8394,7 @@ impl Worker {
                     if owner == AnswerOwner::PossiblyCleared
                         && let Some(pending) = self.pending_older.get_mut(&chat)
                     {
+                        pending.crossed_clear = true;
                         if count == 0 {
                             pending.defer_until_deadline = true;
                         } else {
@@ -8514,6 +8518,9 @@ impl Worker {
             return AnswerOwner::PossiblyCleared;
         }
         if let Some(pending) = self.pending_older.get_mut(chat) {
+            if pending.crossed_clear && !more {
+                return AnswerOwner::PossiblyCleared;
+            }
             // Without a matching id, give an earlier foreground request the
             // first ambiguous reply. A prefetch must not spend a page or
             // start the shared cooldown on a page the reader asked for.
@@ -8920,6 +8927,7 @@ impl Worker {
             OlderRequest {
                 asked: Instant::now(),
                 defer_until_deadline: false,
+                crossed_clear: false,
                 fallback_more: None,
                 early_answers: HashMap::new(),
                 inserted_since: HashSet::new(),
@@ -34525,6 +34533,7 @@ mod older_history_tests {
             OlderRequest {
                 asked: Instant::now(),
                 defer_until_deadline: false,
+                crossed_clear: false,
                 fallback_more: None,
                 early_answers: HashMap::new(),
                 inserted_since: HashSet::new(),
@@ -34834,6 +34843,59 @@ mod older_history_tests {
                 assert_eq!(pending.deadline(), Some(pending.asked + pending.patience));
             }
         }
+    }
+
+    #[test]
+    fn a_late_foreground_page_transfers_insert_evidence_to_the_pending_prefetch() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
+        waiting(&mut worker, true);
+        worker.expire_older_requests();
+        prefetching(&mut worker);
+        asked(&mut worker, false, true, 2, Some("background"));
+        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        drain(&events);
+        worker.answer_older(filed, None);
+        let late = drain(&events);
+        assert_eq!(pages(&late), 1);
+        assert_eq!(silences(&late), [true]);
+        assert!(worker.late_older.is_empty());
+        let pending = &worker.pending_older[CHAT];
+        assert_eq!(pending.serial, 2);
+        assert_eq!(pending.fallback_more, Some(true));
+        assert!(pending.fallback_inserts.contains("m50"));
+        assert!(pending.page_inserts.is_empty());
+        worker.answer_older(vec![(CHAT.into(), 0, None)], Some("background"));
+        assert_eq!(silences(&drain(&events)), [true]);
+        assert!(worker.pending_older.is_empty());
+    }
+
+    #[test]
+    fn an_old_untagged_stop_after_fresh_rows_is_not_durable() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(chat_removal_tests::history(CHAT, &[50, 100]), false);
+        asked(&mut worker, true, false, 1, Some("old"));
+        assert!(worker.empty_chat(CHAT, 50, false, true));
+        asked(&mut worker, true, false, 2, Some("fresh"));
+        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[75]), false);
+        worker.answer_older(filed, None);
+        let mut old = chat_removal_tests::history(CHAT, &[50]);
+        old.chats[0].more_on_phone = Some(false);
+        let filed = worker.apply_history(old, false);
+        worker.answer_older(filed, None);
+        assert!(!worker.archive.history_start(CHAT).unwrap());
+        assert_eq!(worker.pending_older[CHAT].serial, 2);
+        drain(&events);
+        worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+        worker.expire_older_requests();
+        assert!(matches!(
+            drain(&events).as_slice(),
+            [Event::OlderFetched {
+                outcome: OlderOutcome::DeliveredAtDeadline,
+                more: true,
+                ..
+            }]
+        ));
     }
 
     #[test]
