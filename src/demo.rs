@@ -2528,6 +2528,74 @@ fn media_album_sample(app: &mut App, grouped: bool) {
     app.scroll_to_bottom = true;
 }
 
+/// Albums of `count` photos without a word under them, theirs and ours, all
+/// but one of theirs already here.
+fn saved_album_sample(app: &mut App, count: usize) {
+    let chat = SAMPLES[0].id;
+    let now = crate::util::now();
+    let (saved, _) = sample_files(app);
+    let mut rows = Vec::new();
+    for own in [false, true] {
+        for index in 0..count {
+            let here = own || index != 1;
+            let mut attachment = media("image/jpeg", 180_000, Some(900), Some(700));
+            attachment.album = Some(format!("saved-album-{own}"));
+            attachment.path = here.then(|| saved.clone());
+            let content = Content::Image {
+                motion: None,
+                caption: None,
+                media: attachment,
+            };
+            let id = format!("saved-{own}-{index}");
+            let mut row = message(chat, &id, own, now - 60 + index as i64, content);
+            row.thumbnail = Some(sample_thumbnail(index as u32 + 10));
+            rows.push(row);
+        }
+    }
+    app.conversations.entry(chat.into()).or_default().messages = rows;
+    app.open_chat = Some(chat.into());
+    app.typing.clear();
+    app.scroll_to_bottom = true;
+}
+
+/// What only the phone can show, theirs and ours, one under the other.
+fn phone_cards_sample(app: &mut App) {
+    use crate::model::OnceMedia;
+    let chat = SAMPLES[0].id;
+    let now = crate::util::now();
+    let once = |once| Content::PhoneOnly {
+        view_once: true,
+        live_location: false,
+        once: Some(once),
+    };
+    let unsupported = |what: &str| Content::Unsupported { what: what.into() };
+    let rows = [
+        (false, once(OnceMedia::Photo)),
+        (true, once(OnceMedia::Video)),
+        (false, unsupported(crate::model::WAITING_FOR_MESSAGE)),
+        (true, unsupported(crate::model::WAITING_FOR_MESSAGE)),
+        (false, unsupported("event")),
+        (
+            false,
+            Content::PhoneOnly {
+                view_once: false,
+                live_location: false,
+                once: None,
+            },
+        ),
+        (false, Content::Revoked),
+    ];
+    let count = rows.len() as i64;
+    let rows = rows.into_iter().enumerate().map(|(index, (own, content))| {
+        let at = now - 60 * (count - index as i64);
+        message(chat, &format!("phone-{index}"), own, at, content)
+    });
+    app.conversations.get_mut(chat).unwrap().messages = rows.collect();
+    app.open_chat = Some(chat.into());
+    app.typing.clear();
+    app.scroll_to_bottom = true;
+}
+
 /// The search pane over the sample chat with the most matches for
 /// `query`, listing them newest first as the archive would.
 fn chat_search_sample(app: &mut App, query: &str) {
@@ -3019,6 +3087,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "reply-text" => quoted_media_sample(app, "answer-photo"),
             "cards" | "cards-more" => cards_sample(app, part == "cards-more"),
+            "cards-phone" => phone_cards_sample(app),
+            "media-album-three" => saved_album_sample(app, 3),
+            "media-album-five" => saved_album_sample(app, 5),
             // One sent to us from someone not saved yet, and one we sent of a
             // person with a chat and a picture.
             "shared-contact" => {
@@ -11880,6 +11951,39 @@ mod tests {
         assert!(strip.top() - panel.top() > 1.5, "{strip:?} in {panel:?}");
     }
 
+    /// An album's pictures leave no hole, whatever their number: an odd one
+    /// starts with a picture across the whole width.
+    #[test]
+    fn an_album_fills_every_row() {
+        for (page, count) in [("media-album-three", 3), ("media-album-five", 5)] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            render(&mut app, &ctx);
+            for own in [false, true] {
+                let tiles: Vec<_> = (0..count)
+                    .map(|index| {
+                        let id = format!("saved-{own}-{index}");
+                        let id = crate::ui::conversation::album_tile_id(SAMPLES[0].id, &id);
+                        ctx.data(|data| data.get_temp::<egui::Rect>(id))
+                            .expect("each picture has its tile")
+                    })
+                    .collect();
+                let whole = tiles[0];
+                for pair in tiles[1..].chunks(2) {
+                    let [left, right] = pair else {
+                        panic!("{page}: a picture alone in its row")
+                    };
+                    assert_eq!(left.y_range(), right.y_range(), "{page}");
+                    assert!((left.left() - whole.left()).abs() < 0.5, "{page}");
+                    assert!((right.right() - whole.right()).abs() < 0.5, "{page}");
+                    assert!(left.right() < right.left(), "{page}");
+                }
+            }
+        }
+    }
+
     /// The editor's controls stay inside the window and clear of each other,
     /// from the smallest window ZapFast allows to a wide one, with the inks
     /// shown and without them.
@@ -12334,6 +12438,11 @@ mod tests {
             "new-contact-number",
             "carousel-viewer",
             "media-album",
+            "media-album-three",
+            "media-album-three,light",
+            "media-album-five",
+            "cards-phone",
+            "cards-phone,light",
             "media-album-before",
             "media-album-replies",
             "media-album-replies,light",

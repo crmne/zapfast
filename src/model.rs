@@ -2278,6 +2278,9 @@ fn disappearing_summary(locale: crate::i18n::Locale, seconds: u32) -> String {
         .unwrap_or_else(|| crate::i18n::gettext(locale, "Disappearing messages").into_owned())
 }
 
+/// The kind a placeholder is filed as while its message could not be opened.
+pub const WAITING_FOR_MESSAGE: &str = "Waiting for this message. Open WhatsApp on your phone";
+
 /// What stands in for a message this device could not open, said in `locale`.
 /// The worker files the kind as a word, or a placeholder as its whole
 /// sentence; a word a later build files is shown as it is.
