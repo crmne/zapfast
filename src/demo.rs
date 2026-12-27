@@ -11967,6 +11967,69 @@ mod tests {
         );
     }
 
+    /// A picture picked again after its file was replaced under the same name
+    /// is drawn as the file is now, in the composer, the status page and the
+    /// sticker maker alike (#1731).
+    #[test]
+    fn a_picture_replaced_under_its_name_is_drawn_afresh() {
+        use crate::backend::Event;
+
+        let root = tempfile::tempdir().unwrap();
+        let photo = root.path().join("chart.png");
+        let uri = crate::util::image_uri(&photo);
+        let save = |width, height| image::RgbImage::new(width, height).save(&photo).unwrap();
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let drawn = |app: &mut App| {
+            for _ in 0..200 {
+                render(app, &ctx);
+                if let Ok(egui::load::TexturePoll::Ready { texture }) = ctx.try_load_texture(
+                    &uri,
+                    egui::TextureOptions::default(),
+                    egui::SizeHint::default(),
+                ) {
+                    return texture.size;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the picture never loaded");
+        };
+
+        save(40, 20);
+        app.stage(crate::app::Pending::File(photo.clone()));
+        assert_eq!(drawn(&mut app), egui::vec2(40.0, 20.0));
+        app.pending.clear();
+        save(30, 60);
+        app.stage(crate::app::Pending::File(photo.clone()));
+        assert_eq!(drawn(&mut app), egui::vec2(30.0, 60.0), "in the composer");
+        app.pending.clear();
+
+        save(24, 24);
+        app.status_composing = true;
+        app.apply_backend_event(
+            Event::StatusImagePicked {
+                token: app.status_pick_token,
+                path: Some(photo.clone()),
+            },
+            true,
+        );
+        assert_eq!(drawn(&mut app), egui::vec2(24.0, 24.0), "in a status");
+        app.status_composing = false;
+
+        save(50, 10);
+        app.apply_backend_event(
+            Event::StickerPicture {
+                path: photo.clone(),
+                width: 50,
+                height: 10,
+                transparent: false,
+            },
+            true,
+        );
+        assert_eq!(drawn(&mut app), egui::vec2(50.0, 10.0), "in a sticker");
+    }
+
     /// A file's cropper opens as its size arrives, in the frame that
     /// drains it, while the message field it was asked for from still has
     /// focus: egui only drops it from the next frame on. Enter in that

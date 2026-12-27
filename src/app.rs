@@ -1396,6 +1396,9 @@ impl App {
     /// Give a new attachment its identity and queue any expensive preview work.
     fn prepare_staged(&mut self, item: Pending) -> Staged {
         let id = self.next_attachment_id();
+        if let Pending::File(path) = &item {
+            self.picked_from_disk(path);
+        }
         if let Pending::Picture {
             width,
             height,
@@ -1416,6 +1419,15 @@ impl App {
             id,
             item,
             preview: None,
+        }
+    }
+
+    /// Has the picture at `path` read afresh before it is next drawn: the file
+    /// may have been replaced under its name since it was last shown, and egui
+    /// keeps a picture by its name.
+    fn picked_from_disk(&mut self, path: &std::path::Path) {
+        if Pending::is_picture_file(path) {
+            self.stale_images.push(crate::util::image_uri(path));
         }
     }
 
@@ -5128,6 +5140,7 @@ impl App {
                     && self.status_composing
                     && let Some(path) = path
                 {
+                    self.picked_from_disk(&path);
                     self.status_image = Some(path);
                     self.status_caption.clear();
                 }
@@ -6372,6 +6385,7 @@ impl App {
                 height,
                 transparent,
             } => {
+                self.picked_from_disk(&path);
                 self.sticker_draft = Some(crate::model::StickerDraft {
                     source: path,
                     width,
@@ -29784,6 +29798,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
         let target = app.stage(Pending::File("/fixture/photo.png".into()));
+        // Staging reads the file afresh too.
+        app.stale_images.clear();
         // Waited for, so the answer opens the cropper.
         app.picture_inspecting = Some(target);
         app.apply_backend_event(
