@@ -2496,6 +2496,8 @@ enum AnswerOwner {
     Late(usize),
     /// An untagged reply that could predate a clear.
     PossiblyCleared,
+    /// An ambiguous repeat of a page already shown to the reader.
+    Duplicate,
     /// No request here asked for it.
     Unclaimed,
 }
@@ -8331,6 +8333,13 @@ impl Worker {
                         outcome,
                     });
                 }
+                AnswerOwner::Duplicate => {
+                    self.emit(Event::OlderFetched {
+                        chat,
+                        more: true,
+                        outcome: OlderOutcome::Silent,
+                    });
+                }
                 AnswerOwner::PossiblyCleared => {
                     // A filtered pre-clear page cannot end a new run. But
                     // surviving rows may be the new request's only answer.
@@ -8427,6 +8436,14 @@ impl Worker {
         // Exact ids take priority. Otherwise consume one outstanding
         // pre-clear answer, including any displaced from the bounded queue.
         if let Some(remaining) = self.cleared_overflow.get_mut(chat) {
+            if count == 0
+                && let Some(pending) = self.pending_older.get_mut(chat)
+                && pending.purpose != HistoryPurpose::Prefetch
+            {
+                // With the id evicted this may be the only answer to
+                // the current request. Don't count it as phone silence.
+                pending.ambiguous_empty = true;
+            }
             *remaining -= 1;
             if *remaining == 0 {
                 self.cleared_overflow.remove(chat);
@@ -8471,6 +8488,25 @@ impl Worker {
                 // evidence for the retry if it is the only reply we get.
                 pending.fallback_more = Some(more);
                 return AnswerOwner::Late(index);
+            }
+            // An untagged prefetch may already have advanced the reader
+            // one page. The reader's own copy of that page cannot complete
+            // the next request. Keep accepting genuinely advancing rows.
+            if count > 0
+                && pending.purpose == HistoryPurpose::Recovery
+                && let Some(index) = self
+                    .late_older
+                    .iter()
+                    .position(|late| late.chat == chat && late.purpose == HistoryPurpose::Prefetch)
+                && self
+                    .archive
+                    .messages(chat, Some((pending.before.0, &pending.before.1)), 1)
+                    .is_ok_and(|rows| rows.is_empty())
+            {
+                pending.ambiguous_empty = true;
+                self.late_older.remove(index);
+                self.prefetch.answered_late(chat);
+                return AnswerOwner::Duplicate;
             }
             // An empty reply could belong to any previous request for this chat.
             if count == 0
@@ -34676,6 +34712,49 @@ mod older_history_tests {
         assert!(!worker.cleared_overflow.contains_key(CHAT));
         worker.answer_older(vec![(CHAT.into(), 1, Some(true))], None);
         assert_eq!(silences(&drain(&events)), [false]);
+    }
+
+    #[test]
+    fn an_empty_reply_after_clear_eviction_is_not_a_phone_timeout() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.cleared_overflow.insert(CHAT.into(), 1);
+        waiting(&mut worker, true);
+        worker.answer_older(vec![(CHAT.into(), 0, None)], None);
+        assert!(drain(&events).is_empty());
+        worker.expire_older_requests();
+        assert!(matches!(
+            drain(&events).as_slice(),
+            [Event::OlderFetched {
+                outcome: OlderOutcome::Empty,
+                ..
+            }]
+        ));
+        assert!(worker.older_timeouts.is_empty());
+        assert!(worker.cleared_overflow.is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_after_untagged_prefetch_progress_waits_for_the_next_page() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        prefetching(&mut worker);
+        waiting(&mut worker, false);
+        worker.pending_older.get_mut(CHAT).unwrap().purpose = HistoryPurpose::Prefetch;
+        worker.expire_older_requests();
+        drain(&events);
+        asked(&mut worker, true, false, 2, Some("first"));
+        let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        worker.answer_older(filed, None);
+        assert_eq!(silences(&drain(&events)), [false]);
+        asked(&mut worker, true, false, 3, Some("next"));
+        worker.pending_older.get_mut(CHAT).unwrap().before = (50, "m50".into());
+        let repeat = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+        worker.answer_older(repeat, None);
+        assert_eq!(silences(&drain(&events)), [true]);
+        assert_eq!(worker.pending_older[CHAT].serial, 3);
+        let next = worker.apply_history(chat_removal_tests::history(CHAT, &[40]), false);
+        worker.answer_older(next, None);
+        assert_eq!(silences(&drain(&events)), [false]);
+        assert!(worker.pending_older.is_empty());
     }
 
     #[test]
