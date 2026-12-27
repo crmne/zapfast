@@ -4124,6 +4124,8 @@ impl Worker {
                 abprops::web::AURA_PINNED_CHATS_BENEFIT_ACTIVE,
                 abprops::web::ENABLE_WEB_CALLING,
                 abprops::web::ENABLE_WEB_GROUP_CALLING,
+                // Muse's name and picture (`Bots::hatch_profile`).
+                abprops::web::AI_HATCH_INTEGRATION_BOT_PROFILE,
             ]);
         let builder = match crate::proxy::for_whatsapp() {
             Some(proxy) => {
@@ -9345,6 +9347,11 @@ impl Worker {
                 names,
                 failed,
             } => self.bot_names(generation, names, failed),
+            Command::MuseName {
+                generation,
+                id,
+                name,
+            } => self.muse_name(generation, id, name),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
             Command::WasaRootsRecovered {
                 generation,
@@ -13301,6 +13308,16 @@ impl Worker {
             let found = tokio::time::timeout(AVATAR_TIMEOUT, async {
                 let mut picture = None;
                 let mut failed = false;
+                // Muse has no profile picture to look up: WhatsApp gives its
+                // picture in an A/B prop, fetched on each connection. One not
+                // there yet is retried like a failed lookup.
+                if candidates.iter().any(whatsapp_rust::is_muse_bot_jid) {
+                    let profile = muse_profile(&client).await;
+                    if let Some(url) = profile.and_then(|profile| profile.profile_thumb) {
+                        return Ok(Some(url));
+                    }
+                    failed = true;
+                }
                 'lookup: for jid in &candidates {
                     for preview in [!full, false] {
                         let target = if community {
@@ -16742,6 +16759,21 @@ fn last_avatar(path: &Path) -> Option<PathBuf> {
 /// unknown age is due, as a forced lookup always is.
 fn avatar_lookup_due(age: Option<Duration>, force: bool) -> bool {
     force || age.is_none_or(|age| age >= AVATAR_FRESH)
+}
+
+/// Muse's name and picture URL from its A/B prop. The props are fetched just
+/// after the connection opens, so a lookup made at once waits a few seconds
+/// for them.
+async fn muse_profile(client: &Client) -> Option<whatsapp_rust::HatchBotProfile> {
+    for attempt in 0..10 {
+        if let Some(profile) = client.bots().hatch_profile().await {
+            return Some(profile);
+        }
+        if attempt < 9 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    None
 }
 
 /// Downloads the picture a lookup found. An error also says whether WhatsApp
