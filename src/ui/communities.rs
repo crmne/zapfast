@@ -65,6 +65,19 @@ fn visible_subgroups<'a>(app: &App, community: &'a CommunityInfo) -> Vec<&'a Com
         .collect()
 }
 
+/// A subgroup's name: its chat's own while we are in it, which follows a
+/// rename at once, else the one the community lists.
+fn subgroup_title(app: &App, sg: &CommunitySubgroup) -> String {
+    if !sg.is_default_sub_group
+        && let Some(chat) = visible_chat(app, &sg.id).filter(|chat| !chat.left)
+        && !chat.name.trim().is_empty()
+        && (chat.group_subject_known || chat.name != "Group")
+    {
+        return chat.name.clone();
+    }
+    sg.name.clone()
+}
+
 /// Returns the community's Announcements subgroup when it is not locked.
 fn visible_announcements<'a>(
     app: &App,
@@ -189,7 +202,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             app.name_matches(&community.name, &needle)
                 || visible_subgroups(app, community)
                     .into_iter()
-                    .any(|sg| app.name_matches(&sg.name, &needle))
+                    .any(|sg| app.name_matches(&subgroup_title(app, sg), &needle))
         })
         .map(|community| {
             let pin = app.pinned_community_index(&community.id);
@@ -655,7 +668,7 @@ fn community_rows_ltr(
         .iter()
         .filter(|sg| !sg.is_default_sub_group)
         .filter(|sg| is_joined(app, &sg.id))
-        .filter(|sg| needle.is_empty() || app.name_matches(&sg.name, needle))
+        .filter(|sg| needle.is_empty() || app.name_matches(&subgroup_title(app, sg), needle))
         .collect();
     joined.sort_by_key(|sg| {
         std::cmp::Reverse(visible_chat(app, &sg.id).map_or(0, |chat| chat.last_activity))
@@ -736,7 +749,7 @@ fn subgroup_row(
     let title = if is_announcements {
         gettext(locale, "Announcements").into_owned()
     } else {
-        sg.name.clone()
+        subgroup_title(app, sg)
     };
     let line = match &chat {
         Some(chat) => chat
@@ -771,7 +784,7 @@ fn subgroup_row(
                 Lead::Announcements
             } else {
                 Lead::Avatar {
-                    name: &sg.name,
+                    name: &title,
                     id: &sg.id,
                 }
             },
@@ -1233,7 +1246,7 @@ pub fn switcher_popup(
                 let title_text = if sg.is_default_sub_group {
                     gettext(locale, "Announcements").into_owned()
                 } else {
-                    sg.name.clone()
+                    subgroup_title(app, sg)
                 };
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(
@@ -1274,7 +1287,7 @@ pub fn switcher_popup(
                             ui,
                             &palette,
                             Rect::from_center_size(center, Vec2::splat(28.0)),
-                            &sg.name,
+                            &title_text,
                             &sg.id,
                             picture.as_deref(),
                         );
@@ -1468,7 +1481,7 @@ pub fn info_section(
                 for sg in others {
                     let joined = is_joined(app, &sg.id);
                     let label = if joined {
-                        sg.name.clone()
+                        subgroup_title(app, sg)
                     } else {
                         format!("{} ({})", sg.name, gettext(locale, "Join"))
                     };
@@ -2264,5 +2277,27 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} in {names:?}"))
         };
         assert!(place("Community 1") < place("Community 0"));
+    }
+
+    #[test]
+    fn subgroup_title_prefers_live_renamed_chat_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(dir.path()), Settings::default());
+        let mut chat = Chat::new("sub@g.us".into(), "Updated Group Name".into());
+        chat.group_subject_known = true;
+        app.chats.push(chat);
+        let sg = CommunitySubgroup {
+            id: "sub@g.us".into(),
+            name: "Stale Snapshot Name".into(),
+            participant_count: Some(4),
+            is_default_sub_group: false,
+            is_general_chat: false,
+            is_hidden_group: false,
+        };
+        assert_eq!(subgroup_title(&app, &sg), "Updated Group Name");
+        // A group we left keeps the name it had then, so the community's is
+        // the newer one.
+        app.chats[0].left = true;
+        assert_eq!(subgroup_title(&app, &sg), "Stale Snapshot Name");
     }
 }
