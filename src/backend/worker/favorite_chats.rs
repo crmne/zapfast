@@ -328,7 +328,7 @@ mod tests {
                     .collect();
                 proto
             }))
-            .from_full_sync(false)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
             .build();
         worker.favorite_chats_update(&update);
     }

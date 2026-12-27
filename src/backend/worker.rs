@@ -603,11 +603,15 @@ async fn request_reupload(
         .any(|code| error.contains(code));
     let target = whatsapp_rust::MessageId::new(id)
         .and_then(|id| whatsapp_rust::MessageRef::new(chat, id, participant, is_from_me));
-    let (true, Ok(target), Ok(media_key)) = (expired, target, <&[u8; 32]>::try_from(media_key))
+    let (true, Ok(target), Ok(media_key)) = (expired, target, <[u8; 32]>::try_from(media_key))
     else {
         return Err(error);
     };
-    let request = MediaReuploadRequest { target, media_key };
+    let media_key = whatsapp_rust::download::MediaKey::from_bytes(media_key);
+    let request = MediaReuploadRequest {
+        target,
+        media_key: &media_key,
+    };
     match client.media_reupload().request(&request).await {
         Ok(MediaRetryResult::Success { direct_path, .. }) => Ok(direct_path),
         Ok(_) => Err("No longer available on WhatsApp's servers".to_owned()),
@@ -2811,7 +2815,7 @@ impl Worker {
         // retires that request.
         match self
             .archive
-            .set_star(&chat, &id, starred, at, update.from_full_sync)
+            .set_star(&chat, &id, starred, at, update.sync_origin.is_full_sync())
         {
             Ok(true) => {
                 self.next_star_generation(&chat, &id);
@@ -3130,21 +3134,26 @@ impl Worker {
                     Ok(subgroups) => {
                         let mut mapped: Vec<crate::model::CommunitySubgroup> = subgroups
                             .into_iter()
-                            .map(|sg| crate::model::CommunitySubgroup {
-                                id: sg.id.to_string(),
-                                name: if sg.subject.trim().is_empty() {
-                                    if sg.is_default_sub_group {
-                                        "Announcements".to_owned()
+                            .map(|sg| {
+                                let is_default = sg.is_default_sub_group();
+                                let is_general_chat = sg.is_general_chat();
+                                let is_hidden_group = sg.is_hidden_group();
+                                crate::model::CommunitySubgroup {
+                                    id: sg.id.to_string(),
+                                    name: if sg.subject.trim().is_empty() {
+                                        if is_default {
+                                            "Announcements".to_owned()
+                                        } else {
+                                            sg.id.user.to_string()
+                                        }
                                     } else {
-                                        sg.id.user.to_string()
-                                    }
-                                } else {
-                                    sg.subject
-                                },
-                                participant_count: sg.participant_count,
-                                is_default_sub_group: sg.is_default_sub_group,
-                                is_general_chat: sg.is_general_chat,
-                                is_hidden_group: sg.is_hidden_group,
+                                        sg.subject
+                                    },
+                                    participant_count: sg.participant_count,
+                                    is_default_sub_group: is_default,
+                                    is_general_chat,
+                                    is_hidden_group,
+                                }
                             })
                             .collect();
                         mapped.sort_by(|a, b| {
@@ -5649,7 +5658,7 @@ impl Worker {
                 log::info!(
                     "message removal: phone deleted a message for me, from_me={} full_sync={} here={outcome:?}",
                     update.from_me,
-                    update.from_full_sync
+                    update.sync_origin.is_full_sync()
                 );
             }
             E::MarkChatAsReadUpdate(update) => {
@@ -19553,7 +19562,9 @@ mod tests {
                     proto.first_name = Some(first.into());
                     proto
                 }))
-                .from_full_sync(false)
+                .sync_origin(
+                    whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                )
                 .build()
         };
         worker.on_contact_update(&update("My Dih", "My Dih"));
@@ -19596,7 +19607,7 @@ mod tests {
                     proto.first_name = Some("Mary Ann".into());
                     proto
                 }))
-                .from_full_sync(true)
+                .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
                 .build(),
         );
         let stored = worker.archive.contact(ID).expect("reads").expect("stored");
@@ -24824,7 +24835,7 @@ mod receipt_tests {
             let update = wa_events::GroupUpdate::builder()
                 .group_jid(group.parse().unwrap())
                 .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-                .is_lid_addressing_mode(false)
+                .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                 .action(Box::new(action))
                 .build();
             worker
@@ -24868,7 +24879,7 @@ mod receipt_tests {
                 wa_events::GroupUpdate::builder()
                     .group_jid(group.parse().unwrap())
                     .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
-                    .is_lid_addressing_mode(false)
+                    .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                     .action(Box::new(
                         GroupNotificationAction::remove()
                             .participants(vec![participant])
@@ -24915,7 +24926,7 @@ mod receipt_tests {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::create()
                     .raw(Node::default())
@@ -24944,7 +24955,7 @@ mod receipt_tests {
                 wa_events::GroupUpdate::builder()
                     .group_jid(group.parse().unwrap())
                     .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
-                    .is_lid_addressing_mode(false)
+                    .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                     .action(Box::new(
                         GroupNotificationAction::create()
                             .raw(Node::default())
@@ -25051,7 +25062,7 @@ mod receipt_tests {
             let update = wa_events::GroupUpdate::builder()
                 .group_jid(group.parse().unwrap())
                 .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-                .is_lid_addressing_mode(false)
+                .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                 .action(Box::new(
                     GroupNotificationAction::description()
                         .id("fixture-description".into())
@@ -25092,7 +25103,7 @@ mod receipt_tests {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(100).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::description()
                     .id("fixture-description".into())
@@ -28586,7 +28597,7 @@ mod receipt_tests {
             let update = wa_events::GroupUpdate::builder()
                 .group_jid(group.parse().unwrap())
                 .timestamp(whatsapp_rust::wacore::time::from_secs(timestamp).unwrap())
-                .is_lid_addressing_mode(false)
+                .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                 .action(Box::new(
                     whatsapp_rust::wacore::stanza::groups::GroupNotificationAction::ephemeral()
                         .expiration(expiration)
@@ -29783,7 +29794,7 @@ mod receipt_tests {
             let mute = wa_events::MuteUpdate::builder()
                 .jid(channel.parse().unwrap())
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
-                .from_full_sync(true)
+                .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
                 .action(Box::new({
                     let mut proto = wa::sync_action_value::MuteAction::default();
                     proto.muted = Some(true);
@@ -29808,7 +29819,7 @@ mod receipt_tests {
             let mute = wa_events::MuteUpdate::builder()
                 .jid(PEER.parse().unwrap())
                 .timestamp(time)
-                .from_full_sync(true)
+                .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
                 .action(Box::new({
                     let mut proto = wa::sync_action_value::MuteAction::default();
                     proto.muted = Some(enabled);
@@ -29819,7 +29830,7 @@ mod receipt_tests {
             let pin = wa_events::PinUpdate::builder()
                 .jid(PEER.parse().unwrap())
                 .timestamp(time)
-                .from_full_sync(true)
+                .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
                 .action(Box::new({
                     let mut proto = wa::sync_action_value::PinAction::default();
                     proto.pinned = Some(enabled);
@@ -29859,7 +29870,7 @@ mod receipt_tests {
         let lock = wa_events::LockChatUpdate::builder()
             .jid(PEER.parse().unwrap())
             .timestamp(time)
-            .from_full_sync(true)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
             .action(Box::new({
                 let mut proto = wa::sync_action_value::LockChatAction::default();
                 proto.locked = Some(true);
@@ -29892,7 +29903,7 @@ mod receipt_tests {
         let archive = wa_events::ArchiveUpdate::builder()
             .jid(PEER.parse().unwrap())
             .timestamp(time)
-            .from_full_sync(true)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
             .action(Box::new({
                 let mut proto = wa::sync_action_value::ArchiveChatAction::default();
                 proto.archived = Some(true);
@@ -30285,7 +30296,9 @@ mod receipt_tests {
                     .unarchive_chats(unarchive)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::new(action))
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .build(),
             ))
         };
@@ -30317,7 +30330,9 @@ mod receipt_tests {
                     .previews_disabled(true)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::new(action))
-                    .from_full_sync(false)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
                     .build(),
             )))
             .await;
@@ -30485,7 +30500,7 @@ mod receipt_tests {
         let event = wa_events::MarkChatAsReadUpdate::builder()
             .jid(PEER.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::now_utc())
-            .from_full_sync(false)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
             .action(Box::new({
                 let mut proto = wa::sync_action_value::MarkChatAsReadAction::default();
                 proto.read = Some(read);
@@ -30991,7 +31006,7 @@ mod receipt_tests {
         let event = wa_events::MarkChatAsReadUpdate::builder()
             .jid(PEER.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::now_utc())
-            .from_full_sync(false)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
             .action(Box::new({
                 let mut proto = wa::sync_action_value::MarkChatAsReadAction::default();
                 proto.read = Some(true);
@@ -33134,7 +33149,9 @@ mod chat_removal_tests {
                 wa_events::MuteUpdate::builder()
                     .jid(jid())
                     .timestamp(at(when))
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .action(Box::new(action))
                     .build(),
             )
@@ -33146,7 +33163,9 @@ mod chat_removal_tests {
                 wa_events::LockChatUpdate::builder()
                     .jid(jid())
                     .timestamp(at(150))
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .action(Box::new(action))
                     .build(),
             )
@@ -33164,7 +33183,9 @@ mod chat_removal_tests {
                 wa_events::ArchiveUpdate::builder()
                     .jid(jid())
                     .timestamp(at(150))
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .action(Box::new(archived))
                     .build(),
             ),
@@ -33172,7 +33193,9 @@ mod chat_removal_tests {
                 wa_events::PinUpdate::builder()
                     .jid(jid())
                     .timestamp(at(150))
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .action(Box::new(pinned))
                     .build(),
             ),
@@ -33180,7 +33203,9 @@ mod chat_removal_tests {
                 wa_events::MarkChatAsReadUpdate::builder()
                     .jid(jid())
                     .timestamp(at(150))
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .action(Box::new(read))
                     .build(),
             ),
@@ -33195,7 +33220,9 @@ mod chat_removal_tests {
                     .delete_media(false)
                     .timestamp(at(300))
                     .action(Box::default())
-                    .from_full_sync(true)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                    )
                     .build(),
             )))
             .await;
@@ -33232,7 +33259,9 @@ mod chat_removal_tests {
                     .from_me(true)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::default())
-                    .from_full_sync(false)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
                     .build(),
             )))
             .await;
@@ -33292,7 +33321,9 @@ mod chat_removal_tests {
                     .from_me(true)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::default())
-                    .from_full_sync(false)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
                     .build(),
             ))
         };
@@ -33347,7 +33378,9 @@ mod chat_removal_tests {
                     .from_me(true)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::default())
-                    .from_full_sync(false)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
                     .build(),
             )))
             .await;
@@ -33406,7 +33439,9 @@ mod chat_removal_tests {
                         .from_me(true)
                         .timestamp(whatsapp_rust::wacore::time::now_utc())
                         .action(Box::default())
-                        .from_full_sync(false)
+                        .sync_origin(
+                            whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                        )
                         .build(),
                 )))
                 .await;
@@ -33624,7 +33659,9 @@ mod chat_removal_tests {
                             .into();
                             proto
                         }))
-                        .from_full_sync(false)
+                        .sync_origin(
+                            whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                        )
                         .build(),
                 )))
                 .await;
@@ -33794,7 +33831,9 @@ mod chat_removal_tests {
                         .from_me(false)
                         .timestamp(whatsapp_rust::wacore::time::now_utc())
                         .action(Box::default())
-                        .from_full_sync(true)
+                        .sync_origin(
+                            whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true),
+                        )
                         .build(),
                 ),
             ))
@@ -33999,7 +34038,9 @@ mod chat_removal_tests {
                     .from_me(true)
                     .timestamp(whatsapp_rust::wacore::time::now_utc())
                     .action(Box::default())
-                    .from_full_sync(false)
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
                     .build(),
             )))
             .await;
@@ -34269,7 +34310,7 @@ mod chat_removal_tests {
             .message_id("m1".into())
             .from_me(false)
             .timestamp(now)
-            .from_full_sync(false)
+            .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false))
             .action(Box::new({
                 let mut action = wa::sync_action_value::StarAction::default();
                 action.starred = Some(false);
