@@ -15878,6 +15878,31 @@ mod tests {
             assert_eq!(shown(&app), members, "{size:?}: and so does Escape");
             assert_eq!(app.info_member_search, "jonas", "{size:?}");
 
+            // A name clicked in the conversation did not come from the list,
+            // whether the list or that same person is in the panel.
+            use crate::model::Action;
+            for from_list in [false, true] {
+                if from_list {
+                    open_jonas(&mut app);
+                }
+                app.actions.push(Action::OpenInfo(JONAS.to_owned()));
+                for _ in 0..2 {
+                    info_frame(&mut app, &ctx, size, Vec::new());
+                }
+                assert_eq!(shown(&app), jonas, "{size:?}");
+                press_header(&mut app);
+                assert_eq!(shown(&app), None, "{size:?}: from the chat, it closes");
+                app.actions.extend([
+                    Action::OpenInfo(FAMILY.to_owned()),
+                    Action::ShowInfo(InfoView::Members),
+                ]);
+                info_frame(&mut app, &ctx, size, Vec::new());
+                app.info_member_search = "jonas".into();
+                for _ in 0..2 {
+                    info_frame(&mut app, &ctx, size, Vec::new());
+                }
+            }
+
             press_header(&mut app);
             assert_eq!(
                 shown(&app),

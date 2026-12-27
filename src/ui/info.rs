@@ -1110,7 +1110,7 @@ impl MemberPicks {
         if let Some(member) = self.open
             && Some(member.as_str()) != app.me.as_deref()
         {
-            app.actions.push(Action::OpenInfo(member));
+            app.actions.push(Action::OpenMember(member));
         }
     }
 }

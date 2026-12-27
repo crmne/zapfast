@@ -7219,14 +7219,6 @@ impl App {
         self.emoji_start = None;
         self.mention_start = None;
         if self.info.as_ref().is_none_or(|info| info.chat != chat) {
-            // Read before the search is cleared below.
-            let back_to = match &self.info {
-                Some(info) if info.view == InfoView::Members => Some(MembersReturn {
-                    group: info.chat.clone(),
-                    search: self.info_member_search.clone(),
-                }),
-                _ => None,
-            };
             // The listing asked for the chat shown before is not this
             // chat's: its answer is refused and nothing stays due, even
             // when this chat cannot be asked for yet.
@@ -7239,11 +7231,12 @@ impl App {
             self.info = Some(InfoPanel {
                 chat,
                 view: InfoView::Overview,
-                back_to,
+                back_to: None,
             });
             self.request_info_media();
         } else if let Some(info) = self.info.as_mut() {
             info.view = InfoView::Overview;
+            info.back_to = None;
             self.request_info_media_if_unloaded();
         }
     }
@@ -7283,6 +7276,23 @@ impl App {
         self.contact_edit = None;
         self.group_name_edit = None;
         self.group_description_edit = None;
+    }
+
+    /// Opens a member's info from a row of the panel's members, remembering
+    /// the Members page and its search when the row was there.
+    fn open_member(&mut self, member: ChatId) {
+        // Read before opening the member clears the search.
+        let back_to = match &self.info {
+            Some(info) if info.view == InfoView::Members => Some(MembersReturn {
+                group: info.chat.clone(),
+                search: self.info_member_search.clone(),
+            }),
+            _ => None,
+        };
+        self.open_info(member);
+        if let Some(info) = self.info.as_mut() {
+            info.back_to = back_to;
+        }
     }
 
     /// Returns from a member's info to the members list it was opened from,
@@ -12154,6 +12164,7 @@ impl App {
             }
             Action::OpenChatSearch => self.open_chat_search(),
             Action::OpenInfo(chat) => self.open_info(chat),
+            Action::OpenMember(member) => self.open_member(member),
             Action::CloseInfo => {
                 self.close_info();
                 self.refocus_composer(ctx);

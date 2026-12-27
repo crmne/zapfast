@@ -3968,6 +3968,9 @@ pub enum Action {
     /// Opens the info panel beside the conversation for a chat or a group
     /// member, on its overview.
     OpenInfo(ChatId),
+    /// Opens a member's info from a row of the panel's members, so Back can
+    /// return to the Members page when the row was there.
+    OpenMember(ChatId),
     CloseInfo,
     /// Returns from a member's info to the group's members list.
     BackToMembers,
