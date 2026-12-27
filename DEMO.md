@@ -101,7 +101,8 @@ ours and members'), and `call-entries` files the sample calls in a chat.
 Locked chats preview with `channel`, `locked`, `locked-open` (the code is
 `demo-code`), `locked-prompt`, `locked-setup`, and `keyring`; the app lock
 with `app-lock` (the password is `demo-password`), `app-lock-wrong`,
-`app-lock-forgot`, `app-lock-settings`, and `app-lock-setup`. `new-chat`,
+`app-lock-forgot`, `app-lock-refused`, `app-lock-settings`, and
+`app-lock-setup`. `new-chat`,
 `new-contact`, `unnamed-group`, and `react-picker` show those dialogs
 (`new-contact-number` with a formatted number and no name); `new-group` New
 chat's New group with two people picked and a search, `new-group-name` the

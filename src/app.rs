@@ -2763,6 +2763,10 @@ impl App {
         }
         self.save_roster();
         self.report_presence();
+        // While its folder is still there, so may its chats be.
+        if !dirs.state.exists() {
+            self.forget_app_lock_with_last();
+        }
         if let Some(error) = state_error.or(cache_error) {
             let message =
                 crate::i18n::gettext(self.locale, "Could not delete the removed account's files");
@@ -6541,6 +6545,22 @@ impl App {
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
             Event::EditRefused { chat, id, text } => self.edit_refused(chat, id, text),
+            Event::ChatsKept(kept) => {
+                self.chats_kept = kept;
+                if kept && self.app_lock.is_locked() {
+                    self.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+                }
+                self.forget_app_lock_with_last();
+            }
+            Event::UnlinkRefused => {
+                // The lock screen waits for an unlink that does not come. It
+                // stays locked, and nothing but the lock is drawn over it.
+                if self.app_lock.is_locked() {
+                    self.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+                } else {
+                    self.toast_error(crate::ui::lock::unlink_refused(self));
+                }
+            }
             Event::GroupSaving { chat, saving } => {
                 if saving {
                     self.group_saving.insert(chat);
@@ -6888,11 +6908,9 @@ impl App {
                     self.viewer_media_state.clear();
                 }
                 self.link = status;
-                // The password guarded chats that are gone now; a forgotten
-                // one is recovered exactly this way, once no number remains.
-                if !self.any_linked() {
-                    self.forget_app_lock();
-                }
+                self.emptied = true;
+                self.app_lock.forget_with_last = self.settings.app_lock_hash.is_some();
+                self.forget_app_lock_with_last();
                 self.toast_error(crate::i18n::gettext(
                     self.locale,
                     "This device was unlinked from your phone",
@@ -6904,7 +6922,11 @@ impl App {
             }
             _ => {}
         }
+        if matches!(status, LinkStatus::Connecting | LinkStatus::Connected) {
+            self.emptied = false;
+        }
         self.link = status;
+        self.forget_app_lock_with_last();
     }
 
     fn handle_chat_updated(&mut self, chat: Chat, live: bool) {
@@ -13594,6 +13616,8 @@ impl App {
                     return;
                 }
                 self.settings.app_lock_hash = Some(verifier);
+                // A logout from before it does not take this one along.
+                self.app_lock.forget_with_last = false;
                 self.app_lock.note_input();
                 self.save_settings();
                 self.toast(crate::i18n::gettext(self.locale, "App lock password saved"));
@@ -13609,9 +13633,28 @@ impl App {
         }
     }
 
+    /// The password guarded chats that are gone once no number remains; a
+    /// forgotten one is recovered exactly this way. An account that is still
+    /// starting, or whose archive does not open, may have its chats yet.
+    fn forget_app_lock_with_last(&mut self) {
+        if self.app_lock.forget_with_last
+            && !self.any_linked()
+            && self.accounts.iter().all(|account| {
+                let unlinked = matches!(
+                    account.link,
+                    LinkStatus::Unlinked { .. } | LinkStatus::LoggedOut
+                );
+                !account.chats_kept && (account.emptied || unlinked)
+            })
+        {
+            self.forget_app_lock();
+        }
+    }
+
     /// Forgets the app lock password and lifts the lock: after unlinking,
     /// when nothing is left behind it.
     fn forget_app_lock(&mut self) {
+        self.app_lock.forget_with_last = false;
         self.app_lock.form = None;
         self.app_lock.deferred.clear();
         self.app_lock.release();
@@ -36368,6 +36411,176 @@ mod app_lock_tests {
     }
 
     #[test]
+    fn another_accounts_logout_keeps_the_lock_over_one_that_refused() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.link = LinkStatus::Failed("archive".into());
+        app.chats.clear();
+        let (mut second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        second.link = LinkStatus::Connected;
+        app.accounts.push(second);
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::UnlinkRefused, true);
+        app.active = 1;
+        app.events_hidden = true;
+        app.apply_backend_event(Event::Link(LinkStatus::LoggedOut), false);
+        assert!(app.app_lock.is_locked());
+        assert!(app.settings.app_lock_hash.is_some());
+    }
+
+    /// WhatsApp may not start again for a number that was unlinked. Its chats
+    /// are gone all the same.
+    #[test]
+    fn an_unlinked_account_that_cannot_start_again_does_not_keep_the_lock() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (mut second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        second.link = LinkStatus::Connected;
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.handle_link(LinkStatus::Failed("device store".into()), true);
+        assert!(app.app_lock.is_locked(), "the other one has its chats");
+        app.active = 1;
+        app.handle_link(LinkStatus::LoggedOut, false);
+        assert!(!app.app_lock.is_locked());
+        assert_eq!(app.settings.app_lock_hash, None);
+        // Linked again, it can have chats that its archive does not show.
+        for linked in [LinkStatus::Connecting, LinkStatus::Connected] {
+            app.emptied = true;
+            app.handle_link(linked, false);
+            assert!(!app.emptied);
+        }
+    }
+
+    /// They would be there without the password as ZapFast starts again.
+    #[test]
+    fn chats_that_could_not_be_deleted_keep_the_lock() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.link = LinkStatus::Connected;
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::ChatsKept(true), true);
+        app.handle_link(LinkStatus::LoggedOut, true);
+        assert!(app.app_lock.is_locked());
+        assert_eq!(
+            app.app_lock.forgetting,
+            crate::app_lock::Forgetting::Refused
+        );
+        app.apply_backend_event(Event::ChatsKept(false), true);
+        assert!(!app.app_lock.is_locked());
+        assert_eq!(app.settings.app_lock_hash, None);
+    }
+
+    #[test]
+    fn unlocking_does_not_keep_a_password_that_goes_with_the_last_account() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.app_lock.unlocked(true);
+        assert!(app.settings.app_lock_hash.is_some());
+        app.finish_removed(1);
+        assert_eq!(app.accounts.len(), 1);
+        assert_eq!(app.settings.app_lock_hash, None);
+    }
+
+    #[test]
+    fn a_removed_account_whose_folder_stays_does_not_end_the_lock() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        // A file in its place cannot be deleted as a folder.
+        std::fs::remove_dir_all(&second.dirs.state).unwrap();
+        std::fs::write(&second.dirs.state, b"stays").unwrap();
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.finish_removed(1);
+        assert_eq!(app.accounts.len(), 1);
+        assert!(app.settings.app_lock_hash.is_some());
+    }
+
+    #[test]
+    fn a_password_set_after_a_logout_is_not_forgotten_with_it() {
+        for had_one in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = app_with(settings(had_one.then_some(PASSWORD)));
+            app.app_lock.release();
+            let (second, _events) = Account::detached(
+                &app.dirs,
+                AccountId::parse("2").unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            app.accounts.push(second);
+            app.link = LinkStatus::Connected;
+            app.handle_link(LinkStatus::LoggedOut, true);
+            app.app_lock.form = Some(Form::new(FormMode::Set));
+            app.app_lock_outcome(crate::app_lock::Outcome::Set("another".into()));
+            app.apply_actions(&ctx);
+            app.active = 1;
+            app.handle_link(
+                LinkStatus::Unlinked {
+                    qr: None,
+                    pair_code: None,
+                    pairing_phone: None,
+                },
+                false,
+            );
+            assert_eq!(app.settings.app_lock_hash.as_deref(), Some("another"));
+        }
+    }
+
+    /// Its archive may take longer to open than another number to unlink.
+    #[test]
+    fn a_logout_keeps_the_lock_until_a_starting_account_has_opened() {
+        let unlinked = || LinkStatus::Unlinked {
+            qr: None,
+            pair_code: None,
+            pairing_phone: None,
+        };
+        for (status, locked) in [(LinkStatus::Connected, true), (unlinked(), false)] {
+            let mut app = app_with(settings(Some(PASSWORD)));
+            let (second, _events) = Account::detached(
+                &app.dirs,
+                AccountId::parse("2").unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            app.accounts.push(second);
+            app.link = LinkStatus::Connecting;
+            app.handle_link(LinkStatus::LoggedOut, true);
+            assert!(app.app_lock.is_locked());
+            app.active = 1;
+            app.handle_link(status, false);
+            assert_eq!(app.app_lock.is_locked(), locked);
+            assert_eq!(app.settings.app_lock_hash.is_some(), locked);
+        }
+    }
+
+    #[test]
     fn incoming_message_waits_for_read_sync_before_notifying() {
         let mut app = unlocked_app();
         let message = incoming(&mut app);
@@ -37160,5 +37373,19 @@ mod app_lock_tests {
         assert!(!actions.contains(&Action::FocusComposer));
         let mut app = app_with(settings(None));
         assert!(!press(&mut app).contains(&Action::LockApp));
+    }
+
+    #[test]
+    fn a_refused_unlink_returns_to_the_locked_screen() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        app.apply(Action::ForgotAppPassword(true), &ctx);
+        app.apply(Action::UnlinkLockedApp, &ctx);
+        app.apply_backend_event(Event::UnlinkRefused, true);
+        assert!(app.app_lock.is_locked());
+        assert_eq!(
+            app.app_lock.forgetting,
+            crate::app_lock::Forgetting::Refused
+        );
     }
 }

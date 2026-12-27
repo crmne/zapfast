@@ -3066,6 +3066,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app_lock_sample(app);
                 app.app_lock.forgetting = crate::app_lock::Forgetting::Confirming;
             }
+            // The archive could not be cleared, so nothing was unlinked.
+            "app-lock-refused" => {
+                app_lock_sample(app);
+                app.app_lock.forgetting = crate::app_lock::Forgetting::Refused;
+            }
             // Settings with a password set and the form to change it open.
             "app-lock-settings" => {
                 app.settings.app_lock_hash = Some(crate::app_lock::verifier("demo-password"));
@@ -5987,6 +5992,45 @@ mod tests {
             },
         );
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_refused_unlink_is_explained_on_the_lock_screen() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let failed = crate::backend::LinkStatus::Failed("unreadable".into());
+        let key_lost = crate::backend::LinkStatus::KeyLost("no key".into());
+        for (link, kept, helps) in [
+            (failed.clone(), false, "quit ZapFast"),
+            (key_lost, false, "original keyring"),
+            (failed, true, "could not delete the chats"),
+        ] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            super::app_lock_sample(&mut app);
+            app.link = link;
+            app.app_lock.forgetting = crate::app_lock::Forgetting::Unlinking;
+            if kept {
+                app.apply_backend_event(crate::backend::Event::ChatsKept(true), true);
+            } else {
+                app.apply_backend_event(crate::backend::Event::UnlinkRefused, true);
+            }
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            }
+            let mut drawn = Vec::new();
+            for clipped in &shapes {
+                texts(&clipped.shape, &mut drawn);
+            }
+            assert!(drawn.iter().any(|text| text.contains(helps)), "{drawn:?}");
+        }
     }
 
     /// Two contacts typing in the open group keep the window drawing ten
@@ -12061,6 +12105,7 @@ mod tests {
             "app-lock",
             "app-lock-wrong",
             "app-lock-forgot",
+            "app-lock-refused",
             "app-lock-settings",
             "app-lock-setup",
             "new-chat",

@@ -1319,6 +1319,12 @@ pub async fn run(
                             break;
                         }
                         Some(Command::Shutdown) | None => return,
+                        // There is nothing to clear the chats with, and the
+                        // lock screen waits to hear so.
+                        Some(Command::Unlink) => {
+                            let _ = events.send(Event::UnlinkRefused);
+                            waker.wake();
+                        }
                         // No worker exists yet to keep it.
                         Some(Command::SetLocale(told)) => locale = told,
                         Some(Command::SetPreferredDevices(devices)) => preferred_devices = devices,
@@ -5844,8 +5850,10 @@ impl Worker {
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
         self.stop_bot().await;
+        let mut kept = false;
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
+            kept = true;
         }
         let _ = self
             .archive
@@ -5950,6 +5958,7 @@ impl Worker {
         self.privacy_warned = false;
         self.privacy_recovering = false;
         self.privacy_retry = Instant::now();
+        self.emit(Event::ChatsKept(kept));
         self.set_status(LinkStatus::LoggedOut);
         // Recreate the store so the next connection starts linking.
         self.start_bot().await;
@@ -24332,6 +24341,55 @@ mod tests {
         assert_eq!(seconds(1_700_000_000), 1_700_000_000);
         assert_eq!(seconds(1_700_000_000_000), 1_700_000_000);
         assert_eq!(seconds(-1), 0);
+    }
+    #[tokio::test]
+    async fn a_logout_says_whether_the_chats_are_gone() {
+        for kept in [false, true] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            if kept {
+                worker.archive.execute_for_tests("PRAGMA query_only = ON");
+            }
+            worker.on_logged_out().await;
+            let said: Vec<Event> = events
+                .try_iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        Event::ChatsKept(_) | Event::Link(LinkStatus::LoggedOut)
+                    )
+                })
+                .collect();
+            assert!(
+                matches!(said[..], [Event::ChatsKept(said), Event::Link(_)] if said == kept),
+                "{kept}"
+            );
+        }
+    }
+
+    /// The lock screen would wait for its answer forever.
+    #[tokio::test]
+    async fn an_archive_that_does_not_open_at_the_start_refuses_to_unlink() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::paths::AppDirs::under(root.path()).as_account();
+        std::fs::write(&dirs.state, b"blocked").unwrap();
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let (events, received) = std::sync::mpsc::channel();
+        commands.send(Command::Unlink).unwrap();
+        commands.send(Command::Shutdown).unwrap();
+        run(
+            dirs,
+            Default::default(),
+            events,
+            commands,
+            inbox,
+            Waker::default(),
+        )
+        .await;
+        assert!(
+            received
+                .try_iter()
+                .any(|event| matches!(event, Event::UnlinkRefused))
+        );
     }
 }
 

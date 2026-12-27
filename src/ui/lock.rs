@@ -18,7 +18,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let tagline = gettext(app.locale, "ZapFast is locked");
     super::login::card(app, ui, "lock", &tagline, |app, ui| {
         match app.app_lock.forgetting {
-            Forgetting::No => password(app, ui),
+            Forgetting::No | Forgetting::Refused => password(app, ui),
             Forgetting::Confirming => confirm_unlink(app, ui),
             Forgetting::Unlinking => {
                 let label = gettext(app.locale, "Unlinking this computer…");
@@ -26,6 +26,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
+}
+
+/// Why this computer was not unlinked, and what helps.
+pub fn unlink_refused(app: &App) -> std::borrow::Cow<'static, str> {
+    if app.accounts.iter().any(|account| account.chats_kept) {
+        return gettext(
+            app.locale,
+            "ZapFast could not delete the chats stored here, so the app lock stays on. Quit ZapFast, start it again, and unlink then",
+        );
+    }
+    let key_lost = app
+        .accounts
+        .iter()
+        .any(|account| matches!(account.link, crate::backend::LinkStatus::KeyLost(_)));
+    if key_lost {
+        return gettext(
+            app.locale,
+            "The key to ZapFast's message archive is missing, so it cannot be cleared. Restore the original keyring, start ZapFast again, and unlink then",
+        );
+    }
+    gettext(
+        app.locale,
+        "ZapFast cannot read its message archive, so it cannot clear it. Unlock your keyring if it is locked, quit ZapFast, start it again, and unlink then",
+    )
 }
 
 /// Only quitting and closing the window work while locked; every other
@@ -107,6 +131,14 @@ fn password(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::UnlockApp);
     }
     ui.add_space(10.0);
+    if app.app_lock.forgetting == Forgetting::Refused {
+        theme::paragraph(
+            ui,
+            unlink_refused(app),
+            theme::regular(13.0),
+            palette.danger,
+        );
+    }
     if theme::link(
         ui,
         gettext(locale, "Forgot password? Unlink this computer"),
