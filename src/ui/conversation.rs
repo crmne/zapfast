@@ -5966,7 +5966,7 @@ pub(super) fn selected_text(app: &App) -> Option<String> {
                     name: mention_names(&mention.id),
                 })
                 .collect();
-            let body = markup::plain(text, &mentions);
+            let body = markup::source(text, &mentions);
             let mut row = message_copy_row(message, body, Vec::new(), &names_or, &mention_names);
             // Content without a transcript marker still needs a useful label.
             if row.body.is_empty() && row.marker.is_none() {
@@ -6064,6 +6064,7 @@ fn message_copy_row(
     crate::transcript::Row {
         header: format!("[{}] {}: ", crate::util::copy_stamp(message.timestamp), who),
         body,
+        source: None,
         placements,
         marker,
         reactions,
@@ -9006,14 +9007,16 @@ fn context_menu(
         )
     {
         let mentions = mentions_of(view, message);
-        let whole = markup::plain(&text, &mentions);
+        let shown = markup::plain(&text, &mentions);
         // Words selected in this message before the right-click are what the
         // reader means to copy (#1462).
         let selected = ui
             .ctx()
             .data(|data| data.get_temp::<String>(context_selection_id(ui.layer_id().id)))
-            .filter(|selected| whole.contains(selected.as_str()));
-        actions.push(Action::CopyText(selected.unwrap_or(whole)));
+            .filter(|selected| shown.contains(selected.as_str()) && *selected != shown);
+        actions.push(Action::CopyText(
+            selected.unwrap_or_else(|| markup::source(&text, &mentions)),
+        ));
     }
     let age = view.now - message.timestamp;
     let editable = message.from_me && message.content.editable_text().is_some();
@@ -9507,7 +9510,7 @@ pub(crate) fn copy_key_action(
 ) -> Option<Action> {
     if let Some(text) = copyable_text(&message.content) {
         let mentions = mentions_named(message, mention_names);
-        return Some(Action::CopyText(markup::plain(&text, &mentions)));
+        return Some(Action::CopyText(markup::source(&text, &mentions)));
     }
     match &message.content {
         Content::Image { media, .. } => media.path.clone().map(Action::CopyImage),
@@ -11335,17 +11338,25 @@ fn rich_body(
         // Span the card width and keep the text left-aligned in own bubbles.
         allocation.x = allocation.x.max(span);
     }
+    let selection_alive = ui.input(|input| input.pointer.primary_down())
+        || ui
+            .ctx()
+            .plugin_opt::<egui::text_selection::LabelSelectionState>()
+            .is_some_and(|plugin| plugin.lock().has_selection());
     // Register the body for transcript formatting when copying across messages.
     if let Some(copy_rows) = view.copy_rows {
+        let mut row = transcript_row(
+            view,
+            message,
+            laid.galley.text().to_owned(),
+            laid.placements().to_vec(),
+        );
+        // Only a selection can be copied from here.
+        row.source = selection_alive.then(|| markup::source(text, &mentions));
         copy_rows
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(transcript_row(
-                view,
-                message,
-                laid.galley.text().to_owned(),
-                laid.placements().to_vec(),
-            ));
+            .push(row);
     }
     // Click links and drag to select text.
     // Text selection and web links do not need a sequential Tab stop.
@@ -11447,11 +11458,6 @@ fn rich_body(
     // Keep off-screen selected bodies registered so scrolling does not lose
     // the selection anchor or omit copied text.
     let visible = ui.is_rect_visible(rect);
-    let selection_alive = ui.input(|input| input.pointer.primary_down())
-        || ui
-            .ctx()
-            .plugin_opt::<egui::text_selection::LabelSelectionState>()
-            .is_some_and(|plugin| plugin.lock().has_selection());
     let origin = if rtl && inline.is_none() {
         pos2(rect.right() - size.x, rect.top())
     } else {

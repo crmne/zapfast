@@ -13362,7 +13362,7 @@ mod tests {
         assert_eq!(copied.len(), 1, "one clipboard write per copy command");
         let text = &copied[0];
         assert!(text.starts_with('['), "uses transcript sharing headers");
-        assert!(text.contains("First 👨‍👩‍👧‍👦\nsecond line\n["), "{text}");
+        assert!(text.contains("*First* 👨‍👩‍👧‍👦\nsecond line\n["), "{text}");
         assert!(text.ends_with("Last café 🇹🇷"), "{text}");
         assert!(
             !text.contains("message number"),
@@ -13452,7 +13452,7 @@ mod tests {
         let copied = copied_text(&mut app, &ctx, egui::Event::Copy);
         assert_eq!(copied.len(), 1);
         assert!(
-            copied[0].contains("[document: Notes on the Engine.pdf] Notes for @Ada Lovelace 🎉"),
+            copied[0].contains("[document: Notes on the Engine.pdf] *Notes* for @Ada Lovelace 🎉"),
             "{}",
             copied[0]
         );

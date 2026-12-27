@@ -934,7 +934,9 @@ even if some have scrolled off-screen. Attachments contribute a text label and
 any caption; their files are not copied. Copying keeps the selection open.
 
 **Copy text** in a message's right-click menu copies the whole message, or only
-the words you had selected in it.
+the words you had selected in it. A whole message is copied with the marks it
+was written with, such as `*bold*` or `- item`, so it keeps its formatting when
+you paste it into another chat.
 
 On Wayland, copied text stays on the clipboard after the window closes to the
 tray, so it can be pasted into other apps while ZapFast keeps running in the
