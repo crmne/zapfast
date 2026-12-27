@@ -2565,6 +2565,7 @@ fn info_sample(app: &mut App, chat: &str, view: InfoView) {
     app.info = Some(InfoPanel {
         chat: chat.to_owned(),
         view,
+        back_to: None,
     });
     app.set_info_media(ChatMedia::collect(
         chat.to_owned(),
@@ -15921,6 +15922,95 @@ mod tests {
                     .unwrap()
             };
             assert_eq!(listed(&ctx), LARGE_GROUP, "{size:?}: everyone");
+        }
+    }
+
+    /// A member opened from the Members page leads back to it, with the search
+    /// as it was, by the header's button or Escape; the group's own overview
+    /// still closes the panel.
+    #[test]
+    fn a_member_opened_from_the_members_page_goes_back_to_it() {
+        use crate::ui::focus::{Stop, control};
+        use crate::ui::info::member_row_id;
+        // Beside the chat, and as a page over it.
+        for size in [(1280.0, 800.0), (600.0, 700.0)] {
+            let mut app = app();
+            apply_flags(&mut app, Some("group-members"));
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            app.info_member_search = "jonas".into();
+            for _ in 0..3 {
+                info_frame(&mut app, &ctx, size, Vec::new());
+            }
+            let shown = |app: &App| app.info.clone().map(|info| (info.chat, info.view));
+            let members = Some((FAMILY.to_owned(), InfoView::Members));
+            let jonas = Some((JONAS.to_owned(), InfoView::Overview));
+            let open_jonas = |app: &mut App| {
+                let row = ctx
+                    .data(|data| data.get_temp::<egui::Rect>(member_row_id(JONAS)))
+                    .expect("the member's row");
+                info_click(app, &ctx, size, row.center());
+                info_frame(app, &ctx, size, Vec::new());
+            };
+            let press_header = |app: &mut App| {
+                let button = control(&ctx, Stop::InfoClose).expect("the header's button");
+                let at = ctx.read_response(button).unwrap().rect.center();
+                info_click(app, &ctx, size, at);
+            };
+
+            open_jonas(&mut app);
+            assert_eq!(shown(&app), jonas, "{size:?}");
+            press_header(&mut app);
+            assert_eq!(shown(&app), members, "{size:?}: the button goes back");
+            assert_eq!(app.info_member_search, "jonas", "{size:?}");
+
+            open_jonas(&mut app);
+            assert_eq!(shown(&app), jonas, "{size:?}");
+            let escape = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            info_frame(&mut app, &ctx, size, vec![escape]);
+            info_frame(&mut app, &ctx, size, Vec::new());
+            assert_eq!(shown(&app), members, "{size:?}: and so does Escape");
+            assert_eq!(app.info_member_search, "jonas", "{size:?}");
+
+            // A name clicked in the conversation did not come from the list,
+            // whether the list or that same person is in the panel.
+            use crate::model::Action;
+            for from_list in [false, true] {
+                if from_list {
+                    open_jonas(&mut app);
+                }
+                app.actions.push(Action::OpenInfo(JONAS.to_owned()));
+                for _ in 0..2 {
+                    info_frame(&mut app, &ctx, size, Vec::new());
+                }
+                assert_eq!(shown(&app), jonas, "{size:?}");
+                press_header(&mut app);
+                assert_eq!(shown(&app), None, "{size:?}: from the chat, it closes");
+                app.actions.extend([
+                    Action::OpenInfo(FAMILY.to_owned()),
+                    Action::ShowInfo(InfoView::Members),
+                ]);
+                info_frame(&mut app, &ctx, size, Vec::new());
+                app.info_member_search = "jonas".into();
+                for _ in 0..2 {
+                    info_frame(&mut app, &ctx, size, Vec::new());
+                }
+            }
+
+            press_header(&mut app);
+            assert_eq!(
+                shown(&app),
+                Some((FAMILY.to_owned(), InfoView::Overview)),
+                "{size:?}"
+            );
+            press_header(&mut app);
+            assert_eq!(shown(&app), None, "{size:?}: the group's overview closes");
         }
     }
 

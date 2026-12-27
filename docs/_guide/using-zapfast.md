@@ -1157,7 +1157,8 @@ accept an incoming invitation. Once an invitation expires, the card says
 
 A group's details list its first ten members; when it has more, **View all**
 opens a page with every member and a search by name or number. Click a
-member to see their details.
+member to see their details; from there, the back arrow or Escape returns to
+that page with your search still in it.
 
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
