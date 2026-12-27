@@ -1549,6 +1549,7 @@ pub async fn run(
         chat_export: chat_export::State::default(),
         older_serial: 0,
         late_older: VecDeque::new(),
+        cleared_overflow: HashMap::new(),
         older_ids_match: false,
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
@@ -2148,6 +2149,9 @@ struct Worker {
     /// first and bounded. A late answer is matched to one of these instead of
     /// being taken for a newer request of the same chat.
     late_older: VecDeque<LateOlder>,
+    /// Evicting a cleared request can discard its id, but not its place
+    /// among ambiguous answers. Keep just one count per affected chat.
+    cleared_overflow: HashMap<ChatId, usize>,
     /// Whether an answer has carried the id of the request it answers. Until
     /// one has, an answer with an unknown id is still matched by its chat.
     older_ids_match: bool,
@@ -2490,6 +2494,8 @@ enum AnswerOwner {
     Pending,
     /// A retired request, by its place in `late_older`.
     Late(usize),
+    /// An untagged reply that could predate a clear.
+    PossiblyCleared,
     /// No request here asked for it.
     Unclaimed,
 }
@@ -5924,6 +5930,7 @@ impl Worker {
         self.poll_history = Default::default();
         self.prefetch.reset_session();
         self.late_older.clear();
+        self.cleared_overflow.clear();
         self.older_ids_match = false;
         self.forward_queue = None;
         self.pending_older.clear();
@@ -8324,6 +8331,26 @@ impl Worker {
                         outcome,
                     });
                 }
+                AnswerOwner::PossiblyCleared => {
+                    // A filtered pre-clear page cannot end a new run. But
+                    // surviving rows may be the new request's only answer.
+                    // Display them from its own anchor and let a tagged
+                    // answer take precedence until its deadline.
+                    if count > 0
+                        && let Some(pending) = self.pending_older.get_mut(&chat)
+                    {
+                        pending.fallback_more = Some(more);
+                        if pending.purpose != HistoryPurpose::Prefetch {
+                            let before = pending.before.clone();
+                            self.show_older_page(&chat, before, count);
+                        }
+                        self.emit(Event::OlderFetched {
+                            chat,
+                            more: true,
+                            outcome: OlderOutcome::Silent,
+                        });
+                    }
+                }
                 AnswerOwner::Late(index) => {
                     if let Some(late) = self.late_older.remove(index) {
                         // Even a silent end marker would stop a fresh recovery.
@@ -8397,14 +8424,22 @@ impl Worker {
                 };
             }
         }
-        // A pre-clear batch may have been filtered down to zero rows.
-        // Never count it as an answer, even at a new request's deadline.
+        // Exact ids take priority. Otherwise consume one outstanding
+        // pre-clear answer, including any displaced from the bounded queue.
+        if let Some(remaining) = self.cleared_overflow.get_mut(chat) {
+            *remaining -= 1;
+            if *remaining == 0 {
+                self.cleared_overflow.remove(chat);
+            }
+            return AnswerOwner::PossiblyCleared;
+        }
         if let Some(index) = self
             .late_older
             .iter()
             .position(|late| late.chat == chat && late.cleared)
         {
-            return AnswerOwner::Late(index);
+            self.late_older.remove(index);
+            return AnswerOwner::PossiblyCleared;
         }
         if let Some(pending) = self.pending_older.get_mut(chat) {
             // Without a matching id, give an earlier foreground request the
@@ -8457,12 +8492,14 @@ impl Worker {
     /// Keep its place in the bounded reply queue without retaining an
     /// anchor into the cleared transcript.
     fn retire_chat_history(&mut self, chat: &str) {
-        if let Some(request) = self.pending_older.remove(chat) {
-            self.remember_late(chat.to_owned(), request);
-        }
+        // Mark predecessors before inserting the pending request, which
+        // may itself evict one of them.
         for late in self.late_older.iter_mut().filter(|late| late.chat == chat) {
             late.cleared = true;
             late.before = Default::default();
+        }
+        if let Some(request) = self.pending_older.remove(chat) {
+            self.remember_retired(chat.to_owned(), request, true);
         }
         self.older_timeouts.remove(chat);
         self.prefetch.forget_chat(chat);
@@ -8470,13 +8507,24 @@ impl Worker {
 
     /// Remembers a retired request in case its answer still comes.
     fn remember_late(&mut self, chat: ChatId, request: OlderRequest) {
-        if self.late_older.len() >= LATE_OLDER_LIMIT {
-            self.late_older.pop_front();
+        self.remember_retired(chat, request, false);
+    }
+
+    fn remember_retired(&mut self, chat: ChatId, request: OlderRequest, cleared: bool) {
+        if self.late_older.len() >= LATE_OLDER_LIMIT
+            && let Some(evicted) = self.late_older.pop_front()
+            && evicted.cleared
+        {
+            *self.cleared_overflow.entry(evicted.chat).or_default() += 1;
         }
         self.late_older.push_back(LateOlder {
             chat,
-            cleared: false,
-            before: request.before,
+            cleared,
+            before: if cleared {
+                Default::default()
+            } else {
+                request.before
+            },
             serial: request.serial,
             purpose: request.purpose,
             request: request.request,
@@ -25572,6 +25620,7 @@ mod receipt_tests {
             chat_export: chat_export::State::default(),
             older_serial: 0,
             late_older: VecDeque::new(),
+            cleared_overflow: HashMap::new(),
             older_ids_match: false,
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
@@ -34555,6 +34604,78 @@ mod older_history_tests {
             worker.answer_older(vec![(CHAT.into(), 1, Some(true))], session.map(|_| "fresh"));
             assert_eq!(silences(&drain(&events)), [false]);
         }
+    }
+
+    #[test]
+    fn a_new_untagged_page_survives_a_missing_pre_clear_answer() {
+        for purpose in [HistoryPurpose::Recovery, HistoryPurpose::Repair] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            worker.apply_history(chat_removal_tests::history(CHAT, &[50, 100, 200]), false);
+            asked(&mut worker, true, false, 1, Some("old"));
+            assert!(worker.empty_chat(CHAT, 50, false, true));
+            asked(&mut worker, true, false, 2, Some("fresh"));
+            let pending = worker.pending_older.get_mut(CHAT).unwrap();
+            pending.purpose = purpose;
+            let timestamp = if purpose == HistoryPurpose::Repair {
+                pending.before = (200, "m200".into());
+                150
+            } else {
+                75
+            };
+            let filed =
+                worker.apply_history(chat_removal_tests::history(CHAT, &[timestamp]), false);
+            drain(&events);
+            worker.answer_older(filed, None);
+            let shown = drain(&events);
+            assert_eq!(silences(&shown), [true]);
+            assert!(shown.iter().any(|event| matches!(event,
+                Event::Messages { messages, older: true, .. }
+                if messages.iter().any(|m| m.timestamp == timestamp))));
+            worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+            worker.expire_older_requests();
+            assert!(matches!(
+                drain(&events).as_slice(),
+                [Event::OlderFetched {
+                    outcome: OlderOutcome::DeliveredAtDeadline,
+                    ..
+                }]
+            ));
+        }
+    }
+
+    #[test]
+    fn clearing_a_full_queue_counts_the_predecessor_it_displaces() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        for serial in 0..LATE_OLDER_LIMIT {
+            asked(&mut worker, true, false, serial as u64, Some("expired"));
+            let request = worker.pending_older.remove(CHAT).unwrap();
+            worker.remember_late(CHAT.into(), request);
+        }
+        asked(&mut worker, true, false, 100, Some("pending"));
+        worker.retire_chat_history(CHAT);
+        assert_eq!(worker.cleared_overflow[CHAT], 1);
+        assert!(worker.late_older.iter().all(|late| late.cleared));
+    }
+
+    #[test]
+    fn cleared_answers_remain_protected_after_the_late_queue_fills() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        asked(&mut worker, true, false, 1, Some("old"));
+        worker.retire_chat_history(CHAT);
+        for serial in 0..LATE_OLDER_LIMIT {
+            asked(&mut worker, true, false, serial as u64 + 2, Some("other"));
+            let request = worker.pending_older.remove(CHAT).unwrap();
+            worker.remember_late("other".into(), request);
+            worker.retire_chat_history("other");
+        }
+        assert!(worker.late_older.iter().all(|late| late.chat != CHAT));
+        asked(&mut worker, true, false, 100, Some("fresh"));
+        worker.answer_older(vec![(CHAT.into(), 0, Some(false))], None);
+        assert!(drain(&events).is_empty());
+        assert_eq!(worker.pending_older[CHAT].serial, 100);
+        assert!(!worker.cleared_overflow.contains_key(CHAT));
+        worker.answer_older(vec![(CHAT.into(), 1, Some(true))], None);
+        assert_eq!(silences(&drain(&events)), [false]);
     }
 
     #[test]
