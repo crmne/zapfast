@@ -5042,10 +5042,14 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 apply_flags(app, Some("forward"));
                 app.locale = crate::i18n::Locale::PortugueseBrazil;
             }
-            "view-once" | "view-once-off" => {
-                let (photo, _) = sample_files(app);
-                app.stage(crate::app::Pending::File(photo));
-                app.pending_view_once = part == "view-once";
+            "view-once" | "view-once-off" | "view-once-video" => {
+                let file = if part == "view-once-video" {
+                    stock::save(&app.dirs.media_cache_dir(), "demo-video.mp4", stock::VIDEO)
+                } else {
+                    sample_files(app).0
+                };
+                app.stage(crate::app::Pending::File(file));
+                app.pending_view_once = part != "view-once-off";
                 app.composer = "One moment, just for you.".into();
             }
             "staged-large" => {
@@ -12546,6 +12550,8 @@ mod tests {
             "view-once-off",
             "view-once",
             "view-once,light",
+            "view-once-video",
+            "view-once-video,light",
             "attachment-draft-away",
             "attachment-draft-return",
             "crop",
@@ -18373,6 +18379,34 @@ mod tests {
     }
 
     #[test]
+    fn a_video_offers_view_once_and_sends_it() {
+        use crate::ui::focus::{Stop, control};
+        let mut app = app();
+        apply_flags(&mut app, Some("view-once-video"));
+        app.pending_view_once = false;
+        app.backend.record_demo_commands();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+
+        press_labelled(&mut app, &ctx, "View once", egui::accesskit::Role::CheckBox);
+        assert!(app.pending_view_once);
+        app.backend.take_demo_commands();
+        press_labelled(&mut app, &ctx, "Send", egui::accesskit::Role::Button);
+        assert!(
+            app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|command| matches!(command,
+            crate::backend::Command::SendFiles { paths, documents: false, view_once: true, .. }
+                if paths.len() == 1 && paths[0].ends_with("demo-video.mp4")))
+        );
+        assert!(!app.pending_view_once);
+        assert!(control(&ctx, Stop::ViewOnce).is_none());
+    }
+
+    #[test]
     fn view_once_photo_toggle_supports_click_keyboard_and_send() {
         use crate::ui::focus::{Stop, control};
         let mut app = app();
@@ -18417,9 +18451,9 @@ mod tests {
 
     /// View-once stays beside the caption while Send fits in the strip, in both themes and narrow layouts.
     #[test]
-    fn view_once_photo_control_fits_the_caption_in_both_themes_and_narrow_windows() {
+    fn view_once_control_fits_the_caption_in_both_themes_and_narrow_windows() {
         use crate::ui::focus::{Stop, control};
-        for page in ["view-once", "view-once,light"] {
+        for page in ["view-once", "view-once,light", "view-once-video"] {
             for width in [380.0, 640.0, 1180.0] {
                 let mut app = app();
                 apply_flags(&mut app, Some(page));
@@ -18487,7 +18521,14 @@ mod tests {
     #[test]
     fn view_once_toggle_is_hidden_for_documents_batches_and_edits() {
         use crate::ui::focus::{Stop, control};
-        for kind in ["document", "batch", "video", "edit"] {
+        for kind in [
+            "document",
+            "batch",
+            "video document",
+            "video as a file",
+            "gif",
+            "edit",
+        ] {
             let mut app = app();
             apply_flags(&mut app, Some("view-once-off"));
             let path = match &app.pending[0].item {
@@ -18496,8 +18537,14 @@ mod tests {
             };
             match kind {
                 "document" => app.pending[0].item = crate::app::Pending::Document(path),
-                "video" => {
-                    app.pending[0].item = crate::app::Pending::File("/fixture/clip.mp4".into())
+                "video document" => {
+                    app.pending[0].item = crate::app::Pending::Document("/fixture/clip.mp4".into())
+                }
+                "video as a file" => {
+                    app.pending[0].item = crate::app::Pending::File("/fixture/clip.mov".into())
+                }
+                "gif" => {
+                    app.pending[0].item = crate::app::Pending::File("/fixture/clip.gif".into())
                 }
                 "batch" => {
                     app.stage(crate::app::Pending::File(path));

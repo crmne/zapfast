@@ -14,8 +14,9 @@ use crate::i18n::Locale;
 use crate::image_preview::PreviewState;
 use crate::model::{
     AccountId, Action, Chat, ChatFilter, ChatId, ChatMedia, Contact, Content, Delivery, Dialog,
-    Gif, GifError, InfoPanel, InfoView, Label, Media, MediaState, MembersReturn, Message, Page,
-    PickerTab, Scroll, SidebarDisplayMode, StickerPack, StickerShelf, Toast, ToastKind,
+    Gif, GifError, InfoPanel, InfoView, Label, Media, MediaState, MembersReturn, Message,
+    OnceMedia, Page, PickerTab, Scroll, SidebarDisplayMode, StickerPack, StickerShelf, Toast,
+    ToastKind,
 };
 use crate::nav::{History, Location};
 use crate::paths::AppDirs;
@@ -1431,20 +1432,21 @@ impl App {
         }
     }
 
-    /// Whether exactly one staged photo can be sent with WhatsApp's view-once
-    /// restriction. Documents and batches cannot carry this option.
+    /// What the one staged photo or video would go as with WhatsApp's
+    /// view-once restriction. Documents and batches cannot carry it.
+    pub(crate) fn pending_view_once_media(&self) -> Option<OnceMedia> {
+        match self.pending.as_slice() {
+            [staged] => match &staged.item {
+                Pending::Picture { .. } => Some(OnceMedia::Photo),
+                Pending::File(path) => Pending::view_once_media(path),
+                Pending::Document(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn pending_supports_view_once(&self) -> bool {
-        matches!(
-            self.pending.as_slice(),
-            [Staged {
-                item: Pending::Picture { .. },
-                ..
-            }]
-        ) || matches!(
-            self.pending.as_slice(),
-            [Staged { item: Pending::File(path), .. }]
-                if Pending::is_view_once_photo_file(path)
-        )
+        self.pending_view_once_media().is_some()
     }
 
     fn set_pending_view_once(&mut self, view_once: bool) {
@@ -1517,11 +1519,14 @@ impl Pending {
             .is_some_and(|mime| mime.type_() == "image")
     }
 
-    /// Whether this file can be decoded and sent as a WhatsApp view-once photo.
-    pub fn is_view_once_photo_file(path: &std::path::Path) -> bool {
-        mime_guess2::from_path(path)
-            .first_raw()
-            .is_some_and(|mime| matches!(mime, "image/jpeg" | "image/png" | "image/webp"))
+    /// The view-once media this file can be sent as: a photo it can be decoded
+    /// to, or a video that goes as a video message rather than as a document.
+    pub fn view_once_media(path: &std::path::Path) -> Option<OnceMedia> {
+        match mime_guess2::from_path(path).first_raw()? {
+            "image/jpeg" | "image/png" | "image/webp" => Some(OnceMedia::Photo),
+            mime if crate::backend::whatsapp_video_mime(mime) => Some(OnceMedia::Video),
+            _ => None,
+        }
     }
 }
 
@@ -7757,7 +7762,7 @@ impl App {
             ),
             Refusal::UnsupportedViewOnce => crate::i18n::gettext(
                 self.locale,
-                "Not sent: view-once mode is available for one photo at a time.",
+                "Not sent: view-once mode is available for one photo or video at a time.",
             ),
         };
         self.toast_error(message.into_owned());
@@ -8955,7 +8960,7 @@ impl App {
         let refusal = if self.pending_view_once && !self.pending_supports_view_once() {
             Some(crate::i18n::gettext(
                 self.locale,
-                "Not sent: view-once mode is available for one photo at a time.",
+                "Not sent: view-once mode is available for one photo or video at a time.",
             ))
         } else if self
             .pending
@@ -28943,26 +28948,76 @@ mod tests {
     }
 
     #[test]
-    fn one_supported_photo_file_can_be_sent_view_once() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
-        let chat = "fixture@s.whatsapp.net";
-        app.chats.push(Chat::new(chat.into(), "Fixture".into()));
-        app.open_chat(chat.into());
-        app.stage(Pending::File("photo.png".into()));
-        assert!(app.pending_supports_view_once());
-        let ctx = egui::Context::default();
-        app.apply(Action::SetPendingViewOnce(true), &ctx);
+    fn one_supported_photo_or_video_file_can_be_sent_view_once() {
+        for (file, kind) in [
+            ("photo.png", OnceMedia::Photo),
+            ("clip.mp4", OnceMedia::Video),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
+            let chat = "fixture@s.whatsapp.net";
+            app.chats.push(Chat::new(chat.into(), "Fixture".into()));
+            app.open_chat(chat.into());
+            app.stage(Pending::File(file.into()));
+            assert_eq!(app.pending_view_once_media(), Some(kind));
+            let ctx = egui::Context::default();
+            app.apply(Action::SetPendingViewOnce(true), &ctx);
 
-        let (backend, mut commands) = Backend::recording();
-        app.backend = backend;
-        let account = app.account().id.clone();
-        app.send_pending(account, chat.into(), String::new(), Vec::new());
-        assert!(
-            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(command,
-            Command::SendFiles { paths, documents: false, view_once: true, .. }
-                if paths == [PathBuf::from("photo.png")]))
-        );
+            let (backend, mut commands) = Backend::recording();
+            app.backend = backend;
+            let account = app.account().id.clone();
+            app.send_pending(account, chat.into(), "Caption".into(), Vec::new());
+            assert!(
+                std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(command,
+                Command::SendFiles { paths, documents: false, view_once: true, caption: Some(caption), .. }
+                    if paths == [PathBuf::from(file)] && caption == "Caption")),
+                "{file}"
+            );
+            assert!(!app.pending_view_once);
+        }
+    }
+
+    /// A video beside another attachment, or one that goes as a file, cannot
+    /// be view once, and is not sent as an ordinary one instead.
+    #[test]
+    fn a_video_with_other_attachments_or_as_a_file_is_not_sent_view_once() {
+        for items in [
+            vec![
+                Pending::File("clip.mp4".into()),
+                Pending::File("photo.png".into()),
+            ],
+            vec![
+                Pending::File("clip.mp4".into()),
+                Pending::File("second.mp4".into()),
+            ],
+            vec![Pending::Document("clip.mp4".into())],
+            vec![Pending::File("clip.mov".into())],
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
+            let chat = "fixture@s.whatsapp.net";
+            app.chats.push(Chat::new(chat.into(), "Fixture".into()));
+            app.open_chat(chat.into());
+            let staged = items.len();
+            for item in items {
+                app.stage(item);
+            }
+            assert_eq!(app.pending_view_once_media(), None);
+            app.apply(Action::SetPendingViewOnce(true), &egui::Context::default());
+            assert!(!app.pending_view_once);
+
+            // Left on from before the attachments changed.
+            app.pending_view_once = true;
+            let (backend, mut commands) = Backend::recording();
+            app.backend = backend;
+            app.send_pending(app.account().id.clone(), chat.into(), "".into(), vec![]);
+            assert!(
+                !std::iter::from_fn(|| commands.try_recv().ok())
+                    .any(|command| matches!(command, Command::SendFiles { .. }))
+            );
+            assert_eq!(app.pending.len(), staged);
+            assert!(app.pending_view_once);
+        }
     }
 
     #[test]
@@ -29073,20 +29128,23 @@ mod tests {
     }
 
     #[test]
-    fn view_once_file_types_match_the_enabled_photo_decoders() {
-        for extension in ["jpg", "jpeg", "png", "webp"] {
-            let path = PathBuf::from(format!("photo.{extension}"));
-            assert!(
-                Pending::is_view_once_photo_file(&path),
-                "{extension} should be eligible"
-            );
-        }
-        for extension in ["bmp", "tif", "tiff", "gif", "avif", "pdf"] {
+    fn view_once_file_types_match_the_photo_decoders_and_video_messages() {
+        for (extension, kind) in [
+            ("jpg", OnceMedia::Photo),
+            ("jpeg", OnceMedia::Photo),
+            ("png", OnceMedia::Photo),
+            ("webp", OnceMedia::Photo),
+            ("mp4", OnceMedia::Video),
+            ("MP4", OnceMedia::Video),
+        ] {
             let path = PathBuf::from(format!("attachment.{extension}"));
-            assert!(
-                !Pending::is_view_once_photo_file(&path),
-                "{extension} should not be eligible"
-            );
+            assert_eq!(Pending::view_once_media(&path), Some(kind), "{extension}");
+        }
+        for extension in [
+            "bmp", "tif", "tiff", "gif", "avif", "pdf", "mov", "webm", "mkv", "avi", "mp3",
+        ] {
+            let path = PathBuf::from(format!("attachment.{extension}"));
+            assert_eq!(Pending::view_once_media(&path), None, "{extension}");
         }
     }
 

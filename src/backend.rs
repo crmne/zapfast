@@ -23,6 +23,7 @@ pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
+pub(crate) use worker::whatsapp_video_mime;
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
@@ -563,7 +564,8 @@ pub enum Command {
         /// Sends every file as a document with its original bytes, instead
         /// of turning pictures, videos and audio into media messages.
         documents: bool,
-        /// Sends the one supported photo as a WhatsApp view-once message.
+        /// Sends the one supported photo or video as a WhatsApp view-once
+        /// message.
         view_once: bool,
         caption: Option<String>,
         mentions: Vec<String>,
@@ -2113,7 +2115,7 @@ pub enum Refusal {
     /// message is quoted from its row, without one). Sending anyway
     /// would deliver the reply without its quote.
     QuoteUnavailable,
-    /// View-once sends must be one photo, not a document or batch.
+    /// View-once sends must be one photo or video, not a document or batch.
     UnsupportedViewOnce,
 }
 

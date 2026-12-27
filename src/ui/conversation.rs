@@ -17825,8 +17825,8 @@ mod reaction_tests {
     }
 }
 
-/// A photo's view-once choice stays beside its caption and Send, with the
-/// same dashed-circle mark as on the phone. Its state is exposed to readers
+/// A photo's or video's view-once choice stays beside its caption and Send,
+/// with the same dashed-circle mark as on the phone. Its state is exposed to readers
 /// and keyboard users as a checkbox, even though it is drawn as an icon.
 fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
     let palette = app.palette;
@@ -17864,10 +17864,23 @@ fn view_once_button(app: &App, ui: &mut egui::Ui) -> egui::Response {
         };
         theme::paint_icon(ui, Icon::ViewOnce, rect, 24.0, color);
     }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .bidi_hover_text(crate::i18n::gettext(
+    use crate::model::OnceMedia;
+    let hint = match app.pending_view_once_media() {
+        Some(OnceMedia::Photo) => crate::i18n::gettext(
             app.locale,
             "The recipient can open this photo only once, on their phone.",
-        ))
+        ),
+        Some(OnceMedia::Video) => crate::i18n::gettext(
+            app.locale,
+            "The recipient can open this video only once, on their phone.",
+        ),
+        // Still on for a draft that other attachments joined.
+        _ => crate::i18n::gettext(
+            app.locale,
+            "View once is available for one photo or video at a time.",
+        ),
+    };
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .bidi_hover_text(hint)
 }

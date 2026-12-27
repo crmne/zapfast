@@ -396,8 +396,8 @@ fn failure_text(locale: crate::i18n::Locale, failure: &str) -> String {
         "Clipboard image data is invalid" => {
             crate::i18n::gettext(locale, "Clipboard image data is invalid")
         }
-        "View once is only available for photos" => {
-            crate::i18n::gettext(locale, "View once is only available for photos")
+        "View once is only available for photos and videos" => {
+            crate::i18n::gettext(locale, "View once is only available for photos and videos")
         }
         "Could not attach the reply context" => {
             crate::i18n::gettext(locale, "Could not attach the reply context")
@@ -14298,7 +14298,7 @@ impl Worker {
                 || paths.len() != 1
                 || !paths
                     .first()
-                    .is_some_and(|path| crate::app::Pending::is_view_once_photo_file(path)))
+                    .is_some_and(|path| crate::app::Pending::view_once_media(path).is_some()))
         {
             self.refuse(
                 chat,
@@ -14387,7 +14387,7 @@ impl Worker {
                         .await?
                     };
                     if view_once {
-                        mark_view_once_photo(&mut prepared)?;
+                        mark_view_once(&mut prepared)?;
                     }
                     if uploading.cancelled() {
                         return Err(UPLOAD_CANCELLED.to_owned());
@@ -14494,7 +14494,7 @@ impl Worker {
                 .map_err(|error| error.to_string())??;
                 let mut prepared = prepare_photo(&client, photo, Some(&uploading)).await?;
                 if view_once {
-                    mark_view_once_photo(&mut prepared)?;
+                    mark_view_once(&mut prepared)?;
                 }
                 if uploading.cancelled() {
                     return Err(UPLOAD_CANCELLED.to_owned());
@@ -15195,20 +15195,22 @@ fn spell_out_content(content: &mut Content, names: &[(String, String)]) {
     }
 }
 
-/// The body inside an audio sticker's wrapper, which carries its own context.
-fn audio_sticker_inner_mut(message: &mut wa::Message) -> Option<&mut wa::Message> {
-    message
-        .audio_sticker_message
-        .as_option_mut()?
-        .message
-        .as_option_mut()
+/// The body inside an audio sticker's or a view-once video's wrapper, which
+/// carries its own context.
+fn wrapped_body_mut(message: &mut wa::Message) -> Option<&mut wa::Message> {
+    let wrapper = if message.audio_sticker_message.is_set() {
+        &mut message.audio_sticker_message
+    } else {
+        &mut message.view_once_message_v2
+    };
+    wrapper.as_option_mut()?.message.as_option_mut()
 }
 
 fn apply_ephemeral_expiration(message: &mut wa::Message, expiration: Option<u32>) -> Option<u32> {
     let expiration = expiration.filter(|expiration| *expiration > 0)?;
-    // An audio sticker's body lives inside a future-proof wrapper, which the
-    // library's own setter does not reach.
-    let set = match audio_sticker_inner_mut(message) {
+    // Neither an audio sticker's nor a view-once video's body is where the
+    // library's own setter looks: it lives inside a future-proof wrapper.
+    let set = match wrapped_body_mut(message) {
         Some(inner) => inner.set_ephemeral_expiration(expiration),
         None => message.set_ephemeral_expiration(expiration),
     };
@@ -17055,7 +17057,7 @@ fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
 /// QuickTime `.mov`, WebM, MKV, AVI) without telling either side, so the
 /// recipient gets nothing (#553). Those go as documents and arrive as the
 /// original file; ZapFast does not transcode.
-fn whatsapp_video_mime(mime: &str) -> bool {
+pub(crate) fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
 }
 
@@ -17606,6 +17608,11 @@ fn quoted_view_once(kind: Option<crate::model::OnceMedia>) -> wa::Message {
             inner.image_message = MessageField::some(image);
         }
     }
+    view_once_wrapped(inner)
+}
+
+/// Puts a view-once body in the wrapper the phone sends it in.
+fn view_once_wrapped(inner: wa::Message) -> wa::Message {
     let mut wrapper = wa::message::FutureProofMessage::default();
     wrapper.message = MessageField::some(inner);
     let mut message = wa::Message::default();
@@ -17624,7 +17631,7 @@ fn attach_quote(
     };
     // An audio sticker's body lives inside a future-proof wrapper, where the
     // quote must be attached.
-    match audio_sticker_inner_mut(message) {
+    match wrapped_body_mut(message) {
         Some(inner) => {
             if !inner.set_context_info(context) {
                 return Err("Could not attach the reply context".to_owned());
@@ -17658,26 +17665,48 @@ fn add_mentions(message: &mut wa::Message, mentions: &[String]) {
     message.set_context_info(context);
 }
 
-/// Marks a prepared photo for WhatsApp's view-once send path. The protocol
-/// library recognizes this field when it builds the outgoing stanza metadata.
-fn mark_view_once_photo(prepared: &mut Prepared) -> Result<(), String> {
-    if !matches!(&prepared.content, Content::Image { .. }) {
-        return Err("View once is only available for photos".to_owned());
-    }
-    let Some(image) = prepared.message.image_message.as_option_mut() else {
-        return Err("View once is only available for photos".to_owned());
+/// Marks a prepared photo or ordinary video for WhatsApp's view-once send
+/// path. The protocol library recognizes this field when it builds the
+/// outgoing stanza metadata; [`file_outbound`] adds a video's wrapper.
+fn mark_view_once(prepared: &mut Prepared) -> Result<(), String> {
+    let flag = match &prepared.content {
+        Content::Image { .. } => prepared
+            .message
+            .image_message
+            .as_option_mut()
+            .map(|image| &mut image.view_once),
+        Content::Video {
+            gif: false,
+            note: false,
+            ..
+        } => prepared
+            .message
+            .video_message
+            .as_option_mut()
+            .map(|video| &mut video.view_once),
+        _ => None,
     };
-    image.view_once = Some(true);
+    *flag.ok_or_else(|| "View once is only available for photos and videos".to_owned())? =
+        Some(true);
     Ok(())
 }
 
-/// Keeps the outgoing photo's thumbnail on the wire, but out of its local archive.
-/// Prepared attachments carry their photo directly in `image_message`.
+/// Keeps outgoing view-once media's thumbnail on the wire, but out of its
+/// local archive.
 fn attachment_archive_raw(message: &wa::Message) -> Vec<u8> {
     if message.is_view_once() {
         let mut archived = message.clone();
-        if let Some(image) = archived.image_message.as_option_mut() {
-            image.jpeg_thumbnail = None;
+        let strip = |body: &mut wa::Message| {
+            if let Some(image) = body.image_message.as_option_mut() {
+                image.jpeg_thumbnail = None;
+            }
+            if let Some(video) = body.video_message.as_option_mut() {
+                video.jpeg_thumbnail = None;
+            }
+        };
+        match wrapped_body_mut(&mut archived) {
+            Some(inner) => strip(inner),
+            None => strip(&mut archived),
         }
         archived.encode_to_vec()
     } else {
@@ -17714,10 +17743,17 @@ pub(super) async fn file_outbound(
     add_mentions(&mut prepared.message, &mentions);
     let id = client.generate_message_id().into_string();
     let mut content = prepared.content;
-    let thumbnail = if prepared.message.is_view_once() {
-        let once = crate::model::OnceMedia::of(&content)
-            .filter(|kind| *kind == crate::model::OnceMedia::Photo)
-            .ok_or_else(|| "View once is only available for photos".to_owned())?;
+    let mut message = prepared.message;
+    let thumbnail = if message.is_view_once() {
+        use crate::model::OnceMedia;
+        let once = OnceMedia::of(&content)
+            .filter(|kind| matches!(kind, OnceMedia::Photo | OnceMedia::Video))
+            .ok_or_else(|| "View once is only available for photos and videos".to_owned())?;
+        // The phone sends these wrapped. A photo goes with the flag alone,
+        // which phones open once as well.
+        if once == OnceMedia::Video {
+            message = view_once_wrapped(message);
+        }
         content = Content::PhoneOnly {
             view_once: true,
             live_location: false,
@@ -17771,7 +17807,7 @@ pub(super) async fn file_outbound(
         forwarded: false,
         thumbnail,
     };
-    Ok((row, prepared.message.encode_to_vec()))
+    Ok((row, message.encode_to_vec()))
 }
 
 /// Decodes a history chunk off the worker thread.
@@ -22891,7 +22927,7 @@ mod tests {
                 file_name: None,
             };
             if view_once {
-                mark_view_once_photo(&mut prepared).unwrap();
+                mark_view_once(&mut prepared).unwrap();
             }
             let (row, raw) = quoted_outbound(
                 &client,
@@ -22964,6 +23000,141 @@ mod tests {
                 Some(vec![1, 2, 3]),
                 "the message sent to WhatsApp must keep its thumbnail"
             );
+        }
+    }
+
+    fn prepared_video(gif: bool, note: bool) -> Prepared {
+        let mut video = wa::message::VideoMessage::default();
+        video.mimetype = Some("video/mp4".into());
+        video.seconds = Some(12);
+        video.jpeg_thumbnail = Some(vec![1, 2, 3]);
+        let mut message = wa::Message::default();
+        message.video_message = MessageField::some(video);
+        Prepared {
+            message,
+            content: Content::Video {
+                caption: None,
+                media: media(Some(&"video/mp4".to_owned()), Some(4), Some(1), Some(1)),
+                seconds: Some(12),
+                gif,
+                note,
+            },
+            thumbnail: Some(vec![1, 2, 3]),
+            bytes: vec![1, 2, 3, 4],
+            mime: "video/mp4".into(),
+            file_name: Some("clip.mp4".into()),
+        }
+    }
+
+    /// A view-once video goes out flagged and in the phone's own wrapper, with
+    /// its caption, mentions, quote and timer inside, and nothing of it is
+    /// kept here.
+    #[tokio::test]
+    async fn an_outgoing_view_once_video_is_wrapped_and_not_kept_here() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            directory.path().join("session.db").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        let client = bot.client();
+        let (mut worker, _events, _commands, _wa) = super::receipt_tests::worker();
+        worker.client = Some(client.clone());
+        let chat = "15551234567@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        worker.archive.set_ephemeral(chat, 86_400, 1).unwrap();
+        let quote = Quoted {
+            chat: None,
+            id: "original".into(),
+            sender: chat.into(),
+            sender_name: Some("Fixture".into()),
+            summary: "Original".into(),
+            labelled: Some(false),
+            mentions: vec![],
+        };
+        let mut context = wa::ContextInfo::default();
+        context.stanza_id = Some(quote.id.clone());
+        context.participant = Some(quote.sender.clone());
+        context.quoted_message = MessageField::some(wa::Message::text("Original"));
+        let cache = directory.path().join("media");
+        let mut prepared = prepared_video(false, false);
+        mark_view_once(&mut prepared).unwrap();
+        let (row, raw) = quoted_outbound(
+            &client,
+            chat,
+            "15550001111@s.whatsapp.net",
+            &cache,
+            prepared,
+            Some("Caption".into()),
+            vec!["15559876543@s.whatsapp.net".into()],
+            Some((context, quote.clone())),
+        )
+        .await
+        .unwrap();
+
+        let placeholder = Content::PhoneOnly {
+            view_once: true,
+            live_location: false,
+            once: Some(crate::model::OnceMedia::Video),
+        };
+        assert_eq!(row.content, placeholder);
+        assert_eq!(row.content.summary(), "View once video");
+        assert_eq!(row.quoted, Some(quote));
+        assert!(row.thumbnail.is_none());
+        assert!(
+            !cache.exists(),
+            "view-once bytes must not be cached locally"
+        );
+
+        let wire = wa::Message::decode_from_slice(&raw).unwrap();
+        assert!(!wire.video_message.is_set());
+        let inner = wire
+            .view_once_message_v2
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .expect("the phone's view-once wrapper");
+        let video = inner.video_message.as_option().unwrap();
+        assert_eq!(video.view_once, Some(true));
+        assert_eq!(video.caption.as_deref(), Some("Caption"));
+        assert_eq!(video.seconds, Some(12));
+        assert_eq!(video.jpeg_thumbnail, Some(vec![1, 2, 3]));
+        let context = video.context_info.as_option().unwrap();
+        assert_eq!(
+            context.mentioned_jid,
+            ["15559876543@s.whatsapp.net".to_owned()]
+        );
+        assert_eq!(context.stanza_id.as_deref(), Some("original"));
+        // The copy another of our devices gets reads the same way.
+        assert_eq!(classify(&wire), Some(placeholder.clone()));
+
+        let id = row.id.clone();
+        worker.outbound(row.chat.clone(), row, raw, None);
+        assert_eq!(
+            worker.archive.message(chat, &id).unwrap().unwrap().content,
+            placeholder
+        );
+        let archived =
+            wa::Message::decode_from_slice(&worker.archive.raw(chat, &id).unwrap().unwrap())
+                .unwrap();
+        let mut expected = wire.clone();
+        let video = wrapped_body_mut(&mut expected)
+            .and_then(|inner| inner.video_message.as_option_mut())
+            .unwrap();
+        video.jpeg_thumbnail = None;
+        video.context_info.as_option_mut().unwrap().expiration = Some(86_400);
+        assert_eq!(archived, expected);
+    }
+
+    #[test]
+    fn a_gif_or_round_video_cannot_be_marked_view_once() {
+        for (gif, note) in [(true, false), (false, true)] {
+            let mut prepared = prepared_video(gif, note);
+            assert_eq!(
+                mark_view_once(&mut prepared),
+                Err("View once is only available for photos and videos".to_owned())
+            );
+            assert!(!prepared.message.is_view_once());
         }
     }
 
@@ -31157,8 +31328,24 @@ mod receipt_tests {
                 false,
                 Refusal::UnsupportedViewOnce,
             ),
+            (vec![PathBuf::from("clip.mp4")], false, Refusal::Offline),
             (
                 vec![PathBuf::from("clip.mp4")],
+                true,
+                Refusal::UnsupportedViewOnce,
+            ),
+            (
+                vec![PathBuf::from("clip.mp4"), PathBuf::from("photo.png")],
+                false,
+                Refusal::UnsupportedViewOnce,
+            ),
+            (
+                vec![PathBuf::from("clip.mov")],
+                false,
+                Refusal::UnsupportedViewOnce,
+            ),
+            (
+                vec![PathBuf::from("animation.gif")],
                 false,
                 Refusal::UnsupportedViewOnce,
             ),

@@ -358,13 +358,15 @@ press Escape to remove all staged files. If emoji or mention suggestions are
 open, Escape closes those first. Press Escape again to remove the files. Any
 text, mentions and reply quote stay in the composer.
 
-With exactly one supported photo (JPEG, PNG, or WebP) staged, select
-the **View once** icon (a 1 inside a dashed circle) beside the caption. It lights
-up when enabled, and sends the photo as a WhatsApp view-once message. You can still
-add a caption. The sent message appears as a view-once placeholder in ZapFast;
-the recipient opens it on their phone. You can reply to a view-once message
-like any other. This option is not available for
-documents or batches of attachments.
+With exactly one supported photo (JPEG, PNG, or WebP) or one MP4 video staged,
+select the **View once** icon (a 1 inside a dashed circle) beside the caption. It
+lights up when enabled, and sends the photo or video as a WhatsApp view-once
+message. You can still add a caption. The sent message appears as a view-once
+placeholder in ZapFast; the recipient opens it on their phone. You can reply to
+a view-once message like any other. This option is not available for GIFs,
+documents, videos in other formats (which go as documents), or batches of
+attachments. **Development builds** can send videos this way; 0.23.0-beta.2 and
+earlier send only photos.
 If you add more attachments, or a refused send returns to a draft with other
 attachments, remove the extras or turn off **View once** before sending.
 ZapFast keeps this choice until you switch it off, send, or clear the draft.
