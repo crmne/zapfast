@@ -14746,6 +14746,10 @@ mod tests {
                 render(&mut app, &ctx);
             }
         }
+        // The frames above can take a busy machine longer than a notice stays.
+        for toast in &mut app.toasts {
+            toast.created = std::time::Instant::now();
+        }
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
