@@ -1550,6 +1550,7 @@ pub async fn run(
         older_serial: 0,
         late_older: VecDeque::new(),
         cleared_older: BTreeMap::new(),
+        expired_clears: HashSet::new(),
         older_ids_match: false,
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
@@ -2152,6 +2153,9 @@ struct Worker {
     /// Keep identities across a clear only through the send and answer
     /// windows. Untagged replies consume the oldest serial first.
     cleared_older: BTreeMap<u64, ClearedOlder>,
+    /// After the id window closes, coalesce unanswered clears to one
+    /// ambiguous turn per chat. Exact matches still take priority.
+    expired_clears: HashSet<ChatId>,
     /// Whether an answer has carried the id of the request it answers. Until
     /// one has, an answer with an unknown id is still matched by its chat.
     older_ids_match: bool,
@@ -5942,6 +5946,7 @@ impl Worker {
         self.prefetch.reset_session();
         self.late_older.clear();
         self.cleared_older.clear();
+        self.expired_clears.clear();
         self.older_ids_match = false;
         self.forward_queue = None;
         self.pending_older.clear();
@@ -8352,13 +8357,17 @@ impl Worker {
                     let Some(pending) = self.pending_older.get_mut(&chat) else {
                         continue;
                     };
-                    if count == 0 || pending.purpose == HistoryPurpose::Prefetch {
+                    if count == 0 {
                         pending.defer_until_deadline = true;
                         continue;
                     }
                     pending.fallback_more = Some(more);
-                    let before = pending.before.clone();
-                    self.show_older_page(&chat, before, count);
+                    if pending.purpose == HistoryPurpose::Prefetch {
+                        pending.defer_until_deadline = true;
+                    } else {
+                        let before = pending.before.clone();
+                        self.show_older_page(&chat, before, count);
+                    }
                     self.emit(Event::OlderFetched {
                         chat,
                         more: true,
@@ -8445,6 +8454,9 @@ impl Worker {
         }
         if let Some((&serial, _)) = self.cleared_older.iter().find(|(_, old)| old.chat == chat) {
             self.cleared_older.remove(&serial);
+            return AnswerOwner::PossiblyCleared;
+        }
+        if self.expired_clears.remove(chat) {
             return AnswerOwner::PossiblyCleared;
         }
         if let Some(pending) = self.pending_older.get_mut(chat) {
@@ -8548,7 +8560,13 @@ impl Worker {
     }
 
     fn prune_cleared_history(&mut self, now: Instant) {
-        self.cleared_older.retain(|_, old| old.expires > now);
+        self.cleared_older.retain(|_, old| {
+            if old.expires > now {
+                return true;
+            }
+            self.expired_clears.insert(old.chat.clone());
+            false
+        });
     }
 
     /// Remembers a retired request in case its answer still comes.
@@ -8584,6 +8602,12 @@ impl Worker {
             let Some(request) = self.pending_older.remove(&chat) else {
                 continue;
             };
+            if request.defer_until_deadline && request.purpose == HistoryPurpose::Prefetch {
+                self.prefetch
+                    .defer_history(&chat, now, request.fallback_more.is_some());
+                self.remember_late(chat, request);
+                continue;
+            }
             if let Some(more) = request.fallback_more {
                 if request.purpose == HistoryPurpose::Prefetch {
                     self.prefetch.finish_history(&chat, more, now);
@@ -8612,11 +8636,6 @@ impl Worker {
                 continue;
             }
             if request.defer_until_deadline {
-                if request.purpose == HistoryPurpose::Prefetch {
-                    self.prefetch.defer_history(&chat, now);
-                    self.remember_late(chat, request);
-                    continue;
-                }
                 // An answer did arrive. Do not charge an unanswered attempt
                 // or ask again if no more specific answer followed it.
                 self.remember_late(chat.clone(), request);
@@ -25665,6 +25684,7 @@ mod receipt_tests {
             older_serial: 0,
             late_older: VecDeque::new(),
             cleared_older: BTreeMap::new(),
+            expired_clears: HashSet::new(),
             older_ids_match: false,
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
@@ -34690,7 +34710,9 @@ mod older_history_tests {
                 Some(CHAT)
             );
             assert!(worker.pending_older.is_empty());
-            assert!(drain(&events).is_empty());
+            let shown = drain(&events);
+            assert_eq!(silences(&shown), vec![true; count]);
+            assert_eq!(pages(&shown), 0);
         }
     }
 
@@ -34708,7 +34730,7 @@ mod older_history_tests {
     }
 
     #[test]
-    fn an_unanswered_cleared_request_stops_claiming_new_replies() {
+    fn expiry_preserves_one_ambiguous_turn_without_blocking_a_fresh_answer() {
         let (mut worker, events, _, _) = receipt_tests::worker();
         asked(&mut worker, true, false, 1, Some("old"));
         worker.retire_chat_history(CHAT);
@@ -34716,6 +34738,10 @@ mod older_history_tests {
         asked(&mut worker, true, false, 2, Some("fresh"));
         worker.answer_older(vec![(CHAT.into(), 0, None)], None);
         assert!(worker.cleared_older.is_empty());
+        assert_eq!(worker.pending_older[CHAT].serial, 2);
+        assert!(worker.pending_older[CHAT].defer_until_deadline);
+        assert!(drain(&events).is_empty());
+        worker.answer_older(vec![(CHAT.into(), 1, None)], None);
         assert!(worker.pending_older.is_empty());
         assert_eq!(silences(&drain(&events)), [false]);
     }
