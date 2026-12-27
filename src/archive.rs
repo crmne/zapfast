@@ -69,6 +69,12 @@ pub struct ArchivedSticker {
     pub raw: Option<Vec<u8>>,
 }
 
+/// Which views may need a new snapshot after merging a privacy id.
+pub(crate) struct LidMerge {
+    pub chats_changed: bool,
+    pub hidden_calls_copied: bool,
+}
+
 pub struct Archive {
     connection: Connection,
 }
@@ -159,6 +165,11 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, timestamp);
 CREATE TABLE IF NOT EXISTS cleared_calls (
+    chat TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (chat, id)
+);
+CREATE TABLE IF NOT EXISTS hidden_call_entries (
     chat TEXT NOT NULL,
     id TEXT NOT NULL,
     PRIMARY KEY (chat, id)
@@ -1712,6 +1723,10 @@ impl Archive {
     /// Stores a privacy id mapping and reconciles history already filed under
     /// the privacy id with the canonical phone-number chat.
     pub fn put_lid(&self, lid: &str, pn: &str) -> Result<bool> {
+        Ok(self.put_lid_observing_calls(lid, pn)?.chats_changed)
+    }
+
+    pub(crate) fn put_lid_observing_calls(&self, lid: &str, pn: &str) -> Result<LidMerge> {
         let transaction = Batch::begin(&self.connection)?;
         let lid_chat = format!("{lid}@lid");
         let phone_chat = format!("{pn}@s.whatsapp.net");
@@ -1848,6 +1863,11 @@ impl Archive {
              SELECT ?2, id FROM cleared_calls WHERE chat = ?1",
             params![lid_chat, phone_chat],
         )?;
+        let copied_hidden_calls = transaction.execute(
+            "INSERT OR IGNORE INTO hidden_call_entries (chat, id)
+             SELECT ?2, id FROM hidden_call_entries WHERE chat = ?1",
+            params![lid_chat, phone_chat],
+        )?;
         Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
         self.settle_duplicates(&phone_chat, copies, Reactions::Kept)?;
         transaction.execute(
@@ -1955,7 +1975,10 @@ impl Archive {
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
+        Ok(LidMerge {
+            chats_changed: changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0,
+            hidden_calls_copied: copied_hidden_calls > 0,
+        })
     }
 
     /// How many distinct messages the unread counts of `from` and `to` cover,
@@ -3941,7 +3964,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM cleared_calls; DELETE FROM hidden_call_entries; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM message_pins; DELETE FROM stickers; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }

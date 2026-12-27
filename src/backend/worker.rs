@@ -1423,6 +1423,7 @@ pub async fn run(
                 .is_ok());
     let mut worker = Worker {
         cache_drops_after_commit: Default::default(),
+        call_log_refresh_pending: false,
         locale,
         privacy_ready: privacy_confirmed,
         privacy_confirmed,
@@ -2056,6 +2057,8 @@ struct Worker {
     /// Cached files whose removal waits for the open archive batch to
     /// commit: should it roll back, their messages still point at them.
     cache_drops_after_commit: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    /// A Calls snapshot requested while archive writes could still roll back.
+    call_log_refresh_pending: bool,
     /// The language of the words the worker itself shows the person: file
     /// dialog titles and failure texts. The interface's, sent at start and
     /// whenever the setting changes.
@@ -4449,8 +4452,8 @@ impl Worker {
             .archive
             .group_messages_received_by(&format!("{lid}@lid"))
             .unwrap_or_default();
-        let changed = match self.archive.put_lid(lid, pn) {
-            Ok(changed) => changed,
+        let merged = match self.archive.put_lid_observing_calls(lid, pn) {
+            Ok(merged) => merged,
             Err(error) => {
                 log::warn!("could not remember an id mapping: {error}");
                 return;
@@ -4476,10 +4479,13 @@ impl Worker {
             }
             removed
         });
-        if changed || blocks_changed {
+        if merged.chats_changed || blocks_changed {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
+        }
+        if merged.hidden_calls_copied {
+            self.emit_call_log();
         }
         if statuses_moved {
             self.emit_statuses();
@@ -7757,7 +7763,7 @@ impl Worker {
         }
     }
 
-    fn close_batch(&self, batched: bool) {
+    fn close_batch(&mut self, batched: bool) {
         if !batched {
             return;
         }
@@ -7772,6 +7778,11 @@ impl Worker {
             Err(error) => {
                 log::warn!("could not commit a batch of archive writes: {error}");
             }
+        }
+        // A nested savepoint can release without the outer batch committing.
+        // On rollback, read what actually remains rather than what was staged.
+        if self.call_log_refresh_pending && !self.archive.in_batch() {
+            self.emit_call_log();
         }
     }
 
@@ -8828,6 +8839,15 @@ impl Worker {
                 self.emit_call_devices().await;
             }
             Command::LoadCallLog => self.emit_call_log(),
+            Command::RemoveCallLogEntry {
+                chat,
+                message,
+                session,
+            } => {
+                if session == self.account_session {
+                    self.remove_call_log_entry(&chat, &message);
+                }
+            }
             Command::ClearCallLog { through, session } => {
                 if session == self.account_session {
                     self.clear_call_log(through);
@@ -25801,6 +25821,7 @@ mod receipt_tests {
             std::env::temp_dir().join(format!("zapfast-worker-test-{}-{n}", std::process::id()));
         let worker = Worker {
             cache_drops_after_commit: Default::default(),
+            call_log_refresh_pending: false,
             locale: crate::i18n::Locale::default(),
             privacy_ready: true,
             privacy_confirmed: true,
@@ -34143,7 +34164,7 @@ mod missing_attachment_tests {
 
     #[test]
     fn a_revoke_takes_its_cached_file_once_the_batch_commits() {
-        let (worker, _, _, _) = receipt_tests::worker();
+        let (mut worker, _, _, _) = receipt_tests::worker();
         let cache = worker.dirs.media_cache_dir();
         std::fs::create_dir_all(&cache).unwrap();
         let file = cache.join("revoked.jpg");
