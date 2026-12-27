@@ -30,6 +30,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
 /// Why this computer was not unlinked, and what helps.
 pub fn unlink_refused(app: &App) -> std::borrow::Cow<'static, str> {
+    if app.accounts.iter().any(|account| account.chats_kept) {
+        return gettext(
+            app.locale,
+            "ZapFast could not delete the chats stored here, so the app lock stays on. Quit ZapFast, start it again, and unlink then",
+        );
+    }
     let key_lost = app
         .accounts
         .iter()

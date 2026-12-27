@@ -2763,7 +2763,10 @@ impl App {
         }
         self.save_roster();
         self.report_presence();
-        self.forget_app_lock_with_last();
+        // While its folder is still there, so may its chats be.
+        if !dirs.state.exists() {
+            self.forget_app_lock_with_last();
+        }
         if let Some(error) = state_error.or(cache_error) {
             let message =
                 crate::i18n::gettext(self.locale, "Could not delete the removed account's files");
@@ -36319,6 +36322,26 @@ mod app_lock_tests {
         app.finish_removed(1);
         assert_eq!(app.accounts.len(), 1);
         assert_eq!(app.settings.app_lock_hash, None);
+    }
+
+    #[test]
+    fn a_removed_account_whose_folder_stays_does_not_end_the_lock() {
+        let mut app = app_with(settings(Some(PASSWORD)));
+        let (second, _events) = Account::detached(
+            &app.dirs,
+            AccountId::parse("2").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        // A file in its place cannot be deleted as a folder.
+        std::fs::remove_dir_all(&second.dirs.state).unwrap();
+        std::fs::write(&second.dirs.state, b"stays").unwrap();
+        app.accounts.push(second);
+        app.link = LinkStatus::Connected;
+        app.handle_link(LinkStatus::LoggedOut, true);
+        app.finish_removed(1);
+        assert_eq!(app.accounts.len(), 1);
+        assert!(app.settings.app_lock_hash.is_some());
     }
 
     #[test]
