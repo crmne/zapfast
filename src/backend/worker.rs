@@ -1551,7 +1551,6 @@ pub async fn run(
         late_older: VecDeque::new(),
         cleared_older: BTreeMap::new(),
         expired_clears: HashMap::new(),
-        older_ids_match: false,
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
         send_turns: HashMap::new(),
@@ -2156,9 +2155,6 @@ struct Worker {
     /// Once send callbacks have expired, keep only the number of replies
     /// still possible per chat. Exact matches always take priority.
     expired_clears: HashMap<ChatId, usize>,
-    /// Whether an answer has carried the id of the request it answers. Until
-    /// one has, an answer with an unknown id is still matched by its chat.
-    older_ids_match: bool,
     dirs: AccountDirs,
     events: std::sync::mpsc::Sender<Event>,
     commands: mpsc::UnboundedSender<Command>,
@@ -2450,6 +2446,8 @@ impl HistoryPurpose {
     }
 }
 
+type EarlyAnswers = HashMap<String, (usize, Option<bool>)>;
+
 /// A phone-history request waiting for its chunk.
 struct OlderRequest {
     asked: Instant,
@@ -2464,7 +2462,7 @@ struct OlderRequest {
     fallback_more: Option<bool>,
     /// Tagged chunks can overtake the send callback. Keep only completion
     /// metadata until the callback identifies the matching chunk.
-    early_answers: HashMap<String, (usize, Option<bool>)>,
+    early_answers: EarlyAnswers,
     /// Inserts since this request started, including overlapping imports.
     inserted_since: HashSet<String>,
     /// New-to-this-request rows in the chunk, transferred to the fallback only
@@ -2491,6 +2489,7 @@ impl OlderRequest {
 /// A request cancelled by a chat clear can still receive its send result
 /// and a late answer. Never keep its transcript anchor.
 struct ClearedOlder {
+    early_answers: EarlyAnswers,
     chat: ChatId,
     request: Option<String>,
     expires: Instant,
@@ -2498,6 +2497,7 @@ struct ClearedOlder {
 
 /// A retired request kept in case its answer still arrives.
 struct LateOlder {
+    early_answers: EarlyAnswers,
     chat: ChatId,
     before: super::PageKey,
     serial: u64,
@@ -5956,7 +5956,6 @@ impl Worker {
         self.late_older.clear();
         self.cleared_older.clear();
         self.expired_clears.clear();
-        self.older_ids_match = false;
         self.forward_queue = None;
         self.pending_older.clear();
         // No phone is linked to be silent any more.
@@ -8342,7 +8341,8 @@ impl Worker {
         self.prune_cleared_history(Instant::now());
         for (chat, count, more_on_phone) in filed {
             let more = more_on_phone != Some(false);
-            let owner = self.owner_of_answer(&chat, session, count, more);
+            let owner =
+                self.owner_of_answer(&chat, session.filter(|id| !id.is_empty()), count, more);
             if !more && matches!(owner, AnswerOwner::Pending | AnswerOwner::Late(_)) {
                 let _ = self.archive.set_history_start(&chat);
             }
@@ -8452,9 +8452,7 @@ impl Worker {
     /// Which request an answer for `chat` belongs to. The phone names the
     /// request it answers, so an answer is matched by that id first: a late
     /// answer to a request that timed out is then never taken for a newer one
-    /// of the same chat. Until an answer has been seen to carry a known id,
-    /// an answer is matched by its chat, which is what the phone's ordering
-    /// allows and what this worker did before ids were kept.
+    /// of the same chat. Only an untagged answer falls back to the chat.
     fn owner_of_answer(
         &mut self,
         chat: &str,
@@ -8465,7 +8463,6 @@ impl Worker {
         let pending = self.pending_older.get(chat);
         if let Some(id) = session {
             if pending.is_some_and(|request| request.request.as_deref() == Some(id)) {
-                self.older_ids_match = true;
                 return AnswerOwner::Pending;
             }
             if let Some(index) = self
@@ -8473,7 +8470,6 @@ impl Worker {
                 .iter()
                 .position(|late| late.chat == chat && late.request.as_deref() == Some(id))
             {
-                self.older_ids_match = true;
                 return AnswerOwner::Late(index);
             }
             if let Some((&serial, _)) = self
@@ -8481,22 +8477,31 @@ impl Worker {
                 .iter()
                 .find(|(_, old)| old.chat == chat && old.request.as_deref() == Some(id))
             {
-                self.older_ids_match = true;
                 self.cleared_older.remove(&serial);
                 return AnswerOwner::Cleared;
             }
-            if self.older_ids_match {
-                // A same-chat poll may also be in flight. Without the send
-                // result we cannot yet assign even an explicit stop.
-                if let Some(request) = self.pending_older.get_mut(chat)
-                    && request.request.is_none()
-                {
-                    request
-                        .early_answers
+            // A reply can overtake its send callback, even on the first
+            // request. Keep it with each possible sender until the callback
+            // identifies it. A repair can displace a still-sending prefetch.
+            if let Some(request) = self.pending_older.get_mut(chat)
+                && request.request.is_none()
+            {
+                request
+                    .early_answers
+                    .insert(id.to_owned(), (count, Some(more)));
+            }
+            for late in &mut self.late_older {
+                if late.chat == chat && late.request.is_none() {
+                    late.early_answers
                         .insert(id.to_owned(), (count, Some(more)));
                 }
-                return AnswerOwner::Unclaimed;
             }
+            for old in self.cleared_older.values_mut() {
+                if old.chat == chat && old.request.is_none() {
+                    old.early_answers.insert(id.to_owned(), (count, Some(more)));
+                }
+            }
+            return AnswerOwner::Unclaimed;
         }
         if let Some((&serial, _)) = self.cleared_older.iter().find(|(_, old)| old.chat == chat) {
             self.cleared_older.remove(&serial);
@@ -8592,6 +8597,7 @@ impl Worker {
                 late.serial,
                 ClearedOlder {
                     chat: late.chat.clone(),
+                    early_answers: std::mem::take(&mut late.early_answers),
                     request: late.request.take(),
                     expires,
                 },
@@ -8603,6 +8609,7 @@ impl Worker {
                 request.serial,
                 ClearedOlder {
                     chat: chat.to_owned(),
+                    early_answers: request.early_answers,
                     request: request.request,
                     expires,
                 },
@@ -8629,6 +8636,7 @@ impl Worker {
         }
         self.late_older.push_back(LateOlder {
             chat,
+            early_answers: request.early_answers,
             before: request.before,
             serial: request.serial,
             purpose: request.purpose,
@@ -8953,25 +8961,28 @@ impl Worker {
     /// Records the id a history request went out under, so its answer can be
     /// matched to it.
     fn older_sent(&mut self, chat: ChatId, serial: u64, request: String) {
-        if let Some(pending) = self
+        let (sent, answers) = if let Some(pending) = self
             .pending_older
             .get_mut(&chat)
             .filter(|pending| pending.serial == serial)
         {
             pending.asked = Instant::now();
-            let early = std::mem::take(&mut pending.early_answers).remove(&request);
-            pending.request = Some(request.clone());
-            if let Some((count, more)) = early {
-                self.answer_older(vec![(chat, count, more)], Some(&request));
-            }
+            (&mut pending.request, &mut pending.early_answers)
         } else if let Some(late) = self
             .late_older
             .iter_mut()
             .find(|late| late.serial == serial)
         {
-            late.request = Some(request);
+            (&mut late.request, &mut late.early_answers)
         } else if let Some(old) = self.cleared_older.get_mut(&serial) {
-            old.request = Some(request);
+            (&mut old.request, &mut old.early_answers)
+        } else {
+            return;
+        };
+        let early = std::mem::take(answers).remove(&request);
+        *sent = Some(request.clone());
+        if let Some((count, more)) = early {
+            self.answer_older(vec![(chat, count, more)], Some(&request));
         }
     }
 
@@ -25751,7 +25762,6 @@ mod receipt_tests {
             late_older: VecDeque::new(),
             cleared_older: BTreeMap::new(),
             expired_clears: HashMap::new(),
-            older_ids_match: false,
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
             send_turns: HashMap::new(),
@@ -34729,7 +34739,6 @@ mod older_history_tests {
         worker.retire_chat_history(CHAT);
         worker.older_failed(CHAT.into(), 1, "failed".into());
         worker.older_sent(CHAT.into(), 2, "old".into());
-        worker.older_ids_match = true;
         worker.answer_older(vec![(CHAT.into(), 0, Some(false))], Some("old"));
         assert!(worker.cleared_older.is_empty());
         assert!(drain(&events).is_empty());
@@ -34910,7 +34919,6 @@ mod older_history_tests {
         worker.expire_older_requests();
         asked(&mut worker, true, false, 2, Some("fresh"));
         worker.pending_older.get_mut(CHAT).unwrap().before = (700, "m700".into());
-        worker.older_ids_match = true;
         for session in [Some("poll"), None] {
             let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
             worker.answer_older(filed, session);
@@ -34928,10 +34936,35 @@ mod older_history_tests {
     }
 
     #[test]
+    fn a_displaced_prefetch_reconciles_its_early_stop_without_finishing_repair() {
+        for before_displacement in [true, false] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
+            asked(&mut worker, false, true, 1, None);
+            if before_displacement {
+                worker.answer_older(vec![(CHAT.into(), 0, Some(false))], Some("bg"));
+            }
+            let old = worker.pending_older.remove(CHAT).unwrap();
+            worker.remember_late(CHAT.into(), old);
+            asked(&mut worker, true, false, 2, Some("repair"));
+            worker.pending_older.get_mut(CHAT).unwrap().purpose = HistoryPurpose::Repair;
+            if !before_displacement {
+                worker.answer_older(vec![(CHAT.into(), 0, Some(false))], Some("bg"));
+            }
+            assert!(!worker.archive.history_start(CHAT).unwrap());
+            drain(&events);
+            worker.older_sent(CHAT.into(), 1, "bg".into());
+            assert!(worker.archive.history_start(CHAT).unwrap());
+            assert_eq!(worker.pending_older[CHAT].serial, 2);
+            assert_eq!(silences(&drain(&events)), [true]);
+            assert!(worker.late_older.is_empty());
+        }
+    }
+
+    #[test]
     fn an_unrelated_stop_during_send_cannot_claim_the_reader_request() {
         let (mut worker, events, _, _) = receipt_tests::worker();
         worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
-        worker.older_ids_match = true;
         asked(&mut worker, true, false, 1, None);
         worker.answer_older(vec![(CHAT.into(), 0, Some(false))], Some("poll"));
         worker.older_sent(CHAT.into(), 1, "reader".into());
@@ -35458,13 +35491,11 @@ mod older_history_tests {
         assert!(worker.late_older.is_empty());
     }
 
-    /// Once answers are known to carry the request's id, an answer with an
-    /// id that is none of ours (a poll's history request) is nobody's page:
+    /// An answer with an id that is none of ours (a poll's history request) is nobody's page:
     /// the reader's request keeps waiting for its own.
     #[test]
     fn an_answer_to_someone_elses_request_leaves_the_reader_waiting() {
         let (mut worker, events, _, _) = receipt_tests::worker();
-        worker.older_ids_match = true;
         asked(&mut worker, true, false, 1, Some("reader"));
         let mut filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
         filed[0].2 = Some(false);
@@ -35481,7 +35512,6 @@ mod older_history_tests {
     #[test]
     fn an_answer_that_overtakes_its_send_result_is_still_matched() {
         let (mut worker, events, _, _) = receipt_tests::worker();
-        worker.older_ids_match = true;
         asked(&mut worker, true, false, 1, None);
         let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
         worker.answer_older(filed, Some("reader"));
