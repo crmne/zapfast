@@ -8366,7 +8366,9 @@ impl Worker {
                         if count == 0 {
                             pending.defer_until_deadline = true;
                         } else {
-                            pending.fallback_more = Some(more);
+                            // The rows can prove progress, but a stop marker
+                            // for the pre-clear anchor cannot end a new run.
+                            pending.fallback_more = Some(true);
                             if pending.purpose == HistoryPurpose::Prefetch {
                                 pending.defer_until_deadline = true;
                             } else {
@@ -34840,10 +34842,11 @@ mod older_history_tests {
             } else {
                 75
             };
-            let filed =
+            let mut filed =
                 worker.apply_history(chat_removal_tests::history(CHAT, &[timestamp]), false);
             drain(&events);
             worker.older_timeouts.insert(CHAT.into(), 2);
+            filed[0].2 = Some(false);
             worker.answer_older(filed, None);
             assert_eq!(worker.older_timeouts[CHAT], 2);
             let shown = drain(&events);
@@ -34857,6 +34860,7 @@ mod older_history_tests {
                 drain(&events).as_slice(),
                 [Event::OlderFetched {
                     outcome: OlderOutcome::DeliveredAtDeadline,
+                    more: true,
                     ..
                 }]
             ));
