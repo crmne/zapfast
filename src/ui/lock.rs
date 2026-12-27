@@ -32,7 +32,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 pub fn unlink_refused(locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
     gettext(
         locale,
-        "ZapFast cannot read its message archive, so it cannot clear it. Close it, start it again, and unlink then",
+        "ZapFast cannot read its message archive, so it cannot clear it. Quit ZapFast, start it again, and unlink then",
     )
 }
 
