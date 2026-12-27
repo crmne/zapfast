@@ -2675,6 +2675,16 @@ impl Archive {
         self.delete_message_aliases(&[chat.to_owned()], id)
     }
 
+    /// Removes a locally created message that was never dispatched, without
+    /// recording the deletion barrier a user deletion would keep.
+    pub(crate) fn discard_local_message(&self, chat: &str, id: &str) -> Result<bool> {
+        let deleted = self.connection.execute(
+            "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
+            params![chat, id],
+        )?;
+        Ok(deleted > 0)
+    }
+
     /// Commits removal, barriers, and pending cleanup for every known identity.
     pub fn delete_message_aliases(&self, chats: &[String], id: &str) -> Result<bool> {
         let transaction = Batch::begin(&self.connection)?;

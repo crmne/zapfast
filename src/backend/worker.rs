@@ -12286,6 +12286,35 @@ impl Worker {
                     }
                     let (parent, expiration) =
                         album_parent_message(images, videos, destination_expiration);
+                    let parent_key = album_parent_key(jid, &parent_id);
+                    let mut stored = Vec::with_capacity(prepared.len());
+                    let mut stored_ids = Vec::with_capacity(prepared.len());
+                    let mut failed_store = false;
+                    for item in prepared {
+                        let id = item.row.id.clone();
+                        let raw = stored_album_child_raw(&item.message, &parent_key);
+                        if !self.store_message(item.row, Some(raw), None) {
+                            failed_store = true;
+                            break;
+                        }
+                        stored_ids.push(id.clone());
+                        let message = whatsapp_rust::proto_helpers::wrap_as_album_child(
+                            item.message,
+                            parent_key.clone(),
+                        );
+                        stored.push((id, message, item.expiration));
+                    }
+                    if failed_store {
+                        self.discard_unsent_album_rows(to_chat, &stored_ids);
+                        self.emit(Event::Error(
+                            crate::i18n::gettext(
+                                self.locale,
+                                "Could not save the message, so it was not sent",
+                            )
+                            .into_owned(),
+                        ));
+                        continue;
+                    }
                     jobs.push((
                         parent_id.clone(),
                         ForwardJob {
@@ -12296,22 +12325,14 @@ impl Worker {
                             album: Some(AlbumJobRole::Parent),
                         },
                     ));
-                    let parent_key = album_parent_key(jid, &parent_id);
-                    for item in prepared {
-                        let id = item.row.id.clone();
-                        let raw = stored_album_child_raw(&item.message, &parent_key);
-                        let message = whatsapp_rust::proto_helpers::wrap_as_album_child(
-                            item.message,
-                            parent_key.clone(),
-                        );
-                        self.store_message(item.row, Some(raw), None);
+                    for (id, message, expiration) in stored {
                         jobs.push((
                             id,
                             ForwardJob {
                                 chat: to_chat.clone(),
                                 jid: jid.clone(),
                                 message,
-                                expiration: item.expiration,
+                                expiration,
                                 album: Some(AlbumJobRole::Child {
                                     parent: parent_id.clone(),
                                 }),
@@ -12322,6 +12343,28 @@ impl Worker {
             }
         }
         jobs
+    }
+
+    /// Removes local rows stored for an album aborted before dispatch, so no
+    /// partial album stays in the sender's archive.
+    fn discard_unsent_album_rows(&mut self, chat: &str, ids: &[String]) {
+        for id in ids {
+            self.awaiting_ack.remove(id);
+            match self.archive.discard_local_message(chat, id) {
+                Ok(true) => {
+                    self.emit(Event::MessageDeleted {
+                        chat: chat.to_owned(),
+                        id: id.clone(),
+                    });
+                    self.emit(Event::ChatSharedChanged(chat.to_owned()));
+                    self.emit_chat(chat);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    log::warn!("could not remove an unsent forwarded album row: {error}");
+                }
+            }
+        }
     }
 
     /// Marks the queued children of a failed album parent failed and drops
@@ -22029,7 +22072,11 @@ mod tests {
         };
         let motion = wrapped(AssociationType::MOTION_PHOTO);
         assert!(motion_photo_child(&motion));
-        assert!(motion_clip(&motion).is_some());
+        assert_eq!(
+            motion_clip(&motion).map(|(parent, _)| parent).as_deref(),
+            Some("album-parent"),
+            "the outer album wrapper keeps the existing parent choice"
+        );
         assert_eq!(classify(&motion), None);
         assert!(std::ptr::eq(motion.base_message(), &motion));
         for association_type in [
@@ -26380,6 +26427,68 @@ mod tests {
                 .any(|event| matches!(event, Event::Error(_))),
             "the preparation failure is reported"
         );
+    }
+
+    /// A child archive write that fails aborts the whole album before its
+    /// parent is queued, and removes any earlier child row from this attempt.
+    #[tokio::test]
+    async fn a_failed_album_child_write_aborts_before_dispatching_the_parent() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let directory = tempfile::tempdir().unwrap();
+        let client = offline_client(&directory).await;
+        worker.client = Some(client.clone());
+        let from = PEER.to_owned();
+        let to = "15550009994@s.whatsapp.net".to_owned();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(to.clone(), "Destination".into()))
+            .unwrap();
+        let base = 1_700_000_000;
+        for (index, id) in ["a0", "a1", "a2"].iter().enumerate() {
+            let (row, raw) = album_source(
+                &from,
+                id,
+                Some("source-album"),
+                "alice@s.whatsapp.net",
+                false,
+                base + index as i64,
+                AlbumSourceKind::Image {
+                    mime: "image/jpeg",
+                    caption: (*id == "a1").then_some("second-child"),
+                },
+            );
+            insert_source(&worker, &from, &row, &raw);
+        }
+        worker.archive.execute_for_tests(&format!(
+            "CREATE TRIGGER reject_second_album_child BEFORE INSERT ON messages \
+             WHEN NEW.chat = '{to}' AND NEW.content LIKE '%second-child%' \
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;"
+        ));
+        let selected = vec!["a0".into(), "a1".into(), "a2".into()];
+        let jobs =
+            worker.forward_jobs(client.as_ref(), &from, selected.clone(), &to, &Jid::pn(&to));
+        assert!(jobs.is_empty(), "no parent or child is dispatched");
+        assert!(
+            worker.archive.messages(&to, None, 100).unwrap().is_empty(),
+            "the earlier child stored for this aborted attempt is removed"
+        );
+        assert!(
+            worker.awaiting_ack.is_empty(),
+            "no stored child waits for an ack"
+        );
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_))),
+            "the archive failure is reported"
+        );
+
+        worker
+            .archive
+            .execute_for_tests("DROP TRIGGER reject_second_album_child");
+        let jobs = worker.forward_jobs(client.as_ref(), &from, selected, &to, &Jid::pn(&to));
+        assert_eq!(jobs.len(), 4, "one parent plus three children");
+        assert_eq!(worker.archive.messages(&to, None, 100).unwrap().len(), 3);
     }
 
     #[test]
