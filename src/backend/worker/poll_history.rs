@@ -57,6 +57,7 @@ impl Requests {
     }
 
     /// Whether the reader waits for this poll's votes.
+    #[cfg(test)]
     pub fn asked(&self, chat: &str, poll: &str) -> bool {
         self.asked.contains_key(&(chat.to_owned(), poll.to_owned()))
     }
@@ -90,6 +91,27 @@ impl Requests {
         }
         self.asked.remove(&key);
         self.tried.insert(key, 0);
+    }
+
+    /// The phone answered the reader, with votes that could not all be read.
+    /// Their wait ends. An automatic recovery goes on where `retry` allows it.
+    pub fn answered(&mut self, chat: &str, poll: &str, retry: bool, now: Instant) {
+        let key = (chat.to_owned(), poll.to_owned());
+        if self
+            .active
+            .as_ref()
+            .is_none_or(|(active, _)| *active != key)
+        {
+            return;
+        }
+        match self.asked.get(&key) {
+            Some(true) if retry => {
+                self.asked.remove(&key);
+                self.defer(now);
+            }
+            Some(_) => self.finish(chat, poll),
+            None => {}
+        }
     }
 
     /// A request that could not be sent waits to go out later, unless only the
@@ -204,6 +226,26 @@ mod tests {
             }
             assert!(!requests.asked("chat", "one"));
             assert!(requests.next(later).is_some(), "sent {sent}");
+        }
+    }
+
+    #[test]
+    fn an_incomplete_answer_ends_only_the_readers_wait() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        for (automatic, retry) in [(false, true), (true, false), (true, true)] {
+            let mut requests = Requests::default();
+            if automatic {
+                requests.request("chat", "one", false, now);
+            }
+            requests.request("chat", "one", true, now);
+            requests.answered("chat", "one", retry, now);
+            assert!(requests.asked("chat", "one"), "it has not gone out yet");
+            assert!(requests.next(now).is_some());
+            requests.answered("chat", "one", retry, now);
+            assert!(!requests.asked("chat", "one"));
+            assert!(!requests.in_flight());
+            assert_eq!(requests.next(later).is_some(), automatic && retry);
         }
     }
 
