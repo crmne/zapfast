@@ -2462,7 +2462,12 @@ struct OlderRequest {
     /// Whether a possible prefetch or recovery reply has more pages. Used only
     /// if no clearer answer arrives before the original deadline.
     fallback_more: Option<bool>,
-    /// Fresh inserts in this chunk, transferred to the fallback only
+    /// Tagged chunks can overtake the send callback. Keep only completion
+    /// metadata until the callback identifies the matching chunk.
+    early_answers: HashMap<String, (usize, Option<bool>)>,
+    /// Inserts since this request started, including overlapping imports.
+    inserted_since: HashSet<String>,
+    /// New-to-this-request rows in the chunk, transferred to the fallback only
     /// when the answer could belong to this request.
     page_inserts: HashSet<String>,
     fallback_inserts: HashSet<String>,
@@ -7919,11 +7924,10 @@ impl Worker {
                 self.request_group_info(&id, false);
             }
             let mut page_inserts = HashSet::new();
-            let track_inserts = !metadata
-                && self
-                    .pending_older
-                    .get(&id)
-                    .is_some_and(|request| request.purpose != HistoryPurpose::Prefetch);
+            let track_inserts = self
+                .pending_older
+                .get(&id)
+                .is_some_and(|request| request.purpose != HistoryPurpose::Prefetch);
             let count = chat.messages.len();
             let mut added = 0;
             let mut repeated = 0;
@@ -8125,12 +8129,17 @@ impl Worker {
                         self.emit_message(&id, &row.id);
                     }
                     self.retire_local_call_twins(&row);
+                    if track_inserts && let Some(request) = self.pending_older.get_mut(&id) {
+                        if !existed {
+                            request.inserted_since.insert(row.id.clone());
+                        }
+                        if request.inserted_since.contains(&row.id) {
+                            page_inserts.insert(row.id.clone());
+                        }
+                    }
                     if existed {
                         repeated += 1;
                     } else {
-                        if track_inserts {
-                            page_inserts.insert(row.id.clone());
-                        }
                         added += 1;
                     }
                     if before.as_ref() != Some(&row.content)
@@ -8477,13 +8486,16 @@ impl Worker {
                 return AnswerOwner::Cleared;
             }
             if self.older_ids_match {
-                // The id is none of ours. Only a request whose send has not
-                // returned yet has no id to compare, and may be this one.
-                return if pending.is_some_and(|request| request.request.is_none()) {
-                    AnswerOwner::Pending
-                } else {
-                    AnswerOwner::Unclaimed
-                };
+                // A same-chat poll may also be in flight. Without the send
+                // result we cannot yet assign even an explicit stop.
+                if let Some(request) = self.pending_older.get_mut(chat)
+                    && request.request.is_none()
+                {
+                    request
+                        .early_answers
+                        .insert(id.to_owned(), (count, Some(more)));
+                }
+                return AnswerOwner::Unclaimed;
             }
         }
         if let Some((&serial, _)) = self.cleared_older.iter().find(|(_, old)| old.chat == chat) {
@@ -8657,18 +8669,14 @@ impl Worker {
                     // progress relative to the retry's own archive anchor,
                     // which may be older than its predecessor's.
                     let (time, ref id) = request.before;
-                    // Only a fresh insert in the displayed page earns
-                    // credit. A repeated chunk can overlap older local rows.
-                    let outcome = match self.archive.messages(&chat, Some((time, id)), 500) {
-                        Ok(rows)
-                            if !rows
-                                .iter()
-                                .any(|row| request.fallback_inserts.contains(&row.id)) =>
-                        {
-                            OlderOutcome::Empty
-                        }
-                        Ok(_) if !more => OlderOutcome::UnconfirmedEnd,
-                        Ok(_) => OlderOutcome::DeliveredAtDeadline,
+                    let outcome = match self.archive.any_message_before(
+                        &chat,
+                        (time, id),
+                        request.fallback_inserts.iter(),
+                    ) {
+                        Ok(false) => OlderOutcome::Empty,
+                        Ok(true) if !more => OlderOutcome::UnconfirmedEnd,
+                        Ok(true) => OlderOutcome::DeliveredAtDeadline,
                         Err(error) => {
                             log::warn!("could not check older history: {error}");
                             OlderOutcome::Failed
@@ -8889,6 +8897,8 @@ impl Worker {
                 asked: Instant::now(),
                 defer_until_deadline: false,
                 fallback_more: None,
+                early_answers: HashMap::new(),
+                inserted_since: HashSet::new(),
                 page_inserts: HashSet::new(),
                 fallback_inserts: HashSet::new(),
                 patience: if purpose == HistoryPurpose::Recovery {
@@ -8949,7 +8959,11 @@ impl Worker {
             .filter(|pending| pending.serial == serial)
         {
             pending.asked = Instant::now();
-            pending.request = Some(request);
+            let early = std::mem::take(&mut pending.early_answers).remove(&request);
+            pending.request = Some(request.clone());
+            if let Some((count, more)) = early {
+                self.answer_older(vec![(chat, count, more)], Some(&request));
+            }
         } else if let Some(late) = self
             .late_older
             .iter_mut()
@@ -34486,6 +34500,8 @@ mod older_history_tests {
                 asked: Instant::now(),
                 defer_until_deadline: false,
                 fallback_more: None,
+                early_answers: HashMap::new(),
+                inserted_since: HashSet::new(),
                 page_inserts: HashSet::new(),
                 fallback_inserts: HashSet::new(),
                 patience: worker.history_patience(CHAT),
@@ -34883,6 +34899,45 @@ mod older_history_tests {
             worker.answer_older(vec![(CHAT.into(), 1, Some(true))], session.map(|_| "fresh"));
             assert_eq!(silences(&drain(&events)), [false]);
         }
+    }
+
+    #[test]
+    fn a_repeated_page_can_credit_an_intervening_import_beyond_the_visible_window() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        let times: Vec<i64> = (100..=700).collect();
+        worker.apply_history(chat_removal_tests::history(CHAT, &times), false);
+        waiting(&mut worker, true);
+        worker.expire_older_requests();
+        asked(&mut worker, true, false, 2, Some("fresh"));
+        worker.pending_older.get_mut(CHAT).unwrap().before = (700, "m700".into());
+        worker.older_ids_match = true;
+        for session in [Some("poll"), None] {
+            let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
+            worker.answer_older(filed, session);
+        }
+        drain(&events);
+        worker.pending_older.get_mut(CHAT).unwrap().asked -= PHONE_PATIENCE * 2;
+        worker.expire_older_requests();
+        assert!(matches!(
+            drain(&events).as_slice(),
+            [Event::OlderFetched {
+                outcome: OlderOutcome::DeliveredAtDeadline,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn an_unrelated_stop_during_send_cannot_claim_the_reader_request() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(chat_removal_tests::history(CHAT, &[100]), false);
+        worker.older_ids_match = true;
+        asked(&mut worker, true, false, 1, None);
+        worker.answer_older(vec![(CHAT.into(), 0, Some(false))], Some("poll"));
+        worker.older_sent(CHAT.into(), 1, "reader".into());
+        assert_eq!(silences(&drain(&events)), [true]);
+        assert!(!worker.archive.history_start(CHAT).unwrap());
+        assert!(worker.pending_older.contains_key(CHAT));
     }
 
     #[test]
@@ -35430,6 +35485,8 @@ mod older_history_tests {
         asked(&mut worker, true, false, 1, None);
         let filed = worker.apply_history(chat_removal_tests::history(CHAT, &[50]), false);
         worker.answer_older(filed, Some("reader"));
+        assert_eq!(silences(&drain(&events)), [true]);
+        worker.older_sent(CHAT.into(), 1, "reader".into());
         assert_eq!(silences(&drain(&events)), [false]);
         assert!(worker.pending_older.is_empty());
     }
