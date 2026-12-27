@@ -946,7 +946,7 @@ fn reply_bar(app: &mut App, ui: &mut egui::Ui, status: &StatusUpdate) {
                         } else {
                             crate::emoji::paint_cluster(ui, &emoji, rect);
                         }
-                        if response.on_hover_text(unlike.as_str()).clicked() {
+                        if response.bidi_hover_text(unlike.as_str()).clicked() {
                             app.actions.push(Action::LikeStatus {
                                 id: status.id.clone(),
                                 sender: status.sender.clone(),
@@ -1096,10 +1096,10 @@ fn reply_bar(app: &mut App, ui: &mut egui::Ui, status: &StatusUpdate) {
                             egui::TextEdit::multiline(&mut app.status_reply)
                                 .id(reply_id)
                                 .desired_rows(1)
-                                .hint_text(
-                                    egui::RichText::new(&hint)
-                                        .color(palette.dim)
-                                        .font(theme::regular(15.0)),
+                                .bidi_hint_text(
+                                    ui,
+                                    egui::RichText::new(&hint).color(palette.dim),
+                                    theme::regular(15.0),
                                 )
                                 .font(theme::regular(15.0))
                                 .text_color(palette.text)
@@ -1647,7 +1647,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                 .circle_filled(disc.center(), 24.0, palette.shadow);
             theme::paint_icon(ui, Icon::Play, disc, 22.0, palette.text);
             if let Some(seconds) = app.status_video_seconds {
-                let galley = ui.painter().layout_no_wrap(
+                let galley = ui.painter().bidi_layout_no_wrap(
                     crate::util::duration(seconds),
                     theme::medium(12.0),
                     Color32::WHITE,
@@ -1710,7 +1710,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                             egui::TextEdit::multiline(&mut app.status_caption)
                                 .id(caption_id)
                                 .desired_rows(1)
-                                .hint_text(gettext(locale, "Caption").as_ref())
+                                .bidi_hint_text(
+                                    ui,
+                                    gettext(locale, "Caption"),
+                                    egui::FontSelection::Default,
+                                )
                                 .desired_width(ui.available_width()),
                         );
                     });
@@ -1774,7 +1778,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                             egui::TextEdit::multiline(&mut app.status_caption)
                                 .id(caption_id)
                                 .desired_rows(1)
-                                .hint_text(hint.as_ref())
+                                .bidi_hint_text(ui, hint.as_ref(), egui::FontSelection::Default)
                                 .desired_width(ui.available_width()),
                         )
                         .bidi_hint(&hint);

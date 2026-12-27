@@ -14493,6 +14493,10 @@ impl Worker {
     }
 
     /// Dispatches selected files with the first attachment carrying the caption and quote.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a reply to a status carries a quote the chat cannot resolve"
+    )]
     fn send_files(
         &mut self,
         chat: ChatId,

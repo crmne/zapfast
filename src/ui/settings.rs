@@ -898,13 +898,14 @@ fn sections(app: &App) -> Vec<Section> {
                         ui.add(
                             egui::TextEdit::singleline(&mut app.status_like_draft)
                                 .id(egui::Id::unique("status-like"))
-                                .hint_text(
+                                .bidi_hint_text(
+                                    ui,
                                     egui::RichText::new(crate::i18n::gettext(
                                         app.locale,
                                         "Type or paste an emoji",
                                     ))
-                                    .color(palette.dim)
-                                    .font(theme::regular(13.0)),
+                                    .color(palette.dim),
+                                    theme::regular(13.0),
                                 )
                                 .font(theme::regular(13.0))
                                 .text_color(palette.text)
@@ -921,7 +922,7 @@ fn sections(app: &App) -> Vec<Section> {
                 let typed = one_emoji(&app.status_like_draft);
                 let entered =
                     field.inner.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if theme::soft_button(
+                let set = theme::soft_button(
                     ui,
                     &palette,
                     Some(Icon::Check),
@@ -929,11 +930,9 @@ fn sections(app: &App) -> Vec<Section> {
                     false,
                 )
                 .clicked()
-                    || entered
-                {
-                    if let Some(emoji) = typed {
-                        app.actions.push(Action::SetStatusLike(emoji));
-                    }
+                    || entered;
+                if let (true, Some(emoji)) = (set, typed) {
+                    app.actions.push(Action::SetStatusLike(emoji));
                 }
             });
             theme::paragraph(

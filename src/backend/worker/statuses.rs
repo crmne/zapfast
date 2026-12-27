@@ -1139,7 +1139,7 @@ mod tests {
     fn a_repost_is_marked_as_one() {
         let mut message = wa::Message::default();
         mark_repost(&mut message);
-        let context = message.context_info.as_option().expect("a context");
+        let context = message.context_info().as_option().expect("a context");
         assert_eq!(
             context.status_attribution_type,
             Some(wa::context_info::StatusAttributionType::RESHARED_FROM_POST)
