@@ -2,7 +2,7 @@
 
 use crate::model::ChatId;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -13,8 +13,9 @@ pub(super) struct Requests {
     active: Option<(Key, Instant)>,
     tried: HashMap<Key, u32>,
     /// The ones the reader asked for. Each goes out once and ends with an
-    /// answer or an error, whatever the automatic ones do.
-    asked: HashSet<Key>,
+    /// answer or an error, whatever the automatic ones do. True where an
+    /// automatic one was waiting, which goes on after an error.
+    asked: HashMap<Key, bool>,
 }
 
 impl Requests {
@@ -39,9 +40,10 @@ impl Requests {
         if asked {
             // It goes out next, ahead of the automatic ones and whatever
             // their number.
+            let waiting = self.state(chat, poll).0;
             self.queue.retain(|(queued, _)| *queued != key);
             self.tried.insert(key.clone(), 0);
-            self.asked.insert(key.clone());
+            self.asked.entry(key.clone()).or_insert(waiting);
             if !self.state(chat, poll).0 {
                 self.queue.push_front((key, now));
             }
@@ -56,7 +58,7 @@ impl Requests {
 
     /// Whether the reader waits for this poll's votes.
     pub fn asked(&self, chat: &str, poll: &str) -> bool {
-        self.asked.contains(&(chat.to_owned(), poll.to_owned()))
+        self.asked.contains_key(&(chat.to_owned(), poll.to_owned()))
     }
 
     /// Whether a phone-history request is on its way right now. The phone
@@ -90,8 +92,8 @@ impl Requests {
         self.tried.insert(key, 0);
     }
 
-    /// A request that could not be sent waits to go out later. True when it
-    /// ends instead, because the reader asked for it.
+    /// A request that could not be sent waits to go out later, unless only the
+    /// reader asked for it. True for the reader's.
     pub fn fail(&mut self, chat: &str, poll: &str, requested: Instant, now: Instant) -> bool {
         let Some((key, _)) =
             self.active
@@ -102,12 +104,13 @@ impl Requests {
         else {
             return false;
         };
-        if self.asked.remove(key) {
+        let asked = self.asked.remove(key);
+        if asked == Some(false) {
             self.active = None;
-            return true;
+        } else {
+            self.defer(now);
         }
-        self.defer(now);
-        false
+        asked.is_some()
     }
 
     fn defer(&mut self, now: Instant) -> Option<Key> {
@@ -122,8 +125,8 @@ impl Requests {
 
     /// Ends a request the phone left without usable votes. It reached the
     /// phone, and an iPhone shows a notification for every one, so it is asked
-    /// again only when `retry` allows it (Fetch older history, #842). One the
-    /// reader asked for is never asked again; true for that one.
+    /// again only when `retry` allows it (Fetch older history, #842). One only
+    /// the reader asked for is never asked again. True for the reader's.
     pub fn expire(&mut self, now: Instant, retry: bool) -> Option<(Key, bool)> {
         if !self.active.as_ref().is_some_and(|(_, started)| {
             now.saturating_duration_since(*started) >= Duration::from_secs(30)
@@ -131,13 +134,13 @@ impl Requests {
             return None;
         }
         let (key, _) = self.active.as_ref()?;
-        if self.asked.remove(key) {
-            return self.active.take().map(|(key, _)| (key, true));
-        }
-        if retry {
-            return self.defer(now).map(|key| (key, false));
-        }
-        self.active.take().map(|(key, _)| (key, false))
+        let asked = self.asked.remove(key);
+        let key = if retry && asked != Some(false) {
+            self.defer(now)
+        } else {
+            self.active.take().map(|(key, _)| key)
+        };
+        key.map(|key| (key, asked.is_some()))
     }
 
     /// Makes the request on its way `by` older, for tests of its timeout.
@@ -181,6 +184,27 @@ mod tests {
         assert!(requests.next(expired).is_some());
         requests.fail("chat", "two", expired, expired);
         assert!(requests.next(expired + Duration::from_secs(30)).is_some());
+    }
+
+    /// The reader hears of the failure, and the poll still recovers on its own.
+    #[test]
+    fn asking_for_a_poll_that_recovers_on_its_own_does_not_end_that() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        for sent in [false, true] {
+            let mut requests = Requests::default();
+            requests.request("chat", "one", false, now);
+            requests.request("chat", "one", true, now);
+            assert!(requests.next(now).is_some());
+            if sent {
+                let expired = requests.expire(now + Duration::from_secs(30), true);
+                assert_eq!(expired, Some((("chat".into(), "one".into()), true)));
+            } else {
+                assert!(requests.fail("chat", "one", now, now));
+            }
+            assert!(!requests.asked("chat", "one"));
+            assert!(requests.next(later).is_some(), "sent {sent}");
+        }
     }
 
     #[test]

@@ -171,10 +171,7 @@ impl Worker {
         let now = Instant::now();
         let retry = self.prefetch.on;
         if let Some(((chat, id), asked)) = self.poll_history.expire(now, retry) {
-            log::info!(
-                "poll recovery: phone history timed out; retry={}",
-                retry && !asked
-            );
+            log::info!("poll recovery: phone history timed out; retry={retry}, asked={asked}");
             self.emit_message(&chat, &id);
             if asked {
                 self.no_poll_votes();
@@ -203,6 +200,8 @@ impl Worker {
             self.emit_message(&chat, &id);
             return;
         };
+        // One that waited after a failure is on its way again.
+        self.emit_message(&chat, &id);
         log::info!(
             "poll recovery: requesting phone history; anchor_present={}",
             !anchor.is_empty()
