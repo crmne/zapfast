@@ -31,6 +31,9 @@ pub(super) struct FavoriteChats {
     /// The phone's list came and could not be stored. Ours lacks it, so it is
     /// not sent, and one still unknown after a snapshot is not an empty one.
     unstored: bool,
+    /// When the newest list that could not be stored was made. An older one
+    /// that is stored does not make up for it.
+    missed: Option<i64>,
     retry_at: Option<Instant>,
     failures: u32,
 }
@@ -100,8 +103,11 @@ impl Worker {
         let at = update.timestamp.as_millis();
         match self.archive.apply_phone_favorites(&list, at) {
             Ok(Some(touched)) => {
-                // It is the whole list: what was missed before is in it.
-                self.favorite_chats.unstored = false;
+                // It is the whole list: what was missed before it is in it.
+                if self.favorite_chats.missed.is_none_or(|missed| at >= missed) {
+                    self.favorite_chats.unstored = false;
+                    self.favorite_chats.missed = None;
+                }
                 if self.favorite_chats.sending {
                     self.favorite_chats.overtaken = true;
                 }
@@ -113,6 +119,7 @@ impl Worker {
             Ok(None) => log::debug!("ignored an older favorites list"),
             Err(error) => {
                 self.favorite_chats.unstored = true;
+                self.favorite_chats.missed = self.favorite_chats.missed.max(Some(at));
                 // The phone keeps its newer list, so ours is sent again on
                 // top of it once it is known.
                 if self.favorite_chats.sending {
@@ -235,6 +242,9 @@ impl Worker {
         let stored = complete && !self.favorite_chats.unstored && self.settle_unknown_favorites();
         // Still missing, so still held back until one is read.
         self.favorite_chats.unstored = !stored;
+        if stored {
+            self.favorite_chats.missed = None;
+        }
         self.favorite_chats.settle(stored, Instant::now());
         if stored {
             self.pump_favorite_chats();
@@ -529,6 +539,25 @@ mod tests {
         let (_, list) = worker.favorites_to_send().expect("merged");
         let sent: Vec<&str> = list.iter().map(|favorite| favorite.chat.as_str()).collect();
         assert_eq!(sent, [GROUP]);
+    }
+
+    /// It lacks what the newer one added.
+    #[tokio::test]
+    async fn an_older_list_that_is_stored_does_not_make_up_for_a_newer_one() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Ada").unwrap();
+        phone_list(&mut worker, &[PEER], 1_000);
+        worker.archive.execute_for_tests("PRAGMA query_only = ON");
+        phone_list(&mut worker, &[PEER, GROUP], 3_000);
+        worker.archive.execute_for_tests("PRAGMA query_only = OFF");
+        phone_list(&mut worker, &[PEER], 2_000);
+        worker.set_favorite_chat(PEER, false);
+        assert!(worker.favorites_to_send().is_none());
+
+        phone_list(&mut worker, &[PEER, GROUP], 3_000);
+        let (_, list) = worker.favorites_to_send().expect("merged");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].chat, GROUP);
     }
 
     #[tokio::test]
