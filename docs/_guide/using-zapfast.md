@@ -595,6 +595,8 @@ has a checkmark. **Show votes** opens participant names and vote times. If phone
 history is still arriving, the dialog explains that earlier votes may be missing.
 New polls received live start at zero without requesting earlier votes. Polls
 received from history or while offline still recover results from the phone.
+If the count differs from your phone's, open **Show votes** and choose **Get all
+votes from your phone**, the round arrow beside Close.
 Polls archived by older builds may also need this recovery because those builds
 did not retain whether the poll originally arrived live.
 

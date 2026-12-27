@@ -12017,13 +12017,13 @@ fn card_buttons(ui: &egui::Ui, view: &View<'_>, message: &Message) -> Vec<CardBu
             let open = view_invitation_action(message);
             button(gettext(view.locale, "View invite"), Some(open))
         }
-        Content::Poll { state, .. } => {
+        Content::Poll { .. } => {
             let open = Action::ShowDialog(Dialog::PollResults {
                 chat: message.chat.clone(),
                 message: message.id.clone(),
             });
-            let open = (state.voters > 0).then_some(open);
-            button(gettext(view.locale, "Show votes"), open)
+            // Without a vote here too: the results can ask the phone for them.
+            button(gettext(view.locale, "Show votes"), Some(open))
         }
         _ => Vec::new(),
     }

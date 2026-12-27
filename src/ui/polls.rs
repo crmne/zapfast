@@ -373,6 +373,7 @@ pub fn ballot(
         actions.push(Action::RefreshPoll {
             chat: message.chat.clone(),
             message: message.id.clone(),
+            again: false,
         });
     }
 }
@@ -380,6 +381,15 @@ pub fn ballot(
 pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
     let palette = app.palette;
     let locale = app.locale;
+    // None once the poll is gone, and there is nothing to ask for.
+    let refreshing = app
+        .conversations
+        .get(chat)
+        .and_then(|conversation| conversation.message(id))
+        .and_then(|message| match &message.content {
+            Content::Poll { state, .. } => Some(state.refreshing),
+            _ => None,
+        });
     ui.horizontal(|ui| {
         theme::text(
             ui,
@@ -399,6 +409,26 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
             .clicked()
             {
                 app.actions.push(Action::CloseDialog);
+            }
+            // Votes normally come as they are cast. One that could not be
+            // stored then comes only when the phone is asked.
+            if app.is_connected()
+                && refreshing == Some(false)
+                && theme::icon_button(
+                    ui,
+                    Icon::Refresh,
+                    16.0,
+                    palette.secondary,
+                    palette.text,
+                    &crate::i18n::gettext(locale, "Get all votes from your phone"),
+                )
+                .clicked()
+            {
+                app.actions.push(Action::RefreshPoll {
+                    chat: chat.to_owned(),
+                    message: id.to_owned(),
+                    again: true,
+                });
             }
         });
     });
@@ -426,7 +456,14 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
     };
     ui.add_space(12.0);
     widgets::rich_text(ui, question, theme::semibold(16.0), palette.text);
-    if !state.history_complete {
+    if refreshing == Some(true) {
+        widgets::rich_text(
+            ui,
+            &crate::i18n::gettext(locale, "Loading earlier votes from your phone…"),
+            theme::regular(12.0),
+            palette.secondary,
+        );
+    } else if !state.history_complete {
         widgets::rich_text(
             ui,
             &crate::i18n::gettext(

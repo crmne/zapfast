@@ -8173,6 +8173,12 @@ impl Worker {
                     if poll_history_received {
                         let _ = self.archive.mark_poll_history(&id, &row.id);
                         self.poll_history.finish(&id, &row.id);
+                    } else if !message.poll_votes.is_empty()
+                        && self.poll_history.asked(&id, &row.id)
+                    {
+                        // Not every vote could be read, but the phone has
+                        // given the reader its answer.
+                        self.poll_history.finish(&id, &row.id);
                     }
                     self.emit_message(&id, &row.id);
                 }
@@ -8906,15 +8912,23 @@ impl Worker {
                     self.emit(Event::StatusFailed { attempt, error });
                 }
             }
-            Command::RefreshPoll { chat, message } => self.refresh_poll(chat, message),
+            Command::RefreshPoll {
+                chat,
+                message,
+                again,
+            } => self.refresh_poll(chat, message, again),
             Command::PollHistoryFailed {
                 chat,
                 message,
                 requested,
             } => {
-                self.poll_history
+                let ended = self
+                    .poll_history
                     .fail(&chat, &message, requested, Instant::now());
                 self.emit_message(&chat, &message);
+                if ended {
+                    self.no_poll_votes();
+                }
                 self.pump_poll_history();
             }
             Command::CreatePoll { chat, draft } => self.create_poll(chat, draft),

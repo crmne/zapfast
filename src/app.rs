@@ -10020,7 +10020,11 @@ impl App {
                 self.location_draft.clear();
                 self.dialog = None;
             }
-            Action::RefreshPoll { chat, message } => {
+            Action::RefreshPoll {
+                chat,
+                message,
+                again,
+            } => {
                 if let Some(row) = self
                     .conversations
                     .get_mut(&chat)
@@ -10029,7 +10033,11 @@ impl App {
                 {
                     state.refreshing = true;
                 }
-                self.backend.send(Command::RefreshPoll { chat, message });
+                self.backend.send(Command::RefreshPoll {
+                    chat,
+                    message,
+                    again,
+                });
             }
             Action::ReplyInteractive {
                 chat,
