@@ -39,6 +39,8 @@ pub struct Draft {
     pub creating: bool,
     /// The group people are being added to, in the Add members dialog.
     pub adding: Option<ChatId>,
+    /// The community this new group belongs to, when started from Communities.
+    pub community: Option<ChatId>,
     /// Who is already in that group, and so not offered.
     pub existing: HashSet<ChatId>,
 }
@@ -63,6 +65,14 @@ impl Draft {
         }
     }
 
+    /// A new subgroup inside `community`, where initial members are optional.
+    pub fn in_community(community: ChatId) -> Self {
+        Self {
+            community: Some(community),
+            ..Self::default()
+        }
+    }
+
     /// Whether `id` may be offered: anyone not already in the group.
     pub fn offers(&self, id: &str) -> bool {
         !self.existing.contains(id)
@@ -77,7 +87,7 @@ impl Draft {
         }
         if let Some(index) = self.members.iter().position(|member| member == id) {
             self.members.remove(index);
-            if self.members.is_empty() && self.adding.is_none() {
+            if self.members.is_empty() && self.adding.is_none() && self.community.is_none() {
                 return Step::Leave;
             }
         } else {
@@ -90,9 +100,12 @@ impl Draft {
         self.members.iter().any(|member| member == id)
     }
 
-    /// Next is offered once someone is picked. Adding has no next step.
+    /// Next is offered once someone is picked, or immediately for a community
+    /// subgroup where initial members are optional. Adding has no next step.
     pub fn can_advance(&self) -> bool {
-        self.adding.is_none() && self.stage == Stage::Choosing && !self.members.is_empty()
+        self.adding.is_none()
+            && self.stage == Stage::Choosing
+            && (!self.members.is_empty() || self.community.is_some())
     }
 
     /// Whether Add is offered in the Add members dialog.
@@ -131,7 +144,7 @@ impl Draft {
 
     /// Why the draft cannot be created yet, if anything stops it.
     pub fn problem(&self) -> Option<CreateFailure> {
-        if self.members.is_empty() {
+        if self.members.is_empty() && self.community.is_none() {
             Some(CreateFailure::NoMembers)
         } else if self.subject().is_empty() {
             Some(CreateFailure::NoName)
@@ -377,5 +390,26 @@ mod tests {
             unadded_message(Locale::English, &["Ada".into(), "Grace".into()]),
             "Ada, Grace could not be added to the group. Their privacy settings may not allow it."
         );
+    }
+
+    #[test]
+    fn community_subgroup_draft_allows_starting_with_no_members() {
+        let mut draft = Draft::in_community("comm@g.us".into());
+        assert_eq!(draft.stage, Stage::Choosing);
+        assert!(draft.can_advance(), "can advance with zero members");
+        assert_eq!(draft.toggle("1@s.whatsapp.net"), Step::Stay);
+        assert_eq!(
+            draft.toggle("1@s.whatsapp.net"),
+            Step::Stay,
+            "unchecking the last member stays in the community picker"
+        );
+        draft.advance();
+        assert_eq!(draft.stage, Stage::Naming);
+        assert_eq!(draft.problem(), Some(CreateFailure::NoName));
+        draft.name = "Announcements Annex".into();
+        assert!(draft.can_create(), "valid with zero members and a name");
+        assert_eq!(draft.back(), Step::Stay);
+        assert_eq!(draft.stage, Stage::Choosing);
+        assert_eq!(draft.back(), Step::Leave);
     }
 }

@@ -11677,6 +11677,13 @@ impl App {
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
                 }
+                if let Dialog::NewCommunityGroup(community) = &dialog {
+                    if !self.can_manage_community(community) {
+                        return;
+                    }
+                    self.new_chat_search.clear();
+                    self.new_group = Some(crate::new_group::Draft::in_community(community.clone()));
+                }
                 self.emoji_start = None;
                 self.mention_start = None;
                 if matches!(&dialog, Dialog::CreatePoll(_)) && !self.poll_creating {
@@ -12526,18 +12533,18 @@ impl App {
                 }
             }
             Action::NewGroupBack => {
-                let adding = self
+                let standalone = self
                     .new_group
                     .as_ref()
-                    .is_some_and(|draft| draft.adding.is_some());
+                    .is_some_and(|draft| draft.adding.is_some() || draft.community.is_some());
                 if self
                     .new_group
                     .as_mut()
                     .is_some_and(|draft| draft.back() == crate::new_group::Step::Leave)
                 {
                     self.new_group = None;
-                    // Add members has no plain list to step back to.
-                    if adding {
+                    // Add members and New community group have no plain list to step back to.
+                    if standalone {
                         self.actions.push(Action::CloseDialog);
                     }
                 }
@@ -12921,6 +12928,7 @@ impl App {
         let subject = draft.subject().to_owned();
         let members = draft.members.clone();
         let picture = draft.picture.clone();
+        let community = draft.community.clone();
         self.new_group_sequence = self.new_group_sequence.wrapping_add(1);
         let request = self.new_group_sequence;
         self.new_group_request = Some(request);
@@ -12929,6 +12937,7 @@ impl App {
             subject,
             members,
             picture,
+            community,
         });
     }
 
@@ -12951,7 +12960,10 @@ impl App {
                 if !live {
                     return;
                 }
-                if self.dialog == Some(Dialog::NewChat) {
+                if matches!(
+                    self.dialog,
+                    Some(Dialog::NewChat | Dialog::NewCommunityGroup(_))
+                ) {
                     self.dialog = None;
                 }
                 self.actions.push(Action::OpenChat(created.chat));
@@ -26093,6 +26105,7 @@ mod tests {
                 subject,
                 members,
                 picture: None,
+                community: None,
             }) => {
                 assert_eq!(subject, "Book club");
                 assert_eq!(members, [ada, grace]);

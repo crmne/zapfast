@@ -43,13 +43,42 @@ impl Worker {
         });
     }
 
+    /// Whether our account is an admin of `community_id` according to the
+    /// archived community parent or its Announcements subgroup.
+    fn can_manage_community(&self, community_id: &str) -> bool {
+        let is_admin = |id: &str| {
+            self.archive
+                .chat(id)
+                .ok()
+                .flatten()
+                .filter(|row| row.is_group() && !row.left)
+                .is_some_and(|row| row.can_manage_group())
+        };
+        if is_admin(community_id) {
+            return true;
+        }
+        self.archive
+            .communities()
+            .ok()
+            .and_then(|communities| {
+                communities
+                    .into_iter()
+                    .find(|c| c.id == community_id)
+                    .and_then(|c| c.announcements().map(|ann| ann.id.clone()))
+            })
+            .is_some_and(|ann_id| is_admin(&ann_id))
+    }
+
     /// Creates a group of `members` called `subject`, with us as its admin.
+    /// When `community` is set, creates a subgroup linked to that community
+    /// (verifying our admin rights first and allowing empty initial `members`).
     pub(super) fn create_group(
         &mut self,
         request: u64,
         subject: String,
         members: Vec<ChatId>,
         picture: Option<PathBuf>,
+        community: Option<ChatId>,
     ) {
         let subject = subject.trim().to_owned();
         let mut picked: Vec<ChatId> = Vec::new();
@@ -66,8 +95,20 @@ impl Worker {
                 result: Err(failure),
             });
         };
+        let community_jid = match &community {
+            Some(community_id) => {
+                if !self.can_manage_community(community_id) {
+                    return refuse(self, CreateFailure::Refused);
+                }
+                let Some(jid) = Self::jid_of(community_id) else {
+                    return refuse(self, CreateFailure::Failed);
+                };
+                Some(jid)
+            }
+            None => None,
+        };
         let jids: Vec<Jid> = picked.iter().filter_map(|id| Self::jid_of(id)).collect();
-        if jids.is_empty() || jids.len() != picked.len() {
+        if (community.is_none() && jids.is_empty()) || jids.len() != picked.len() {
             return refuse(self, CreateFailure::NoMembers);
         }
         if subject.is_empty() {
@@ -88,17 +129,34 @@ impl Worker {
         let commands = self.commands.clone();
         let waker = self.waker.clone();
         tokio::spawn(async move {
-            let options = GroupCreateOptions::new(subject.clone())
-                .with_participants(jids.into_iter().map(GroupParticipantOptions::new).collect());
-            let result = match client.groups().create_group(options).await {
-                Ok(created) => {
-                    let jid = created.metadata.id.clone();
+            let created = match community_jid {
+                Some(parent) => client
+                    .community()
+                    .create_subgroup(subject.clone(), &jids, parent)
+                    .await
+                    .map(|result| result.metadata)
+                    .map_err(|error| community_create_failure(&error)),
+                None => {
+                    let options = GroupCreateOptions::new(subject.clone()).with_participants(
+                        jids.into_iter().map(GroupParticipantOptions::new).collect(),
+                    );
+                    client
+                        .groups()
+                        .create_group(options)
+                        .await
+                        .map(|result| result.metadata)
+                        .map_err(|error| create_failure(&error))
+                }
+            };
+            let result = match created {
+                Ok(initial) => {
+                    let jid = initial.id.clone();
                     // The create answer counts refused people as members.
                     let (metadata, confirmed) = match client.groups().fetch_metadata(&jid).await {
                         Ok(metadata) => (metadata, true),
                         Err(_) => {
                             log::warn!("could not confirm a new group's members");
-                            (created.metadata, false)
+                            (initial, false)
                         }
                     };
                     let (participants, admin) = group_members(&metadata.participants, &me, &lids);
@@ -130,9 +188,10 @@ impl Worker {
                             .and_then(|at| i64::try_from(at).ok())
                             .unwrap_or_else(crate::util::now),
                         unadded,
+                        community,
                     })
                 }
-                Err(error) => Err(create_failure(&error)),
+                Err(error) => Err(error),
             };
             let _ = commands.send(Command::GroupCreated {
                 request,
@@ -183,6 +242,26 @@ impl Worker {
         let _ = self.archive.set_group_settings(&chat, &group.settings);
         let _ = self.archive.set_group_description(&chat, "");
         let _ = self.archive.touch_activity(&chat, group.created_at);
+        if let Some(community) = group.community {
+            let subgroup = crate::model::CommunitySubgroup {
+                id: chat.clone(),
+                name: group.subject.clone(),
+                participant_count: u32::try_from(group.participants.len()).ok(),
+                is_default_sub_group: false,
+                is_general_chat: false,
+                is_hidden_group: false,
+            };
+            if let Err(error) = self
+                .archive
+                .upsert_community_subgroup(&community, &subgroup)
+            {
+                log::warn!("could not link new subgroup to its community: {error}");
+            }
+            self.recently_added_subgroups
+                .insert((community, chat.clone()), (subgroup, Instant::now()));
+            self.emit_communities();
+            self.refresh_communities();
+        }
         self.emit_chat(&chat);
         if let Some(path) = picture {
             match std::fs::read(&path) {
@@ -268,18 +347,34 @@ pub(super) fn group_members(
 
 /// What a failed `create_group` comes to, in the window's terms.
 fn create_failure(error: &GroupError) -> CreateFailure {
+    match error {
+        GroupError::Iq(iq) => iq_create_failure(iq),
+        GroupError::InvalidRequest(_) => CreateFailure::NotAccepted,
+        _ => CreateFailure::Failed,
+    }
+}
+
+/// What a failed `create_subgroup` comes to, in the window's terms.
+fn community_create_failure(error: &whatsapp_rust::CommunityError) -> CreateFailure {
+    use whatsapp_rust::CommunityError;
+    match error {
+        CommunityError::Iq(iq) => iq_create_failure(iq),
+        CommunityError::Group(group) => create_failure(group),
+        CommunityError::InvalidRequest(_) => CreateFailure::NotAccepted,
+        _ => CreateFailure::Failed,
+    }
+}
+
+fn iq_create_failure(error: &whatsapp_rust::IqError) -> CreateFailure {
     use whatsapp_rust::IqError;
     match error {
-        GroupError::Iq(IqError::Timeout) => CreateFailure::Timeout,
-        GroupError::Iq(
-            IqError::NotConnected
-            | IqError::Disconnected(_)
-            | IqError::Socket(_)
-            | IqError::ClientState(_)
-            | IqError::InternalChannelClosed,
-        ) => CreateFailure::Offline,
-        GroupError::Iq(IqError::ServerError { code, .. }) => CreateFailure::from_code(*code),
-        GroupError::InvalidRequest(_) => CreateFailure::NotAccepted,
+        IqError::Timeout => CreateFailure::Timeout,
+        IqError::NotConnected
+        | IqError::Disconnected(_)
+        | IqError::Socket(_)
+        | IqError::ClientState(_)
+        | IqError::InternalChannelClosed => CreateFailure::Offline,
+        IqError::ServerError { code, .. } => CreateFailure::from_code(*code),
         _ => CreateFailure::Failed,
     }
 }
@@ -342,6 +437,7 @@ mod tests {
             subject: subject.into(),
             members: members.iter().map(|id| (*id).to_owned()).collect(),
             picture: None,
+            community: None,
         }
     }
 
@@ -393,6 +489,7 @@ mod tests {
                     settings: Default::default(),
                     created_at: 1_700_000_000,
                     unadded: vec![grace.into()],
+                    community: None,
                 }),
                 picture: None,
             })
@@ -490,5 +587,122 @@ mod tests {
         assert_eq!(first, again);
         assert_ne!(first, second);
         assert_eq!(std::fs::read(second).unwrap(), b"two");
+    }
+
+    #[tokio::test]
+    async fn community_subgroup_requires_admin_rights_and_allows_zero_members() {
+        let (mut worker, events) = worker();
+        let comm = "120363000000000100@g.us";
+        let ann = "120363000000000101@g.us";
+        worker.archive.ensure_chat(ann, "Announcements").unwrap();
+        worker
+            .archive
+            .save_communities(&[(
+                crate::model::CommunityInfo {
+                    id: comm.into(),
+                    name: "Builders".into(),
+                    description: None,
+                    participant_count: Some(5),
+                    subgroups: vec![crate::model::CommunitySubgroup {
+                        id: ann.into(),
+                        name: "Announcements".into(),
+                        participant_count: Some(5),
+                        is_default_sub_group: true,
+                        is_general_chat: false,
+                        is_hidden_group: false,
+                    }],
+                },
+                true,
+            )])
+            .unwrap();
+
+        // Without admin rights, the worker refuses even before checking connection.
+        worker
+            .handle_command(Command::CreateGroup {
+                request: 11,
+                subject: "Subgroup".into(),
+                members: Vec::new(),
+                picture: None,
+                community: Some(comm.into()),
+            })
+            .await;
+        assert_eq!(answers(&events), [(11, Err(CreateFailure::Refused))]);
+
+        // With admin rights on Announcements, zero initial members is accepted
+        // and proceeds past validation (failing only because offline in test).
+        worker.archive.set_group_rights(ann, false, true).unwrap();
+        worker
+            .handle_command(Command::CreateGroup {
+                request: 12,
+                subject: "Subgroup".into(),
+                members: Vec::new(),
+                picture: None,
+                community: Some(comm.into()),
+            })
+            .await;
+        assert_eq!(answers(&events), [(12, Err(CreateFailure::Offline))]);
+    }
+
+    #[tokio::test]
+    async fn a_created_community_subgroup_links_to_community_with_timestamp_and_unadded() {
+        let (mut worker, events) = worker();
+        let comm = "120363000000000200@g.us";
+        let sub = "120363000000000201@g.us";
+        let me = "15550000000@s.whatsapp.net";
+        let grace = "15550000002@s.whatsapp.net";
+        worker
+            .archive
+            .save_communities(&[(
+                crate::model::CommunityInfo {
+                    id: comm.into(),
+                    name: "Builders".into(),
+                    description: None,
+                    participant_count: Some(3),
+                    subgroups: Vec::new(),
+                },
+                true,
+            )])
+            .unwrap();
+
+        worker
+            .handle_command(Command::GroupCreated {
+                request: 15,
+                result: Ok(CreatedGroup {
+                    chat: sub.into(),
+                    subject: "Design".into(),
+                    participants: vec![me.into()],
+                    admin: true,
+                    info_locked: false,
+                    read_only: false,
+                    settings: Default::default(),
+                    created_at: 1_750_000_000,
+                    unadded: vec![grace.into()],
+                    community: Some(comm.into()),
+                }),
+                picture: None,
+            })
+            .await;
+
+        let row = worker.archive.chat(sub).unwrap().unwrap();
+        assert_eq!(row.name, "Design");
+        assert_eq!(row.last_activity, 1_750_000_000);
+        assert_eq!(row.parent_group_jid.as_deref(), Some(comm));
+        let communities = worker.archive.communities().unwrap();
+        assert!(
+            communities[0].subgroups.iter().any(|sg| sg.id == sub),
+            "new subgroup is linked in community_subgroups immediately"
+        );
+        let filed: Vec<_> = events.try_iter().collect();
+        assert!(filed.iter().any(|event| matches!(
+            event,
+            Event::ChatUpdated(chat) if chat.id == sub && chat.parent_group_jid.as_deref() == Some(comm)
+        )));
+        assert!(filed.iter().any(|event| matches!(
+            event,
+            Event::GroupCreated {
+                request: 15,
+                result: Ok(Created { chat, unadded }),
+            } if chat == sub && unadded == &[grace.to_owned()]
+        )));
     }
 }
