@@ -193,8 +193,9 @@ fn catch_up_bench() {
 
 #[tokio::test]
 async fn a_failed_archive_leaves_later_deliveries_queued() {
-    let (mut worker, _events, _commands, _wa) = receipt_tests::worker();
+    // Dropped after the worker, whose archive is open in it.
     let directory = tempfile::tempdir().unwrap();
+    let (mut worker, _events, _commands, _wa) = receipt_tests::worker();
     let (_, _, failed) = crate::archive::tests::failed_connection(directory.path());
     worker.archive = failed;
     let (sender, mut waiting) = mpsc::unbounded_channel();
@@ -218,7 +219,9 @@ async fn a_failed_archive_leaves_later_deliveries_queued() {
 /// WhatsApp has marked them as delivered: they come only once.
 #[tokio::test]
 async fn messages_lost_with_a_failed_batch_are_filed_by_the_next_connection() {
+    let directory = tempfile::tempdir().unwrap();
     let (mut worker, _events, _commands, _wa) = receipt_tests::worker();
+    worker.dirs = crate::paths::AppDirs::under(directory.path()).as_account();
     let state = worker.dirs.archive_db();
     std::fs::create_dir_all(state.parent().unwrap()).unwrap();
     let (_, key, failed) = crate::archive::tests::failed_connection(state.parent().unwrap());

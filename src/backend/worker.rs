@@ -2432,7 +2432,7 @@ struct Worker {
     chats_held: bool,
     /// Finishing a deletion broke the archive's connection: a page it needs is
     /// damaged, and each new connection would break on it. What is left of
-    /// them waits for the next start.
+    /// them waits until WhatsApp connects again.
     removals_put_off: bool,
     client: Option<Arc<Client>>,
     handle: Option<BotHandle>,
@@ -5534,6 +5534,7 @@ impl Worker {
                 self.drop_own_chat_calls();
                 self.set_status(LinkStatus::Connected);
                 self.fetch_blocklist();
+                self.removals_put_off = false;
                 self.retry_message_removals();
                 self.refresh_communities();
                 // A new connection may reach a phone that was away before.
@@ -24950,13 +24951,7 @@ mod tests {
     }
     #[tokio::test]
     async fn an_archive_that_failed_is_opened_again_and_stores_on() {
-        let (mut worker, events, _, _) = receipt_tests::worker();
-        let state = worker.dirs.archive_db();
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        let (path, key, failed) = crate::archive::tests::failed_connection(state.parent().unwrap());
-        assert_eq!(path, state);
-        worker.archive = failed;
-
+        let (_directory, mut worker, events, key) = with_failed_archive();
         worker
             .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
             .await;
@@ -24987,7 +24982,7 @@ mod tests {
     /// A keyring can ask for its password and get no answer for hours.
     #[tokio::test]
     async fn the_link_does_not_wait_for_a_keyring_that_does_not_answer() {
-        let (mut worker, events, _key) = with_failed_archive();
+        let (_directory, mut worker, events, _key) = with_failed_archive();
         let directory = tempfile::tempdir().unwrap();
         let bot = offline_bot(directory.path()).await;
         worker.client = Some(bot.client());
@@ -25042,11 +25037,7 @@ mod tests {
     /// must not bring the chats of the account that left back.
     #[tokio::test]
     async fn an_archive_opened_after_a_logout_holds_nothing_of_the_old_account() {
-        let (mut worker, _events, _, _) = receipt_tests::worker();
-        let state = worker.dirs.archive_db();
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        let (_, key, failed) = crate::archive::tests::failed_connection(state.parent().unwrap());
-        worker.archive = failed;
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         worker.on_logged_out().await;
         worker
             .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
@@ -25056,20 +25047,31 @@ mod tests {
         assert!(worker.archive.chats().unwrap().is_empty());
     }
 
-    /// A worker whose archive, at its usual path, has a failed connection.
-    fn with_failed_archive() -> (Worker, std::sync::mpsc::Receiver<Event>, [u8; 32]) {
+    type WorkerEvents = std::sync::mpsc::Receiver<Event>;
+
+    /// A worker with a folder of its own, which goes when the first of these
+    /// is dropped: after the worker, whose archive is open in it.
+    fn in_own_folder() -> (tempfile::TempDir, Worker, WorkerEvents) {
+        let directory = tempfile::tempdir().unwrap();
         let (mut worker, events, _, _) = receipt_tests::worker();
-        let state = worker.dirs.archive_db();
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        let (_, key, failed) = crate::archive::tests::failed_connection(state.parent().unwrap());
+        worker.dirs = crate::paths::AppDirs::under(directory.path()).as_account();
+        std::fs::create_dir_all(worker.dirs.archive_db().parent().unwrap()).unwrap();
+        (directory, worker, events)
+    }
+
+    /// The same, whose archive, at its usual path, has a failed connection.
+    fn with_failed_archive() -> (tempfile::TempDir, Worker, WorkerEvents, [u8; 32]) {
+        let (directory, mut worker, events) = in_own_folder();
+        let path = worker.dirs.archive_db();
+        let (_, key, failed) = crate::archive::tests::failed_connection(path.parent().unwrap());
         worker.archive = failed;
-        (worker, events, key)
+        (directory, worker, events, key)
     }
 
     /// The keyring on Linux blocks on a runtime of its own.
     #[tokio::test]
     async fn the_archive_is_opened_again_where_a_keyring_may_block() {
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         let open = move |path: &Path| {
             tokio::runtime::Builder::new_current_thread()
                 .build()
@@ -25082,7 +25084,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_chat_that_could_not_be_read_is_sent_by_the_new_connection() {
-        let (mut worker, events, key) = with_failed_archive();
+        let (_directory, mut worker, events, key) = with_failed_archive();
         worker.load_chat("1@s.whatsapp.net".to_owned(), None);
         worker
             .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
@@ -25096,7 +25098,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_the_archive_knows_is_read_again_with_a_new_connection() {
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key)
             .unwrap()
             .put_lid("167650256810092", "4917663430455")
@@ -25126,9 +25128,8 @@ mod tests {
     /// write, with the connection that failed.
     #[tokio::test]
     async fn an_archive_that_failed_inside_a_batch_is_opened_again() {
-        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let (_directory, mut worker, _events) = in_own_folder();
         let path = worker.dirs.archive_db();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let chat = "1@s.whatsapp.net";
         let mut batched = false;
         let (key, archive) = crate::archive::tests::failed_connection_after(&path, |archive| {
@@ -25152,7 +25153,7 @@ mod tests {
     /// Retry tries the archive, and the link only once it can be read.
     #[tokio::test]
     async fn retrying_does_not_connect_while_the_archive_cannot_be_read() {
-        let (mut worker, events, _key) = with_failed_archive();
+        let (_directory, mut worker, events, _key) = with_failed_archive();
         assert!(!worker.check_archive(|_| anyhow::bail!("locked")).await);
         worker.handle_command(Command::Reconnect).await;
         assert!(worker.client.is_none() && worker.bot_waits);
@@ -25165,7 +25166,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_archive_that_cannot_be_cleared_is_not_unlinked() {
-        let (mut worker, events, _key) = with_failed_archive();
+        let (_directory, mut worker, events, _key) = with_failed_archive();
         worker.handle_command(Command::Unlink).await;
         let events: Vec<Event> = events.try_iter().collect();
         assert!(
@@ -25184,9 +25185,8 @@ mod tests {
     /// keeps the archive from use all the same.
     #[tokio::test]
     async fn a_wipe_that_is_due_comes_before_anything_else() {
-        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let (_directory, mut worker, _events) = in_own_folder();
         let state = worker.dirs.archive_db();
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
         let key = [75; 32];
         worker.archive = Archive::open_encrypted_for_test(&state, &key).unwrap();
         let chat = "1@s.whatsapp.net";
@@ -25215,7 +25215,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_read_after_the_archive_opens_again_brings_its_stars() {
-        let (mut worker, events, key) = with_failed_archive();
+        let (_directory, mut worker, events, key) = with_failed_archive();
         let chat = "1@s.whatsapp.net";
         Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key)
             .unwrap()
@@ -25295,7 +25295,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_filed_again_stays_read() {
         let (broken, other) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         let path = worker.dirs.archive_db();
         damage_page(&path, &key, |probe| {
             probe.chats().is_ok() && probe.message(broken, "m50").is_err()
@@ -25328,7 +25328,7 @@ mod tests {
     #[tokio::test]
     async fn a_deleted_contact_and_the_favorites_of_a_lost_batch_are_kept() {
         let (broken, contact) = ("1@s.whatsapp.net", "15551234568@s.whatsapp.net");
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         let path = worker.dirs.archive_db();
         damage_page(&path, &key, |probe| {
             probe.chats().is_ok() && probe.message(broken, "m50").is_err()
@@ -25382,7 +25382,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_filed_again_finds_its_early_read() {
         let (broken, other) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         let path = worker.dirs.archive_db();
         damage_page(&path, &key, |probe| {
             probe.chats().is_ok() && probe.message(broken, "m50").is_err()
@@ -25410,7 +25410,7 @@ mod tests {
     /// It is finished with each new connection, and would break them all.
     #[tokio::test]
     async fn a_deletion_on_a_damaged_page_does_not_keep_the_link_down() {
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         let path = worker.dirs.archive_db();
         let chat = "1@s.whatsapp.net";
         damage_page(&path, &key, |probe| {
@@ -25441,10 +25441,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deletions_put_off_are_tried_again_when_whatsapp_connects() {
+        let (_directory, mut worker, _events) = in_own_folder();
+        worker.removals_put_off = true;
+        let connected = wa_events::Connected::builder().build();
+        worker
+            .whatsapp_event(0, Arc::new(wa_events::Event::Connected(connected)))
+            .await;
+        assert!(!worker.removals_put_off);
+    }
+
+    #[tokio::test]
     async fn a_damaged_list_of_deletions_does_not_keep_the_link_down() {
-        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let (_directory, mut worker, _events) = in_own_folder();
         let path = worker.dirs.archive_db();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let (key, me) = ([74; 32], "3@s.whatsapp.net");
         let open = move |path: &Path| Archive::open_encrypted_for_test(path, &key);
         {
@@ -25471,7 +25481,7 @@ mod tests {
     /// that was read takes its notifications back.
     #[tokio::test]
     async fn a_message_filed_again_keeps_its_waiting_notification() {
-        let (mut worker, events, key) = with_failed_archive();
+        let (_directory, mut worker, events, key) = with_failed_archive();
         let chat = "1@s.whatsapp.net";
         let path = worker.dirs.archive_db();
         damage_page(&path, &key, |probe| {
@@ -25511,7 +25521,7 @@ mod tests {
     #[tokio::test]
     async fn a_damaged_page_does_not_break_every_new_connection() {
         let chat = "1@s.whatsapp.net";
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         damage_page(&worker.dirs.archive_db(), &key, |probe| {
             probe.chats().is_ok() && probe.messages(chat, None, 61).is_err()
         });
@@ -25530,7 +25540,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_damaged_page_does_not_cost_the_next_chat_its_own() {
-        let (mut worker, events, key) = with_failed_archive();
+        let (_directory, mut worker, events, key) = with_failed_archive();
         let (bad, good) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
         let path = worker.dirs.archive_db();
         {
@@ -25622,7 +25632,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_bad_chat_does_not_cost_the_rest_of_its_history_chunk() {
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         let (bad, before, after) = ("1@s.whatsapp.net", "2@s.whatsapp.net", "3@s.whatsapp.net");
         damage_page(&worker.dirs.archive_db(), &key, |probe| {
             probe.chats().is_ok() && probe.message(bad, "m58").is_err()
@@ -25651,7 +25661,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_bad_message_does_not_cost_the_rest_of_its_delivery() {
-        let (mut worker, events, key) = with_failed_archive();
+        let (_directory, mut worker, events, key) = with_failed_archive();
         let chat = "1@s.whatsapp.net";
         damage_page(&worker.dirs.archive_db(), &key, |probe| {
             probe.chats().is_ok() && probe.message(chat, "m58").is_err()
@@ -25737,7 +25747,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_damaged_chat_list_is_reported_as_a_failure() {
-        let (mut worker, _events, key) = with_failed_archive();
+        let (_directory, mut worker, _events, key) = with_failed_archive();
         damage_page(&worker.dirs.archive_db(), &key, |probe| {
             probe.chats().is_err()
         });
