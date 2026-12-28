@@ -61,7 +61,8 @@ jobs:
           sudo apt-get install --yes appstream
       - name: Validate RPM AppStream metadata
         run: |
-          appstreamcli validate packaging/rpm/me.paolino.zapfast.metainfo.xml
+          python3 packaging/rpm/generate-metainfo.py
+          appstreamcli validate --no-net packaging/rpm/rocks.zapfast.ZapFast.metainfo.xml
           python3 packaging/rpm/test-metainfo.py
 
   packaging:

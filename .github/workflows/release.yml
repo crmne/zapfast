@@ -147,6 +147,7 @@ jobs:
           if [ "${{ runner.os }}" = "Linux" ]; then
             # Desktop integration for package builds and hand-installs.
             cp --parents packaging/applications/zapfast.desktop packaging/icons/zapfast.svg contrib/omarchy/zapfast.json.tpl contrib/omarchy/zapfast-theme "dist/$name/"
+            python3 packaging/rpm/generate-metainfo.py --output "dist/$name/packaging/rpm/rocks.zapfast.ZapFast.metainfo.xml"
           fi
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then

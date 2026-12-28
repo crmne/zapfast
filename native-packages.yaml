@@ -53,6 +53,10 @@ nfpm:
     dst: "/usr/share/icons/hicolor/scalable/apps/zapfast.svg"
     file_info:
       mode: 420
+  - src: "@PAYLOAD@/zapfast-v@VERSION@-@TARGET@/packaging/rpm/rocks.zapfast.ZapFast.metainfo.xml"
+    dst: "/usr/share/metainfo/rocks.zapfast.ZapFast.metainfo.xml"
+    file_info:
+      mode: 420
   - src: contrib/omarchy/zapfast.json.tpl
     dst: /usr/share/zapfast/omarchy/zapfast.json.tpl
     file_info:
