@@ -6509,6 +6509,16 @@ impl App {
                 });
                 self.picker = None;
             }
+            Event::StickerSourceFailed { generation, error } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
+                {
+                    return;
+                }
+                if !error.is_empty() {
+                    self.toast_error(error);
+                }
+            }
             Event::StickerCreated { generation, result } => {
                 if !live {
                     return;
@@ -11483,6 +11493,10 @@ impl App {
                 self.backend.send(Command::PickStickerPicture);
             }
             Action::OpenStickerMaker => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    self.dialog = Some(Dialog::StickerMaker);
+                    return;
+                }
                 if self
                     .player
                     .current()

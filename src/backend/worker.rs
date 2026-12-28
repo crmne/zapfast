@@ -10069,8 +10069,16 @@ impl Worker {
                     generation,
                     inspection,
                 }),
-                Err(error) if error.is_empty() => {}
-                Err(error) => self.emit(Event::Error(sticker_failure(self.locale, &error))),
+                Err(error) if error.is_empty() => {
+                    self.emit(Event::StickerSourceFailed {
+                        generation,
+                        error: String::new(),
+                    });
+                }
+                Err(error) => self.emit(Event::StickerSourceFailed {
+                    generation,
+                    error: sticker_failure(self.locale, &error),
+                }),
             },
             Command::CreateSticker {
                 source,

@@ -1784,6 +1784,11 @@ pub enum Event {
         generation: u64,
         inspection: crate::model::StickerSourceInspection,
     },
+    /// A sticker source inspection was cancelled or failed.
+    StickerSourceFailed {
+        generation: u64,
+        error: String,
+    },
     /// Created 512x512 WebP sticker ready to preview and add/send.
     StickerCreated {
         generation: u64,
