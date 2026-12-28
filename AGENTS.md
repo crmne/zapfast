@@ -704,7 +704,9 @@ protocol. These notes are for coding agents and new contributors.
   stays macOS-only, and headers beside the rail measure their own room),
   and `ui::caption_room(ctx, rect, min_content)` gives any header reaching
   a top corner its room beside the buttons or under them
-  (`Footprint::reserve`). Every pane's top drags the window
+  (`Footprint::reserve`). In a mirrored interface
+  `fastframe_titlebar::set_mirrored` moves the drawn buttons to the opposite
+  ends, so they stay opposite the rail. Every pane's top drags the window
   (`ui::caption_drag` where macOS has no drag). Mica is unaffected: the crate
   leaves the frame alone. Layout tests preview the room per context with
   `theme::preview_titlebar`, never `set_enabled`, which is process-wide;
