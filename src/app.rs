@@ -8550,59 +8550,80 @@ impl App {
         }
     }
 
-    /// How `messages` asks the worker to package its forward: a deliberate
-    /// partial or mixed selection stays standalone even if membership later
-    /// changes, while complete protocol album rows keep their whole-album
-    /// choice so the worker can refuse if that scope changes.
+    /// How `messages` asks the worker to package its forward: complete
+    /// contiguous protocol album rows keep their whole-album choice so the
+    /// worker can refuse if that scope changes, while a deliberate partial,
+    /// mixed or interleaved selection stays standalone.
     fn forward_selection_mode(&self, chat: &str, messages: &[String]) -> ForwardMode {
         let Some(conversation) = self.conversations.get(chat) else {
             return ForwardMode::Selection;
         };
-        let selected: std::collections::HashSet<&str> =
-            messages.iter().map(String::as_str).collect();
+        if messages.is_empty() {
+            return ForwardMode::Selection;
+        }
         type AlbumGroupKey<'a> = (&'a str, &'a str, bool, Option<jiff::civil::Date>);
-        let mut unselected_album_groups: std::collections::HashSet<AlbumGroupKey<'_>> =
-            std::collections::HashSet::new();
-        let mut selected_album_groups: std::collections::HashMap<AlbumGroupKey<'_>, usize> =
+        let mut groups: std::collections::HashMap<AlbumGroupKey<'_>, Vec<&str>> =
             std::collections::HashMap::new();
-        let mut selected_non_album = false;
+        let mut by_id: std::collections::HashMap<&str, &Message> =
+            std::collections::HashMap::with_capacity(conversation.messages.len());
         for message in &conversation.messages {
-            if !selected.contains(message.id.as_str()) {
-                if let Some(album) = crate::model::album_id(message) {
-                    unselected_album_groups.insert((
-                        album,
-                        message.sender.as_str(),
-                        message.from_me,
-                        crate::util::day_key(message.timestamp),
-                    ));
-                }
-                continue;
-            }
+            by_id.insert(message.id.as_str(), message);
             if let Some(album) = crate::model::album_id(message) {
-                *selected_album_groups
+                groups
                     .entry((
                         album,
                         message.sender.as_str(),
                         message.from_me,
                         crate::util::day_key(message.timestamp),
                     ))
-                    .or_default() += 1;
-            } else {
-                selected_non_album = true;
+                    .or_default()
+                    .push(message.id.as_str());
             }
         }
-        if selected_album_groups.is_empty() {
-            return ForwardMode::Selection;
+        let mut album_batches = 0usize;
+        let mut has_non_album = false;
+        let mut index = 0;
+        while index < messages.len() {
+            let id = messages[index].as_str();
+            let Some(message) = by_id.get(id).copied() else {
+                return ForwardMode::Standalone;
+            };
+            let Some(album) = crate::model::album_id(message) else {
+                has_non_album = true;
+                index += 1;
+                continue;
+            };
+            let members = groups
+                .get(&(
+                    album,
+                    message.sender.as_str(),
+                    message.from_me,
+                    crate::util::day_key(message.timestamp),
+                ))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let selected_members = messages.get(index..index + members.len());
+            if members.len() > 1
+                && selected_members.is_some_and(|selected| {
+                    selected
+                        .iter()
+                        .map(String::as_str)
+                        .eq(members.iter().copied())
+                })
+            {
+                album_batches += 1;
+                index += members.len();
+            } else {
+                return ForwardMode::Standalone;
+            }
         }
-        if selected_non_album
-            || selected_album_groups.values().any(|count| *count < 2)
-            || selected_album_groups
-                .keys()
-                .any(|group| unselected_album_groups.contains(group))
-        {
-            return ForwardMode::Standalone;
+        if album_batches == 0 {
+            ForwardMode::Selection
+        } else if has_non_album {
+            ForwardMode::Standalone
+        } else {
+            ForwardMode::Album
         }
-        ForwardMode::Album
     }
 
     /// The most recent own editable message in the open chat, for Arrow-Up
@@ -18450,6 +18471,55 @@ mod tests {
             },
         };
         row
+    }
+
+    #[test]
+    fn interleaved_complete_album_rows_stay_standalone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "source";
+        let messages = vec![
+            "a0".to_owned(),
+            "b0".to_owned(),
+            "a1".to_owned(),
+            "b1".to_owned(),
+        ];
+        let rows = || {
+            vec![
+                forward_album_message(chat, "a0", 1, "album-a"),
+                forward_album_message(chat, "b0", 2, "album-b"),
+                forward_album_message(chat, "a1", 3, "album-a"),
+                forward_album_message(chat, "b1", 4, "album-b"),
+            ]
+        };
+        app.conversations.entry(chat.into()).or_default().messages = rows();
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: messages.clone(),
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Standalone);
+
+        // Contiguous complete rows, in conversation order, keep album intent.
+        let mut ordered = rows();
+        ordered.swap(1, 2);
+        app.conversations.get_mut(chat).unwrap().messages = ordered;
+        let ordered_messages = vec![
+            "a0".to_owned(),
+            "a1".to_owned(),
+            "b0".to_owned(),
+            "b1".to_owned(),
+        ];
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: ordered_messages,
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Album);
     }
 
     #[test]

@@ -218,8 +218,8 @@ pub struct PendingFavorite {
 /// How a forward selection asks the worker to package its messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForwardMode {
-    /// Group complete album rows when the selection contains them and keep
-    /// other selected messages standalone.
+    /// Group complete album rows only when the selection consists entirely
+    /// of complete album rows; mixed selections keep every message standalone.
     Selection,
     /// Deliberately selected items keep their standalone format even if
     /// later album membership changes would make them a complete row.
