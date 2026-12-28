@@ -388,8 +388,8 @@ videos, so a QuickTime `.mov`, WebM, MKV, or AVI file goes as a document
 instead and arrives as the original file. Many recorders write an MP4's index
 at its end, which phones refuse to play, so ZapFast moves the index to the
 front as it sends the video, without changing its picture or sound.
-A video that a phone recorded upright but stored on its side shows upright in
-the chat, thumbnail included.
+A video that a phone recorded upright but stored on its side plays upright, and
+when you send one, its thumbnail is upright too.
 Audio works the same way as video: MP3, M4A, AAC, AMR, and OGG go as audio
 messages, other formats as documents.
 
