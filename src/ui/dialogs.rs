@@ -188,6 +188,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 /// A draft for the open dialog. Picking a row never starts translation.
 #[derive(Default)]
 pub(crate) struct TranslationPicker {
+    pub(crate) detected: crate::translation::Detection,
     pub(crate) selected: Option<usize>,
     pub(crate) from: Option<usize>,
     #[cfg(any(test, feature = "demo"))]
@@ -208,8 +209,10 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
     title(ui, app, &heading);
     let account = app.account_mut();
     let languages = &account.translation_languages;
-    let state = account.conversations.get(chat).map(|c| &c.translations);
-    let current = state.and_then(|s| s.automatic.as_ref());
+    let current = account
+        .conversations
+        .get(chat)
+        .and_then(|c| c.translations.automatic.as_ref());
     let can_stop = !single && current.is_some();
     let mut choice = None;
     let mut picked = false;
@@ -221,15 +224,12 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
             .choices
             .iter()
             .position(|t| current.is_some_and(|c| c.same_target(t)));
-        let detection = if single {
-            Some(&languages.single)
-        } else {
-            state.map(|s| &s.detected)
-        };
-        let detected = detection
-            .and_then(|d| d.code.as_deref())
+        let detected = picker
+            .detected
+            .code
+            .as_deref()
             .and_then(|code| languages.language(code));
-        let waiting = picker.from.is_none() && detection.is_some_and(|d| d.pending());
+        let waiting = picker.from.is_none() && picker.detected.pending();
         let pair = first.is_pair();
         if !pair {
             let from = gettext(locale, "Translate from");

@@ -2942,7 +2942,6 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "chat-header-menu" => app.open_header_menu = app.open_chat.clone(),
             "translation"
-            | "translation-offer"
             | "translation-picker"
             | "translation-conflict"
             | "translation-search" => {
@@ -2991,9 +2990,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         .translations
                         .sample(&conversation.messages[2], "Can we sit outside?");
                 }
-                conversation.translations.detected.code = Some("pt".into());
                 app.translation_languages.choices = targets;
-                if !matches!(part, "translation" | "translation-offer") {
+                if part != "translation" {
+                    app.translation_picker.detected.code = Some("pt".into());
                     app.translation_picker.sample_search = part == "translation-search";
                     if part == "translation-conflict" {
                         app.translation_picker.selected = app.translation_languages.index("pt-PT");
@@ -23530,7 +23529,7 @@ mod tests {
         // Don't start a real translator after the button is pressed.
         let conversation = app.conversations.get_mut(chat).unwrap();
         conversation.messages.clear();
-        conversation.translations.detected.code = Some("en".into());
+        app.translation_picker.detected.code = Some("en".into());
         app.translation_picker.selected = None;
         render(&mut app, &ctx);
         press_labelled(&mut app, &ctx, "Translate to", Role::ComboBox);
@@ -23620,56 +23619,60 @@ mod tests {
     }
 
     #[test]
-    fn translation_bar_suggests_the_direction_and_toggles_the_entire_chat() {
+    fn translation_controls_stay_in_the_menus_and_message_bubbles() {
         use egui::accesskit::Role;
         let mut app = app();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         app.attach(&ctx);
-        apply_flags(&mut app, Some("translation-offer"));
-        let chat = SAMPLES[0].id;
-        // Test the click without launching a translator.
-        app.conversations.get_mut(chat).unwrap().messages.clear();
-        render(&mut app, &ctx);
-        press_labelled(
-            &mut app,
-            &ctx,
-            "Translate Portuguese to English",
-            Role::Button,
-        );
-        assert!(app.dialog.is_none());
-        let target = app.conversations[chat]
-            .translations
-            .automatic
-            .as_ref()
-            .unwrap();
-        assert_eq!(target.code(), "en");
-        assert_eq!(target.from, None);
         apply_flags(&mut app, Some("translation"));
+        let chat = SAMPLES[0].id;
         let labels = accessible_labels(&mut app, &ctx);
-        assert!(labels.iter().any(|s| s == "Portuguese → English"));
-        let toggle = |app: &mut App, label: &str| {
+        assert_eq!(labels.iter().filter(|s| *s == "Show original").count(), 2);
+        assert!(
+            !labels
+                .iter()
+                .any(|s| s == "Turn off" || s == "Translation languages")
+        );
+
+        let click = |app: &mut App, label: &str| {
+            render(app, &ctx);
             let at = accessible_nodes(app, &ctx, vec![])
                 .into_iter()
-                .find(|(s, _, p)| s == label && p.y < 115.0)
-                .unwrap()
+                .find(|(s, _, _)| s == label)
+                .unwrap_or_else(|| panic!("missing {label}"))
                 .2;
             press_at(app, &ctx, at);
         };
-        toggle(&mut app, "Show original");
+        click(&mut app, "Show original");
+        let labels = accessible_labels(&mut app, &ctx);
+        assert_eq!(labels.iter().filter(|s| *s == "Show original").count(), 1);
+        click(&mut app, "Show translation");
+        assert!(app.conversations[chat].translations.automatic.is_some());
+
+        apply_flags(&mut app, Some("chat-header-menu"));
+        click(&mut app, "Auto-translate…");
+        app.open_header_menu = None; // Stop holding the demo menu open.
+        press_labelled(&mut app, &ctx, "Turn off", Role::Button);
+        assert!(app.conversations[chat].translations.automatic.is_none());
         let labels = accessible_labels(&mut app, &ctx);
         assert!(labels.iter().any(|s| s.contains("Podemos sentar-nos")));
-        assert!(!labels.iter().any(|s| s.contains("Can we sit outside?")));
-        toggle(&mut app, "Show translation");
         assert!(
-            accessible_labels(&mut app, &ctx)
+            !labels
                 .iter()
-                .any(|s| s.contains("Can we sit outside?"))
+                .any(|s| s == "Show original" || s.starts_with("Translate "))
         );
-        press_labelled(&mut app, &ctx, "Turn off", Role::Button);
-        let state = &app.conversations[chat].translations;
-        assert!(state.automatic.is_none() && state.dismissed);
-        assert!(app.translation_languages.suggestion(state, None).is_none());
+
+        app.open_message_menu = message_menu(&app, "table");
+        render(&mut app, &ctx);
+        press_labelled(&mut app, &ctx, "Translate…", Role::Button);
+        assert_eq!(
+            app.dialog,
+            Some(Dialog::Translate {
+                chat: chat.into(),
+                message: Some("table".into()),
+            })
+        );
     }
 
     #[test]

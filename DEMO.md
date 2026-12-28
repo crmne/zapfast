@@ -77,8 +77,8 @@ without a camera. `typing`, `mention`, and
 everyone suggestion at the top of the composer list.
 Use `--demo-page blocked` to preview a blocked conversation, `blocked-contacts`
 for the privacy list, or `block-confirm` for its confirmation.
-Use `--demo-page translation-offer` for the one-click suggestion and
-`--demo-page translation` for the active bar and two sample translations.
+Use `--demo-page translation` for two sample translations with links to
+show each original message.
 The `translation-picker`, `translation-search` and `translation-conflict`
 pages show the language dialog, filtered dropdown and same-language warning.
 Use `--demo-page chat-menu` to preview the compact chat context menu,

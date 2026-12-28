@@ -201,13 +201,9 @@ require unlinking your account or clearing the archive.
 
 ## Translating messages
 
-On a Mac with Apple's translator, a bar can appear under the chat header
-when recent incoming messages are in another language. Click **Translate
-Portuguese to English**, for example, to start reading the chat in English.
-Click the arrow beside the suggestion to choose different languages. If
-there is no suggestion, open **More** (the three dots in the chat header)
-and choose **Auto-translate…**. To translate just one message, right-click
-it and choose **Translate…**.
+To translate a chat, open **More** (the three dots in the chat header)
+and choose **Auto-translate…**. To translate one message, right-click it
+and choose **Translate…**.
 
 - **Translate from** shows the language your Mac detected. Leave it on
   **Detect automatically** to handle each message separately, including in
@@ -223,24 +219,24 @@ Search either list by name or language code, such as `pt-PT` for
 **Portuguese (Portugal)**. Use the arrow keys and Enter to select a result,
 then click **Translate**. Cancelling leaves the chat unchanged.
 
-ZapFast translates text as it comes into view, including new messages and
-older ones you scroll to. **Show original** in the bar pauses translation
-and shows the whole chat in its original languages. **Show translation**
-resumes it. Each translated message also has its own link to check the
-sender's words, links and formatting. Check important names and times.
+Click **Show original** under a translation to check the sender's words,
+links and formatting. Click **Show translation** to switch that message
+back. Check important names and times.
 
-Click **×** to dismiss the suggestion or stop translating the chat. The
-chat menu can turn it back on. Quitting clears translations and per-chat
-choices. Only the last reading language carries over to the next session.
+Auto-translate covers new messages and older ones as you scroll to them.
+To stop, open **More > Auto-translate…** and click **Turn off**. Quitting
+clears translations and per-chat choices. Only the last reading language
+carries over to the next session.
 
 Translations stay on this computer. The archive, search, notifications,
 **Copy text**, forwards and the messages other people see all keep the
 originals. Only text messages up to 16 KiB with at least one letter are
 eligible. Captions, quoted previews and voice messages stay as they are.
 
-On macOS 26 or later, ZapFast uses Apple's Translation framework. To
-suggest a direction, your Mac checks up to six recent incoming text
-messages already loaded in the open chat. Short messages can be
+On macOS 26 or later, ZapFast uses Apple's Translation framework. When
+you open the language picker, your Mac checks the selected message or
+up to six recent incoming texts in the chat to identify the original
+language. Short messages can be
 ambiguous. If a pair is unavailable, check **System Settings > General >
 Language & Region > Translation Languages** and download both languages
 if available. On macOS 26.4 or later ZapFast prefers Apple Intelligence

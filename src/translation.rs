@@ -106,27 +106,10 @@ fn run<T: Send + 'static>(wake: &Waker, work: impl FnOnce() -> T + Send + 'stati
 pub(crate) struct Languages {
     pub choices: Vec<Target>,
     loading: Option<Receiver<Vec<Target>>>,
-    checked: bool,
-    pub single: Detection,
 }
 
 impl Languages {
-    /// Discover Apple's installed service once. Never launch an external
-    /// translator just because a chat was opened.
-    pub fn discover(&mut self, waker: &Waker) {
-        if !self.checked {
-            self.checked = true;
-            #[cfg(target_os = "macos")]
-            {
-                self.loading = Some(run(waker, || apple::targets().unwrap_or_default()));
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = waker;
-        }
-    }
-
     pub fn refresh(&mut self, waker: &Waker) {
-        self.checked = true;
         if self.choices.first().is_none_or(Target::is_pair) {
             self.loading = Some(run(waker, targets));
         }
@@ -188,15 +171,6 @@ impl Languages {
         Some(recent)
     }
 
-    pub fn suggestion(&self, state: &Translations, last: Option<&str>) -> Option<(usize, usize)> {
-        if state.dismissed || state.automatic.is_some() {
-            return None;
-        }
-        let from = self.language(state.detected.code.as_ref()?)?;
-        let to = self.default_to(last, Some(from))?;
-        (!self.choices[from].same_language(&self.choices[to])).then_some((from, to))
-    }
-
     pub fn loading(&self) -> bool {
         self.loading.is_some()
     }
@@ -213,8 +187,8 @@ impl Languages {
     }
 }
 
-/// Only the active conversation or selected message is sampled. A different
-/// sample drops the previous receiver, so stale results cannot change a bar.
+/// The open picker owns the sample for a chat or single message. Changing
+/// the sample or opening another picker drops the previous receiver.
 #[derive(Default)]
 pub(crate) struct Detection {
     pub code: Option<String>,
@@ -335,9 +309,6 @@ struct Batch {
 #[derive(Default)]
 pub(crate) struct Translations {
     pub automatic: Option<Target>,
-    pub detected: Detection,
-    pub dismissed: bool,
-    pub originals: bool,
     rows: VecDeque<Row>,
     batch: Option<Batch>,
 }
@@ -347,7 +318,7 @@ impl Translations {
         self.rows
             .iter()
             .rev()
-            .find(|row| (!self.originals || row.manual) && row.source.matches(message))
+            .find(|row| row.source.matches(message))
     }
 
     pub fn pending(&self, message: &Message) -> bool {
@@ -357,8 +328,7 @@ impl Translations {
     }
 
     pub fn needs(&self, message: &Message) -> bool {
-        !self.originals
-            && self.batch.is_none()
+        self.batch.is_none()
             && self.automatic.as_ref().is_some_and(|target| {
                 ((!target.is_pair() && target.from.is_none()) || !message.from_me)
                     && body(message).is_some()
@@ -378,8 +348,6 @@ impl Translations {
 
     pub fn set_target(&mut self, automatic: Option<Target>) {
         *self = Self {
-            dismissed: automatic.is_none(),
-            detected: std::mem::take(&mut self.detected),
             automatic,
             ..Self::default()
         };
@@ -516,28 +484,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn translation_suggestions_respect_region_history_and_chat_dismissal() {
+    fn translation_picker_respects_region_history_and_detected_language() {
         let languages = Languages {
             choices: sample_targets(),
             ..Default::default()
         };
-        let mut state = Translations::default();
         let en = languages.index("en").unwrap();
         let pt = languages.index("pt").unwrap();
         let portugal = languages.index("pt-PT").unwrap();
         assert_eq!(languages.default_to(Some("pt_PT"), None), Some(portugal));
         assert_eq!(languages.default_to(Some("missing"), None), Some(en));
-        assert!(languages.suggestion(&state, None).is_none());
-        state.detected.code = Some("pt".into());
-        assert_eq!(languages.suggestion(&state, Some("pt-PT")), Some((pt, en)));
-        state.detected.code = Some("en".into());
-        assert!(languages.suggestion(&state, None).is_none());
+        assert_eq!(languages.default_to(Some("pt-PT"), Some(pt)), Some(en));
         assert_eq!(
-            languages.suggestion(&state, Some("pt-PT")),
-            Some((en, portugal))
+            languages.default_to(Some("pt-PT"), Some(en)),
+            Some(portugal)
         );
-        state.dismissed = true;
-        assert!(languages.suggestion(&state, Some("pt-PT")).is_none());
+        assert!(languages.choices[pt].same_language(&languages.choices[portugal]));
     }
 
     #[test]

@@ -11674,38 +11674,6 @@ impl App {
                 self.dialog = None;
                 ctx.request_repaint();
             }
-            Action::TranslateSuggested(chat) => {
-                let account = self.account();
-                if let Some((_, to)) = account.conversations.get(&chat).and_then(|c| {
-                    account.translation_languages.suggestion(
-                        &c.translations,
-                        account.settings.last_translation_language.as_deref(),
-                    )
-                }) {
-                    self.start_translation(&chat, None, None, to);
-                    ctx.request_repaint();
-                }
-            }
-            Action::ToggleChatOriginals(chat) => {
-                if let Some(conversation) = self.translation_chat(&chat) {
-                    let state = &mut conversation.translations;
-                    if state.automatic.is_some() {
-                        state.originals = !state.originals;
-                        ctx.request_repaint();
-                    }
-                }
-            }
-            Action::DismissTranslation(chat) => {
-                if let Some(conversation) = self.translation_chat(&chat) {
-                    let state = &mut conversation.translations;
-                    if state.automatic.is_some() {
-                        state.set_target(None);
-                    } else {
-                        state.dismissed = true;
-                    }
-                    ctx.request_repaint();
-                }
-            }
             Action::TranslateVisible { chat, messages } => {
                 self.translate_messages(&chat, &messages, None);
             }
@@ -11727,7 +11695,6 @@ impl App {
                             .and_then(|t| t.from.as_deref())
                             .and_then(|code| self.translation_languages.index(code));
                     }
-                    self.translation_languages.single = Default::default();
                     self.translation_languages.refresh(&waker);
                 }
                 self.cancel_contact_dialog_request();
@@ -13451,42 +13418,32 @@ impl App {
         let Some(chat) = self.open_chat.clone() else {
             return;
         };
-        if self.translation_chat(&chat).is_none() {
+        let Some(conversation) = self.translation_chat(&chat) else {
+            return;
+        };
+        conversation.translations.poll(&conversation.messages);
+
+        // Only sample text for the language picker the reader opened.
+        let Some(Dialog::Translate { chat: id, message }) = &self.dialog else {
+            return;
+        };
+        if *id != chat || cfg!(test) || self.backend.is_offline() {
             return;
         }
-        let single = match &self.dialog {
-            Some(Dialog::Translate { chat: id, message }) if *id == chat => message.clone(),
-            _ => None,
-        };
+        let message = message.clone();
         let waker = self.waker.clone();
         let account = self.account_mut();
-        let Some(conversation) = account.conversations.get_mut(&chat) else {
-            return;
-        };
-        let state = &mut conversation.translations;
-        state.poll(&conversation.messages);
-        if cfg!(test) || account.backend.is_offline() {
-            return;
-        }
-        if conversation.messages.is_empty() {
-            state.detected = Default::default();
-            return;
-        }
-        let languages = &mut account.translation_languages;
-        languages.discover(&waker);
-        if languages
+        if account
+            .translation_languages
             .choices
             .first()
-            .is_none_or(crate::translation::Target::is_pair)
+            .is_some_and(|target| !target.is_pair())
         {
-            return;
-        }
-        if let Some(id) = single {
-            languages
-                .single
-                .update(&conversation.messages, Some(&id), &waker);
-        } else {
-            state.detected.update(&conversation.messages, None, &waker);
+            account.translation_picker.detected.update(
+                &account.conversations[&chat].messages,
+                message.as_deref(),
+                &waker,
+            );
         }
     }
 
