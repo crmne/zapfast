@@ -11067,15 +11067,20 @@ impl App {
                 self.voice_wanted = None;
                 self.cancel_sticker_sound();
                 let keep_place = !self.is_sticker_sound(&chat, &message);
-                self.voice_chat = Some(chat.clone());
-                self.voice_clip_chat = Some(chat.clone());
-                self.player
-                    .set_speed(self.voice_speed_for(Some(message.as_str())));
-                if let Err(error) = self
+                let speed = self.clip_speed_for(&chat, &message);
+                self.player.set_speed(speed);
+                match self
                     .player
                     .seek_in(&chat, &message, &path, fraction, keep_place)
                 {
-                    self.toast_error(error);
+                    Ok(()) => {
+                        self.voice_chat = Some(chat.clone());
+                        self.voice_clip_chat = Some(chat);
+                        if keep_place {
+                            self.tell_played(message);
+                        }
+                    }
+                    Err(error) => self.toast_error(error),
                 }
             }
             Action::ToggleVoice => {
@@ -14120,16 +14125,16 @@ impl App {
         self.hold_recording_playback();
         self.voice_wanted = None;
         self.cancel_sticker_sound();
-        self.voice_chat = Some(chat.clone());
-        self.voice_clip_chat = Some(chat.clone());
-        let speed = self.voice_speed_for(Some(&message));
+        let speed = self.clip_speed_for(&chat, &message);
         self.player.set_speed(speed);
         let keep_place = !self.is_sticker_sound(&chat, &message);
         if let Err(error) = self.player.toggle_in(&chat, &message, &path, keep_place) {
             self.toast_error(error);
             return;
         }
-        if !resuming && !self.is_sticker_sound(&chat, &message) {
+        self.voice_chat = Some(chat.clone());
+        self.voice_clip_chat = Some(chat);
+        if !resuming && keep_place {
             self.tell_played(message);
         }
     }
@@ -14151,14 +14156,15 @@ impl App {
         self.hold_recording_playback();
         self.voice_wanted = None;
         self.cancel_sticker_sound();
-        self.voice_chat = Some(chat.to_owned());
-        self.voice_clip_chat = Some(chat.to_owned());
-        let speed = self.voice_speed_for(Some(message));
+        let speed = self.clip_speed_for(chat, message);
         self.player.set_speed(speed);
         let keep_place = !self.is_sticker_sound(chat, message);
         if let Err(error) = self.player.toggle_in(chat, message, &path, keep_place) {
             self.toast_error(error);
+            return;
         }
+        self.voice_chat = Some(chat.to_owned());
+        self.voice_clip_chat = Some(chat.to_owned());
     }
 
     /// Whether `message` in `chat` is an audio sticker with a sound.
@@ -14202,6 +14208,16 @@ impl App {
             .as_deref()
             .or(self.open_chat.as_deref());
         self.voice_speed_in(chat)
+    }
+
+    /// The speed for `message` when it belongs to `chat`, independent of the
+    /// currently associated clip, so a failed play does not change association.
+    fn clip_speed_for(&self, chat: &str, message: &str) -> f32 {
+        if self.is_sticker_sound(chat, message) {
+            1.0
+        } else {
+            self.voice_speed_in(Some(chat))
+        }
     }
 
     /// Gives `chat` its own voice message speed, or `None` to follow
@@ -27700,6 +27716,44 @@ mod tests {
         assert_eq!(kept.total, Duration::from_secs(4));
         assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
         assert!(app.voice_chat.is_none() && app.voice_clip_chat.is_none());
+    }
+
+    #[test]
+    fn seeking_a_voice_sends_the_first_played_receipt_once() {
+        let (mut app, ada, _) = two_voice_chats();
+        let ctx = egui::Context::default();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.open_chat = Some(ada.into());
+        app.apply(
+            Action::SeekVoice {
+                message: "first".into(),
+                path: "missing-first.ogg".into(),
+                fraction: 0.5,
+            },
+            &ctx,
+        );
+        assert_eq!(app.player.decoding_start(), Some(0.5));
+        assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::MarkPlayed { ref message, .. }) if message == "first"
+        ));
+        while commands.try_recv().is_ok() {}
+        app.apply(
+            Action::SeekVoice {
+                message: "first".into(),
+                path: "missing-first.ogg".into(),
+                fraction: 0.25,
+            },
+            &ctx,
+        );
+        while let Ok(command) = commands.try_recv() {
+            assert!(
+                !matches!(command, Command::MarkPlayed { ref message, .. } if message == "first"),
+                "seeking again does not resend the played receipt"
+            );
+        }
     }
 
     #[test]
