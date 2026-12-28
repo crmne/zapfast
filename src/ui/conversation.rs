@@ -13312,6 +13312,15 @@ pub(crate) fn video_controls(
             });
         }
     }
+    let staged = super::attachment_preview::video_attachment(message).is_some();
+    let review_control = |response: egui::Response, stop| {
+        if staged {
+            theme::focus_outline(ui, response.id, response.rect, 4.0);
+            response.tab_stop(stop)
+        } else {
+            response
+        }
+    };
     // Without the window switch, the sound takes its place at the end.
     let sound_x = if controls.window {
         window.left() - 15.0
@@ -13332,11 +13341,13 @@ pub(crate) fn video_controls(
     } else {
         crate::i18n::gettext(controls.locale, "Mute")
     };
-    if ui
-        .interact(sound, id.with("sound"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .bidi_hover_text(tooltip.as_ref())
-        .clicked()
+    if review_control(
+        ui.interact(sound, id.with("sound"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .bidi_hover_text(tooltip.as_ref()),
+        Stop::ReviewSound,
+    )
+    .clicked()
     {
         actions.push(Action::ToggleVideoSound);
     }
@@ -13361,10 +13372,12 @@ pub(crate) fn video_controls(
         speed_galley,
         Color32::WHITE,
     );
-    if ui
-        .interact(speed, id.with("speed"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    if review_control(
+        ui.interact(speed, id.with("speed"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
+        Stop::ReviewSpeed,
+    )
+    .clicked()
     {
         actions.push(Action::CycleVideoSpeed);
     }
@@ -13390,6 +13403,25 @@ pub(crate) fn video_controls(
     let response = ui
         .interact(track, id.with("seek"), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = review_control(response, Stop::ReviewSeek);
+    if staged && response.has_focus() && !status.total.is_zero() {
+        let jump = ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                -5.0
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                5.0
+            } else {
+                0.0
+            }
+        });
+        if jump != 0.0 {
+            actions.push(Action::SeekVideo {
+                message: message.to_owned(),
+                fraction: ((status.position.as_secs_f32() + jump) / status.total.as_secs_f32())
+                    .clamp(0.0, 1.0),
+            });
+        }
+    }
     let pointed = response
         .interact_pointer_pos()
         .map(|pointer| ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0));
@@ -13570,7 +13602,13 @@ fn video_note(
 
 /// Paints a texture into `rect` with rounded corners; a radius of half the
 /// side makes a circle.
-fn paint_texture(ui: &egui::Ui, rect: Rect, texture: egui::TextureId, uv: Rect, radius: f32) {
+pub(super) fn paint_texture(
+    ui: &egui::Ui,
+    rect: Rect,
+    texture: egui::TextureId,
+    uv: Rect,
+    radius: f32,
+) {
     ui.painter().add(
         egui::epaint::RectShape::filled(
             rect,
@@ -13582,7 +13620,7 @@ fn paint_texture(ui: &egui::Ui, rect: Rect, texture: egui::TextureId, uv: Rect, 
 }
 
 /// The largest rect with the proportions of `size` centred in `rect`.
-fn fit_within(size: Vec2, rect: Rect) -> Rect {
+pub(super) fn fit_within(size: Vec2, rect: Rect) -> Rect {
     if size.x <= 0.0 || size.y <= 0.0 {
         return rect;
     }

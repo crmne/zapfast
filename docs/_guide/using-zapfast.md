@@ -339,11 +339,19 @@ read, as when you click it. While you edit a message, record, or select
 messages, the open chat stays.
 
 Staged files open a review area below the chat header. The selected photo
-is shown large and fitted whole; other files show their name and size. A
+is shown large and fitted whole. Documents show their name and size. A
 picture with a side past the largest texture the graphics card takes (4096
 pixels on some) is shown scaled down to that size, as it is in the chat and in
-the viewer; the file itself is sent unchanged. Click
-a tile along the bottom to review another file, or **+** to add more. The
+the viewer. The file itself is sent unchanged.
+
+An MP4 sent as a video shows a frame and its duration in the review area
+and on its tile. Click the preview to play or pause it. Tab to the seek bar
+and use the left and right arrows to jump five seconds, or Tab to the speed
+and sound controls. Playback stops when you select another file, remove the
+video, send or discard the attachments. If ZapFast cannot preview the video,
+**Open file** opens it in your system player.
+
+Click a tile along the bottom to review another file, or **+** to add more. The
 normal composer stays below the preview for your caption, emoji and mentions;
 Send is at the right of the file strip. Enter still follows your send-key
 setting. To reply with an attachment, start a reply and then attach the file.
