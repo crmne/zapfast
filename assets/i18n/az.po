@@ -2344,8 +2344,8 @@ msgid ""
 "Enter the WhatsApp phone number with its country code. Do not include a plus "
 "sign or leading zero. You will get a code to enter on the phone."
 msgstr ""
-"WhatsApp telefon nömrəsini ölkə kodu ilə daxil edin. Üstəgəl və ya sıfır "
-"yazmayın. Telefonda daxil etmək üçün kod alacaqsınız."
+"WhatsApp telefon nömrəsini ölkə kodu ilə daxil edin. Nömrənin əvvəlində "
+"üstəgəl və ya sıfır yazmayın. Telefonda daxil etmək üçün kod alacaqsınız."
 
 #: src/ui/dialogs.rs:2399
 msgid "Enter the whole number, starting with the country code"
