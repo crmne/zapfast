@@ -946,6 +946,12 @@ pub struct App {
     pub sticker_pack_name: String,
     /// The picture being made into a sticker.
     pub sticker_draft: Option<crate::model::StickerDraft>,
+    /// Monotonic id for sticker creation requests, so stale results from a
+    /// replaced draft are never applied.
+    pub sticker_create_generation: u64,
+    /// Monotonic id for sticker source picks, so an inspection superseded
+    /// by a later pick is never applied.
+    pub sticker_pick_generation: u64,
     /// The camera, while it is open to take a photo.
     pub camera: Option<crate::camera::Viewfinder>,
     /// The account and chat the camera was opened for, the only ones its
@@ -2145,6 +2151,8 @@ impl App {
             sticker_preview: None,
             sticker_preview_pending: false,
             sticker_draft: None,
+            sticker_create_generation: 0,
+            sticker_pick_generation: 0,
             camera: None,
             camera_chat: None,
             camera_texture: None,
@@ -2622,6 +2630,7 @@ impl App {
         self.unread_divider = None;
         self.scroll_anchor = None;
         self.dialog = None;
+        self.sticker_draft = None;
         self.player.stop();
         self.video.stop();
         self.video_chat = None;
@@ -6451,8 +6460,12 @@ impl App {
                 self.picker = None;
                 self.dialog = Some(Dialog::StickerMaker);
             }
-            Event::StickerSourceReady(inspection) => {
+            Event::StickerSourceReady {
+                generation,
+                inspection,
+            } => {
                 if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
                     || self.sticker_draft.as_ref().is_some_and(|d| d.converting)
                 {
                     return;
@@ -6497,6 +6510,9 @@ impl App {
                 self.picker = None;
             }
             Event::StickerCreated { generation, result } => {
+                if !live {
+                    return;
+                }
                 if let Some(draft) = self.sticker_draft.as_mut() {
                     if !draft.converting || draft.create_generation != generation {
                         return;
@@ -11475,6 +11491,7 @@ impl App {
                 {
                     self.player.stop();
                 }
+                self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
                 self.sticker_draft = None;
                 self.dialog = Some(Dialog::StickerMaker);
             }
@@ -11482,9 +11499,13 @@ impl App {
                 if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
                     return;
                 }
-                self.backend.send(Command::PickStickerSource(kind));
+                self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                let generation = self.sticker_pick_generation;
+                self.backend
+                    .send(Command::PickStickerSource { kind, generation });
             }
             Action::CreateSticker => {
+                let generation = self.sticker_create_generation.wrapping_add(1);
                 let cmd = self.sticker_draft.as_mut().and_then(|draft| {
                     if draft.converting {
                         return None;
@@ -11492,8 +11513,7 @@ impl App {
                     draft.converting = true;
                     draft.error = None;
                     draft.created = None;
-                    draft.create_generation = draft.create_generation.wrapping_add(1);
-                    let generation = draft.create_generation;
+                    draft.create_generation = generation;
                     Some(Command::CreateSticker {
                         source: draft.source.clone(),
                         kind: draft.kind,
@@ -11508,6 +11528,7 @@ impl App {
                     })
                 });
                 if let Some(cmd) = cmd {
+                    self.sticker_create_generation = generation;
                     self.backend.send(cmd);
                 }
             }
@@ -11558,6 +11579,9 @@ impl App {
             }
             Action::PlayStickerAudio { message, path } => {
                 self.video.stop();
+                self.voice_wanted = None;
+                self.video_wanted = None;
+                self.cancel_sticker_sound();
                 self.player.set_speed(1.0);
                 if let Err(error) = self.player.toggle(&message, &path) {
                     self.toast_error(error);
@@ -30972,7 +30996,7 @@ mod tests {
     #[test]
     fn hidden_private_quotes_cannot_be_sent_by_any_composer_action() {
         for authorized in [false, true] {
-            for kind in 0..7 {
+            for kind in 0..8 {
                 let mut app = app();
                 let (backend, mut commands) = Backend::recording();
                 app.backend = backend;
@@ -31031,7 +31055,7 @@ mod tests {
                             ]));
                         Action::SendRecording
                     }
-                    _ => {
+                    6 => {
                         app.sticker_draft = Some(crate::model::StickerDraft {
                             source: PathBuf::from("synthetic-sticker.png"),
                             preview: PathBuf::from("synthetic-sticker.png"),
@@ -31057,6 +31081,7 @@ mod tests {
                         });
                         Action::MakeSticker { send: true }
                     }
+                    _ => Action::SendCreatedSticker(PathBuf::from("synthetic-sticker.webp")),
                 };
                 app.apply(action, &egui::Context::default());
                 let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();

@@ -595,7 +595,7 @@ fn decode_animated_image(
                 continue;
             };
             let ts = frame.timestamp();
-            let delay = (ts - last_ts).clamp(20, 2000) as u32;
+            let delay = (ts - last_ts).clamp(20, MAX_ANIMATED_MS as i32) as u32;
             last_ts = ts;
             frames.push((crop_and_scale(&rgba, crop, transparent), delay));
             if ts as u64 >= MAX_ANIMATED_MS || frames.len() >= 180 {
@@ -615,9 +615,18 @@ fn decode_animated_image(
 
 /// Encodes RGBA frames into a 512x512 animated WebP within WhatsApp's 500 KB limit.
 fn encode_animated_frames(mut prepared: Vec<(image::RgbaImage, u32)>) -> Result<Vec<u8>, String> {
-    for (_, delay) in &mut prepared {
-        *delay = (*delay).clamp(20, 2000);
+    // Preserve each frame's hold, truncating only at the overall duration
+    // limit rather than clamping individual holds.
+    let mut elapsed = 0u32;
+    let mut kept = 0;
+    while kept < prepared.len() && elapsed < MAX_ANIMATED_MS as u32 {
+        let remaining = (MAX_ANIMATED_MS as u32).saturating_sub(elapsed);
+        let delay = prepared[kept].1.max(20).min(remaining);
+        prepared[kept].1 = delay;
+        elapsed = elapsed.saturating_add(delay);
+        kept += 1;
     }
+    prepared.truncate(kept);
 
     let mut smallest = Vec::new();
     for (stride, quality) in [
@@ -687,7 +696,7 @@ fn encode_webp_animation(
         encoder
             .add_frame(img.as_raw(), clock)
             .map_err(|error| format!("Could not add a WebP frame: {error:?}"))?;
-        clock = clock.saturating_add(delay.clamp(20, 4000) as i32);
+        clock = clock.saturating_add(delay.clamp(20, MAX_ANIMATED_MS as u32) as i32);
         added += 1;
         idx += stride.max(1);
     }

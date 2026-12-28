@@ -10014,7 +10014,7 @@ impl Worker {
                 Err(error) if error.is_empty() => {}
                 Err(error) => self.emit(Event::Error(sticker_failure(self.locale, &error))),
             },
-            Command::PickStickerSource(kind) => {
+            Command::PickStickerSource { kind, generation } => {
                 let commands = self.commands.clone();
                 let locale = self.locale;
                 let cache = self.dirs.sticker_cache_dir().join("preview");
@@ -10049,19 +10049,26 @@ impl Worker {
                         Some(path) => super::sticker_maker::inspect_media(&path, kind, &cache),
                         None => Err(String::new()),
                     };
-                    let _ = commands.send(Command::StickerSourcePicked(result));
+                    let _ = commands.send(Command::StickerSourcePicked { generation, result });
                 });
             }
-            Command::InspectStickerSource { path, kind } => {
+            Command::InspectStickerSource {
+                path,
+                kind,
+                generation,
+            } => {
                 let commands = self.commands.clone();
                 let cache = self.dirs.sticker_cache_dir().join("preview");
                 tokio::task::spawn_blocking(move || {
                     let result = super::sticker_maker::inspect_media(&path, kind, &cache);
-                    let _ = commands.send(Command::StickerSourcePicked(result));
+                    let _ = commands.send(Command::StickerSourcePicked { generation, result });
                 });
             }
-            Command::StickerSourcePicked(result) => match result {
-                Ok(inspection) => self.emit(Event::StickerSourceReady(inspection)),
+            Command::StickerSourcePicked { generation, result } => match result {
+                Ok(inspection) => self.emit(Event::StickerSourceReady {
+                    generation,
+                    inspection,
+                }),
                 Err(error) if error.is_empty() => {}
                 Err(error) => self.emit(Event::Error(sticker_failure(self.locale, &error))),
             },

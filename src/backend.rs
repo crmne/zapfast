@@ -1010,14 +1010,21 @@ pub enum Command {
         result: Result<(PathBuf, u32, u32, bool), String>,
     },
     /// Opens a file dialog filtered for static, animated, or video stickers.
-    PickStickerSource(crate::model::StickerSourceKind),
+    PickStickerSource {
+        kind: crate::model::StickerSourceKind,
+        generation: u64,
+    },
     /// Inspects a local file and opens the sticker maker with it.
     InspectStickerSource {
         path: PathBuf,
         kind: crate::model::StickerSourceKind,
+        generation: u64,
     },
     /// Internal result of picking/inspecting a sticker source file.
-    StickerSourcePicked(Result<crate::model::StickerSourceInspection, String>),
+    StickerSourcePicked {
+        generation: u64,
+        result: Result<crate::model::StickerSourceInspection, String>,
+    },
     /// Converts the drafted media into a 512x512 WebP sticker.
     CreateSticker {
         source: PathBuf,
@@ -1773,7 +1780,10 @@ pub enum Event {
         transparent: bool,
     },
     /// Inspected static/animated/video source ready in the sticker creator.
-    StickerSourceReady(crate::model::StickerSourceInspection),
+    StickerSourceReady {
+        generation: u64,
+        inspection: crate::model::StickerSourceInspection,
+    },
     /// Created 512x512 WebP sticker ready to preview and add/send.
     StickerCreated {
         generation: u64,
