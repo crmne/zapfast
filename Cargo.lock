@@ -306,7 +306,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -317,7 +317,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -353,7 +353,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1811,7 +1811,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2228,7 +2228,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2286,8 +2286,8 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastframe-audio"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "cpal",
  "libc",
@@ -2298,8 +2298,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-autostart"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "fastframe-file",
  "log",
@@ -2312,24 +2312,24 @@ dependencies = [
 
 [[package]]
 name = "fastframe-desktop"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "zbus",
 ]
 
 [[package]]
 name = "fastframe-dirs"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "directories",
 ]
 
 [[package]]
 name = "fastframe-dock"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2342,8 +2342,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-emoji"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "egui",
  "fastframe-fonts",
@@ -2361,8 +2361,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-file"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "log",
  "windows-sys 0.61.2",
@@ -2370,8 +2370,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-fonts"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "directories",
  "egui",
@@ -2383,8 +2383,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-i18n"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "include-po",
  "polib",
@@ -2394,16 +2394,16 @@ dependencies = [
 
 [[package]]
 name = "fastframe-icons"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "fastframe-instance"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "directories",
  "getrandom 0.4.4",
@@ -2412,8 +2412,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-log"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "env_logger",
  "jiff 0.2.38",
@@ -2422,8 +2422,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-notifications"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2445,8 +2445,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-power"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "log",
  "objc2 0.6.5",
@@ -2457,8 +2457,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-scroll"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "egui",
  "windows-sys 0.61.2",
@@ -2466,8 +2466,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-shell"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "eframe",
  "egui",
@@ -2483,8 +2483,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-text"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "egui",
  "zbus",
@@ -2492,8 +2492,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-theme"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "directories",
  "egui",
@@ -2505,8 +2505,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-titlebar"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "block2 0.6.2",
  "directories",
@@ -2523,8 +2523,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-tray"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "ksni",
  "log",
@@ -2536,8 +2536,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-ui"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "egui",
  "egui_table",
@@ -2550,8 +2550,8 @@ dependencies = [
 
 [[package]]
 name = "fastframe-update"
-version = "0.20.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.20.0#f142683166d072838277c8502e83786d492c00b2"
+version = "0.21.0"
+source = "git+https://github.com/crmne/fastframe?tag=v0.21.0#120848a0d656e4f2876699fab1437411d8c3cd71"
 dependencies = [
  "anyhow",
  "fastframe-dirs",
@@ -4383,7 +4383,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png 0.18.1",
  "thiserror 2.0.20",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5301,7 +5301,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6482,7 +6482,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6539,7 +6539,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7022,7 +7022,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7430,10 +7430,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7811,7 +7811,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png 0.18.1",
  "thiserror 2.0.20",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7866,7 +7866,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8821,7 +8821,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
