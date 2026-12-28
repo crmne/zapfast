@@ -263,7 +263,7 @@ fn inspect_video(source: &Path, cache_dir: &Path) -> Result<StickerSourceInspect
 
 fn probe_video_info_ffmpeg(source: &Path) -> (Option<f32>, bool) {
     let mut cmd = ffmpeg_command();
-    cmd.args(["-v", "error", "-protocol_whitelist", "file"]);
+    cmd.args(["-protocol_whitelist", "file"]);
     if let Some(format) = ffmpeg_format(source) {
         cmd.args(["-f", format]);
     }
