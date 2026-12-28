@@ -152,9 +152,14 @@ batch. Switching accounts discards the open forwarding selection.
 
 An album forwarded from the chat goes as one WhatsApp album: hover Forward on
 any tile, right-click any tile and choose Forward, or press F on an album
-member. The recipient sees one Forwarded album, and the forwarded items draw
-as one album here too; items from your own previously unforwarded album are not
-marked Forwarded, as on a single forward. The menu's other actions still act on the tile under the
+member. If a member is still uploading or failed, Forward on a ready tile is
+labelled **Forward message** and sends only that item alone, so a bad sibling
+never blocks forwarding the rest. A whole-album Forward is checked again when
+you confirm; if its members changed in the meantime, ZapFast reports that the
+album is no longer complete instead of silently narrowing it. The recipient
+sees one Forwarded album, and the forwarded items draw as one album here too;
+items from your own previously unforwarded album are not marked Forwarded, as
+on a single forward. The menu's other actions still act on the tile under the
 pointer. In a selection, an album goes as one only when every member of its
 album row is selected; a partial or mixed selection forwards only the chosen
 messages separately, in order, and two complete albums stay separate albums.

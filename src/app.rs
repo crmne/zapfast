@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::account::Account;
 use crate::audio::{Player, Recorder};
-use crate::backend::{Backend, Command, Event, LinkStatus, Refusal, Unsent, Waker};
+use crate::backend::{Backend, Command, Event, ForwardMode, LinkStatus, Refusal, Unsent, Waker};
 use crate::i18n::Locale;
 use crate::image_preview::PreviewState;
 use crate::model::{
@@ -1050,9 +1050,8 @@ pub struct App {
     pub forward_reviewing: bool,
     /// How many recipients the forwarding dialog's messages may have.
     pub forward_limit: usize,
-    /// Whether the dialog's selection deliberately chose a partial album and
-    /// must keep forwarding its items independently.
-    pub forward_standalone: bool,
+    /// How the dialog's selection hands its messages to the worker.
+    pub forward_mode: ForwardMode,
     /// The group name being typed in the group info dialog.
     pub group_name_edit: Option<String>,
     /// The group description being typed in the info panel.
@@ -2208,7 +2207,7 @@ impl App {
             forward_recipients: Vec::new(),
             forward_reviewing: false,
             forward_limit: crate::model::FORWARD_LIMIT,
-            forward_standalone: false,
+            forward_mode: ForwardMode::Selection,
             group_name_edit: None,
             group_description_edit: None,
             new_contact_to_phone: true,
@@ -8551,34 +8550,59 @@ impl App {
         }
     }
 
-    /// Whether `messages` deliberately selects only part of a protocol album
-    /// in the chat, preserving standalone forwarding even if album membership
-    /// later shrinks to match the confirmed ids.
-    fn forward_selection_is_partial_album(&self, chat: &str, messages: &[String]) -> bool {
+    /// How `messages` asks the worker to package its forward: a deliberate
+    /// partial or mixed selection stays standalone even if membership later
+    /// changes, while complete protocol album rows keep their whole-album
+    /// choice so the worker can refuse if that scope changes.
+    fn forward_selection_mode(&self, chat: &str, messages: &[String]) -> ForwardMode {
         let Some(conversation) = self.conversations.get(chat) else {
-            return false;
+            return ForwardMode::Selection;
         };
         let selected: std::collections::HashSet<&str> =
             messages.iter().map(String::as_str).collect();
+        type AlbumGroupKey<'a> = (&'a str, &'a str, bool, Option<jiff::civil::Date>);
+        let mut unselected_album_groups: std::collections::HashSet<AlbumGroupKey<'_>> =
+            std::collections::HashSet::new();
+        let mut selected_album_groups: std::collections::HashMap<AlbumGroupKey<'_>, usize> =
+            std::collections::HashMap::new();
+        let mut selected_non_album = false;
         for message in &conversation.messages {
-            let Some(album) = crate::model::album_id(message) else {
-                continue;
-            };
             if !selected.contains(message.id.as_str()) {
+                if let Some(album) = crate::model::album_id(message) {
+                    unselected_album_groups.insert((
+                        album,
+                        message.sender.as_str(),
+                        message.from_me,
+                        crate::util::day_key(message.timestamp),
+                    ));
+                }
                 continue;
             }
-            let day = crate::util::day_key(message.timestamp);
-            if conversation.messages.iter().any(|other| {
-                !selected.contains(other.id.as_str())
-                    && crate::model::album_id(other) == Some(album)
-                    && other.sender == message.sender
-                    && other.from_me == message.from_me
-                    && crate::util::day_key(other.timestamp) == day
-            }) {
-                return true;
+            if let Some(album) = crate::model::album_id(message) {
+                *selected_album_groups
+                    .entry((
+                        album,
+                        message.sender.as_str(),
+                        message.from_me,
+                        crate::util::day_key(message.timestamp),
+                    ))
+                    .or_default() += 1;
+            } else {
+                selected_non_album = true;
             }
         }
-        false
+        if selected_album_groups.is_empty() {
+            return ForwardMode::Selection;
+        }
+        if selected_non_album
+            || selected_album_groups.values().any(|count| *count < 2)
+            || selected_album_groups
+                .keys()
+                .any(|group| unselected_album_groups.contains(group))
+        {
+            return ForwardMode::Standalone;
+        }
+        ForwardMode::Album
     }
 
     /// The most recent own editable message in the open chat, for Arrow-Up
@@ -10759,13 +10783,13 @@ impl App {
                     return;
                 }
                 let to_chats = std::mem::take(&mut self.forward_recipients);
-                let standalone = self.forward_standalone;
-                self.forward_standalone = false;
+                let mode = self.forward_mode;
+                self.forward_mode = ForwardMode::Selection;
                 self.backend.send(Command::Forward {
                     from_chat: chat,
                     messages,
                     to_chats,
-                    standalone,
+                    mode,
                 });
                 self.follow_sent_chat();
                 self.dialog = None;
@@ -11788,14 +11812,13 @@ impl App {
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
                 }
-                self.forward_standalone = false;
+                self.forward_mode = ForwardMode::Selection;
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_titles.borrow_mut().clear();
                     self.forward_recipients.clear();
                     self.forward_reviewing = false;
-                    self.forward_standalone =
-                        self.forward_selection_is_partial_album(chat, messages);
+                    self.forward_mode = self.forward_selection_mode(chat, messages);
                     // Until the worker has read the messages' forwarding
                     // scores; it refuses a batch over the real limit anyway.
                     self.forward_limit = crate::model::FORWARD_LIMIT;
@@ -18409,6 +18432,89 @@ mod tests {
             chat: "source".into(),
             messages: messages.iter().map(|id| (*id).to_owned()).collect(),
         }
+    }
+
+    fn forward_album_message(chat: &str, id: &str, timestamp: i64, album: &str) -> Message {
+        let mut row = message(chat, id, timestamp);
+        row.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: Media {
+                mime: "image/jpeg".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: Some(album.into()),
+                path: None,
+                state: MediaState::Idle,
+            },
+        };
+        row
+    }
+
+    #[test]
+    fn forwarding_preserves_partial_standalone_intent_and_resets_to_album() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "source";
+        app.chats.push(Chat::new(chat.into(), "Source".into()));
+        app.chats.push(Chat::new("target".into(), "Target".into()));
+        app.conversations.entry(chat.into()).or_default().messages = vec![
+            forward_album_message(chat, "a0", 1, "album-1"),
+            forward_album_message(chat, "a1", 2, "album-1"),
+            forward_album_message(chat, "a2", 3, "album-1"),
+        ];
+        let collect_forwards = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::Forward { messages, mode, .. } => Some((messages, mode)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: vec!["a0".into(), "a1".into()],
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Standalone);
+        // Removing the unselected member would let the two confirmed ids match
+        // a complete row, but the partial selection stays explicitly standalone.
+        app.conversations
+            .get_mut(chat)
+            .unwrap()
+            .messages
+            .retain(|message| message.id != "a2");
+        app.apply(Action::ToggleForwardRecipient("target".into()), &ctx);
+        app.apply(Action::ConfirmForward, &ctx);
+        assert_eq!(
+            collect_forwards(&mut commands),
+            [(
+                vec!["a0".to_owned(), "a1".to_owned()],
+                ForwardMode::Standalone
+            )]
+        );
+
+        // Reopening with the now complete row resets the captured mode.
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: vec!["a0".into(), "a1".into()],
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Album);
+        app.apply(Action::ToggleForwardRecipient("target".into()), &ctx);
+        app.apply(Action::ConfirmForward, &ctx);
+        assert_eq!(
+            collect_forwards(&mut commands),
+            [(vec!["a0".to_owned(), "a1".to_owned()], ForwardMode::Album)]
+        );
     }
 
     #[test]

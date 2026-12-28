@@ -5488,6 +5488,7 @@ fn reaction_affordance(
         .and_then(|id| album?.iter().find(|member| member.id == id))
         .unwrap_or(message);
     let forward_messages = forward_targets(album, target);
+    let forward_fallback = forward_is_partial_album_fallback(album, target);
     let forward_fits = forward_messages.is_some() && bounds.contains_rect(forward_rect);
     let reach = if forward_fits {
         rect.union(forward_rect)
@@ -5573,7 +5574,11 @@ fn reaction_affordance(
             floating_circle(ui, &view.palette, forward_rect, forward.hovered());
             theme::paint_icon(
                 ui,
-                Icon::ForwardAll,
+                if forward_fallback {
+                    Icon::Forward
+                } else {
+                    Icon::ForwardAll
+                },
                 forward_rect.shrink(5.0),
                 15.0,
                 if forward.hovered() {
@@ -5585,7 +5590,17 @@ fn reaction_affordance(
         }
         if forward
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .bidi_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
+            .bidi_hover_text(
+                crate::i18n::gettext(
+                    view.locale,
+                    if forward_fallback {
+                        "Forward message"
+                    } else {
+                        "Forward"
+                    },
+                )
+                .as_ref(),
+            )
             .clicked()
             && let Some(messages) = forward_messages
         {
@@ -8461,6 +8476,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Pin message"),
         gettext(locale, "Unpin message"),
         gettext(locale, "Forward"),
+        gettext(locale, "Forward message"),
         gettext(locale, "Open in the viewer"),
         gettext(locale, "Select"),
         gettext(locale, "Copy link"),
@@ -8880,11 +8896,23 @@ fn context_menu(
             });
         }
     }
+    let forward_fallback = forward_is_partial_album_fallback(album, message);
     if let Some(messages) = forward_targets(album, message)
         && item(
             ui,
-            Icon::ForwardAll,
-            &crate::i18n::gettext(view.locale, "Forward"),
+            if forward_fallback {
+                Icon::Forward
+            } else {
+                Icon::ForwardAll
+            },
+            &crate::i18n::gettext(
+                view.locale,
+                if forward_fallback {
+                    "Forward message"
+                } else {
+                    "Forward"
+                },
+            ),
         )
     {
         actions.push(Action::ShowDialog(Dialog::Forward {
@@ -9373,15 +9401,32 @@ pub(crate) fn can_reply(content: &Content) -> bool {
     !matches!(content, Content::Revoked | Content::Call { .. })
 }
 
+/// Whether `message` can forward its complete protocol album row.
+fn forward_whole_album<'a>(
+    album: Option<&'a [Message]>,
+    message: &Message,
+) -> Option<&'a [Message]> {
+    album.filter(|members| {
+        crate::model::album_id(message).is_some() && members.iter().all(crate::app::can_forward)
+    })
+}
+
+/// Whether Forward on `message` falls back from an incomplete protocol album
+/// to just the clicked item, so the menu and tooltip can say so explicitly.
+fn forward_is_partial_album_fallback(album: Option<&[Message]>, message: &Message) -> bool {
+    album.is_some_and(|members| {
+        crate::model::album_id(message).is_some()
+            && crate::app::can_forward(message)
+            && !members.iter().all(crate::app::can_forward)
+    })
+}
+
 /// The forward dialog's messages for `message`: its whole protocol album row
 /// in source order when every member can be forwarded, otherwise the message
 /// alone when it can. Loose photo runs are only a display grouping and keep
 /// forwarding their own message.
 pub(crate) fn forward_targets(album: Option<&[Message]>, message: &Message) -> Option<Vec<String>> {
-    if let Some(members) = album
-        && crate::model::album_id(message).is_some()
-        && members.iter().all(crate::app::can_forward)
-    {
+    if let Some(members) = forward_whole_album(album, message) {
         return Some(members.iter().map(|member| member.id.clone()).collect());
     }
     crate::app::can_forward(message).then(|| vec![message.id.clone()])
@@ -15373,6 +15418,14 @@ END:VCARD"
             Some(vec!["one".to_owned()]),
             "the delivered tile falls back to forwarding itself"
         );
+        assert!(
+            forward_is_partial_album_fallback(Some(&album), &delivered),
+            "the fallback is marked for Forward message instead of the album action"
+        );
+        assert!(!forward_is_partial_album_fallback(
+            Some(&[delivered.clone(), delivered.clone()]),
+            &delivered
+        ));
         assert_eq!(forward_targets(Some(&album), &failed), None);
     }
 
@@ -17627,7 +17680,11 @@ mod reaction_tests {
             .map(String::as_str)
             .filter(|label| !labels.iter().any(|drawn| drawn == label))
             .collect();
-        assert_eq!(undrawn, ["Reply privately", "Copy link"]);
+        assert_eq!(
+            undrawn,
+            ["Reply privately", "Copy link", "Forward message"],
+            "list rows have no album context for the fallback label"
+        );
         // Hover texts are not in the accessibility tree (React with any
         // emoji is, as its button's name).
         labels.extend(["React with any emoji".into(), "Remove your reaction".into()]);

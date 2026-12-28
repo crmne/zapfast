@@ -215,6 +215,20 @@ pub struct PendingFavorite {
     pub requested_at: i64,
 }
 
+/// How a forward selection asks the worker to package its messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardMode {
+    /// Group complete album rows when the selection contains them and keep
+    /// other selected messages standalone.
+    Selection,
+    /// Deliberately selected items keep their standalone format even if
+    /// later album membership changes would make them a complete row.
+    Standalone,
+    /// The sender chose whole protocol album(s). Refuse instead of narrowing
+    /// or splitting them if membership changes before dispatch.
+    Album,
+}
+
 #[derive(Debug)]
 pub enum Command {
     FetchBlocklist,
@@ -305,9 +319,7 @@ pub enum Command {
         from_chat: ChatId,
         messages: Vec<String>,
         to_chats: Vec<ChatId>,
-        /// Deliberately selected items keep their standalone format even if
-        /// later album membership changes would make them a complete row.
-        standalone: bool,
+        mode: ForwardMode,
     },
     /// Asks how many chats these messages may be forwarded to at once,
     /// answered with [`Event::ForwardLimit`].

@@ -75,8 +75,8 @@ mod wasa_recovery;
 mod write_batching;
 
 use super::{
-    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite, Refusal,
-    SendTurn, Unsent, Waker, read_sync::ReadSync,
+    Command, Event, ForwardMode, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite,
+    Refusal, SendTurn, Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -9194,8 +9194,8 @@ impl Worker {
                 from_chat,
                 messages,
                 to_chats,
-                standalone,
-            } => self.forward_to_chats(from_chat, messages, to_chats, standalone),
+                mode,
+            } => self.forward_to_chats(from_chat, messages, to_chats, mode),
             Command::ForwardLimit {
                 from_chat,
                 messages,
@@ -12239,7 +12239,7 @@ impl Worker {
         from_chat: ChatId,
         messages: Vec<String>,
         to_chats: Vec<ChatId>,
-        standalone: bool,
+        mode: ForwardMode,
     ) {
         let limit = self.forward_limit(&from_chat, &messages);
         if to_chats.len() > limit {
@@ -12259,9 +12259,30 @@ impl Worker {
             }));
             return;
         }
-        for to_chat in to_chats {
-            self.forward_messages(from_chat.clone(), messages.clone(), to_chat, standalone);
+        if mode == ForwardMode::Album
+            && !self.forward_album_request_is_complete(&from_chat, &messages)
+        {
+            self.emit(Event::Error(
+                crate::i18n::gettext(
+                    self.locale,
+                    "This album is no longer complete, so it was not forwarded",
+                )
+                .into_owned(),
+            ));
+            return;
         }
+        for to_chat in to_chats {
+            self.forward_messages(from_chat.clone(), messages.clone(), to_chat, mode);
+        }
+    }
+
+    /// Whether the chosen ids still form only complete protocol album rows.
+    fn forward_album_request_is_complete(&self, from_chat: &str, messages: &[String]) -> bool {
+        if messages.is_empty() {
+            return false;
+        }
+        let memberships = self.forward_album_memberships(from_chat, messages);
+        complete_album_batches(&forward_batches(messages, &memberships))
     }
 
     /// Prepares archived copies and queues each destination behind active sends.
@@ -12270,7 +12291,7 @@ impl Worker {
         from_chat: ChatId,
         messages: Vec<String>,
         to_chat: ChatId,
-        standalone: bool,
+        mode: ForwardMode,
     ) {
         let Some(client) = self.connected_client() else {
             self.emit(Event::Error(
@@ -12284,8 +12305,7 @@ impl Worker {
             ));
             return;
         };
-        let jobs =
-            self.forward_jobs_mode(&client, &from_chat, messages, &to_chat, &jid, standalone);
+        let jobs = self.forward_jobs_mode(&client, &from_chat, messages, &to_chat, &jid, mode);
         if jobs.is_empty() {
             return;
         }
@@ -12380,7 +12400,14 @@ impl Worker {
         to_chat: &ChatId,
         jid: &Jid,
     ) -> Vec<(String, ForwardJob)> {
-        self.forward_jobs_mode(client, from_chat, messages, to_chat, jid, false)
+        self.forward_jobs_mode(
+            client,
+            from_chat,
+            messages,
+            to_chat,
+            jid,
+            ForwardMode::Selection,
+        )
     }
 
     fn forward_jobs_mode(
@@ -12390,22 +12417,28 @@ impl Worker {
         messages: Vec<String>,
         to_chat: &ChatId,
         jid: &Jid,
-        standalone: bool,
+        mode: ForwardMode,
     ) -> Vec<(String, ForwardJob)> {
         self.retry_pending_album_cleanup();
-        let memberships = if standalone {
+        let memberships = if mode == ForwardMode::Standalone {
             HashMap::new()
         } else {
             self.forward_album_memberships(from_chat, &messages)
         };
-        let batches = if standalone {
-            messages
+        let batches = match mode {
+            ForwardMode::Standalone => messages
                 .iter()
                 .cloned()
                 .map(ForwardBatch::Standalone)
-                .collect()
-        } else {
-            forward_batches(&messages, &memberships)
+                .collect(),
+            ForwardMode::Selection => forward_batches(&messages, &memberships),
+            ForwardMode::Album => {
+                let batches = forward_batches(&messages, &memberships);
+                if !complete_album_batches(&batches) {
+                    return Vec::new();
+                }
+                batches
+            }
         };
         let destination_expiration = self.ephemeral_expiration(to_chat);
         let mut jobs = Vec::new();
@@ -16273,6 +16306,14 @@ fn forward_batches(
             .collect();
     }
     batches
+}
+
+/// Whether every batch in a forward request is a complete protocol album.
+fn complete_album_batches(batches: &[ForwardBatch]) -> bool {
+    !batches.is_empty()
+        && batches
+            .iter()
+            .all(|batch| matches!(batch, ForwardBatch::Album(_)))
 }
 
 /// Sets or clears the destination row's album parent.
@@ -27087,13 +27128,89 @@ mod tests {
             vec!["a0".into(), "a1".into()],
             &to,
             &Jid::pn(&to),
-            true,
+            ForwardMode::Standalone,
         );
         assert_eq!(jobs.len(), 2);
         assert!(
             jobs.iter().all(|(_, job)| job.album.is_none()),
             "standalone intent survives even when the selected ids now match the album row"
         );
+    }
+
+    #[tokio::test]
+    async fn whole_album_request_refuses_when_membership_changes() {
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        let directory = tempfile::tempdir().unwrap();
+        let client = offline_client(&directory).await;
+        worker.client = Some(client.clone());
+        let from = PEER.to_owned();
+        let to = "15550009978@s.whatsapp.net".to_owned();
+        worker
+            .archive
+            .upsert_chat(&Chat::new(to.clone(), "Destination".into()))
+            .unwrap();
+        for index in 0..3 {
+            let id = format!("a{index}");
+            let (row, raw) = album_source(
+                &from,
+                &id,
+                Some("source-album"),
+                "alice@s.whatsapp.net",
+                false,
+                1_700_000_000 + index as i64,
+                AlbumSourceKind::Image {
+                    mime: "image/jpeg",
+                    caption: None,
+                },
+            );
+            insert_source(&worker, &from, &row, &raw);
+        }
+        let partial = vec!["a0".to_owned(), "a1".to_owned()];
+        let refused = worker.forward_jobs_mode(
+            client.as_ref(),
+            &from,
+            partial.clone(),
+            &to,
+            &Jid::pn(&to),
+            ForwardMode::Album,
+        );
+        assert!(refused.is_empty());
+
+        worker
+            .handle_command(Command::Forward {
+                from_chat: from.clone(),
+                messages: partial,
+                to_chats: vec![to.clone()],
+                mode: ForwardMode::Album,
+            })
+            .await;
+        let errors: Vec<String> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Error(error) => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            ["This album is no longer complete, so it was not forwarded"]
+        );
+        assert!(worker.forward_queue.is_none());
+
+        let complete = worker.forward_jobs_mode(
+            client.as_ref(),
+            &from,
+            vec!["a0".into(), "a1".into(), "a2".into()],
+            &to,
+            &Jid::pn(&to),
+            ForwardMode::Album,
+        );
+        assert_eq!(
+            complete.len(),
+            4,
+            "a valid whole-album request still sends the album"
+        );
+        assert_eq!(complete[0].1.album, Some(AlbumJobRole::Parent));
     }
 
     /// Two complete albums in one selection stay separate, and forwarding
@@ -30097,7 +30214,7 @@ mod receipt_tests {
                     from_chat: PEER.into(),
                     messages: vec!["source".into()],
                     to_chats: to_chats.clone(),
-                    standalone: false,
+                    mode: ForwardMode::Selection,
                 })
                 .await;
             let errors: Vec<String> = events
@@ -36134,7 +36251,7 @@ mod receipt_tests {
                 from_chat: PEER.into(),
                 messages: vec!["original".into()],
                 to_chats: vec![PEER.into()],
-                standalone: false,
+                mode: ForwardMode::Selection,
             })
             .await;
         assert!(

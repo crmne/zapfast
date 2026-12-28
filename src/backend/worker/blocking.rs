@@ -487,7 +487,7 @@ mod tests {
                 from_chat: "15550004444@s.whatsapp.net".into(),
                 messages: vec!["forward-fixture".into()],
                 to_chats: vec![group.into(), PEER.into()],
-                standalone: false,
+                mode: super::super::ForwardMode::Selection,
             })
             .await;
         assert!(worker.forward_queue.is_none());
