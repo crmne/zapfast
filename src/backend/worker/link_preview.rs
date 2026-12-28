@@ -615,6 +615,40 @@ async fn fetch_inner(url: String, deadline: tokio::time::Instant) -> Option<Comp
     preview_from(&client, requested, parsed, deadline).await
 }
 
+/// X sends just the title "X" to the usual request. It includes the post's
+/// Open Graph tags when the user agent starts with "WhatsApp/".
+/// Keep ZapFast's identity and specify WhatsApp compatibility for posts only.
+fn page_user_agent(url: &reqwest::Url) -> &'static str {
+    if !matches!(
+        url.host_str(),
+        Some(
+            "x.com"
+                | "www.x.com"
+                | "mobile.x.com"
+                | "twitter.com"
+                | "www.twitter.com"
+                | "mobile.twitter.com"
+        )
+    ) {
+        return USER_AGENT;
+    }
+    // /<handle>/status/<id>, /i/status/<id> and /i/web/status/<id>.
+    // A link to a particular photo or video can continue past the id.
+    let path = url.path().trim_start_matches('/');
+    let Some((author, rest)) = path.split_once("/status/") else {
+        return USER_AGENT;
+    };
+    let id = rest.split('/').next().unwrap_or_default();
+    if (author == "i/web" || (!author.is_empty() && !author.contains('/')))
+        && !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit())
+    {
+        concat!("WhatsApp/compatible ZapFast/", env!("CARGO_PKG_VERSION"))
+    } else {
+        USER_AGENT
+    }
+}
+
 /// The preview from an address that passed the checks above. Tests run it
 /// against a page on this machine, which `fetch_inner` would refuse.
 async fn preview_from(
@@ -626,7 +660,11 @@ async fn preview_from(
     // Reading stops early enough to leave parsing its time before `deadline`,
     // so a head cut short by the time still gives its title.
     let read_by = deadline.checked_sub(PARSE_TIME).unwrap_or(deadline);
-    let response = tokio::time::timeout_at(read_by, client.get(parsed).send())
+    let agent = page_user_agent(&parsed);
+    let request = client
+        .get(parsed)
+        .header(reqwest::header::USER_AGENT, agent);
+    let response = tokio::time::timeout_at(read_by, request.send())
         .await
         .ok()?
         .ok()?;
@@ -996,6 +1034,32 @@ mod tests {
         );
         for kept in ["socks5h://u:p@h:1", "socks4a://h:1", "http://u:p@h:8080"] {
             assert_eq!(proxy_url_for_preview(kept), kept);
+        }
+    }
+
+    #[test]
+    fn only_tweet_pages_request_a_whatsapp_preview() {
+        let agent = |url: &str| page_user_agent(&reqwest::Url::parse(url).unwrap());
+        for url in [
+            "https://x.com/example/status/20?s=20",
+            "https://twitter.com/example/status/20",
+            "https://www.x.com/i/web/status/20",
+            "https://mobile.twitter.com/i/status/20/photo/1",
+        ] {
+            assert_eq!(
+                agent(url),
+                format!("WhatsApp/compatible {USER_AGENT}"),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://x.com/example",
+            "https://x.com/example/status/",
+            "https://x.com/example/status/20abc",
+            "https://x.com.example.org/example/status/20",
+            "https://example.org/?url=https://x.com/example/status/20",
+        ] {
+            assert_eq!(agent(url), USER_AGENT, "{url}");
         }
     }
 
