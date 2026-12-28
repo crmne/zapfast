@@ -11537,6 +11537,20 @@ impl App {
                 self.backend.send(Command::SaveSticker { path });
                 self.dialog = None;
             }
+            Action::StickerMakerBack => {
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
+                if let Some(draft) = self.sticker_draft.as_mut() {
+                    draft.created = None;
+                    draft.error = None;
+                }
+            }
             Action::PlayStickerAudio { message, path } => {
                 self.video.stop();
                 self.player.set_speed(1.0);

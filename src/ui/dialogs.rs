@@ -1847,18 +1847,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                 if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Back"), false)
                     .clicked()
                 {
-                    if app
-                        .player
-                        .current()
-                        .or_else(|| app.player.pending())
-                        .is_some_and(|id| id.starts_with("sticker-maker-preview"))
-                    {
-                        app.player.stop();
-                    }
-                    if let Some(d) = app.sticker_draft.as_mut() {
-                        d.created = None;
-                        d.error = None;
-                    }
+                    app.actions.push(Action::StickerMakerBack);
                 }
                 if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
                     .clicked()

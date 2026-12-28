@@ -4474,6 +4474,8 @@ pub enum Action {
     SendCreatedSticker(PathBuf),
     /// Saves a created sticker to favorites.
     SaveCreatedSticker(PathBuf),
+    /// Returns from the created-sticker preview to the draft editor.
+    StickerMakerBack,
     /// Plays or pauses a sticker maker audio preview.
     PlayStickerAudio {
         message: String,
