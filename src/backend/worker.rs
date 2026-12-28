@@ -1015,6 +1015,9 @@ fn one_by_one(event: RuntimeEvent) -> Vec<RuntimeEvent> {
 /// How long an archive that failed and did not open again is left alone.
 const ARCHIVE_RETRY: Duration = Duration::from_secs(30);
 
+/// How long the link stays up while the archive opens again.
+const ARCHIVE_OPENING: Duration = Duration::from_secs(3);
+
 /// When a pin made at `at` ends. WhatsApp writes "Always" as a duration of
 /// zero, so that one never does; only a pin without a duration falls back.
 fn pin_expiry(at: i64, duration: Option<u32>) -> i64 {
@@ -1794,7 +1797,7 @@ impl Worker {
     ) -> anyhow::Result<()> {
         let path = self.dirs.archive_db();
         let wipe = self.archive_wipe_due;
-        let opened = tokio::task::spawn_blocking(move || {
+        let mut opening = tokio::task::spawn_blocking(move || {
             // Opening makes what is not there, and an empty archive must not
             // take the place of one whose disk is away.
             anyhow::ensure!(std::fs::metadata(&path)?.len() > 0, "it is gone");
@@ -1806,7 +1809,15 @@ impl Worker {
             }
             Ok(archive)
         });
-        self.archive = opened.await.unwrap_or_else(|error| Err(error.into()))?;
+        // A keyring can wait for its password, and nothing is stored meanwhile.
+        let opened = match tokio::time::timeout(ARCHIVE_OPENING, &mut opening).await {
+            Ok(opened) => opened,
+            Err(_) => {
+                self.disconnect_without_archive().await;
+                opening.await
+            }
+        };
+        self.archive = opened.unwrap_or_else(|error| Err(error.into()))?;
         self.archive_wipe_due = false;
         if wipe {
             self.emit(Event::ChatsKept(false));
@@ -1852,19 +1863,7 @@ impl Worker {
         if let Err(error) = opened {
             log::error!("the archive could not be read or opened again: {error}");
             self.archive_retry_at = Some(now + ARCHIVE_RETRY);
-            if self.client.is_some() {
-                self.stop_bot().await;
-                self.bot_waits = true;
-            }
-            if self.bot_waits && !matches!(self.status, LinkStatus::Failed(_)) {
-                self.set_status(LinkStatus::Failed(
-                    crate::i18n::gettext(
-                        self.locale,
-                        "ZapFast cannot read its message archive, so it has disconnected to miss nothing. Quit ZapFast and start it again",
-                    )
-                    .into_owned(),
-                ));
-            }
+            self.disconnect_without_archive().await;
             return false;
         }
         log::warn!("the archive could not be read and was opened again");
@@ -1897,6 +1896,23 @@ impl Worker {
             self.start_bot().await;
         }
         self.archive.usable()
+    }
+
+    /// Takes the link down until the archive can be read, and says so once.
+    async fn disconnect_without_archive(&mut self) {
+        if self.client.is_some() {
+            self.stop_bot().await;
+            self.bot_waits = true;
+        }
+        if self.bot_waits && !matches!(self.status, LinkStatus::Failed(_)) {
+            self.set_status(LinkStatus::Failed(
+                crate::i18n::gettext(
+                    self.locale,
+                    "ZapFast cannot read its message archive, so it has disconnected to miss nothing. Quit ZapFast and start it again",
+                )
+                .into_owned(),
+            ));
+        }
     }
 
     /// Applies what was lost with a batch, in its order and each on its own.
@@ -24927,17 +24943,52 @@ mod tests {
         assert!(worker.check_archive(|_| panic!("no need")).await);
     }
 
+    /// A bot that is only built and never run, so the fixture stays offline.
+    async fn offline_bot(directory: &Path) -> Bot {
+        let store = whatsapp_rust::store::SqliteStore::open(
+            &directory.join("fixture.db").to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        Bot::builder().with_backend(store).build().await.unwrap()
+    }
+
+    /// A keyring can ask for its password and get no answer for hours.
+    #[tokio::test]
+    async fn the_link_does_not_wait_for_a_keyring_that_does_not_answer() {
+        let (mut worker, events, _key) = with_failed_archive();
+        let directory = tempfile::tempdir().unwrap();
+        let bot = offline_bot(directory.path()).await;
+        worker.client = Some(bot.client());
+        let (answer, keyring) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if events
+                .iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::Failed(_))))
+            {
+                let _ = answer.send(());
+            }
+        });
+        let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = answered.clone();
+        let open = move |_: &Path| {
+            let went_down = keyring.recv_timeout(Duration::from_secs(60)).is_ok();
+            seen.store(went_down, std::sync::atomic::Ordering::Relaxed);
+            anyhow::bail!("locked")
+        };
+        assert!(!worker.check_archive(open).await);
+        assert!(worker.client.is_none() && worker.bot_waits);
+        assert!(
+            answered.load(std::sync::atomic::Ordering::Relaxed),
+            "the link went down while the keyring was still asked"
+        );
+    }
+
     /// Connected, WhatsApp would hand over messages that go nowhere.
     #[tokio::test]
     async fn an_archive_that_stays_unreadable_takes_the_link_down_once() {
         let directory = tempfile::tempdir().unwrap();
-        let store = whatsapp_rust::store::SqliteStore::open(
-            &directory.path().join("fixture.db").to_string_lossy(),
-        )
-        .await
-        .unwrap();
-        // Build only: never run this bot, so the fixture stays offline.
-        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        let bot = offline_bot(directory.path()).await;
         let (mut worker, events, _, _) = receipt_tests::worker();
         worker.client = Some(bot.client());
         let (_, _, failed) = crate::archive::tests::failed_connection(directory.path());
