@@ -1702,12 +1702,13 @@ impl Archive {
 
     /// The files other messages of the chat name by this path, whatever the
     /// case of its letters. That happens in a download folder: a file was
-    /// moved, and a later one took its name.
-    pub fn files_named_alike(&self, chat: &str, id: &str, path: &Path) -> Result<Vec<PathBuf>> {
-        let wanted = path.to_string_lossy().to_lowercase();
+    /// moved, and a later one took its name. The very same path ends the search.
+    pub fn files_named_alike(&self, chat: &str, id: &str, given: &Path) -> Result<Vec<PathBuf>> {
+        let wanted = given.to_string_lossy().to_lowercase();
         let mut statement = self.connection.prepare_cached(
-            "SELECT json_extract(content, '$.media.path') AS path FROM messages
-             WHERE chat = ?1 AND id <> ?2 AND path IS NOT NULL",
+            "SELECT coalesce(json_extract(content, '$.media.path'),
+                 json_extract(content, '$.card.document.media.path')) AS path
+             FROM messages WHERE chat = ?1 AND id <> ?2 AND path IS NOT NULL",
         )?;
         let mut rows = statement.query(params![chat, id])?;
         let mut alike = Vec::new();
@@ -1715,6 +1716,9 @@ impl Archive {
             let path: String = row.get(0)?;
             if path.to_lowercase() == wanted {
                 alike.push(PathBuf::from(path));
+                if alike.last().is_some_and(|other| other == given) {
+                    break;
+                }
             }
         }
         Ok(alike)

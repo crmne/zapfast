@@ -23705,28 +23705,44 @@ mod tests {
             ctx.enable_accesskit();
             app.attach(&ctx);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let mut frame = || {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ctx = ui.ctx().clone();
+                        app.background_frame(&ctx);
+                        app.frame_ui(ui);
+                    },
+                );
+                output.textures_delta.clear();
+                output.platform_output.accesskit_update.unwrap()
+            };
             for _ in 0..4 {
-                accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+                frame();
             }
-            let nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            let tree = frame();
+            let scale = f64::from(ctx.pixels_per_point());
             let at = |label: &str| {
-                nodes
+                let bounds = tree
+                    .nodes
                     .iter()
-                    .find(|(text, _, _)| text == label)
-                    .unwrap_or_else(|| panic!("{label} at {width}"))
-                    .2
+                    .find(|(_, node)| node.label() == Some(label))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("{label} at {width}"));
+                let point = |x: f64, y: f64| egui::pos2((x / scale) as f32, (y / scale) as f32);
+                egui::Rect::from_min_max(point(bounds.x0, bounds.y0), point(bounds.x1, bounds.y1))
             };
             let (stop, go_on) = (at("Stop"), at("Continue in background"));
             for button in [stop, go_on] {
-                assert!(
-                    screen.shrink(24.0).contains(button),
-                    "{button:?} at {width}"
-                );
+                assert!(screen.contains_rect(button), "{button:?} at {width}");
             }
             if width > 400.0 {
-                assert!(stop.x < go_on.x && (stop.y - go_on.y).abs() < 1.0);
+                assert!(stop.right() < go_on.left() && stop.top() == go_on.top());
             } else {
-                assert!((stop.y - go_on.y).abs() > 20.0, "{stop:?} {go_on:?}");
+                assert!(stop.top() >= go_on.bottom(), "{stop:?} {go_on:?}");
             }
         }
     }

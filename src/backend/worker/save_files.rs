@@ -448,8 +448,11 @@ fn names_apart(names: Vec<String>, taken: impl Fn(&str) -> bool) -> Vec<String> 
         .map(|name| {
             (1..)
                 .map(|number| numbered_name(&name, number))
-                // The folder may be slow to ask, so it comes last.
-                .find(|name| used.insert(name.to_lowercase()) && !taken(name))
+                .find(|name| {
+                    let key = name.to_lowercase();
+                    // The folder may be slow to ask, so only about new names.
+                    !used.contains(&key) && !taken(name) && used.insert(key)
+                })
                 .expect("a free number")
         })
         .collect()
@@ -627,7 +630,7 @@ impl Worker {
         // Only where two messages name one file does its content decide whose
         // it is. Any other is taken as it is: the reader may have filled in a
         // form, and what we sent need not be byte for byte what went out.
-        let digest = here
+        let rivals = here
             .as_ref()
             .filter(|path| {
                 // The cache gives every message a file of its own.
@@ -635,15 +638,10 @@ impl Worker {
                     && message
                         .as_ref()
                         .is_some_and(|message| matches!(message.content, Content::Document { .. }))
-                    && self
-                        .archive
-                        .files_named_alike(&chat, &id, path)
-                        .unwrap_or_default()
-                        .iter()
-                        // Other capitals are another file on Linux.
-                        .any(|other| other == *path || is_same_file(other, path))
             })
-            .and_then(|_| self.attachment_digest(&chat, &id));
+            .and_then(|path| self.archive.files_named_alike(&chat, &id, path).ok())
+            .filter(|alike| !alike.is_empty())
+            .and_then(|alike| Some((alike, self.attachment_digest(&chat, &id)?)));
         let gone = media.is_none();
         let own = !self.fetching(&chat, &id);
         let reason = super::failure_text(self.locale, NOT_ARCHIVED);
@@ -654,7 +652,7 @@ impl Worker {
             return;
         }
         if let Some(path) = here {
-            self.copy_saving(index, path, digest);
+            self.copy_saving(index, path, rivals);
             return;
         }
         let request = run.request;
@@ -695,9 +693,18 @@ impl Worker {
         file.file_sha256().map(<[u8]>::to_vec)
     }
 
-    /// Copies `source` into the folder, unless `digest` says that it is not
-    /// this message's file.
-    fn copy_saving(&mut self, index: usize, source: PathBuf, digest: Option<Vec<u8>>) {
+    /// Copies `source` into the folder. With `rivals`, the paths other messages
+    /// give for a file named like it and the digest of this message's own, a
+    /// file they share is copied only if it is this message's.
+    ///
+    /// Every look at a disk is taken off the worker's thread: a network folder
+    /// that hangs must not keep it from hearing a stop.
+    fn copy_saving(
+        &mut self,
+        index: usize,
+        source: PathBuf,
+        rivals: Option<(Vec<PathBuf>, Vec<u8>)>,
+    ) {
         let Some(run) = &mut self.saving.run else {
             return;
         };
@@ -709,6 +716,11 @@ impl Worker {
         let (request, name) = (run.request, file.name.clone());
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
+            // Other capitals are another file on Linux.
+            let shared = |other: &PathBuf| *other == source || is_same_file(other, &source);
+            let digest = rivals
+                .filter(|(alike, _)| alike.iter().any(shared))
+                .map(|(_, digest)| digest);
             let result = if !holds(&source, digest.as_deref()) {
                 Copied::Gone(source)
             } else if source
@@ -1173,6 +1185,18 @@ mod tests {
             names_apart(names(&["scan.pdf", "scan.pdf"]), |name| name == "scan.pdf"),
             ["scan (2).pdf", "scan (3).pdf"]
         );
+        // On Linux another file may differ in capitals alone.
+        assert_eq!(
+            names_apart(names(&["scan.pdf", "Scan.pdf"]), |name| name == "scan.pdf"),
+            ["scan (2).pdf", "Scan.pdf"]
+        );
+        // The folder is not asked again about names given in this run.
+        let asked = std::cell::Cell::new(0);
+        names_apart(names(&["scan.pdf"; 50]), |_| {
+            asked.set(asked.get() + 1);
+            false
+        });
+        assert_eq!(asked.get(), 50);
     }
 
     fn document(id: &str, name: &str, path: Option<&Path>) -> Message {
@@ -1512,6 +1536,37 @@ mod tests {
         assert!(fixture.worker.saving.run.is_some());
         fixture.worker.saving_stopped(request);
         assert!(fixture.worker.saving.run.is_none());
+    }
+
+    /// The document of an interactive message can take the place as well.
+    #[tokio::test]
+    async fn an_interactive_document_in_its_place_is_not_saved_for_it() {
+        let mut fixture = Fixture::new();
+        let path = fixture.file("scan.pdf", "interactive");
+        fixture.declared(&document("a", "scan.pdf", Some(&path)), "first");
+        let Content::Document {
+            media, file_name, ..
+        } = document("b", "scan.pdf", Some(&path)).content
+        else {
+            unreachable!()
+        };
+        fixture.file_message(&Message {
+            content: Content::Interactive {
+                text: String::new(),
+                card: Some(Box::new(crate::model::InteractiveCard {
+                    document: Some(crate::model::InteractiveDocument {
+                        media,
+                        file_name,
+                        pages: None,
+                    }),
+                    ..Default::default()
+                })),
+            },
+            ..text("b")
+        });
+        fixture.save(&["a"]);
+        assert_eq!(fixture.settle().await.failed(), 1);
+        assert!(fixture.saved().is_empty());
     }
 
     /// Attachments open in place, so a form the reader filled in is saved
