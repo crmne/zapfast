@@ -3829,19 +3829,18 @@ impl Worker {
             content.keep_local_paths(&existing.content);
             let mentions = self.mentions_of(&recorded_mention_ids(base));
             let thumbnail = thumbnail_of(base);
-            if self
-                .archive
-                .set_derived(
-                    &chat,
-                    &id,
-                    &content,
-                    &mentions,
-                    thumbnail.as_deref(),
-                    forwarded_of(base),
-                )
-                .is_ok()
-            {
-                updated += 1;
+            match self.archive.set_derived(
+                &chat,
+                &id,
+                &content,
+                &mentions,
+                thumbnail.as_deref(),
+                forwarded_of(base),
+            ) {
+                Ok(()) => updated += 1,
+                Err(error) => {
+                    log::warn!("could not repair album child {chat}/{id}: {error}");
+                }
             }
         }
         if updated > 0 {

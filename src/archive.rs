@@ -329,6 +329,16 @@ fn create_shared_index(connection: &Connection) -> Result<()> {
     ))
 }
 
+/// Keeps startup repair of unsupported wrapped album children off a scan of
+/// every raw message in the archive. The query must repeat this exact prefix
+/// predicate for SQLite to use the index.
+fn create_unsupported_index(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_unsupported_raw ON messages (chat, id)
+         WHERE raw IS NOT NULL AND substr(content, 1, 21) = '{\"kind\":\"unsupported\"';",
+    )
+}
+
 /// The second of a chat's `?2 + 1`th newest incoming message, from the index
 /// alone.
 const UNREAD_WINDOW_START: &str = "SELECT timestamp FROM messages INDEXED BY messages_incoming
@@ -784,6 +794,7 @@ impl Archive {
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         create_shared_index(&connection)?;
+        create_unsupported_index(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
         Ok(Self { connection })
@@ -2623,9 +2634,12 @@ impl Archive {
         kind: &str,
     ) -> Result<Vec<(String, String, Vec<u8>)>> {
         let mut statement = self.connection.prepare(
-            "SELECT chat, id, raw FROM messages WHERE raw IS NOT NULL AND json_valid(content)
-             AND json_extract(content, '$.kind') = 'unsupported'
-             AND json_extract(content, '$.what') = ?1",
+            "SELECT chat, id, raw FROM messages
+             WHERE raw IS NOT NULL
+               AND substr(content, 1, 21) = '{\"kind\":\"unsupported\"'
+               AND json_valid(content)
+               AND json_extract(content, '$.kind') = 'unsupported'
+               AND json_extract(content, '$.what') = ?1",
         )?;
         let rows =
             statement.query_map([kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
