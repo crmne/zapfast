@@ -17228,7 +17228,7 @@ async fn file_to_send(
             return Ok((photo.bytes, mime(&path.with_extension(photo.extension))));
         }
         if view_once {
-            return Err("View once is only available for photos".to_owned());
+            return Err("View once is only available for photos and videos".to_owned());
         }
     }
     let bytes = tokio::fs::read(path)
