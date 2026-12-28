@@ -404,7 +404,7 @@ impl AacTrack {
         let decoder =
             symphonia::default::codecs::AacDecoder::try_new(&params, &DecoderOptions::default())
                 .map_err(|error| error.to_string())?;
-        let timeline = Timeline::of(track);
+        let timeline = Timeline::of(track, track.sample_count());
         // A packet's sound overlaps the one before it, so decoding starts a
         // packet early and drops what comes before `from`.
         let first = timeline.first_sample(from).saturating_sub(1).max(1);
@@ -1152,9 +1152,9 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn of(track: &mp4::Mp4Track) -> Self {
+    fn of(track: &mp4::Mp4Track, limit: u32) -> Self {
         let stbl = &track.trak.mdia.minf.stbl;
-        let limit = track.sample_count() as usize;
+        let limit = track.sample_count().min(limit) as usize;
         let mut starts = Vec::with_capacity(limit);
         let mut time = 0u64;
         'entries: for entry in &stbl.stts.entries {
@@ -1172,7 +1172,7 @@ impl Timeline {
             sync: stbl
                 .stss
                 .as_ref()
-                .map(|stss| stss.entries.clone())
+                .map(|stss| stss.entries[..limit.min(stss.entries.len())].to_vec())
                 .unwrap_or_default(),
             shift: crate::animation::edit_shift(track),
         }
@@ -1216,7 +1216,7 @@ impl Timeline {
         let end = self.starts.partition_point(|&start| start <= last) as u32;
         // A broken track can give every sample the same timestamp.
         let start = self.first_sample(time);
-        start..=end.min(start.saturating_add(511))
+        start..=end.min(start.saturating_add(STILL_SAMPLES - 1))
     }
 }
 
@@ -1282,6 +1282,7 @@ fn decode(
     };
     decode_samples(
         &mut mp4,
+        u32::MAX,
         |timeline, count| timeline.first_sample(from)..=count,
         || {
             let sent = frames.send(Delivery::Length(length)).is_ok();
@@ -1303,6 +1304,7 @@ fn decode(
 /// presentation order. Either consumer may stop decoding after any frame.
 fn decode_samples<R: std::io::Read + std::io::Seek>(
     mp4: &mut mp4::Mp4Reader<R>,
+    timeline_limit: u32,
     samples: impl FnOnce(&Timeline, u32) -> std::ops::RangeInclusive<u32>,
     ready: impl FnOnce() -> bool,
     mut frame: impl FnMut(Duration, &openh264::decoder::DecodedYUV<'_>, u8) -> bool,
@@ -1319,7 +1321,7 @@ fn decode_samples<R: std::io::Read + std::io::Seek>(
         (
             track.track_id(),
             track.sample_count(),
-            Timeline::of(track),
+            Timeline::of(track, timeline_limit),
             track
                 .sequence_parameter_set()
                 .map_err(|error| error.to_string())?
@@ -1387,6 +1389,9 @@ pub struct Still {
     pub length: Duration,
 }
 
+/// Limit both the preview timing table and the number of decoded samples.
+const STILL_SAMPLES: u32 = 512;
+
 /// How far into a video its still is taken, at most: half of a shorter one.
 const STILL_AT: Duration = Duration::from_secs(1);
 
@@ -1418,23 +1423,33 @@ fn first_picture<R: std::io::Read + std::io::Seek>(
     at: Duration,
     side: u32,
 ) -> Option<ColorImage> {
-    // Retain a fallback for sparse clips without converting every frame
-    // on the way to the target. A later decoder error need not lose it.
-    let mut held = None;
-    let _ = decode_samples(
-        mp4,
-        |timeline, _| timeline.still_samples(at),
-        || true,
-        |shown, yuv, turns| {
-            if (held.is_none() || shown + FRAME >= at)
-                && let Some(image) = picture(yuv, turns, side)
-            {
-                held = Some(image);
-            }
-            shown < at
-        },
-    );
-    held
+    // Convert only the requested frame. If decoding ends early, replay the
+    // same bounded range to its last decoded frame, even for sparse clips.
+    // Identify it by decode output order, since timestamps can repeat.
+    let mut fallback = None;
+    for _ in 0..2 {
+        let mut decoded = 0;
+        let mut image = None;
+        let _ = decode_samples(
+            mp4,
+            STILL_SAMPLES,
+            |timeline, _| timeline.still_samples(at),
+            || true,
+            |shown, yuv, turns| {
+                decoded += 1;
+                if shown >= at || fallback == Some(decoded) {
+                    image = picture(yuv, turns, side);
+                    return false;
+                }
+                true
+            },
+        );
+        if image.is_some() || decoded == 0 {
+            return image;
+        }
+        fallback = Some(decoded);
+    }
+    None
 }
 
 /// Frames this close before a seek target are converted, so the picture
@@ -2103,19 +2118,38 @@ mod tests {
 
     #[test]
     fn a_still_falls_back_to_the_last_frame_before_its_moment() {
-        // A moment past the sample's end, as a clip with one frame at its
-        // start has: no frame shows at or near it, so the last one before it
-        // stands in.
+        let frames = collect(Path::new(SAMPLE), Duration::ZERO);
+        let mut images = frames.iter().filter_map(|delivery| match delivery {
+            Delivery::Frame(_, image) => Some(image.pixels()),
+            _ => None,
+        });
+        let first = images.next().unwrap();
+        let last = images.next_back().unwrap();
+        assert!(
+            first != last,
+            "fixture must distinguish the fallback frames"
+        );
         let file = std::fs::File::open(SAMPLE).unwrap();
         let size = file.metadata().unwrap().len();
         let mut mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).unwrap();
-        let picture = first_picture(&mut mp4, Duration::from_secs(10), 1024);
-        assert_eq!(
-            picture
-                .expect("the last frame before the moment")
-                .resolution(),
-            [320, 180]
-        );
+        let image = first_picture(&mut mp4, Duration::from_secs(10), 1024).unwrap();
+        assert!(image.pixels() == last, "use the last available frame");
+    }
+
+    #[test]
+    fn a_still_bounds_the_timing_table_before_decoding() {
+        let file = std::fs::File::open(SAMPLE).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).unwrap();
+        let track = mp4
+            .tracks()
+            .values()
+            .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))
+            .unwrap();
+        assert!(track.sample_count() > 2);
+        let preview = Timeline::of(track, 2);
+        assert_eq!(preview.starts.len(), 2);
+        assert!(preview.sync.len() <= 2);
     }
 
     #[test]

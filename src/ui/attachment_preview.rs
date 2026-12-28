@@ -577,7 +577,16 @@ fn video_stage(
     match &status {
         // Keep the controls in the Tab cycle even without pointer hover.
         Some(status) if matches!(status.state, State::Paused | State::Playing) => {
-            video_controls(ui, controls, &key, &path, picture, status, actions);
+            // The seek bar needs room even when a portrait frame is very thin.
+            let width = picture.width().max(320.0).min(rect.width());
+            let bar = Rect::from_center_size(
+                pos2(
+                    rect.center().x,
+                    picture.bottom().max(rect.top() + 32.0) - 16.0,
+                ),
+                vec2(width, 32.0),
+            );
+            video_controls(ui, controls, &key, &path, bar, status, actions);
         }
         Some(_) => {}
         None => {

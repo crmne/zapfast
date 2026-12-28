@@ -13313,14 +13313,6 @@ pub(crate) fn video_controls(
         }
     }
     let staged = super::attachment_preview::video_attachment(message).is_some();
-    let review_control = |response: egui::Response, stop| {
-        if staged {
-            theme::focus_outline(ui, response.id, response.rect, 4.0);
-            response.tab_stop(stop)
-        } else {
-            response
-        }
-    };
     // Without the window switch, the sound takes its place at the end.
     let sound_x = if controls.window {
         window.left() - 15.0
@@ -13340,6 +13332,39 @@ pub(crate) fn video_controls(
         crate::i18n::gettext(controls.locale, "Unmute")
     } else {
         crate::i18n::gettext(controls.locale, "Mute")
+    };
+    let review_control = |response: egui::Response, stop| {
+        if staged {
+            response.widget_info(|| match stop {
+                Stop::ReviewSound => egui::WidgetInfo::labeled(egui::Role::Button, true, &tooltip),
+                Stop::ReviewSpeed => egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    true,
+                    crate::i18n::gettext(controls.locale, "Playback speed {label}").replace(
+                        "{label}",
+                        &crate::audio::speed_label(controls.player.speed()),
+                    ),
+                ),
+                Stop::ReviewSeek => egui::WidgetInfo::slider(
+                    true,
+                    status.position.as_secs_f64(),
+                    crate::i18n::gettext(controls.locale, "Seek video, {position} of {total}")
+                        .replace(
+                            "{position}",
+                            &crate::util::duration(status.position.as_secs() as u32),
+                        )
+                        .replace(
+                            "{total}",
+                            &crate::util::duration(status.total.as_secs() as u32),
+                        ),
+                ),
+                _ => unreachable!(),
+            });
+            theme::focus_outline(ui, response.id, response.rect, 4.0);
+            response.tab_stop(stop)
+        } else {
+            response
+        }
     };
     if review_control(
         ui.interact(sound, id.with("sound"), Sense::click())
@@ -13396,7 +13421,12 @@ pub(crate) fn video_controls(
         pos2(text.x + galley.size().x + 10.0, bar.center().y - 8.0),
         pos2(speed.left() - 6.0, bar.center().y + 8.0),
     );
-    ui.painter().galley(text, galley, Color32::WHITE);
+    let track = if staged && track.width() < 40.0 {
+        Rect::from_min_max(pos2(text.x, track.top()), track.max)
+    } else {
+        ui.painter().galley(text, galley, Color32::WHITE);
+        track
+    };
     if track.width() < 12.0 {
         return;
     }

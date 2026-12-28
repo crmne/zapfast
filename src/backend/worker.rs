@@ -9969,9 +9969,17 @@ impl Worker {
             }
             Command::PrepareVideoPreview { target, path } => {
                 let commands = self.commands.clone();
-                tokio::task::spawn_blocking(move || {
-                    let side = super::picture_edit::PREVIEW_SIDE as u32;
-                    let still = crate::video::still(&path, side);
+                // Queue across accounts before taking a blocking thread. The permit
+                // stays with the decoder even if its async caller is cancelled.
+                static PREVIEWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+                tokio::spawn(async move {
+                    let permit = PREVIEWS.acquire().await.expect("preview queue stays open");
+                    let still = tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        crate::video::still(&path, super::picture_edit::PREVIEW_SIDE as u32)
+                    })
+                    .await
+                    .unwrap_or_default();
                     let _ = commands.send(Command::VideoPreviewReady { target, still });
                 });
             }

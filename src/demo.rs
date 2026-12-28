@@ -18527,6 +18527,30 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
             render(&mut app, &ctx);
         }
+        // A narrow poster must not squeeze the controls down to its width.
+        let video = app.pending[0].video.as_mut().unwrap();
+        let original = video.texture.replace(ctx.load_texture(
+            "portrait",
+            egui::ColorImage::filled([48, 192], egui::Color32::BLACK),
+            egui::TextureOptions::LINEAR,
+        ));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+        use egui::accesskit::Role;
+        assert!(
+            nodes
+                .iter()
+                .any(|(label, role, _)| *role == Role::Slider && label.starts_with("Seek video, ")),
+            "{nodes:?}"
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(label, role, _)| *role == Role::Button && label == "Playback speed 1x")
+        );
+        assert!(focus::control(&ctx, Stop::ReviewSeek).is_some());
+        app.pending[0].video.as_mut().unwrap().texture = original;
+        render(&mut app, &ctx);
         let play = focus::control(&ctx, Stop::ReviewPlay).unwrap();
         ctx.memory_mut(|memory| memory.request_focus(play));
         for stop in [Stop::ReviewSeek, Stop::ReviewSpeed, Stop::ReviewSound] {
