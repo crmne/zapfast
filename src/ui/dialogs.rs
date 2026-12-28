@@ -1859,205 +1859,219 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
 
-    let (area, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), MAKER_VIEW), Sense::drag());
-    let response = if draft.converting {
-        response.on_hover_cursor(egui::CursorIcon::NotAllowed)
-    } else {
-        response
-    };
-    let scale = (area.width() / draft.width as f32).min(area.height() / draft.height as f32);
-    let picture = egui::Rect::from_center_size(
-        area.center(),
-        vec2(draft.width as f32 * scale, draft.height as f32 * scale),
-    );
-    if response.dragged() && !draft.converting && scale > 0.0 {
-        let delta = response.drag_delta() / scale;
-        draft.crop = draft.crop.moved(
-            delta.x.round() as i64,
-            delta.y.round() as i64,
-            draft.width,
-            draft.height,
-        );
-    }
-    if ui.is_rect_visible(area) {
-        ui.painter()
-            .rect_filled(area, CornerRadius::same(theme::RADIUS), palette.surface);
-        super::widgets::file_image(ui, &draft.preview)
-            .fit_to_exact_size(picture.size())
-            .paint_at(ui, picture);
-        let crop = egui::Rect::from_min_size(
-            picture.min + vec2(draft.crop.x as f32, draft.crop.y as f32) * scale,
-            egui::Vec2::splat(draft.crop.side as f32 * scale),
-        );
-        let shade = palette.shadow.gamma_multiply(1.6);
-        for outside in [
-            egui::Rect::from_min_max(picture.min, pos2(picture.max.x, crop.min.y)),
-            egui::Rect::from_min_max(pos2(picture.min.x, crop.max.y), picture.max),
-            egui::Rect::from_min_max(
-                pos2(picture.min.x, crop.min.y),
-                pos2(crop.min.x, crop.max.y),
-            ),
-            egui::Rect::from_min_max(
-                pos2(crop.max.x, crop.min.y),
-                pos2(picture.max.x, crop.max.y),
-            ),
-        ] {
-            if outside.is_positive() {
-                ui.painter().rect_filled(outside, 0.0, shade);
+    let max_body = (ui.available_height() - 52.0).max(140.0);
+    egui::ScrollArea::vertical()
+        .id_salt("sticker-maker-body")
+        .max_height(max_body)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let maker_view = MAKER_VIEW.min((ui.available_height() - 120.0).max(180.0));
+            let (area, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), maker_view), Sense::drag());
+            let response = if draft.converting {
+                response.on_hover_cursor(egui::CursorIcon::NotAllowed)
+            } else {
+                response
+            };
+            let scale =
+                (area.width() / draft.width as f32).min(area.height() / draft.height as f32);
+            let picture = egui::Rect::from_center_size(
+                area.center(),
+                vec2(draft.width as f32 * scale, draft.height as f32 * scale),
+            );
+            if response.dragged() && !draft.converting && scale > 0.0 {
+                let delta = response.drag_delta() / scale;
+                draft.crop = draft.crop.moved(
+                    delta.x.round() as i64,
+                    delta.y.round() as i64,
+                    draft.width,
+                    draft.height,
+                );
             }
-        }
-        ui.painter().rect_stroke(
-            crop,
-            0.0,
-            Stroke::new(2.0, egui::Color32::WHITE),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let _ = response.on_hover_cursor(if draft.converting {
-        egui::CursorIcon::NotAllowed
-    } else {
-        egui::CursorIcon::Grab
-    });
+            if ui.is_rect_visible(area) {
+                ui.painter()
+                    .rect_filled(area, CornerRadius::same(theme::RADIUS), palette.surface);
+                super::widgets::file_image(ui, &draft.preview)
+                    .fit_to_exact_size(picture.size())
+                    .paint_at(ui, picture);
+                let crop = egui::Rect::from_min_size(
+                    picture.min + vec2(draft.crop.x as f32, draft.crop.y as f32) * scale,
+                    egui::Vec2::splat(draft.crop.side as f32 * scale),
+                );
+                let shade = palette.shadow.gamma_multiply(1.6);
+                for outside in [
+                    egui::Rect::from_min_max(picture.min, pos2(picture.max.x, crop.min.y)),
+                    egui::Rect::from_min_max(pos2(picture.min.x, crop.max.y), picture.max),
+                    egui::Rect::from_min_max(
+                        pos2(picture.min.x, crop.min.y),
+                        pos2(crop.min.x, crop.max.y),
+                    ),
+                    egui::Rect::from_min_max(
+                        pos2(crop.max.x, crop.min.y),
+                        pos2(picture.max.x, crop.max.y),
+                    ),
+                ] {
+                    if outside.is_positive() {
+                        ui.painter().rect_filled(outside, 0.0, shade);
+                    }
+                }
+                ui.painter().rect_stroke(
+                    crop,
+                    0.0,
+                    Stroke::new(2.0, egui::Color32::WHITE),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let _ = response.on_hover_cursor(if draft.converting {
+                egui::CursorIcon::NotAllowed
+            } else {
+                egui::CursorIcon::Grab
+            });
 
-    let largest = draft.width.min(draft.height).max(1);
-    let smallest = (largest / 8).max(1);
-    let mut side = draft.crop.side;
-    ui.horizontal(|ui| {
-        theme::text(
-            ui,
-            crate::i18n::gettext(locale, "Size"),
-            theme::regular(13.0),
-            palette.secondary,
-        );
-        ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-        ui.add_enabled(
-            !draft.converting,
-            egui::Slider::new(&mut side, smallest..=largest).show_value(false),
-        );
-    });
-    if side != draft.crop.side {
-        draft.crop = draft.crop.resized(side, draft.width, draft.height);
-    }
-
-    if draft.kind == crate::model::StickerSourceKind::Video
-        && let Some(duration) = draft.duration_secs
-    {
-        ui.add_space(4.0);
-        let max_start = (duration - 0.5).max(0.0);
-        ui.horizontal(|ui| {
-            theme::text(
-                ui,
-                crate::i18n::gettext(locale, "Start"),
-                theme::regular(13.0),
-                palette.secondary,
-            );
-            ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-            ui.add_enabled(
-                !draft.converting,
-                egui::Slider::new(&mut draft.trim_start, 0.0..=max_start)
-                    .suffix(" s")
-                    .clamping(egui::SliderClamping::Always),
-            );
-        });
-        let remaining = (duration - draft.trim_start).max(0.5);
-        let max_len = if draft.include_audio && draft.has_audio {
-            60.0f32.min(remaining)
-        } else {
-            6.0f32.min(remaining)
-        };
-        draft.trim_duration = draft.trim_duration.clamp(0.5, max_len);
-        ui.horizontal(|ui| {
-            theme::text(
-                ui,
-                crate::i18n::gettext(locale, "Length"),
-                theme::regular(13.0),
-                palette.secondary,
-            );
-            ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-            ui.add_enabled(
-                !draft.converting,
-                egui::Slider::new(&mut draft.trim_duration, 0.5..=max_len)
-                    .suffix(" s")
-                    .clamping(egui::SliderClamping::Always),
-            );
-        });
-        if draft.has_audio {
+            let largest = draft.width.min(draft.height).max(1);
+            let smallest = (largest / 8).max(1);
+            let mut side = draft.crop.side;
             ui.horizontal(|ui| {
-                ui.add_enabled_ui(!draft.converting, |ui| {
-                    super::widgets::switch(ui, &mut draft.include_audio);
-                });
                 theme::text(
                     ui,
-                    crate::i18n::gettext(locale, "Include sound"),
+                    crate::i18n::gettext(locale, "Size"),
                     theme::regular(13.0),
-                    palette.text,
+                    palette.secondary,
+                );
+                ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+                ui.add_enabled(
+                    !draft.converting,
+                    egui::Slider::new(&mut side, smallest..=largest).show_value(false),
                 );
             });
-            if draft.include_audio {
+            if side != draft.crop.side {
+                draft.crop = draft.crop.resized(side, draft.width, draft.height);
+            }
+
+            if draft.kind == crate::model::StickerSourceKind::Video
+                && let Some(duration) = draft.duration_secs
+            {
+                ui.add_space(4.0);
+                let max_start = (duration - 0.5).max(0.0);
                 ui.horizontal(|ui| {
                     theme::text(
                         ui,
-                        crate::i18n::gettext(locale, "Sound length"),
+                        crate::i18n::gettext(locale, "Start"),
                         theme::regular(13.0),
                         palette.secondary,
                     );
                     ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-                    draft.audio_duration = draft.audio_duration.clamp(0.5, 60.0f32.min(remaining));
                     ui.add_enabled(
                         !draft.converting,
-                        egui::Slider::new(&mut draft.audio_duration, 0.5..=60.0f32.min(remaining))
+                        egui::Slider::new(&mut draft.trim_start, 0.0..=max_start)
                             .suffix(" s")
                             .clamping(egui::SliderClamping::Always),
                     );
                 });
-            }
-        }
-    }
-
-    if draft.transparent {
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!draft.converting, |ui| {
-                super::widgets::switch(ui, &mut draft.keep_transparent);
-            });
-            theme::text(
-                ui,
-                crate::i18n::gettext(locale, "Keep the transparent background"),
-                theme::regular(13.0),
-                palette.text,
-            );
-        });
-    }
-
-    Frame::new()
-        .fill(palette.surface)
-        .corner_radius(CornerRadius::same(theme::RADIUS))
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            let hint = crate::i18n::gettext(locale, "Emojis that describe it, like 😂 or ❤️");
-            ui.add_enabled(
-                !draft.converting,
-                super::widgets::one_line(&mut draft.emojis)
-                    .id(egui::Id::unique("sticker-maker-emojis"))
-                    .bidi_hint_text(
+                let remaining = (duration - draft.trim_start).max(0.5);
+                let max_len = if draft.include_audio && draft.has_audio {
+                    60.0f32.min(remaining)
+                } else {
+                    6.0f32.min(remaining)
+                };
+                draft.trim_duration = draft.trim_duration.clamp(0.5, max_len);
+                ui.horizontal(|ui| {
+                    theme::text(
                         ui,
-                        egui::RichText::new(&*hint)
-                            .color(palette.dim)
-                            .font(theme::regular(13.0)),
+                        crate::i18n::gettext(locale, "Length"),
                         theme::regular(13.0),
-                    )
-                    .font(theme::regular(13.0))
-                    .text_color(palette.text)
-                    .frame(Frame::NONE)
-                    .desired_width(f32::INFINITY),
-            )
-            .bidi_hint(&hint);
-        });
+                        palette.secondary,
+                    );
+                    ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+                    ui.add_enabled(
+                        !draft.converting,
+                        egui::Slider::new(&mut draft.trim_duration, 0.5..=max_len)
+                            .suffix(" s")
+                            .clamping(egui::SliderClamping::Always),
+                    );
+                });
+                if draft.has_audio {
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!draft.converting, |ui| {
+                            super::widgets::switch(ui, &mut draft.include_audio);
+                        });
+                        theme::text(
+                            ui,
+                            crate::i18n::gettext(locale, "Include sound"),
+                            theme::regular(13.0),
+                            palette.text,
+                        );
+                    });
+                    if draft.include_audio {
+                        ui.horizontal(|ui| {
+                            theme::text(
+                                ui,
+                                crate::i18n::gettext(locale, "Sound length"),
+                                theme::regular(13.0),
+                                palette.secondary,
+                            );
+                            ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+                            draft.audio_duration =
+                                draft.audio_duration.clamp(0.5, 60.0f32.min(remaining));
+                            ui.add_enabled(
+                                !draft.converting,
+                                egui::Slider::new(
+                                    &mut draft.audio_duration,
+                                    0.5..=60.0f32.min(remaining),
+                                )
+                                .suffix(" s")
+                                .clamping(egui::SliderClamping::Always),
+                            );
+                        });
+                    }
+                }
+            }
 
-    if let Some(error) = &draft.error {
-        ui.add_space(4.0);
-        theme::text(ui, error.clone(), theme::regular(12.0), palette.danger);
-    }
+            if draft.transparent {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!draft.converting, |ui| {
+                        super::widgets::switch(ui, &mut draft.keep_transparent);
+                    });
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(locale, "Keep the transparent background"),
+                        theme::regular(13.0),
+                        palette.text,
+                    );
+                });
+            }
+
+            Frame::new()
+                .fill(palette.surface)
+                .corner_radius(CornerRadius::same(theme::RADIUS))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    let hint =
+                        crate::i18n::gettext(locale, "Emojis that describe it, like 😂 or ❤️");
+                    ui.add_enabled(
+                        !draft.converting,
+                        super::widgets::one_line(&mut draft.emojis)
+                            .id(egui::Id::unique("sticker-maker-emojis"))
+                            .bidi_hint_text(
+                                ui,
+                                egui::RichText::new(&*hint)
+                                    .color(palette.dim)
+                                    .font(theme::regular(13.0)),
+                                theme::regular(13.0),
+                            )
+                            .font(theme::regular(13.0))
+                            .text_color(palette.text)
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .bidi_hint(&hint);
+                });
+
+            if let Some(error) = &draft.error {
+                ui.add_space(4.0);
+                theme::text(ui, error.clone(), theme::regular(12.0), palette.danger);
+            }
+        });
 
     let converting = draft.converting;
     app.sticker_draft = Some(draft);
