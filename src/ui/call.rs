@@ -1449,9 +1449,21 @@ fn screen_sharing_text(locale: Locale, name: &str) -> String {
 
 /// The name on a plate in the corner of a tile.
 fn name_plate(ui: &mut egui::Ui, name: &str, rect: Rect) {
-    let label =
-        ui.painter()
-            .bidi_layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);
+    let max_width = rect.width() - 36.0;
+    if max_width <= 0.0 {
+        return;
+    }
+    let label = widgets::line(
+        ui,
+        name,
+        theme::semibold(13.0),
+        Color32::WHITE,
+        max_width,
+        1,
+    );
+    if label.galley.text().is_empty() {
+        return;
+    }
     let plate = Rect::from_min_size(
         egui::pos2(
             rect.left() + 10.0,
@@ -1461,9 +1473,9 @@ fn name_plate(ui: &mut egui::Ui, name: &str, rect: Rect) {
     );
     ui.painter()
         .rect_filled(plate, CornerRadius::same(8), VIDEO_SCRIM);
-    ui.painter().galley(
+    label.paint(
+        ui,
         egui::pos2(plate.left() + 8.0, plate.top() + 4.0),
-        label,
         Color32::WHITE,
     );
 }
