@@ -289,6 +289,48 @@ fn keywords(emoji: &emojis::Emoji) -> &'static str {
     KEYWORDS.get(emoji.as_str()).copied().unwrap_or_default()
 }
 
+/// Arabic as people type it in search: diacritics and tatweel dropped, and
+/// the alef, alef maksura and teh marbuta spellings folded to one form, so
+/// a query matches the keywords however either was written.
+fn normalize_arabic(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            // Diacritics (tashkeel), superscript alef, and tatweel.
+            '\u{0640}' | '\u{064B}'..='\u{065F}' | '\u{0670}' => {}
+            'أ' | 'إ' | 'آ' | 'ٱ' => out.push('ا'),
+            'ى' => out.push('ي'),
+            'ة' => out.push('ه'),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// An emoji's Arabic search keywords and name from Unicode CLDR, normalized
+/// for search and separated by " | ", or nothing for an emoji CLDR does not
+/// annotate. `scripts/update-emoji-keywords.py` regenerates the data.
+fn keywords_ar(emoji: &emojis::Emoji) -> &'static str {
+    static KEYWORDS: LazyLock<HashMap<&'static str, String>> = LazyLock::new(|| {
+        // The data names each emoji without its presentation selectors.
+        let by_plain: HashMap<&str, &str> = include_str!("../../assets/emoji/keywords-ar.tsv")
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .collect();
+        emojis::iter()
+            .filter_map(|emoji| {
+                let plain = crate::sticker_search::plain(emoji.as_str());
+                let raw = by_plain.get(plain.as_str())?;
+                Some((emoji.as_str(), normalize_arabic(raw)))
+            })
+            .collect()
+    });
+    KEYWORDS
+        .get(emoji.as_str())
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+
 fn rows_for(
     query: &str,
     recent: &[String],
@@ -311,6 +353,10 @@ fn rows_for(
     if !query.is_empty() {
         // Every word of the query must be in the name, a shortcode or a
         // keyword: CLDR lists the words of a phrase as separate keywords.
+        let words: Vec<(&str, String)> = query
+            .split_whitespace()
+            .map(|word| (word, normalize_arabic(word)))
+            .collect();
         let mut found: Vec<(bool, &'static str)> = emoji::catalogue()
             .filter_map(|emoji| {
                 let name = emoji.name().to_lowercase();
@@ -321,9 +367,14 @@ fn rows_for(
                             .any(|code| code.to_lowercase().contains(word))
                 };
                 let keywords = keywords(emoji);
-                let mut words = query.split_whitespace();
-                let by_name = words.clone().all(named);
-                let found = by_name || words.all(|word| named(word) || keywords.contains(word));
+                let keywords_ar = keywords_ar(emoji);
+                let by_name = words.iter().all(|(word, _)| named(word));
+                let found = by_name
+                    || words.iter().all(|(word, ar_word)| {
+                        named(word)
+                            || keywords.contains(word)
+                            || (!ar_word.is_empty() && keywords_ar.contains(ar_word))
+                    });
                 found.then_some((by_name, emoji.as_str()))
             })
             .collect();
@@ -995,11 +1046,28 @@ mod emoji_tests {
     }
 
     #[test]
+    fn search_finds_emoji_by_arabic_keyword() {
+        assert!(found("سرطان").contains(&"🦀"), "{:?}", found("سرطان"));
+        assert!(found("ضحك").contains(&"😂"), "{:?}", found("ضحك"));
+        // The query's spelling need not match the keyword's: alefs and teh
+        // marbuta fold to one form on both sides.
+        assert!(found("اكل").contains(&"🦀"), "{:?}", found("اكل"));
+        assert!(found("قطه").contains(&"🐱"), "{:?}", found("قطه"));
+    }
+
+    #[test]
     fn nearly_every_emoji_has_keywords() {
         let missing = emoji::catalogue()
             .filter(|emoji| keywords(emoji).is_empty())
             .count();
         assert!(missing < 20, "{missing} emoji without keywords");
+        let missing_ar = emoji::catalogue()
+            .filter(|emoji| keywords_ar(emoji).is_empty())
+            .count();
+        assert!(
+            missing_ar < 20,
+            "{missing_ar} emoji without Arabic keywords"
+        );
     }
 
     #[test]
