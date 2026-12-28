@@ -756,6 +756,40 @@ mod tests {
             .expect("retained subgroup preserved across lagging refresh");
         assert_eq!(kept.name, "Design Ops");
 
+        // Fresh metadata confirming the subgroup was unlinked clears the
+        // retained entry so a lagging refresh does not restore the old link.
+        let info_gen = worker.group_info_generation.get(sub).copied().unwrap_or(0);
+        worker
+            .handle_command(Command::GroupCommunityMeta {
+                chat: sub.into(),
+                request_generation: info_gen,
+                parent_group_jid: None,
+                is_parent_group: false,
+                is_default_sub_group: false,
+            })
+            .await;
+        worker
+            .handle_command(Command::CommunitiesLoaded {
+                session,
+                generation,
+                communities: vec![(
+                    crate::model::CommunityInfo {
+                        id: comm.into(),
+                        name: "Builders".into(),
+                        description: None,
+                        participant_count: Some(3),
+                        subgroups: Vec::new(),
+                    },
+                    true,
+                )],
+            })
+            .await;
+        let communities = worker.archive.communities().unwrap();
+        assert!(
+            communities[0].subgroups.iter().all(|sg| sg.id != sub),
+            "unlinked subgroup must not be restored from recently_added_subgroups"
+        );
+
         // A stale-session completion after logout writes nothing to archive.
         let stale_sub = "120363000000000299@g.us";
         worker.account_session = session.wrapping_add(1);

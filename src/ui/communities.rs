@@ -2456,8 +2456,9 @@ mod tests {
 
         // Closing a subgroup dialog invalidates ownership so a late completion
         // does not clobber a replacement dialog or steal focus, while still
-        // marking phone_exhausted even for an inactive account.
+        // marking phone_exhausted and reporting unadded members when live.
         app.actions.clear();
+        app.toasts.clear();
         run_action(
             &mut app,
             Action::ShowDialog(crate::model::Dialog::NewCommunityGroup("comm@g.us".into())),
@@ -2481,11 +2482,11 @@ mod tests {
                 request: dismissed_request,
                 result: Ok(crate::new_group::Created {
                     chat: "sub2@g.us".into(),
-                    unadded: Vec::new(),
+                    unadded: vec!["15550000001@s.whatsapp.net".into()],
                     community: Some("comm@g.us".into()),
                 }),
             },
-            false,
+            true,
         );
         assert!(matches!(
             app.dialog,
@@ -2494,10 +2495,37 @@ mod tests {
         assert!(app.new_group.is_some());
         assert!(!app.actions.contains(&Action::OpenChat("sub2@g.us".into())));
         assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("could not be added")),
+            "dismissed live subgroup completion should still report unadded members"
+        );
+        assert!(
             app.conversations
                 .get("sub2@g.us")
                 .is_some_and(|conv| conv.phone_exhausted),
-            "inactive/dismissed subgroup completion should still mark phone history exhausted"
+            "dismissed subgroup completion should still mark phone history exhausted"
+        );
+
+        // Inactive-account completion still marks phone_exhausted without touching UI.
+        app.toasts.clear();
+        app.apply_backend_event(
+            crate::backend::Event::GroupCreated {
+                request: dismissed_request.wrapping_add(99),
+                result: Ok(crate::new_group::Created {
+                    chat: "sub3@g.us".into(),
+                    unadded: vec!["15550000001@s.whatsapp.net".into()],
+                    community: Some("comm@g.us".into()),
+                }),
+            },
+            false,
+        );
+        assert!(app.toasts.is_empty());
+        assert!(
+            app.conversations
+                .get("sub3@g.us")
+                .is_some_and(|conv| conv.phone_exhausted),
+            "inactive-account subgroup completion should still mark phone history exhausted"
         );
     }
 }

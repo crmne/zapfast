@@ -11115,6 +11115,9 @@ impl Worker {
                     is_parent_group,
                     is_default_sub_group,
                 );
+                self.recently_added_subgroups.retain(|(cid, sg_id), _| {
+                    sg_id != &chat || parent_group_jid.as_deref() == Some(cid.as_str())
+                });
             }
             Command::CommunitiesLoaded {
                 session,

@@ -12973,24 +12973,28 @@ impl App {
                 .or_default()
                 .phone_exhausted = true;
         }
-        if self.new_group_request != Some(request) {
-            return;
+        let owned = self.new_group_request == Some(request);
+        if owned {
+            self.new_group_request = None;
         }
-        self.new_group_request = None;
         match result {
             Ok(created) => {
-                self.new_group = None;
+                if owned {
+                    self.new_group = None;
+                }
                 if !live {
                     return;
                 }
-                if matches!(
-                    self.dialog,
-                    Some(Dialog::NewChat | Dialog::NewCommunityGroup(_))
-                ) {
-                    self.dialog = None;
+                if owned {
+                    if matches!(
+                        self.dialog,
+                        Some(Dialog::NewChat | Dialog::NewCommunityGroup(_))
+                    ) {
+                        self.dialog = None;
+                    }
+                    self.actions.push(Action::OpenChat(created.chat));
                 }
-                self.actions.push(Action::OpenChat(created.chat));
-                if !created.unadded.is_empty() {
+                if !created.unadded.is_empty() && (owned || created.community.is_some()) {
                     let names: Vec<String> = created
                         .unadded
                         .iter()
@@ -13001,6 +13005,9 @@ impl App {
                 }
             }
             Err(failure) => {
+                if !owned {
+                    return;
+                }
                 if let Some(draft) = self.new_group.as_mut() {
                     draft.creating = false;
                 }
