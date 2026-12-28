@@ -11505,8 +11505,15 @@ impl App {
                 {
                     self.player.stop();
                 }
-                self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
-                self.sticker_draft = None;
+                // Keep a completed result so a failed send/save can be retried.
+                if !self
+                    .sticker_draft
+                    .as_ref()
+                    .is_some_and(|d| d.created.is_some())
+                {
+                    self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                    self.sticker_draft = None;
+                }
                 self.dialog = Some(Dialog::StickerMaker);
             }
             Action::PickStickerSource(kind) => {
