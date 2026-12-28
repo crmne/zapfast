@@ -5,10 +5,10 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: ZapFast\n"
-"Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?"
-"template=translation.yml\n"
+"Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=tra"
+"nslation.yml\n"
 "POT-Creation-Date: 2026-12-27 17:41+0100\n"
-"PO-Revision-Date: 2026-12-09 21:19-0700\n"
+"PO-Revision-Date: 2026-12-28 12:12-0700\n"
 "Last-Translator: techmanwalker <lito.15@proton.me>\n"
 "Language-Team: Spanish <kde-i18n-doc@kde.org>\n"
 "Language: es\n"
@@ -16,7 +16,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
-"X-Generator: Lokalize 26.08.3\n"
+"X-Generator: Lokalize 26.12.0\n"
 
 #. Translators: one word, no spaces. The word after @ that mentions everyone.
 #: src/mentions.rs:80
@@ -372,7 +372,7 @@ msgstr "mensaje"
 
 #: src/model.rs:2297
 msgid "Waiting for this message. Open WhatsApp on your phone"
-msgstr "Esperando este mensaje. Abre WhatsApp en tu teléfono"
+msgstr "Esperando mensaje. Abre WhatsApp en tu teléfono"
 
 #: src/model.rs:2299
 msgid "edited message"
@@ -673,7 +673,7 @@ msgstr "Llamadas"
 #: src/ui/chats.rs:317 src/ui/updates.rs:349 src/ui/keys.rs:1500
 #: src/ui/rail.rs:417
 msgid "Updates"
-msgstr "Novedades"
+msgstr "Estados"
 
 #: src/ui/chats.rs:318 src/ui/keys.rs:1501 src/ui/rail.rs:432
 #: src/ui/communities.rs:937
@@ -711,7 +711,7 @@ msgstr "Nuevo chat"
 
 #: src/ui/chats.rs:530
 msgid "Clear call history"
-msgstr "Vaciar el historial de llamadas"
+msgstr "Borrar registro de llamadas"
 
 #: src/ui/chats.rs:548 src/ui/updates.rs:984
 msgid "New status"
@@ -2194,7 +2194,7 @@ msgstr "Desvincular"
 
 #: src/ui/dialogs.rs:1979
 msgid "Clear call history?"
-msgstr "¿Vaciar el historial de llamadas?"
+msgstr "¿Borrar el registro de llamadas?"
 
 #: src/ui/dialogs.rs:1982
 msgid ""
@@ -3174,7 +3174,7 @@ msgstr "Mi estado"
 
 #: src/ui/updates.rs:173
 msgid "No updates"
-msgstr "No hay novedades"
+msgstr "No hay actualizaciones de estado"
 
 #: src/ui/updates.rs:176
 msgid ""
@@ -3194,12 +3194,12 @@ msgstr "Leyendo los estados de esta cuenta."
 
 #: src/ui/updates.rs:210
 msgid "1 update"
-msgstr "1 novedad"
+msgstr "1 estado"
 
 #: src/ui/updates.rs:212
 #, rust-format
 msgid "{count} updates"
-msgstr "{count} novedades"
+msgstr "{count} estados"
 
 #: src/ui/updates.rs:218
 #, rust-format
@@ -3697,7 +3697,7 @@ msgstr "Caché multimedia vaciada"
 
 #: src/app.rs:5123 src/backend/worker.rs:4071
 msgid "Couldn't clear call history."
-msgstr "No se pudo vaciar el historial de llamadas."
+msgstr "No se pudo borrar el registro de llamadas."
 
 #: src/app.rs:5202
 #, rust-format
