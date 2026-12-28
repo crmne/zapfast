@@ -1385,6 +1385,7 @@ pub struct Staged {
     /// What was read of a video that goes as a video message, once it has
     /// been; its still is in `preview`.
     pub video: Option<StagedVideo>,
+    review: Option<std::sync::Arc<crate::video::Review>>,
 }
 
 /// A staged video as the review shows it before it plays.
@@ -1428,13 +1429,17 @@ impl App {
                 rgba: std::sync::Arc::clone(rgba),
             });
         }
-        if let Some(path) = item.video_path() {
+        let review = item.video_path().map(|path| {
+            let review = std::sync::Arc::new(crate::video::Review::new());
             self.backend.send(Command::PrepareVideoPreview {
+                review: std::sync::Arc::downgrade(&review),
                 target: id,
                 path: path.clone(),
             });
-        }
+            review
+        });
         Staged {
+            review,
             id,
             item,
             preview: None,
@@ -9072,6 +9077,7 @@ impl App {
             Files {
                 documents: bool,
                 paths: Vec<PathBuf>,
+                reviews: HashMap<usize, [u8; 32]>,
             },
         }
         let mut sends: Vec<Send> = Vec::new();
@@ -9093,14 +9099,22 @@ impl App {
                 Pending::File(path) => (false, path),
                 Pending::Document(path) => (true, path),
             };
+            let reviewed = staged.review.and_then(|review| review.get().copied());
             match sends.last_mut() {
                 Some(Send::Files {
                     documents: kind,
                     paths,
-                }) if *kind == documents => paths.push(path),
+                    reviews,
+                }) if *kind == documents => {
+                    if let Some(hash) = reviewed {
+                        reviews.insert(paths.len(), hash);
+                    }
+                    paths.push(path);
+                }
                 _ => sends.push(Send::Files {
                     documents,
                     paths: vec![path],
+                    reviews: reviewed.map(|hash| (0, hash)).into_iter().collect(),
                 }),
             }
         }
@@ -9124,7 +9138,12 @@ impl App {
                     mentions,
                     quoting,
                 },
-                Send::Files { documents, paths } => Command::SendFiles {
+                Send::Files {
+                    documents,
+                    paths,
+                    reviews,
+                } => Command::SendFiles {
+                    reviews,
                     chat,
                     paths,
                     documents,
@@ -9160,6 +9179,7 @@ impl App {
             .replace("{}", &paths.len().to_string()),
         );
         self.backend.send(Command::SendFiles {
+            reviews: HashMap::new(),
             chat,
             paths,
             documents: false,
@@ -18065,6 +18085,7 @@ mod tests {
         let Command::PrepareVideoPreview {
             target: requested,
             path,
+            review,
         } = commands.try_recv().unwrap()
         else {
             panic!("video preview command")
@@ -18111,6 +18132,12 @@ mod tests {
             "read, with nothing to show"
         );
         assert!(parked[..3].iter().all(|staged| staged.video.is_none()));
+        assert!(review.upgrade().is_some(), "parked previews stay queued");
+        app.account_mut().attachment_drafts.clear();
+        assert!(
+            review.upgrade().is_none(),
+            "discarded jobs lose their owner"
+        );
     }
 
     /// Identical chat IDs across accounts retain separate files, captions, mentions and reply quotes.
@@ -18219,6 +18246,7 @@ mod tests {
             },
             preview: None,
             video: None,
+            review: None,
         }];
         assert_eq!(app.draft_preview(chat).as_deref(), Some("Image"));
         app.open_chat(chat.into());
@@ -28699,6 +28727,7 @@ mod tests {
             item: Pending::File("a.png".into()),
             preview: None,
             video: None,
+            review: None,
         });
         rest_on(&mut app, "hi https://ex.com/a", 0.0);
         assert!(preview_fetches(&mut commands).is_empty());
@@ -28721,6 +28750,7 @@ mod tests {
             item: Pending::File("a.png".into()),
             preview: None,
             video: None,
+            review: None,
         });
         app.watch_link_preview(1.0);
         app.watch_link_preview(1.6);

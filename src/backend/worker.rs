@@ -2008,8 +2008,33 @@ struct EditGenerations {
     applied: u64,
 }
 
-#[derive(Clone, Copy)]
+/// Verify the exact buffer passed to media preparation, not a second read
+/// of the path. A replacement must be staged and reviewed separately.
+async fn read_for_upload(
+    path: PathBuf,
+    reviewed: Option<[u8; 32]>,
+    locale: crate::i18n::Locale,
+) -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if let Some(expected) = reviewed
+            && Sha256::digest(&bytes)[..] != expected
+        {
+            return Err(crate::i18n::gettext(
+                locale,
+                "The video changed after preview. Attach it again.",
+            )
+            .into_owned());
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 struct FileSendOptions {
+    reviews: HashMap<usize, [u8; 32]>,
     documents: bool,
     view_once: bool,
 }
@@ -9276,6 +9301,7 @@ impl Worker {
                 documents,
             }),
             Command::SendFiles {
+                reviews,
                 chat,
                 paths,
                 documents,
@@ -9288,6 +9314,7 @@ impl Worker {
                     chat,
                     paths,
                     FileSendOptions {
+                        reviews,
                         documents,
                         view_once,
                     },
@@ -9967,16 +9994,27 @@ impl Worker {
             Command::PicturePreviewReady { target, image } => {
                 self.emit(Event::PicturePreviewReady { target, image });
             }
-            Command::PrepareVideoPreview { target, path } => {
+            Command::PrepareVideoPreview {
+                target,
+                path,
+                review,
+            } => {
                 let commands = self.commands.clone();
                 // Queue across accounts before taking a blocking thread. The permit
                 // stays with the decoder even if its async caller is cancelled.
                 static PREVIEWS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
                 tokio::spawn(async move {
                     let permit = PREVIEWS.acquire().await.expect("preview queue stays open");
+                    if review.strong_count() == 0 {
+                        return;
+                    }
                     let still = tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        crate::video::still(&path, super::picture_edit::PREVIEW_SIDE as u32)
+                        crate::video::still(
+                            &path,
+                            super::picture_edit::PREVIEW_SIDE as u32,
+                            &review,
+                        )
                     })
                     .await
                     .unwrap_or_default();
@@ -14329,6 +14367,7 @@ impl Worker {
         quoting: Option<crate::model::ReplyTarget>,
     ) {
         let FileSendOptions {
+            reviews,
             documents,
             view_once,
         } = options;
@@ -14400,11 +14439,10 @@ impl Worker {
             );
             let locale = self.locale;
 
+            let reviewed = reviews.get(&index).copied();
             tokio::spawn(async move {
                 let outcome = async {
-                    let bytes = tokio::fs::read(&path)
-                        .await
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    let bytes = read_for_upload(path.clone(), reviewed, locale).await?;
                     let mime = mime_guess2::from_path(&path)
                         .first_or_octet_stream()
                         .to_string();
@@ -19173,6 +19211,27 @@ mod tests {
             .await
             .unwrap();
         assert!(crate::downloaded::take_marked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_replaced_video_is_refused_before_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        let bytes = include_bytes!("../../tests/fixtures/video/sample.mp4");
+        std::fs::write(&path, bytes).unwrap();
+        let review = std::sync::Arc::new(crate::video::Review::new());
+        crate::video::still(&path, 160, &std::sync::Arc::downgrade(&review)).unwrap();
+        let digest = Some(*review.get().unwrap());
+        let locale = crate::i18n::Locale::default();
+        assert!(read_for_upload(path.clone(), digest, locale).await.is_ok());
+        let mut replacement = bytes.to_vec();
+        replacement[0] ^= 1;
+        std::fs::write(&path, &replacement).unwrap();
+        assert!(read_for_upload(path.clone(), digest, locale).await.is_err());
+        assert_eq!(
+            read_for_upload(path, None, locale).await.unwrap(),
+            replacement
+        );
     }
 
     /// Saving an attachment into its own folder under its own name keeps its bytes.
@@ -31430,6 +31489,7 @@ mod receipt_tests {
             let caption = Some("Caption fixture".to_owned());
             worker
                 .handle_command(Command::SendFiles {
+                    reviews: HashMap::new(),
                     chat: PEER.into(),
                     paths: paths.clone(),
                     documents,
@@ -31504,6 +31564,7 @@ mod receipt_tests {
             ),
             (
                 Command::SendFiles {
+                    reviews: HashMap::new(),
                     chat: PEER.into(),
                     paths: vec!["/fixture/a.pdf".into(), "/fixture/b.png".into()],
                     documents: false,
@@ -31521,6 +31582,7 @@ mod receipt_tests {
             ),
             (
                 Command::SendFiles {
+                    reviews: HashMap::new(),
                     chat: PEER.into(),
                     paths: vec!["/fixture/c.png".into()],
                     documents: true,

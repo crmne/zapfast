@@ -1183,11 +1183,12 @@ impl Timeline {
     }
 
     /// Presentation time of a sample's composition time, in video time.
-    fn time(&self, ticks: i64) -> Duration {
-        let ticks = (ticks - self.shift as i64).max(0) as u64;
-        Duration::from_nanos(
+    fn time(&self, ticks: i64) -> Option<Duration> {
+        // Pre-roll primes the decoder but is not part of the visible edit.
+        let ticks = u64::try_from(ticks).ok()?.checked_sub(self.shift)?;
+        Some(Duration::from_nanos(
             (u128::from(ticks) * 1_000_000_000 / u128::from(self.timescale)) as u64,
-        )
+        ))
     }
 
     /// The sample to start decoding from to show `time`: the last keyframe
@@ -1291,7 +1292,7 @@ fn decode(
             }
             sent
         },
-        |at, yuv, turns| output.frame(at, yuv, turns),
+        |at, yuv, turns| output.frame(at.unwrap_or_default(), yuv, turns),
     )?;
     // A seek past the last frame still shows that frame.
     if let Some(image) = output.held.take() {
@@ -1307,7 +1308,7 @@ fn decode_samples<R: std::io::Read + std::io::Seek>(
     timeline_limit: u32,
     samples: impl FnOnce(&Timeline, u32) -> std::ops::RangeInclusive<u32>,
     ready: impl FnOnce() -> bool,
-    mut frame: impl FnMut(Duration, &openh264::decoder::DecodedYUV<'_>, u8) -> bool,
+    mut frame: impl FnMut(Option<Duration>, &openh264::decoder::DecodedYUV<'_>, u8) -> bool,
 ) -> Result<(), String> {
     let (track_id, count, timeline, sps, pps, turns) = {
         let track = mp4
@@ -1399,12 +1400,48 @@ const STILL_AT: Duration = Duration::from_secs(1);
 /// a few frames late, well within it.
 const STILL_SLACK: Duration = Duration::from_secs(1);
 
-/// Reads the length of the MP4 at `path` and a picture from it no larger
-/// than `side`, decoding only a short interval around the target.
-pub(crate) fn still(path: &Path, side: u32) -> Option<Still> {
-    let file = std::fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
-    still_from(std::io::BufReader::new(file), size, side)
+/// The staged attachment owns the only strong reference. A parked draft
+/// keeps its job, but a discarded attachment no longer needs a decoder.
+pub(crate) type Review = std::sync::OnceLock<[u8; 32]>;
+
+/// Decode exactly the bytes hashed, even if another program overwrites
+/// the original in place. Small clips stay in memory, larger ones spill
+/// to an anonymous file closed as soon as the still is ready.
+pub(crate) fn still(path: &Path, side: u32, review: &std::sync::Weak<Review>) -> Option<Still> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, Write};
+    if review.strong_count() == 0 {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let before = file.metadata().ok()?;
+    // Bound temporary storage even for a sparse file claiming a huge size.
+    if !before.is_file() || before.len() > 2 * 1024 * 1024 * 1024 {
+        return None;
+    }
+    let mut snapshot = tempfile::spooled_tempfile(8 * 1024 * 1024);
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 128 * 1024];
+    let mut remaining = before.len();
+    while remaining > 0 {
+        if review.strong_count() == 0 {
+            return None;
+        }
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            return None;
+        }
+        remaining = remaining.checked_sub(count as u64)?;
+        snapshot.write_all(&buffer[..count]).ok()?;
+        hash.update(&buffer[..count]);
+    }
+    if review.strong_count() == 0 {
+        return None;
+    }
+    snapshot.rewind().ok()?;
+    let still = still_from(std::io::BufReader::new(snapshot), before.len(), side)?;
+    review.upgrade()?.set(hash.finalize().into()).ok()?;
+    Some(still)
 }
 
 /// [`still`] of an MP4 of `size` bytes read from `reader`. Once its header
@@ -1426,6 +1463,37 @@ fn first_picture<R: std::io::Read + std::io::Seek>(
     // Convert only the requested frame. If decoding ends early, replay the
     // same bounded range to its last decoded frame, even for sparse clips.
     // Identify it by decode output order, since timestamps can repeat.
+    // A longer audio track can outlast the visible portion of the video.
+    // Stay inside the first non-empty edit that edit_shift selects.
+    let track = mp4
+        .tracks()
+        .values()
+        .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
+    let end = if let Some(edits) = track
+        .trak
+        .edts
+        .as_ref()
+        .and_then(|edts| edts.elst.as_ref())
+        .filter(|list| !list.entries.is_empty())
+    {
+        let edit = edits.entries.iter().find(|entry| {
+            entry.media_time != u64::from(u32::MAX) && entry.media_time != u64::MAX
+        })?;
+        if edit.media_rate != 1 || edit.media_rate_fraction != 0 || edit.segment_duration == 0 {
+            return None;
+        }
+        let nanos =
+            u128::from(edit.segment_duration) * 1_000_000_000 / u128::from(mp4.timescale().max(1));
+        Duration::from_nanos(u64::try_from(nanos).ok()?)
+    } else {
+        mp4.duration()
+    };
+    // Seek within the edit so a later keyframe cannot skip its last frame.
+    let at = if end.is_zero() {
+        at
+    } else {
+        at.min(end - Duration::from_nanos(1))
+    };
     let mut fallback = None;
     for _ in 0..2 {
         let mut decoded = 0;
@@ -1436,6 +1504,10 @@ fn first_picture<R: std::io::Read + std::io::Seek>(
             |timeline, _| timeline.still_samples(at),
             || true,
             |shown, yuv, turns| {
+                let Some(shown) = shown else { return true };
+                if !end.is_zero() && shown >= end {
+                    return false;
+                }
                 decoded += 1;
                 if shown >= at || fallback == Some(decoded) {
                     image = picture(yuv, turns, side);
@@ -2071,9 +2143,9 @@ mod tests {
             sync: Vec::new(),
             shift: 2048,
         };
-        assert_eq!(timeline.time(2048), Duration::ZERO);
-        assert_eq!(timeline.time(2048 + 15_360), Duration::from_secs(1));
-        assert_eq!(timeline.time(0), Duration::ZERO);
+        assert_eq!(timeline.time(2048), Some(Duration::ZERO));
+        assert_eq!(timeline.time(2048 + 15_360), Some(Duration::from_secs(1)));
+        assert_eq!(timeline.time(0), None);
         assert_eq!(timeline.ticks(Duration::from_secs(1)), 2048 + 15_360);
     }
 
@@ -2114,6 +2186,37 @@ mod tests {
             .expect("the header reads, so the length is known");
         assert_eq!(still.length.as_secs_f32().round(), 3.0);
         assert!(still.picture.is_none());
+    }
+
+    #[test]
+    fn a_still_never_falls_back_to_frames_before_the_edit() {
+        let mut bytes = std::fs::read(SAMPLE).unwrap();
+        // Move the first video edit's media_time beyond all available frames.
+        let edit = bytes.windows(4).position(|name| name == b"elst").unwrap();
+        assert_eq!(bytes[edit + 4], 0);
+        bytes[edit + 16..edit + 20].copy_from_slice(&100_000u32.to_be_bytes());
+        let size = bytes.len() as u64;
+        let still = still_from(std::io::Cursor::new(bytes), size, 160).unwrap();
+        assert!(still.picture.is_none());
+        assert!(!still.length.is_zero());
+    }
+
+    #[test]
+    fn a_still_stops_at_the_video_edit_even_when_audio_continues() {
+        let mut bytes = std::fs::read(SAMPLE).unwrap();
+        let edit = bytes.windows(4).position(|name| name == b"elst").unwrap();
+        // Keep only one movie tick of the video. The audio still runs for 3s.
+        bytes[edit + 12..edit + 16].copy_from_slice(&1u32.to_be_bytes());
+        let size = bytes.len() as u64;
+        let still = still_from(std::io::Cursor::new(bytes), size, 1024).unwrap();
+        let first = collect(Path::new(SAMPLE), Duration::ZERO)
+            .into_iter()
+            .find_map(|delivery| match delivery {
+                Delivery::Frame(_, image) => Some(image),
+                _ => None,
+            })
+            .unwrap();
+        assert!(still.picture.unwrap().pixels() == first.pixels());
     }
 
     #[test]
@@ -2183,11 +2286,21 @@ mod tests {
 
     #[test]
     fn a_staged_video_shows_its_length_and_a_bounded_frame() {
-        let still = still(Path::new(SAMPLE), 1024).expect("the sample is an MP4");
+        let still = still(
+            Path::new(SAMPLE),
+            1024,
+            &Arc::downgrade(&Arc::new(Review::new())),
+        )
+        .expect("the sample is an MP4");
         assert_eq!(still.length.as_secs_f32().round(), 3.0);
         let picture = still.picture.expect("the sample is H.264");
         assert_eq!(picture.resolution(), [320, 180]);
-        let small = super::still(Path::new(SAMPLE), 160).unwrap();
+        let small = super::still(
+            Path::new(SAMPLE),
+            160,
+            &Arc::downgrade(&Arc::new(Review::new())),
+        )
+        .unwrap();
         assert_eq!(small.picture.unwrap().resolution(), [160, 90]);
     }
 

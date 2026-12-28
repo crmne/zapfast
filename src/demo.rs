@@ -18583,7 +18583,7 @@ mod tests {
         assert!(
             commands.iter().any(|command| matches!(
                 command,
-                Command::SendFiles { paths, documents: false, .. } if paths.contains(&path)
+                Command::SendFiles { paths, reviews, documents: false, .. } if paths.contains(&path) && reviews.contains_key(&0)
             )),
             "it goes as the file picked, as a video"
         );
