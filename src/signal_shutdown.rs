@@ -13,7 +13,21 @@
 //!
 //! A second SIGTERM or SIGINT exits the process at once, without
 //! cleanup, so an instance whose main thread has stalled can still
-//! be stopped from a terminal or session manager.
+//! be stopped from a terminal or session manager. That forced exit
+//! uses a nonzero status, so a launcher can tell it apart from an
+//! ordinary quit that finished cleanup.
+//!
+//! Registration replaces any inherited disposition, including an
+//! inherited `SIG_IGN`: a background process started with SIGINT
+//! ignored begins ordinary shutdown on SIGINT once installed
+//! (Tokio does not expose the previous disposition). If both
+//! registrations fail, the OS default behaviour is untouched; if
+//! only SIGTERM registers, that stream alone drives shutdown, so
+//! SIGTERM cannot be left neither terminating nor recording a
+//! request. Two closely spaced deliveries of the same signal kind
+//! can coalesce into one Tokio notification before the first is
+//! recorded, in which case a third delivery is needed for the
+//! forced exit; a SIGTERM/SIGINT pair does not coalesce.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -37,22 +51,30 @@ pub fn requested() -> bool {
     REQUESTED.load(Ordering::SeqCst)
 }
 
-/// Await the next SIGTERM or SIGINT on either stream.
+/// Await the next SIGTERM or SIGINT on either stream. With no
+/// interrupt stream (registration failed), only SIGTERM is awaited.
 async fn next_signal(
     terminate: &mut tokio::signal::unix::Signal,
-    interrupt: &mut tokio::signal::unix::Signal,
+    interrupt: &mut Option<tokio::signal::unix::Signal>,
 ) {
-    tokio::select! {
-        _ = terminate.recv() => {}
-        _ = interrupt.recv() => {}
+    match interrupt {
+        Some(interrupt) => {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+        }
+        None => {
+            terminate.recv().await;
+        }
     }
 }
 
 /// Install SIGTERM/SIGINT handling on a dedicated Tokio runtime
 /// thread and wake the shell when a signal arrives. Idempotent;
 /// intended to be called once from `main` before the shell starts.
-/// If setup fails, the OS default signal behaviour is kept and a
-/// warning is logged.
+/// If both registrations fail, the OS default signal behaviour is
+/// kept and a warning is logged.
 pub fn install(waker: Waker) {
     INSTALLED.call_once(|| {
         let spawned = std::thread::Builder::new()
@@ -83,27 +105,39 @@ pub fn install(waker: Waker) {
                             return;
                         }
                     };
+                    // SIGINT is best-effort: if it cannot register,
+                    // keep listening on SIGTERM alone rather than
+                    // dropping that stream (Tokio keeps its handler
+                    // installed for the process lifetime, which would
+                    // leave SIGTERM neither terminating nor recorded).
                     let mut interrupt = match signal(SignalKind::interrupt()) {
-                        Ok(stream) => stream,
+                        Ok(stream) => Some(stream),
                         Err(error) => {
                             log::warn!(
                                 "could not listen for SIGINT ({error}); \
-                                 keeping default SIGTERM/SIGINT"
+                                 SIGTERM alone will drive shutdown"
                             );
-                            return;
+                            None
                         }
                     };
                     REGISTERED.store(true, Ordering::SeqCst);
                     // First signal: record the request and wake the
-                    // shell so the ordinary quit path runs.
+                    // shell so the ordinary quit path runs. The wake
+                    // goes through a blocking thread without awaiting
+                    // it: waking can contend on the egui context lock,
+                    // and a main thread stalled holding it must not
+                    // stop this task reaching the forced exit below.
                     next_signal(&mut terminate, &mut interrupt).await;
                     REQUESTED.store(true, Ordering::SeqCst);
-                    waker.wake();
-                    // Second signal: exit at once. This is the escape
-                    // hatch for a main thread too stalled to poll the
-                    // flag, so no cleanup is attempted here.
+                    let _ = std::thread::Builder::new()
+                        .name("zapfast-signal-wake".into())
+                        .spawn(move || waker.wake());
+                    // Second signal: exit at once with a nonzero
+                    // status. This is the escape hatch for a main
+                    // thread too stalled to poll the flag, so no
+                    // cleanup is attempted here.
                     next_signal(&mut terminate, &mut interrupt).await;
-                    std::process::exit(0);
+                    std::process::exit(1);
                 });
             });
         if let Err(error) = spawned {
