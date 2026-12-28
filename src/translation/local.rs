@@ -100,6 +100,7 @@ fn model(exe: &Path, line: &str) -> Option<Target> {
     Some(Target {
         id: id.into(),
         name: name.replace(" type: ", " · "),
+        native: String::new(),
         executable: Some(exe.into()),
     })
 }

@@ -17,7 +17,8 @@ private func languages() async -> [[String: String]] {
     #endif
     return await availability.supportedLanguages.map { language in
         let id = language.minimalIdentifier
-        return ["id": id, "name": Locale.current.localizedString(forIdentifier: id) ?? id]
+        let native = Locale(identifier: id).localizedString(forIdentifier: id) ?? ""
+        return ["id": id, "name": Locale.current.localizedString(forIdentifier: id) ?? id, "native": native]
     }.sorted { ($0["name"] ?? "").localizedStandardCompare($1["name"] ?? "") == .orderedAscending }
 }
 

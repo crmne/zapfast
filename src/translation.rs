@@ -19,11 +19,25 @@ const MAX_BYTES: usize = 16 * 1024;
 pub(crate) struct Target {
     id: String,
     pub name: String,
+    #[serde(default)]
+    native: String,
     #[serde(skip)]
     executable: Option<PathBuf>,
 }
 
 impl Target {
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.id == other.id && self.executable == other.executable
+    }
+
+    /// Accept the displayed name, the language's own name or a code like pt-PT.
+    pub fn matches(&self, needle: &str) -> bool {
+        needle.is_empty()
+            || [&self.name, &self.native, &self.id]
+                .iter()
+                .any(|name| crate::util::search_matches(&crate::util::search_key(name), needle))
+    }
+
     pub fn is_pair(&self) -> bool {
         self.executable.is_some()
     }
@@ -293,6 +307,7 @@ pub(crate) fn sample_targets() -> Vec<Target> {
         ("fr", "French"),
         ("de", "German"),
         ("it", "Italian"),
+        ("pt", "Portuguese"),
         ("pt-PT", "Portuguese (Portugal)"),
         ("es", "Spanish"),
     ]
@@ -300,6 +315,12 @@ pub(crate) fn sample_targets() -> Vec<Target> {
     .map(|(id, name)| Target {
         id: id.into(),
         name: name.into(),
+        native: match id {
+            "pt-PT" => "português (Portugal)",
+            "pt" => "português",
+            _ => "",
+        }
+        .into(),
         executable: None,
     })
     .collect()
@@ -323,6 +344,24 @@ impl Translations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_search_matches_display_names_native_names_and_codes() {
+        let targets = sample_targets();
+        let matching = |query: &str| {
+            let needle = crate::util::search_key(query);
+            targets
+                .iter()
+                .filter(|t| t.matches(&needle))
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matching("PORTUGAL"), ["pt-PT"]);
+        assert_eq!(matching("pt-pt"), ["pt-PT"]);
+        assert_eq!(matching("português"), ["pt", "pt-PT"]);
+        assert_eq!(matching("portugues port"), ["pt-PT"]);
+        assert!(matching("unknown").is_empty());
+    }
 
     fn message(id: &str, body: &str) -> Message {
         crate::demo::message("sample", id, false, 1, Content::text(body))

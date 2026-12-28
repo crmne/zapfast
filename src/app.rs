@@ -11693,6 +11693,7 @@ impl App {
             Action::ShowDialog(dialog) => {
                 if matches!(dialog, Dialog::Translate { .. }) {
                     let waker = self.waker.clone();
+                    self.translation_picker = Default::default();
                     self.translation_languages.refresh(&waker);
                 }
                 self.cancel_contact_dialog_request();

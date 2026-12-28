@@ -201,16 +201,24 @@ require unlinking your account or clearing the archive.
 
 ## Translating messages
 
-Right-click a text message in an open chat and choose **Translate…**, then
-choose a language. **Show original** brings back the sender's words, links
-and formatting. **Show translation** switches back. Check the original for
-names, times and other details that can be easy to mistranslate.
+Right-click a text message and choose **Translate…**. To translate a whole
+conversation, choose **More** (the three dots in the chat header) >
+**Auto-translate…**.
 
-For a conversation, choose **More** (the three dots in the chat header) >
-**Auto-translate…**. ZapFast translates text as it comes into view, including
-new messages and older ones you scroll to. To stop, open the same menu and
-choose **Turn off**. Each chat has its own choice for this session. Quitting
-ZapFast clears the choices and translations.
+Open **Translate to** and search for the language you want to read. For
+example, type `Portugal` or `pt-PT` for **Portuguese (Portugal)**. Pick a
+result, then click **Translate**. On a keyboard, use the arrow keys to
+highlight a result and press Enter to select it. You can still cancel
+before applying the change.
+
+**Show original** brings back the sender's words, links and formatting.
+**Show translation** switches back. Check the original for names, times
+and other details that can be easy to mistranslate.
+
+With auto-translation on, ZapFast translates text as it comes into view,
+including new messages and older ones you scroll to. To stop, open
+**Auto-translate…** and choose **Turn off**. Each chat has its own choice
+for this session. Quitting ZapFast clears the choices and translations.
 
 Translations stay on this computer. The archive, search, notifications,
 **Copy text**, forwards and the messages other people see all keep the
@@ -228,8 +236,9 @@ On Windows, Linux and older Macs, install
 [TranslateLocally](https://translatelocally.com/) and a language pair first.
 ZapFast looks for `translateLocally.exe` in the `translateLocally` folder in
 Program Files, `translateLocally` in `/usr/bin` or `/usr/local/bin`, or
-`translateLocally.app` in Applications. Choose the pair that matches your
-chat. The local program receives text through a pipe and uses the selected
+`translateLocally.app` in Applications. In **Language pair**, search for
+the pair that matches your chat, then click **Translate**. The local
+program receives text through a pipe and uses the selected
 model for every incoming message in view. This works best when the other
 people in the chat use one language. ZapFast never downloads models or
 falls back to a translation website.

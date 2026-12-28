@@ -185,62 +185,83 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// A draft for the open dialog. Picking a row never starts translation.
+#[derive(Default)]
+pub(crate) struct TranslationPicker {
+    pub(crate) selected: Option<usize>,
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) sample_search: bool,
+    query: String,
+    cursor: usize,
+}
+
 fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool) {
     use crate::i18n::gettext;
     let locale = app.locale;
     let palette = app.palette;
-    let title = if single {
+    let heading = if single {
         gettext(locale, "Translate message")
     } else {
         gettext(locale, "Auto-translate chat")
     };
-    theme::text(ui, title, theme::medium(20.0), palette.text);
-    let languages = &app.account().translation_languages;
-    let current = app
+    title(ui, app, &heading);
+    let account = app.account_mut();
+    let languages = &account.translation_languages;
+    let current = account
         .conversations
         .get(chat)
         .and_then(|c| c.translations.automatic.as_ref());
+    let can_stop = !single && current.is_some();
     let mut choice = None;
+    let mut picked = false;
     if languages.loading() {
         theme::spinner(ui, 18.0, palette.accent);
     } else if let Some(first) = languages.choices.first() {
-        let detail = if first.is_pair() {
-            gettext(
-                locale,
-                "TranslateLocally will process text on this computer using the selected language pair.",
-            )
-        } else {
-            gettext(locale, "Apple translates on this Mac. Choose a language.")
-        };
-        crate::bidi::label(ui, detail);
-        if !single {
-            crate::bidi::label(
-                ui,
+        let picker = &mut account.translation_picker;
+        let active = languages
+            .choices
+            .iter()
+            .position(|t| current.is_some_and(|c| c.same_target(t)));
+        let selected = picker.selected.or(active);
+        let (source, label) = if first.is_pair() {
+            (
                 gettext(
                     locale,
-                    "Translate messages as you read this chat until you turn this off or quit.",
+                    "TranslateLocally lists the source language first and the target language second.",
                 ),
+                gettext(locale, "Language pair"),
+            )
+        } else {
+            (
+                gettext(
+                    locale,
+                    "Your Mac detects the source language automatically.",
+                ),
+                gettext(locale, "Translate to"),
+            )
+        };
+        let note = |ui: &mut egui::Ui, text: &str| {
+            crate::bidi::label(
+                ui,
+                egui::RichText::new(text)
+                    .color(palette.secondary)
+                    .font(theme::regular(13.5)),
             );
-        }
-        let height = (ui.ctx().content_rect().height() - 260.0).clamp(70.0, 340.0);
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .id_salt(("translation", chat, single))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (i, target) in languages.choices.iter().enumerate() {
-                    let active = !single && current.is_some_and(|t| t.name == target.name);
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 30.0],
-                            egui::Button::selectable(active, crate::bidi::atom(&target.name)),
-                        )
-                        .clicked()
-                    {
-                        choice = Some(i);
-                    }
-                }
-            });
+        };
+        note(ui, &source);
+        ui.add_space(4.0);
+        theme::text(ui, label.as_ref(), theme::semibold(14.0), palette.text);
+        picked = picker.dropdown(ui, locale, &palette, &languages.choices, selected, &label);
+        choice = picker
+            .selected
+            .or(active)
+            .filter(|i| single || Some(*i) != active);
+        let detail = match (first.is_pair(), single) {
+            (_, false) => gettext(locale, "Auto-translation stops when you quit ZapFast."),
+            (false, true) => gettext(locale, "Translation stays on this Mac."),
+            (true, true) => gettext(locale, "Translation stays on this computer."),
+        };
+        note(ui, &detail);
     } else {
         crate::bidi::label(
             ui,
@@ -250,20 +271,159 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
             ),
         );
     }
-    let can_stop = !single && current.is_some();
-    if let Some(i) = choice {
-        app.actions.push(Action::ChooseTranslation(Some(i)));
-    }
+    ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {
+        if can_stop {
+            if theme::pill_button(ui, &palette, &gettext(locale, "Turn off"), false).clicked() {
+                app.actions.push(Action::ChooseTranslation(None));
+            }
+        } else if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {
             app.actions.push(Action::CloseDialog);
         }
-        if can_stop
-            && theme::pill_button(ui, &palette, &gettext(locale, "Turn off"), false).clicked()
-        {
-            app.actions.push(Action::ChooseTranslation(None));
-        }
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+            let button = ui
+                .add_enabled_ui(choice.is_some(), |ui| {
+                    theme::pill_button(ui, &palette, &gettext(locale, "Translate"), true)
+                })
+                .inner;
+            if picked && choice.is_some() {
+                button.request_focus();
+            } else if button.clicked() && choice.is_some() {
+                app.actions.push(Action::ChooseTranslation(choice));
+            }
+        });
     });
+}
+
+impl TranslationPicker {
+    fn dropdown(
+        &mut self,
+        ui: &mut egui::Ui,
+        locale: crate::i18n::Locale,
+        palette: &theme::Palette,
+        targets: &[crate::translation::Target],
+        selected: Option<usize>,
+        label: &str,
+    ) -> bool {
+        use super::{mirror, widgets};
+        use crate::i18n::gettext;
+        let hint = if targets[0].is_pair() {
+            gettext(locale, "Search or choose a language pair")
+        } else {
+            gettext(locale, "Search or choose a language")
+        };
+        let value = selected
+            .and_then(|i| targets.get(i))
+            .map_or(hint.as_ref(), |t| t.name.as_str());
+        let field = mirror::in_place(ui, |ui| {
+            ui.add(
+                egui::Button::new((
+                    crate::bidi::atom(value),
+                    egui::Atom::grow(),
+                    Icon::ChevronDown.image(palette.secondary, 16.0),
+                ))
+                .min_size(vec2(ui.available_width(), 38.0))
+                .truncate(),
+            )
+        });
+        theme::reveal_focus(&field);
+        field.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label);
+            info.current_text_value = Some(value.to_owned());
+            info
+        });
+        let mut picked = false;
+        // Fit whole rows below the pinned search field, even in a short window.
+        const ROW: f32 = 32.0;
+        const GAP: f32 = 2.0;
+        let space = ui.ctx().content_rect().bottom() - field.rect.bottom() - 70.0;
+        let rows = (space / (ROW + GAP)).floor().clamp(1.0, 5.0);
+        let height = rows * (ROW + GAP) - GAP;
+        #[cfg(any(test, feature = "demo"))]
+        if std::mem::take(&mut self.sample_search) {
+            self.query = "port".into();
+            self.cursor = 1;
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&field));
+        }
+        egui::Popup::from_toggle_button_response(&field)
+            .width(field.rect.width())
+            .frame(widgets::menu_frame(palette))
+            .gap(4.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(field.rect.width() - 14.0);
+                let search = egui::Id::unique("translation-search");
+                if field.clicked() {
+                    self.query.clear();
+                    self.cursor = selected.unwrap_or(0);
+                }
+                let key = |k| {
+                    ui.memory(|m| m.has_focus(search))
+                        && ui.input_mut(|input| super::keys::take_plain(input, k))
+                };
+                let up = key(egui::Key::ArrowUp);
+                let down = key(egui::Key::ArrowDown);
+                let enter = key(egui::Key::Enter);
+                let edit = widgets::search_field(
+                    ui,
+                    locale,
+                    palette,
+                    search,
+                    &mut self.query,
+                    &gettext(locale, "Search languages"),
+                    ui.available_width(),
+                );
+                if field.clicked() || ui.memory(|m| m.focused().is_none()) {
+                    edit.request_focus();
+                }
+                let needle = crate::util::search_key(self.query.trim());
+                let matches: Vec<_> = targets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.matches(&needle))
+                    .collect();
+                if matches.is_empty() {
+                    crate::bidi::label(ui, gettext(locale, "No languages found"));
+                    return;
+                }
+                if edit.changed() {
+                    self.cursor = 0;
+                } else if up {
+                    self.cursor = self.cursor.saturating_sub(1);
+                } else if down {
+                    self.cursor += 1;
+                }
+                self.cursor = self.cursor.min(matches.len() - 1);
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = GAP;
+                        for (row, (i, target)) in matches.into_iter().enumerate() {
+                            let highlighted = row == self.cursor;
+                            let response = mirror::in_place(ui, |ui| {
+                                let mut button = egui::Button::selectable(
+                                    highlighted,
+                                    (crate::bidi::atom(&target.name), egui::Atom::grow()),
+                                );
+                                if Some(i) == selected {
+                                    button =
+                                        button.right_text(Icon::Check.image(palette.accent, 16.0));
+                                }
+                                ui.add(button.min_size(vec2(ui.available_width(), ROW)).truncate())
+                            });
+                            if highlighted && (up || down || edit.changed() || field.clicked()) {
+                                response.scroll_to_me(None);
+                            }
+                            if response.clicked() || (enter && highlighted) {
+                                self.selected = Some(i);
+                                picked = true;
+                                ui.close();
+                            }
+                        }
+                    });
+            });
+        picked
+    }
 }
 
 fn interactive_list(app: &mut App, ui: &mut egui::Ui, chat: &str, message: &str, button: usize) {
