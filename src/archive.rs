@@ -2676,13 +2676,41 @@ impl Archive {
     }
 
     /// Removes a locally created message that was never dispatched, without
-    /// recording the deletion barrier a user deletion would keep.
+    /// recording the deletion barrier a user deletion would keep. If the row
+    /// set the chat's activity, activity returns to the newest remaining row.
     pub(crate) fn discard_local_message(&self, chat: &str, id: &str) -> Result<bool> {
-        let deleted = self.connection.execute(
+        let transaction = Batch::begin(&self.connection)?;
+        let old = transaction
+            .query_row(
+                "SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let Some(old) = old else {
+            return Ok(false);
+        };
+        let previous: Option<i64> = transaction
+            .query_row(
+                "SELECT last_activity FROM chats WHERE id = ?1",
+                params![chat],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let deleted = transaction.execute(
             "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
             params![chat, id],
-        )?;
-        Ok(deleted > 0)
+        )? > 0;
+        if deleted && previous == Some(old) {
+            transaction.execute(
+                "UPDATE chats SET last_activity = COALESCE(
+                     (SELECT MAX(timestamp) FROM messages WHERE chat = ?1), 0)
+                 WHERE id = ?1",
+                params![chat],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(deleted)
     }
 
     /// Commits removal, barriers, and pending cleanup for every known identity.
@@ -3553,35 +3581,97 @@ impl Archive {
     /// Replaces the local clock's stamp on a message we sent with the time
     /// WhatsApp's server acknowledged it, which incoming messages are stamped
     /// with too, so a reply never sorts above it when this computer's clock is
-    /// ahead. Returns whether the stamp changed.
-    /// The chat's activity follows: an activity time this message set moves
-    /// to the chat's newest message, and later activity stays.
-    pub fn restamp_sent(&self, chat: &str, id: &str, timestamp: i64) -> Result<bool> {
+    /// ahead. Album children move together to that stamp, keeping the whole
+    /// album one consecutive row even when another message's time falls
+    /// between the children's acknowledgements. Returns the changed ids.
+    /// The chat's activity follows: an activity time a changed message set
+    /// moves to the chat's newest message, and later activity stays.
+    pub fn restamp_sent(&self, chat: &str, id: &str, timestamp: i64) -> Result<Vec<String>> {
         let transaction = Batch::begin(&self.connection)?;
-        let Some(old) = transaction
+        let target = transaction
             .query_row(
-                "SELECT timestamp FROM messages
-                 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND timestamp != ?3",
-                params![chat, id, timestamp],
-                |row| row.get::<_, i64>(0),
+                "SELECT timestamp, sender,
+                        CASE WHEN json_valid(content)
+                              AND json_extract(content, '$.kind') IN ('image', 'video')
+                              AND COALESCE(json_extract(content, '$.note'), 0) != 1
+                             THEN json_extract(content, '$.media.album')
+                             ELSE NULL END
+                 FROM messages WHERE chat = ?1 AND id = ?2 AND from_me = 1",
+                params![chat, id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )
-            .optional()?
-        else {
-            return Ok(false);
+            .optional()?;
+        let Some((old, sender, album)) = target else {
+            return Ok(Vec::new());
         };
-        transaction.execute(
-            "UPDATE messages SET timestamp = ?3 WHERE chat = ?1 AND id = ?2",
-            params![chat, id, timestamp],
-        )?;
-        transaction.execute(
-            "UPDATE chats SET last_activity = MAX(?3, CASE WHEN last_activity = ?2
-                 THEN COALESCE((SELECT MAX(timestamp) FROM messages WHERE chat = ?1), ?3)
-                 ELSE last_activity END)
-             WHERE id = ?1",
-            params![chat, old, timestamp],
-        )?;
+        let mut rows: Vec<(String, i64)> = match album.filter(|album| !album.is_empty()) {
+            Some(album) => {
+                let mut statement = transaction.prepare(
+                    "SELECT id, timestamp FROM messages
+                     WHERE chat = ?1 AND from_me = 1 AND sender = ?2
+                       AND json_valid(content)
+                       AND json_extract(content, '$.kind') IN ('image', 'video')
+                       AND COALESCE(json_extract(content, '$.note'), 0) != 1
+                       AND json_extract(content, '$.media.album') = ?3
+                     ORDER BY rowid",
+                )?;
+                let rows = statement.query_map(params![chat, sender, album], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                rows.collect::<Result<Vec<_>>>()?
+            }
+            None => Vec::new(),
+        };
+        if rows.is_empty() {
+            rows.push((id.to_owned(), old));
+        }
+        let changed: Vec<String> = rows
+            .iter()
+            .filter(|(_, old)| *old != timestamp)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if changed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let old_times: Vec<i64> = rows.iter().map(|(_, old)| *old).collect();
+        for id in &changed {
+            transaction.execute(
+                "UPDATE messages SET timestamp = ?3 WHERE chat = ?1 AND id = ?2",
+                params![chat, id, timestamp],
+            )?;
+        }
+        let previous: Option<i64> = transaction
+            .query_row(
+                "SELECT last_activity FROM chats WHERE id = ?1",
+                params![chat],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(previous) = previous {
+            let activity = if old_times.contains(&previous) {
+                transaction.query_row(
+                    "SELECT COALESCE(MAX(timestamp), ?2) FROM messages WHERE chat = ?1",
+                    params![chat, timestamp],
+                    |row| row.get(0),
+                )?
+            } else {
+                previous.max(timestamp)
+            };
+            if activity != previous {
+                transaction.execute(
+                    "UPDATE chats SET last_activity = ?2 WHERE id = ?1",
+                    params![chat, activity],
+                )?;
+            }
+        }
         transaction.commit()?;
-        Ok(true)
+        Ok(changed)
     }
 
     /// Marks an incoming message as played and returns whether it was not yet.
@@ -7210,12 +7300,15 @@ pub(crate) mod tests {
             ids(archive.messages(chat, None, 10).unwrap()),
             ["reply", "mine"]
         );
-        assert!(archive.restamp_sent(chat, "mine", 140).unwrap());
-        assert!(!archive.restamp_sent(chat, "mine", 140).unwrap());
+        assert_eq!(
+            archive.restamp_sent(chat, "mine", 140).unwrap(),
+            vec!["mine".to_owned()]
+        );
+        assert!(archive.restamp_sent(chat, "mine", 140).unwrap().is_empty());
         // The chat's activity came from our message and now follows the reply.
         assert_eq!(archive.chat(chat).unwrap().unwrap().last_activity, 150);
         // Only our own messages are restamped.
-        assert!(!archive.restamp_sent(chat, "reply", 100).unwrap());
+        assert!(archive.restamp_sent(chat, "reply", 100).unwrap().is_empty());
         assert_eq!(
             archive.message(chat, "reply").unwrap().unwrap().timestamp,
             150
@@ -7224,6 +7317,59 @@ pub(crate) mod tests {
             ids(archive.messages(chat, None, 10).unwrap()),
             ["mine", "reply"]
         );
+    }
+
+    #[test]
+    fn restamping_an_album_moves_its_children_together() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "fixture@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        let album_picture = |id: &str, timestamp: i64| {
+            let mut row = message(chat, id, timestamp, true);
+            row.content = Content::Image {
+                caption: None,
+                motion: None,
+                media: Media {
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: None,
+                    height: None,
+                    album: Some("album-parent".into()),
+                    path: None,
+                    state: Default::default(),
+                },
+            };
+            row
+        };
+        for id in ["a0", "a1", "a2"] {
+            archive
+                .insert_message(&album_picture(id, 100), None)
+                .unwrap();
+        }
+        archive
+            .insert_message(&message(chat, "other", 210, false), None)
+            .unwrap();
+        for (id, ack) in [("a0", 200), ("a1", 230), ("a2", 220)] {
+            assert_eq!(
+                archive.restamp_sent(chat, id, ack).unwrap(),
+                vec!["a0".to_owned(), "a1".to_owned(), "a2".to_owned()]
+            );
+        }
+        let rows = archive.messages(chat, None, 10).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["other", "a0", "a1", "a2"],
+            "an interleaved message never splits the album children"
+        );
+        assert!(
+            rows.iter()
+                .filter(|row| row.id != "other")
+                .all(|row| row.timestamp == 220)
+        );
+        let (start, members) = crate::model::protocol_album_at(&rows, 1).expect("whole album");
+        assert_eq!(start, 1);
+        assert_eq!(members.len(), 3);
+        assert_eq!(archive.chat(chat).unwrap().unwrap().last_activity, 220);
     }
 
     #[test]
