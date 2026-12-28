@@ -3791,9 +3791,63 @@ impl Worker {
     fn backfill_album_children(&mut self) {
         const KEY: &str = "album_children";
         if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+            self.repair_wrapped_album_children();
             return;
         }
         self.rederive_archive(KEY, "1");
+    }
+
+    /// Older builds can replay a wrapped album child as Unsupported even
+    /// after this migration completed. Repair any such rows on every startup
+    /// so returning to this build restores media and album identity.
+    fn repair_wrapped_album_children(&mut self) {
+        let rows = match self.archive.unsupported_with_raw() {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("could not read unsupported archived messages: {error}");
+                return;
+            }
+        };
+        let mut updated = 0;
+        for (chat, id, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let base = message.base_message();
+            let Some(mut content) = classify(&message) else {
+                continue;
+            };
+            if matches!(content, Content::Unsupported { .. }) {
+                continue;
+            }
+            let Ok(Some(existing)) = self.archive.message(&chat, &id) else {
+                continue;
+            };
+            if matches!(existing.content, Content::Revoked) || existing.edited {
+                continue;
+            }
+            content.keep_local_paths(&existing.content);
+            let mentions = self.mentions_of(&recorded_mention_ids(base));
+            let thumbnail = thumbnail_of(base);
+            if self
+                .archive
+                .set_derived(
+                    &chat,
+                    &id,
+                    &content,
+                    &mentions,
+                    thumbnail.as_deref(),
+                    forwarded_of(base),
+                )
+                .is_ok()
+            {
+                updated += 1;
+            }
+        }
+        if updated > 0 {
+            log::info!("repaired {updated} wrapped album children after rollback");
+            self.emit_chats();
+        }
     }
 
     fn rederive_archive(&mut self, meta_key: &str, meta_value: &str) {
@@ -20567,6 +20621,51 @@ mod tests {
                 Content::Image { media, .. } if media.album.as_deref() == Some("album-parent")
             ),
             "the retried recovery restores the album child"
+        );
+    }
+
+    #[test]
+    fn rollback_replayed_album_child_is_repaired_on_restart() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "album-rollback-repair@g.us";
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let inner = {
+            let mut message = wa::Message::default();
+            message.image_message = MessageField::some({
+                let mut image = wa::message::ImageMessage::default();
+                image.mimetype = Some("image/png".into());
+                image.file_length = Some(1_234);
+                image.width = Some(640);
+                image.height = Some(480);
+                image.media_key = Some(vec![4; 32]);
+                image.url = Some("https://mmg.whatsapp.net/replayed-album".into());
+                image
+            });
+            message
+        };
+        let mut key = wa::MessageKey::default();
+        key.id = Some("album-parent".into());
+        key.remote_jid = Some(PEER.into());
+        key.from_me = Some(true);
+        let wrapped = whatsapp_rust::proto_helpers::wrap_as_album_child(inner, key);
+        let mut row = crate::archive::tests::message(chat, "child", 100, false);
+        row.content = Content::Unsupported {
+            what: "message".into(),
+        };
+        worker
+            .archive
+            .insert_message(&row, Some(&wrapped.encode_to_vec()))
+            .unwrap();
+        worker.archive.set_meta("derived", "4").unwrap();
+        worker.archive.set_meta("album_children", "1").unwrap();
+        worker.backfill_album_children();
+        let stored = worker.archive.message(chat, "child").unwrap().unwrap();
+        assert!(
+            matches!(
+                stored.content,
+                Content::Image { media, .. } if media.album.as_deref() == Some("album-parent")
+            ),
+            "restarting this build repairs a row downgraded by rollback replay"
         );
     }
 
