@@ -974,6 +974,10 @@ fn told_once(event: &RuntimeEvent) -> bool {
                 | E::ContactUpdate(_)
                 | E::ContactRemoved(_)
                 | E::FavoritesUpdate(_)
+                | E::SelfPushNameUpdated(_)
+                | E::UserAboutUpdate(_)
+                | E::UnarchiveChatsSettingUpdate(_)
+                | E::DisableLinkPreviewsUpdate(_)
                 | E::Receipt(_)
                 | E::MarkChatAsReadUpdate(_)
                 | E::LockChatUpdate(_)
@@ -1532,6 +1536,8 @@ pub async fn run(
         archive_wipe_due: false,
         bot_waits: false,
         unstored: VecDeque::new(),
+        history_chat: None,
+        history_given_up: HashSet::new(),
         announced: HashSet::new(),
         chats_held: false,
         removals_put_off: false,
@@ -1908,7 +1914,7 @@ impl Worker {
             self.set_status(LinkStatus::Failed(
                 crate::i18n::gettext(
                     self.locale,
-                    "ZapFast cannot read its message archive, so it has disconnected to miss nothing. Quit ZapFast and start it again",
+                    "ZapFast cannot read its message archive, so it has disconnected to miss nothing. Leave it running: it tries again by itself",
                 )
                 .into_owned(),
             ));
@@ -1917,12 +1923,22 @@ impl Worker {
 
     /// Applies what was lost with a batch, in its order and each on its own.
     /// One that breaks the connection again is given up, so the others get
-    /// through.
+    /// through. Of a history chunk, that is only the chat it broke on: the
+    /// rest goes to the next connection without it.
     async fn store_unstored(&mut self) {
         while self.archive.usable()
             && let Some(event) = self.unstored.pop_front()
         {
-            self.runtime_event(event).await;
+            self.history_chat = None;
+            self.runtime_event(event.clone()).await;
+            if !self.archive.usable()
+                && let Some(chat) = self.history_chat.take()
+                && self.history_given_up.insert(chat)
+            {
+                self.unstored.push_front(event);
+            } else {
+                self.history_given_up.clear();
+            }
         }
     }
 
@@ -2401,6 +2417,12 @@ struct Worker {
     /// message to an event, for the next connection: WhatsApp takes it as
     /// delivered and does not send it again.
     unstored: VecDeque<RuntimeEvent>,
+    /// The chat of a history chunk being filed. It stays where the archive's
+    /// connection failed on it.
+    history_chat: Option<ChatId>,
+    /// The chats of the history chunk being applied again that broke a
+    /// connection each, and are left out of it.
+    history_given_up: HashSet<ChatId>,
     /// The messages the last batch announced, which are not announced again
     /// should it be lost and filed a second time.
     announced: HashSet<(ChatId, String)>,
@@ -6265,6 +6287,7 @@ impl Worker {
         // Reads for the unlinked account must not be answered for the next.
         self.withheld_pages.clear();
         self.unstored.clear();
+        self.history_given_up.clear();
         self.removals_put_off = false;
         self.early.clear();
         // Downloads still running belong to the account that went away.
@@ -8154,9 +8177,14 @@ impl Worker {
         }
         for mut chat in parsed.chats {
             let id = self.canonical_str(&chat.id);
-            if id.ends_with("@broadcast") {
+            if id.ends_with("@broadcast") || self.history_given_up.contains(&id) {
                 continue;
             }
+            // Nothing more is stored on a connection the last one broke.
+            if !self.archive.usable() {
+                return filed;
+            }
+            self.history_chat = Some(id.clone());
             let existing = self.archive.chat(&id).ok().flatten();
             if let Some(through) = self.archive.removal_point(&id).ok().flatten() {
                 chat.messages.retain(|message| message.timestamp > through);
@@ -8577,6 +8605,9 @@ impl Worker {
                 let _ = self.archive.set_history_start(&id);
             }
             filed.push((id, count, chat.more_on_phone));
+        }
+        if self.archive.usable() {
+            self.history_chat = None;
         }
         self.pump_poll_votes();
         self.pump_poll_history();
@@ -25538,6 +25569,86 @@ mod tests {
         );
     }
 
+    /// A history chunk as the phone sends it, with a chat for each message.
+    fn history_chunk(messages: &[(&str, &str)]) -> RuntimeEvent {
+        let mut history = wa::HistorySync::default();
+        history.sync_type = wa::history_sync::HistorySyncType::RECENT;
+        history.conversations = messages
+            .iter()
+            .map(|(chat, id)| {
+                let mut info = wa::WebMessageInfo::default();
+                info.key = MessageField::some({
+                    let mut key = wa::MessageKey::default();
+                    key.remote_jid = Some((*chat).into());
+                    key.from_me = Some(false);
+                    key.id = Some((*id).into());
+                    key
+                });
+                info.message = MessageField::some(wa::Message::text("fixture"));
+                info.message_timestamp = Some(900);
+                let mut entry = wa::HistorySyncMsg::default();
+                entry.message = MessageField::some(info);
+                let mut conversation = wa::Conversation::default();
+                conversation.id = (*chat).into();
+                conversation.messages = vec![entry];
+                conversation
+            })
+            .collect();
+        let body = history.encode_to_vec();
+        // zlib with one block stored as it is, and its checksum.
+        let length = u16::try_from(body.len()).unwrap();
+        let mut packed = vec![0x78, 0x01, 0x01];
+        packed.extend(length.to_le_bytes());
+        packed.extend((!length).to_le_bytes());
+        packed.extend(&body);
+        let (a, b) = body.iter().fold((1_u32, 0_u32), |(a, b), byte| {
+            let a = (a + u32::from(*byte)) % 65_521;
+            (a, (b + a) % 65_521)
+        });
+        packed.extend((b << 16 | a).to_be_bytes());
+        RuntimeEvent::WhatsApp {
+            session: 0,
+            event: Arc::new(wa_events::Event::HistorySync(Box::new(
+                wa_events::LazyHistorySync::new(
+                    packed.into(),
+                    body.len(),
+                    wa::history_sync::HistorySyncType::RECENT as i32,
+                    None,
+                    None,
+                ),
+            ))),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_bad_chat_does_not_cost_the_rest_of_its_history_chunk() {
+        let (mut worker, _events, key) = with_failed_archive();
+        let (bad, before, after) = ("1@s.whatsapp.net", "2@s.whatsapp.net", "3@s.whatsapp.net");
+        damage_page(&worker.dirs.archive_db(), &key, |probe| {
+            probe.chats().is_ok() && probe.message(bad, "m58").is_err()
+        });
+        let open = move |path: &Path| Archive::open_encrypted_for_test(path, &key);
+        assert!(worker.check_archive(open).await);
+        let (_sender, mut waiting) = mpsc::unbounded_channel();
+        let chunk = history_chunk(&[(before, "new"), (bad, "m58"), (after, "new")]);
+        worker.runtime_events(chunk, &mut waiting).await;
+        assert!(
+            !worker.archive.usable(),
+            "the bad one breaks the connection"
+        );
+        for _ in 0..2 {
+            worker.check_archive(open).await;
+        }
+        assert!(worker.archive.usable() && worker.unstored.is_empty());
+        for chat in [before, after] {
+            assert!(
+                worker.archive.message(chat, "new").unwrap().is_some(),
+                "{chat}"
+            );
+        }
+        assert!(worker.history_given_up.is_empty(), "a later chunk may try");
+    }
+
     #[tokio::test]
     async fn one_bad_message_does_not_cost_the_rest_of_its_delivery() {
         let (mut worker, events, key) = with_failed_archive();
@@ -27220,6 +27331,8 @@ mod receipt_tests {
             archive_wipe_due: false,
             bot_waits: false,
             unstored: VecDeque::new(),
+            history_chat: None,
+            history_given_up: HashSet::new(),
             announced: HashSet::new(),
             chats_held: false,
             removals_put_off: false,
