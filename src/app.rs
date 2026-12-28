@@ -11700,6 +11700,12 @@ impl App {
                 }
                 self.backend.send(Command::SetFavorite(chat, favorite));
             }
+            Action::ShowDialog(Dialog::SavingFiles) if self.saving_files_private() => {
+                self.toast(crate::i18n::gettext(
+                    self.locale,
+                    "Files from a locked chat are still being saved. Open your locked chats to see them.",
+                ));
+            }
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();

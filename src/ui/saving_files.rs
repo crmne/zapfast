@@ -76,33 +76,33 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui) {
         );
     }
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
-            let mut button = |label: &str, primary: bool, actions: Vec<Action>| {
-                if theme::pill_button(ui, &palette, label, primary).clicked() {
-                    app.actions.extend(actions);
-                }
-            };
-            if finished {
-                button(
-                    &gettext(locale, "Try again"),
-                    true,
-                    vec![Action::RetrySavingFiles],
-                );
-                button(&gettext(locale, "Close"), false, vec![Action::CloseDialog]);
-            } else {
-                button(
-                    &gettext(locale, "Continue in background"),
-                    true,
-                    vec![Action::CloseDialog],
-                );
-                button(
-                    &gettext(locale, "Stop"),
-                    false,
-                    vec![Action::StopSavingFiles],
-                );
+    // One under the other where they do not fit beside each other.
+    let row = super::mirror::from_end(ui, Align::Min).with_main_wrap(true);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 0.0), row, |ui| {
+        let mut button = |label: &str, primary: bool, actions: Vec<Action>| {
+            if theme::pill_button(ui, &palette, label, primary).clicked() {
+                app.actions.extend(actions);
             }
-        });
+        };
+        if finished {
+            button(
+                &gettext(locale, "Try again"),
+                true,
+                vec![Action::RetrySavingFiles],
+            );
+            button(&gettext(locale, "Close"), false, vec![Action::CloseDialog]);
+        } else {
+            button(
+                &gettext(locale, "Continue in background"),
+                true,
+                vec![Action::CloseDialog],
+            );
+            button(
+                &gettext(locale, "Stop"),
+                false,
+                vec![Action::StopSavingFiles],
+            );
+        }
     });
 }
 

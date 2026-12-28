@@ -1700,22 +1700,24 @@ impl Archive {
         rows.collect()
     }
 
-    /// Whether another message of the chat names this file as well. That
-    /// happens in a download folder: a file was moved, and a later one took
-    /// its name. Compared without case, as Windows and macOS do.
-    pub fn file_named_elsewhere(&self, chat: &str, id: &str, path: &Path) -> Result<bool> {
+    /// The files other messages of the chat name by this path, whatever the
+    /// case of its letters. That happens in a download folder: a file was
+    /// moved, and a later one took its name.
+    pub fn files_named_alike(&self, chat: &str, id: &str, path: &Path) -> Result<Vec<PathBuf>> {
         let wanted = path.to_string_lossy().to_lowercase();
         let mut statement = self.connection.prepare_cached(
             "SELECT json_extract(content, '$.media.path') AS path FROM messages
              WHERE chat = ?1 AND id <> ?2 AND path IS NOT NULL",
         )?;
         let mut rows = statement.query(params![chat, id])?;
+        let mut alike = Vec::new();
         while let Some(row) = rows.next()? {
-            if row.get::<_, String>(0)?.to_lowercase() == wanted {
-                return Ok(true);
+            let path: String = row.get(0)?;
+            if path.to_lowercase() == wanted {
+                alike.push(PathBuf::from(path));
             }
         }
-        Ok(false)
+        Ok(alike)
     }
 
     /// Returns all recorded attachment paths.

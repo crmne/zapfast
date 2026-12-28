@@ -14488,19 +14488,14 @@ fn save_files_button(
         })
         .inner;
     if save.clicked() {
-        if app.saving_files_private() {
-            app.toast(crate::i18n::gettext(
-                app.locale,
-                "Files from a locked chat are still being saved. Open your locked chats to see them.",
-            ));
-        } else if app.saving_files.is_some() {
-            app.actions.push(Action::ShowDialog(Dialog::SavingFiles));
+        app.actions.push(if app.saving_files.is_some() {
+            Action::ShowDialog(Dialog::SavingFiles)
         } else {
-            app.actions.push(Action::SaveSelectedFiles {
+            Action::SaveSelectedFiles {
                 chat: chat.to_owned(),
                 messages,
-            });
-        }
+            }
+        });
     }
 }
 

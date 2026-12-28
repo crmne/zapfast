@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::model::{SavingFile, SavingFiles, SavingState};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 /// Files copied or downloaded at once. One waiting for the phone or for the
 /// connection is not among them, so it leaves its place to the next.
@@ -184,11 +184,19 @@ const WAITS: Waits = Waits {
 /// what the download is waiting for.
 pub(super) struct Patience {
     run: watch::Receiver<()>,
+    folder: PathBuf,
+    /// The run's [`TRANSFERS`] places, one held during each transfer.
+    places: Arc<Semaphore>,
     waits: Waits,
     stage: Box<dyn Fn(SavingState) + Send + Sync>,
 }
 
 impl Patience {
+    /// Where the run saves its files.
+    pub(super) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Whether the run was stopped, which drops its sender.
     fn stopped(&self) -> bool {
         self.run.has_changed().is_err()
@@ -200,9 +208,11 @@ impl Patience {
         operation: impl std::future::Future<Output = T>,
     ) -> Option<T> {
         tokio::select! {
-            result = operation => Some(result),
+            // First, so that a stopped run starts nothing.
+            biased;
             // The sender never sends, so this ends only with the run.
             _ = self.run.changed() => None,
+            result = operation => Some(result),
         }
     }
 
@@ -249,8 +259,15 @@ pub(super) async fn fetch_patiently(
         if !patience.connection(source).await {
             return Err(OFFLINE.to_owned());
         }
+        // After a lost connection, many files go on at the same moment.
+        let places = patience.places.clone();
+        let Some(place) = patience.unless_stopped(places.acquire_owned()).await else {
+            return Err(NOT_DOWNLOADED.to_owned());
+        };
         (patience.stage)(SavingState::Downloading);
-        let failure = match source.fetch(direct_path.as_deref()).await {
+        let result = source.fetch(direct_path.as_deref()).await;
+        drop(place);
+        let failure = match result {
             Ok(path) => return Ok(path),
             Err(FetchFailure::Final(error)) => return Err(error),
             Err(failure) => failure,
@@ -323,6 +340,7 @@ struct Run {
     stopped: bool,
     /// Dropped with the run, which ends its downloads' waiting.
     going: watch::Sender<()>,
+    places: Arc<Semaphore>,
 }
 
 struct File {
@@ -430,7 +448,8 @@ fn names_apart(names: Vec<String>, taken: impl Fn(&str) -> bool) -> Vec<String> 
         .map(|name| {
             (1..)
                 .map(|number| numbered_name(&name, number))
-                .find(|name| !taken(name) && used.insert(name.to_lowercase()))
+                // The folder may be slow to ask, so it comes last.
+                .find(|name| used.insert(name.to_lowercase()) && !taken(name))
                 .expect("a free number")
         })
         .collect()
@@ -530,6 +549,7 @@ impl Worker {
             files,
             stopped: false,
             going: watch::Sender::new(()),
+            places: Arc::new(Semaphore::new(TRANSFERS)),
         });
         Some((request, names))
     }
@@ -617,8 +637,11 @@ impl Worker {
                         .is_some_and(|message| matches!(message.content, Content::Document { .. }))
                     && self
                         .archive
-                        .file_named_elsewhere(&chat, &id, path)
-                        .unwrap_or(false)
+                        .files_named_alike(&chat, &id, path)
+                        .unwrap_or_default()
+                        .iter()
+                        // Other capitals are another file on Linux.
+                        .any(|other| other == *path || is_same_file(other, path))
             })
             .and_then(|_| self.attachment_digest(&chat, &id));
         let gone = media.is_none();
@@ -642,6 +665,8 @@ impl Worker {
         }
         let patience = Patience {
             run: run.going.subscribe(),
+            folder: run.folder.clone().unwrap_or_default(),
+            places: run.places.clone(),
             waits: WAITS,
             stage: Box::new(move |state| {
                 let _ = commands.send(Command::SavingStage {
@@ -889,6 +914,8 @@ mod tests {
         fetches: VecDeque<Result<PathBuf, FetchFailure>>,
         answers: VecDeque<PhoneAnswer>,
         asked: Vec<String>,
+        /// The run, stopped during the first transfer.
+        stops: Option<watch::Sender<()>>,
     }
 
     impl Source for Script {
@@ -901,6 +928,7 @@ mod tests {
         async fn fetch(&mut self, direct_path: Option<&str>) -> Result<PathBuf, FetchFailure> {
             self.asked
                 .push(format!("fetch {}", direct_path.unwrap_or("first")));
+            self.stops.take();
             self.fetches.pop_front().expect("a scripted transfer")
         }
 
@@ -928,6 +956,8 @@ mod tests {
         let heard = stages.clone();
         let patience = Patience {
             run: run.subscribe(),
+            folder: PathBuf::new(),
+            places: Arc::new(Semaphore::new(1)),
             waits: QUICK,
             stage: Box::new(move |state| heard.lock().unwrap().push(state)),
         };
@@ -1086,17 +1116,46 @@ mod tests {
         assert!(script.asked.is_empty());
     }
 
+    /// Files that go on together after a lost connection still take turns, and
+    /// one that waits for the phone holds no place.
+    #[tokio::test]
+    async fn transfers_take_turns_after_a_wait() {
+        let run = watch::Sender::new(());
+        let (mut patience, stages) = patience(&run);
+        let places = patience.places.clone();
+        let taken = places.clone().acquire_owned().await.unwrap();
+        let mut script = Script {
+            fetches: [Err(FetchFailure::Expired), arrived()].into(),
+            answers: [PhoneAnswer::Uploaded("/fresh".into())].into(),
+            ..Default::default()
+        };
+        let download = fetch_patiently(&mut script, &mut patience);
+        tokio::pin!(download);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut download)
+                .await
+                .is_err()
+        );
+        assert!(stages.lock().unwrap().is_empty(), "no place, no transfer");
+        drop(taken);
+        assert!(download.await.is_ok());
+        assert_eq!(places.available_permits(), 1);
+    }
+
     /// Stopping leaves the transfer under way alone and starts nothing after.
     #[tokio::test]
     async fn a_stopped_run_asks_for_nothing_more() {
         for failure in [FetchFailure::Network, FetchFailure::Expired] {
             let run = watch::Sender::new(());
             let (mut patience, _) = patience(&run);
-            drop(run);
             let mut script = Script {
                 fetches: [Err(failure)].into(),
+                stops: Some(run),
                 ..Default::default()
             };
+            assert!(fetch_patiently(&mut script, &mut patience).await.is_err());
+            assert_eq!(script.asked, ["fetch first"]);
+            // Nor does it start what only had its turn coming.
             assert!(fetch_patiently(&mut script, &mut patience).await.is_err());
             assert_eq!(script.asked, ["fetch first"]);
         }
@@ -1402,9 +1461,10 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
     }
 
-    /// The same in capitals: Windows and macOS keep one file for both names.
+    /// The same in capitals: Windows and macOS keep one file for both names,
+    /// Linux two, of which the reader may have changed one.
     #[tokio::test]
-    async fn a_name_in_other_capitals_is_the_same_file() {
+    async fn a_name_in_other_capitals_is_the_same_file_where_the_system_says_so() {
         let mut fixture = Fixture::new();
         let path = fixture.file("scan.pdf", "second");
         let moved = path.with_file_name("Scan.pdf");
@@ -1414,6 +1474,17 @@ mod tests {
         let end = fixture.settle().await;
         assert!(matches!(end.files[0].state, SavingState::Failed(_)));
         assert_eq!(end.files[1].state, SavingState::Saved);
+
+        let mut fixture = Fixture::new();
+        let form = fixture.file("Form.pdf", "one");
+        let edited = fixture.file("form.pdf", "filled in");
+        if is_same_file(&form, &edited) {
+            return;
+        }
+        fixture.declared(&document("a", "Form.pdf", Some(&form)), "one");
+        fixture.declared(&document("b", "form.pdf", Some(&edited)), "as sent");
+        fixture.save(&["a", "b"]);
+        assert_eq!(fixture.settle().await.saved(), 2);
     }
 
     /// Deleting the chat ends the run, and a drive that hangs while it is

@@ -23694,6 +23694,43 @@ mod tests {
         }
     }
 
+    /// The buttons of the dialog stay inside it in a small window at a large
+    /// zoom, where they do not fit beside each other.
+    #[test]
+    fn the_saving_dialog_keeps_its_buttons_in_a_small_window() {
+        for (width, height) in [(1180.0, 780.0), (200.0, 400.0)] {
+            let mut app = app();
+            apply_flags(&mut app, Some("saving-files"));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            for _ in 0..4 {
+                accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            }
+            let nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            let at = |label: &str| {
+                nodes
+                    .iter()
+                    .find(|(text, _, _)| text == label)
+                    .unwrap_or_else(|| panic!("{label} at {width}"))
+                    .2
+            };
+            let (stop, go_on) = (at("Stop"), at("Continue in background"));
+            for button in [stop, go_on] {
+                assert!(
+                    screen.shrink(24.0).contains(button),
+                    "{button:?} at {width}"
+                );
+            }
+            if width > 400.0 {
+                assert!(stop.x < go_on.x && (stop.y - go_on.y).abs() < 1.0);
+            } else {
+                assert!((stop.y - go_on.y).abs() > 20.0, "{stop:?} {go_on:?}");
+            }
+        }
+    }
+
     /// The dialog of files being saved names what is missing and what helps.
     #[test]
     fn files_that_could_not_be_saved_are_named_and_tried_again() {
@@ -23762,6 +23799,11 @@ mod tests {
                 .any(|(text, _, _)| SAVED_FILES.iter().any(|name| text.contains(name))),
             "{nodes:?}"
         );
+        app.actions
+            .push(crate::model::Action::ShowDialog(Dialog::SavingFiles));
+        render(&mut app, &ctx);
+        assert!(app.dialog.is_none());
+        assert!(app.toasts.last().unwrap().message.contains("locked chat"));
         app.chats
             .iter_mut()
             .find(|known| known.id == chat)
