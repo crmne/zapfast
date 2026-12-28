@@ -1585,6 +1585,7 @@ pub async fn run(
         running_album: None,
         pending_album_cleanup: Vec::new(),
         pending_album_cleanup_unsaved: false,
+        pending_album_cleanup_loaded: false,
         forward_queue: None,
     };
     worker.load_state();
@@ -2160,6 +2161,9 @@ struct Worker {
     pending_album_cleanup: Vec<AlbumCleanup>,
     /// Whether the pending cleanup list could not yet be written to meta.
     pending_album_cleanup_unsaved: bool,
+    /// Whether the persisted cleanup journal was read successfully; a failed
+    /// read must not be overwritten with an empty or partial list.
+    pending_album_cleanup_loaded: bool,
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
     chat_export: chat_export::State,
@@ -3576,14 +3580,7 @@ impl Worker {
             .ok()
             .flatten()
             .filter(|about| !about.is_empty());
-        self.pending_album_cleanup = self
-            .archive
-            .meta(PENDING_ALBUM_CLEANUP)
-            .ok()
-            .flatten()
-            .and_then(|saved| serde_json::from_str(&saved).ok())
-            .unwrap_or_default();
-        self.pending_album_cleanup_unsaved = false;
+        self.load_pending_album_cleanup();
         if let Ok(lids) = self.archive.lids() {
             self.lid_to_pn = lids.into_iter().collect();
         }
@@ -4593,6 +4590,14 @@ impl Worker {
             .archive
             .group_messages_received_by(&format!("{lid}@lid"))
             .unwrap_or_default();
+        let chat = format!("{pn}@s.whatsapp.net");
+        let lid_chat = format!("{lid}@lid");
+        let phone_activity = self
+            .archive
+            .chat(&chat)
+            .ok()
+            .flatten()
+            .map(|chat| chat.last_activity);
         let changed = match self.archive.put_lid(lid, pn) {
             Ok(changed) => changed,
             Err(error) => {
@@ -4601,8 +4606,19 @@ impl Worker {
             }
         };
         self.lid_to_pn.insert(lid.to_owned(), pn.to_owned());
-        let chat = format!("{pn}@s.whatsapp.net");
-        let lid_chat = format!("{lid}@lid");
+        let mut cleanup_changed = false;
+        for entry in &mut self.pending_album_cleanup {
+            if entry.chat == lid_chat {
+                if let Some(activity) = phone_activity {
+                    entry.activity = Some(entry.activity.unwrap_or(0).max(activity));
+                }
+                entry.chat = chat.clone();
+                cleanup_changed = true;
+            }
+        }
+        if cleanup_changed {
+            self.write_pending_album_cleanup();
+        }
         // What is sent next still follows what is on its way.
         for line in [
             &mut self.send_turns,
@@ -6031,6 +6047,7 @@ impl Worker {
         self.running_album = None;
         self.pending_album_cleanup.clear();
         self.pending_album_cleanup_unsaved = false;
+        self.pending_album_cleanup_loaded = true;
         self.pending_older.clear();
         // No phone is linked to be silent any more.
         self.retract_phone_silence();
@@ -12509,7 +12526,36 @@ impl Worker {
         }
     }
 
+    fn load_pending_album_cleanup(&mut self) {
+        match self.archive.meta(PENDING_ALBUM_CLEANUP) {
+            Ok(Some(saved)) => match serde_json::from_str::<Vec<AlbumCleanup>>(&saved) {
+                Ok(entries) => {
+                    self.pending_album_cleanup = entries;
+                    self.pending_album_cleanup_loaded = true;
+                    self.pending_album_cleanup_unsaved = false;
+                }
+                Err(error) => {
+                    log::warn!("could not decode pending album cleanup: {error}");
+                    self.pending_album_cleanup_loaded = false;
+                }
+            },
+            Ok(None) => {
+                self.pending_album_cleanup.clear();
+                self.pending_album_cleanup_loaded = true;
+                self.pending_album_cleanup_unsaved = false;
+            }
+            Err(error) => {
+                log::warn!("could not read pending album cleanup: {error}");
+                self.pending_album_cleanup_loaded = false;
+            }
+        }
+    }
+
     fn write_pending_album_cleanup(&mut self) -> bool {
+        if !self.pending_album_cleanup_loaded {
+            log::warn!("pending album cleanup was not loaded; refusing to replace it");
+            return false;
+        }
         let saved =
             serde_json::to_string(&self.pending_album_cleanup).unwrap_or_else(|_| "[]".into());
         match self.archive.set_meta(PENDING_ALBUM_CLEANUP, &saved) {
@@ -12527,6 +12573,12 @@ impl Worker {
 
     /// Retries aborted album row cleanup after archive writes recover.
     fn retry_pending_album_cleanup(&mut self) {
+        if !self.pending_album_cleanup_loaded {
+            self.load_pending_album_cleanup();
+        }
+        if !self.pending_album_cleanup_loaded {
+            return;
+        }
         if self.pending_album_cleanup.is_empty() {
             if self.pending_album_cleanup_unsaved {
                 self.write_pending_album_cleanup();
@@ -12596,11 +12648,10 @@ impl Worker {
         let mut chats = HashSet::new();
         for (id, job) in dropped {
             self.awaiting_ack.remove(&id);
-            let _ = self
-                .archive
-                .set_status(&job.chat, &id, Delivery::Failed, at);
-            self.emit_message(&job.chat, &id);
-            chats.insert(job.chat);
+            let chat = self.canonical_str(&job.chat);
+            let _ = self.archive.set_status(&chat, &id, Delivery::Failed, at);
+            self.emit_message(&chat, &id);
+            chats.insert(chat);
         }
         for chat in &chats {
             self.emit_chat(chat);
@@ -12638,11 +12689,12 @@ impl Worker {
 
     /// Rechecks the current privacy and chat state at the worker's send boundary.
     fn destination_writable(&self, chat: &str) -> bool {
+        let chat = self.canonical_str(chat);
         self.privacy_ready
-            && !self.blocklist.contains(&self.canonical_str(chat))
-            && match self.archive.chat(chat) {
+            && !self.blocklist.contains(&chat)
+            && match self.archive.chat(&chat) {
                 Ok(Some(chat)) => chat.can_send(),
-                Ok(None) => ChatKind::from_id(chat) != ChatKind::Broadcast,
+                Ok(None) => ChatKind::from_id(&chat) != ChatKind::Broadcast,
                 Err(_) => false,
             }
     }
@@ -12650,8 +12702,9 @@ impl Worker {
     /// A locked chat accepts messages written in it, but never a forward:
     /// the picker does not list it, so one aimed there was locked meanwhile.
     fn forward_writable(&self, chat: &str) -> bool {
-        self.destination_writable(chat)
-            && !matches!(self.archive.chat(chat), Ok(Some(chat)) if chat.locked)
+        let chat = self.canonical_str(chat);
+        self.destination_writable(&chat)
+            && !matches!(self.archive.chat(&chat), Ok(Some(chat)) if chat.locked)
     }
 
     /// Skips destinations that became unwritable while waiting, marking their
@@ -12661,7 +12714,7 @@ impl Worker {
         let mut reported_read_only = false;
         loop {
             let next = self.forward_queue.as_mut()?.ack(&completed);
-            let (id, job) = match next {
+            let (id, mut job) = match next {
                 ForwardStep::Ignore => return None,
                 ForwardStep::Next { id, payload } => (id, payload),
                 ForwardStep::Finished => {
@@ -12670,16 +12723,18 @@ impl Worker {
                     return None;
                 }
             };
-            if self.forward_writable(&job.chat) {
+            let chat = self.canonical_str(&job.chat);
+            if self.forward_writable(&chat) {
+                job.chat = chat;
                 return Some((id, job));
             }
             // Never sent, so never acked.
             self.awaiting_ack.remove(&id);
             let _ = self
                 .archive
-                .set_status(&job.chat, &id, Delivery::Failed, crate::util::now());
-            self.emit_message(&job.chat, &id);
-            self.emit_chat(&job.chat);
+                .set_status(&chat, &id, Delivery::Failed, crate::util::now());
+            self.emit_message(&chat, &id);
+            self.emit_chat(&chat);
             if !reported_read_only {
                 self.emit(Event::Error(
                     crate::i18n::gettext(self.locale, "This conversation is read-only in ZapFast")
@@ -12722,9 +12777,10 @@ impl Worker {
         let at = crate::util::now();
         let mut chats = HashSet::new();
         for (chat, id) in &messages {
-            let _ = self.archive.set_status(chat, id, Delivery::Failed, at);
-            self.emit_message(chat, id);
-            chats.insert(chat.clone());
+            let chat = self.canonical_str(chat);
+            let _ = self.archive.set_status(&chat, id, Delivery::Failed, at);
+            self.emit_message(&chat, id);
+            chats.insert(chat);
         }
         for chat in &chats {
             self.emit_chat(chat);
@@ -14252,37 +14308,88 @@ impl Worker {
         }
     }
 
-    /// Extends a fetched page so every protocol album it touches is whole.
-    /// Album children keep their own timestamps for receipt ordering, so
-    /// another message can sort between them; the page must still carry all
-    /// members for the transcript and chat-level Forward.
+    /// Extends a fetched page backwards so every protocol album it touches is
+    /// whole, loading the continuous archive interval before the page boundary
+    /// so intervening messages are not skipped and archive tie order is kept.
     fn complete_page_albums(&self, chat: &str, messages: &mut Vec<Message>) {
-        let anchors: Vec<String> = messages
-            .iter()
-            .filter(|message| crate::model::album_id(message).is_some())
-            .map(|message| message.id.clone())
-            .collect();
-        if anchors.is_empty() {
+        if messages.is_empty() {
             return;
         }
-        let mut present: HashSet<String> =
-            messages.iter().map(|message| message.id.clone()).collect();
-        let mut changed = false;
-        for id in anchors {
-            let Some(row) = self.album_row_around(chat, &id) else {
-                continue;
-            };
-            for message in row {
-                if present.insert(message.id.clone()) {
-                    messages.push(message);
-                    changed = true;
+        type AlbumKey = (String, String, bool, Option<jiff::civil::Date>);
+        let mut earliest: HashMap<AlbumKey, String> = HashMap::new();
+        loop {
+            let mut new_groups: HashMap<AlbumKey, String> = HashMap::new();
+            for message in messages.iter() {
+                if let Some(album) = crate::model::album_id(message) {
+                    let key = (
+                        album.to_owned(),
+                        message.sender.clone(),
+                        message.from_me,
+                        crate::util::day_key(message.timestamp),
+                    );
+                    new_groups.entry(key).or_insert_with(|| message.id.clone());
                 }
             }
-        }
-        if changed {
-            messages.sort_by_key(|message| {
-                (message.timestamp, message.history_order.unwrap_or(i64::MAX))
-            });
+            new_groups.retain(|key, _| !earliest.contains_key(key));
+            for (key, anchor_id) in new_groups {
+                let Some(anchor) = self.archive.message(chat, &anchor_id).ok().flatten() else {
+                    earliest.insert(key, anchor_id);
+                    continue;
+                };
+                let Some(album) = crate::model::album_id(&anchor) else {
+                    earliest.insert(key, anchor_id);
+                    continue;
+                };
+                let day = key.3;
+                let earliest_id = self
+                    .archive
+                    .album_messages(chat, album, &anchor.sender, anchor.from_me)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|row| crate::util::day_key(row.timestamp) == day)
+                    .map(|row| row.id)
+                    .unwrap_or(anchor_id);
+                earliest.insert(key, earliest_id);
+            }
+            let Some(first) = messages.first() else {
+                break;
+            };
+            let Some(first_order) = self.archive.message_order(chat, &first.id).ok().flatten()
+            else {
+                break;
+            };
+            let present: HashSet<&str> =
+                messages.iter().map(|message| message.id.as_str()).collect();
+            let mut start: Option<((i64, i64, i64), String)> = None;
+            for id in earliest.values() {
+                if present.contains(id.as_str()) {
+                    continue;
+                }
+                let Some(order) = self.archive.message_order(chat, id).ok().flatten() else {
+                    continue;
+                };
+                if order >= first_order {
+                    continue;
+                }
+                if start.as_ref().is_none_or(|(best, _)| order < *best) {
+                    start = Some((order, id.clone()));
+                }
+            }
+            let Some((_, start_id)) = start else {
+                break;
+            };
+            let Ok(older) =
+                self.archive
+                    .messages_from(chat, &start_id, (first.timestamp, &first.id))
+            else {
+                break;
+            };
+            if older.is_empty() {
+                break;
+            }
+            let mut combined = older;
+            combined.append(messages);
+            *messages = combined;
         }
     }
 
@@ -22413,9 +22520,8 @@ mod tests {
             worker.archive.insert_message(&row, None).unwrap();
         }
         let mut messages = vec![
-            worker.archive.message(PEER, "other0").unwrap().unwrap(),
-            worker.archive.message(PEER, "a0").unwrap().unwrap(),
-            worker.archive.message(PEER, "between").unwrap().unwrap(),
+            worker.archive.message(PEER, "a1").unwrap().unwrap(),
+            worker.archive.message(PEER, "other1").unwrap().unwrap(),
         ];
         worker.complete_page_albums(PEER, &mut messages);
         assert_eq!(
@@ -22423,8 +22529,38 @@ mod tests {
                 .iter()
                 .map(|message| message.id.as_str())
                 .collect::<Vec<_>>(),
-            ["other0", "a0", "between", "a1"],
-            "the missing album child is added even though no page edge is album"
+            ["a0", "between", "a1", "other1"],
+            "the older album child and the intervening message are loaded together"
+        );
+    }
+
+    #[test]
+    fn a_page_keeps_archive_tie_order_when_expanding_an_album() {
+        let (worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        for id in ["a0", "a1", "a2"] {
+            let mut row = crate::archive::tests::message(PEER, id, 1_000, false);
+            let mut attachment = media(None, Some(1), Some(640), Some(480));
+            attachment.album = Some("tied-page".into());
+            row.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: attachment,
+            };
+            worker.archive.insert_message(&row, None).unwrap();
+        }
+        let mut messages = vec![
+            worker.archive.message(PEER, "a1").unwrap().unwrap(),
+            worker.archive.message(PEER, "a2").unwrap().unwrap(),
+        ];
+        worker.complete_page_albums(PEER, &mut messages);
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a0", "a1", "a2"],
+            "equal timestamps keep the archive's rowid order"
         );
     }
 
@@ -27182,6 +27318,10 @@ mod tests {
         let lid = "9@lid";
         let pn = "200@s.whatsapp.net";
         worker.archive.ensure_chat(lid, "Lid").unwrap();
+        worker.archive.ensure_chat(pn, "Phone").unwrap();
+        worker.archive.execute_for_tests(&format!(
+            "UPDATE chats SET last_activity = 200 WHERE id = '{pn}'"
+        ));
         worker
             .archive
             .insert_message(
@@ -27203,6 +27343,11 @@ mod tests {
         );
         worker.retry_pending_album_cleanup();
         assert!(worker.archive.message(pn, "abandoned").unwrap().is_none());
+        assert_eq!(
+            worker.archive.chat(pn).unwrap().unwrap().last_activity,
+            200,
+            "the canonical chat's pre-staging activity survives the merge"
+        );
         assert!(worker.pending_album_cleanup.is_empty());
         assert_eq!(
             worker
@@ -27211,6 +27356,91 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("[]")
+        );
+    }
+
+    #[test]
+    fn a_corrupt_cleanup_journal_is_not_overwritten() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker
+            .archive
+            .set_meta(PENDING_ALBUM_CLEANUP, "not-json")
+            .unwrap();
+        worker.load_pending_album_cleanup();
+        assert!(!worker.pending_album_cleanup_loaded);
+        assert!(!worker.write_pending_album_cleanup());
+        assert_eq!(
+            worker
+                .archive
+                .meta(PENDING_ALBUM_CLEANUP)
+                .unwrap()
+                .as_deref(),
+            Some("not-json"),
+            "a failed journal load must not be replaced"
+        );
+        worker.retry_pending_album_cleanup();
+        assert_eq!(
+            worker
+                .archive
+                .meta(PENDING_ALBUM_CLEANUP)
+                .unwrap()
+                .as_deref(),
+            Some("not-json")
+        );
+    }
+
+    #[test]
+    fn forward_writable_resolves_a_locked_phone_chat_from_lid() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let pn = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(pn, "Phone").unwrap();
+        worker.archive.set_locked(pn, true).unwrap();
+        worker.lid_to_pn.insert("9".into(), "200".into());
+        assert!(
+            !worker.forward_writable("9@lid"),
+            "the canonical locked phone chat rejects the forward"
+        );
+    }
+
+    #[test]
+    fn failed_album_siblings_mark_their_canonical_phone_chat() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let lid = "9@lid";
+        let pn = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(pn, "Phone").unwrap();
+        worker.lid_to_pn.insert("9".into(), "200".into());
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(pn, "child", 100, true),
+                None,
+            )
+            .unwrap();
+        let job = |album| ForwardJob {
+            chat: lid.into(),
+            jid: Jid::lid("9"),
+            message: wa::Message::default(),
+            expiration: None,
+            album,
+        };
+        let mut queue = ForwardQueue::new();
+        queue
+            .push(vec![
+                ("parent".into(), job(Some(AlbumJobRole::Parent))),
+                (
+                    "child".into(),
+                    job(Some(AlbumJobRole::Child {
+                        parent: "parent".into(),
+                    })),
+                ),
+            ])
+            .unwrap();
+        worker.forward_queue = Some(queue);
+        worker.fail_queued_album_children("parent");
+        assert_eq!(
+            worker.archive.message(pn, "child").unwrap().unwrap().status,
+            Delivery::Failed,
+            "the dropped sibling is marked failed at its canonical chat"
         );
     }
 
@@ -29266,6 +29496,7 @@ mod receipt_tests {
             running_album: None,
             pending_album_cleanup: Vec::new(),
             pending_album_cleanup_unsaved: false,
+            pending_album_cleanup_loaded: true,
             forward_queue: None,
         };
         worker.archive.set_meta("me_pn", ME).unwrap();

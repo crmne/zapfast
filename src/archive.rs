@@ -3573,6 +3573,48 @@ impl Archive {
         rows.collect()
     }
 
+    /// Returns the archive ordering tuple `(timestamp, history_order, rowid)`
+    /// of one message, for comparing positions without loading the chat.
+    pub fn message_order(&self, chat: &str, id: &str) -> Result<Option<(i64, i64, i64)>> {
+        self.connection
+            .query_row(
+                "SELECT timestamp, COALESCE(history_order, 9223372036854775807), rowid
+                 FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+    }
+
+    /// Returns the continuous archive range from `from_id` inclusive up to
+    /// `before` exclusive, oldest first, including intervening messages.
+    pub fn messages_from(
+        &self,
+        chat: &str,
+        from_id: &str,
+        before: (i64, &str),
+    ) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {SEARCH_COLUMNS}
+             FROM messages
+             WHERE chat = ?1
+               AND (timestamp > (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                    OR (timestamp = (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) >=
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?2)))
+               AND (timestamp < ?3
+                    OR (timestamp = ?3
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) <
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?4)))
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC"
+        ))?;
+        let rows =
+            statement.query_map(params![chat, from_id, before.0, before.1], searched_message)?;
+        rows.collect()
+    }
+
     /// Returns a message's raw protobuf for attachment downloads.
     pub fn raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
         self.connection

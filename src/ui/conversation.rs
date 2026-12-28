@@ -5611,11 +5611,17 @@ struct RunPlace {
 /// are never counted as unread, so counting one here would put the divider on
 /// the wrong row.
 fn unread_divider_message(messages: &[Message], count: u32) -> Option<&Message> {
-    messages
+    let mut incoming: Vec<&Message> = messages
         .iter()
-        .rev()
         .filter(|message| !message.from_me && !crate::model::local_message_id(&message.id))
-        .nth(count.saturating_sub(1) as usize)
+        .collect();
+    incoming.sort_by_key(|message| (message.timestamp, message.history_order.unwrap_or(i64::MAX)));
+    let index = if count == 0 {
+        incoming.len().checked_sub(1)?
+    } else {
+        incoming.len().checked_sub(count as usize)?
+    };
+    incoming.get(index).copied()
 }
 
 /// The system row a disappearing-message timer change leaves in the
@@ -15448,6 +15454,26 @@ END:VCARD"
         assert_eq!(unread_divider_message(&rows, 1).unwrap().id, "newest");
         // Neither local row is counted, so the second real message is chosen.
         assert_eq!(unread_divider_message(&rows, 2).unwrap().id, "old");
+    }
+
+    #[test]
+    fn the_unread_divider_counts_chronologically_before_album_display_order() {
+        let incoming = |id: &str, timestamp: i64| {
+            let mut row = message(Content::text(id));
+            row.id = id.into();
+            row.from_me = false;
+            row.timestamp = timestamp;
+            row
+        };
+        // Album display groups a100 and a200 before text150, but the newest
+        // incoming message by timestamp is still a200.
+        let rows = vec![
+            incoming("a100", 100),
+            incoming("a200", 200),
+            incoming("text150", 150),
+        ];
+        assert_eq!(unread_divider_message(&rows, 1).unwrap().id, "a200");
+        assert_eq!(unread_divider_message(&rows, 2).unwrap().id, "text150");
     }
 
     #[test]

@@ -8535,14 +8535,15 @@ impl App {
     }
 
     /// The most recent own editable message in the open chat, for Arrow-Up
-    /// editing. Messages without editable text or captions are skipped.
+    /// editing. Messages without editable text or captions are skipped, and
+    /// chronological order decides rather than the displayed album rows.
     pub(crate) fn previous_own_editable(&self) -> Option<String> {
         let conversation = self.conversations.get(self.open_chat.as_deref()?)?;
         conversation
             .messages
             .iter()
-            .rev()
-            .find(|message| self.can_edit(message))
+            .filter(|message| self.can_edit(message))
+            .max_by_key(|message| (message.timestamp, message.history_order.unwrap_or(i64::MAX)))
             .map(|message| message.id.clone())
     }
 
@@ -29724,6 +29725,33 @@ mod tests {
             },
         );
         assert_eq!(app.previous_own_editable().as_deref(), Some("photo"));
+    }
+
+    #[test]
+    fn previous_own_editable_follows_timestamps_not_album_display_order() {
+        let mut app = app();
+        let chat = "fixture@s.whatsapp.net";
+        let now = crate::util::now();
+        let editable = |id: &str, timestamp: i64| {
+            let mut row = message(chat, id, timestamp);
+            row.from_me = true;
+            row.content = Content::text(id);
+            row
+        };
+        app.open_chat = Some(chat.into());
+        app.conversations.insert(
+            chat.into(),
+            Conversation {
+                messages: vec![
+                    editable("album-old", now - 20),
+                    editable("album-new", now - 5),
+                    editable("text-middle", now - 10),
+                ],
+                requested: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.previous_own_editable().as_deref(), Some("album-new"));
     }
 
     #[test]
