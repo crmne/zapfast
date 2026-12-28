@@ -5314,8 +5314,8 @@ impl App {
                         Some(crate::model::PinDuration::Days7) => {
                             crate::i18n::gettext(self.locale, "Pinned for 7 days")
                         }
-                        Some(crate::model::PinDuration::Always) => {
-                            crate::i18n::gettext(self.locale, "Pinned until someone unpins it")
+                        Some(crate::model::PinDuration::Days30) => {
+                            crate::i18n::gettext(self.locale, "Pinned for 30 days")
                         }
                         None => crate::i18n::gettext(self.locale, "Pin removed"),
                     };
@@ -6415,17 +6415,83 @@ impl App {
             } => {
                 self.picked_from_disk(&path);
                 self.sticker_draft = Some(crate::model::StickerDraft {
-                    source: path,
+                    source: path.clone(),
+                    preview: path,
+                    kind: crate::model::StickerSourceKind::Static,
                     width,
                     height,
+                    duration_secs: None,
+                    trim_start: 0.0,
+                    trim_duration: 6.0,
+                    audio_duration: 6.0,
+                    use_full_video: false,
+                    no_loop: false,
+                    has_audio: false,
+                    include_audio: false,
                     transparent,
                     crop: crate::model::StickerCrop::centered(width, height),
                     keep_transparent: transparent,
                     emojis: String::new(),
+                    converting: false,
+                    error: None,
+                    created: None,
                 });
                 if live {
                     self.picker = None;
                     self.dialog = Some(Dialog::StickerMaker);
+                }
+            }
+            Event::StickerSourceReady(inspection) => {
+                self.picked_from_disk(&inspection.source);
+                let mut trim_duration = inspection.duration_secs.unwrap_or(6.0).min(6.0);
+                if trim_duration < 0.5 {
+                    trim_duration = 0.5;
+                }
+                let audio_duration = inspection.duration_secs.unwrap_or(6.0).clamp(0.5, 60.0);
+                self.sticker_draft = Some(crate::model::StickerDraft {
+                    source: inspection.source.clone(),
+                    preview: inspection.preview,
+                    kind: inspection.kind,
+                    width: inspection.width,
+                    height: inspection.height,
+                    duration_secs: inspection.duration_secs,
+                    trim_start: 0.0,
+                    trim_duration,
+                    audio_duration,
+                    use_full_video: false,
+                    no_loop: false,
+                    has_audio: inspection.has_audio,
+                    include_audio: inspection.has_audio,
+                    transparent: inspection.transparent,
+                    crop: crate::model::StickerCrop::centered(inspection.width, inspection.height),
+                    keep_transparent: inspection.transparent,
+                    emojis: String::new(),
+                    converting: false,
+                    error: None,
+                    created: None,
+                });
+                if live {
+                    self.picker = None;
+                    self.dialog = Some(Dialog::StickerMaker);
+                }
+            }
+            Event::StickerCreated(result) => {
+                if let Some(draft) = self.sticker_draft.as_mut() {
+                    draft.converting = false;
+                    match result {
+                        Ok((path, animated, bytes, audio_path)) => {
+                            draft.error = None;
+                            draft.created = Some(crate::model::CreatedSticker {
+                                path,
+                                animated,
+                                bytes,
+                                audio_path,
+                            });
+                        }
+                        Err(error) => {
+                            draft.error = Some(error);
+                        }
+                    }
                 }
             }
             Event::PicturePreviewReady { target, image } => {
@@ -11182,7 +11248,10 @@ impl App {
                     }
                     self.picker_focus = tab == PickerTab::Emoji;
                     if tab == PickerTab::Emoji {
-                        crate::ui::picker::prewarm(ctx, &self.settings.recent_emoji);
+                        crate::emoji::prewarm(
+                            ctx,
+                            crate::ui::picker::first_page(&self.settings.recent_emoji),
+                        );
                     }
                     self.emoji_selected = 0;
                     self.emoji_jump = None;
@@ -11249,7 +11318,7 @@ impl App {
                     .iter()
                     .map(|(emoji, _)| emoji.clone())
                     .collect();
-                crate::ui::picker::prewarm(ctx, &frequent);
+                crate::emoji::prewarm(ctx, crate::ui::picker::first_page(&frequent));
                 self.picker_search.clear();
                 self.picker_focus = true;
                 self.emoji_selected = 0;
@@ -11369,6 +11438,59 @@ impl App {
             }
             Action::PickStickerPicture => {
                 self.backend.send(Command::PickStickerPicture);
+            }
+            Action::OpenStickerMaker => {
+                self.sticker_draft = None;
+                self.dialog = Some(Dialog::StickerMaker);
+            }
+            Action::PickStickerSource(kind) => {
+                self.backend.send(Command::PickStickerSource(kind));
+            }
+            Action::CreateSticker => {
+                let cmd = self.sticker_draft.as_mut().and_then(|draft| {
+                    if draft.converting {
+                        return None;
+                    }
+                    draft.converting = true;
+                    draft.error = None;
+                    draft.created = None;
+                    Some(Command::CreateSticker {
+                        source: draft.source.clone(),
+                        kind: draft.kind,
+                        crop: draft.crop,
+                        transparent: draft.transparent && draft.keep_transparent,
+                        trim_start: draft.trim_start,
+                        trim_duration: draft.trim_duration,
+                        audio_duration: draft.audio_duration,
+                        include_audio: draft.include_audio && draft.has_audio,
+                        emojis: crate::sticker_meta::clean_emojis(&draft.emojis),
+                    })
+                });
+                if let Some(cmd) = cmd {
+                    self.backend.send(cmd);
+                }
+            }
+            Action::SendCreatedSticker(path) => {
+                if let Some(chat) = self.open_chat.clone() {
+                    let quoting = self.reply_to.take();
+                    self.backend.send(Command::SendSticker {
+                        chat,
+                        path,
+                        quoting,
+                    });
+                    self.dialog = None;
+                }
+            }
+            Action::SaveCreatedSticker(path) => {
+                self.backend.send(Command::SaveSticker { path });
+                self.dialog = None;
+            }
+            Action::PlayStickerAudio { message, path } => {
+                self.video.stop();
+                self.player.set_speed(1.0);
+                if let Err(error) = self.player.toggle(&message, &path) {
+                    self.toast_error(error);
+                }
             }
             Action::MakeSticker { send } => {
                 if let Some(draft) = self.sticker_draft.take() {
@@ -26403,8 +26525,8 @@ mod tests {
             ),
             (Some(crate::model::PinDuration::Days7), "Pinned for 7 days"),
             (
-                Some(crate::model::PinDuration::Always),
-                "Pinned until someone unpins it",
+                Some(crate::model::PinDuration::Days30),
+                "Pinned for 30 days",
             ),
             (None, "Pin removed"),
         ] {
@@ -30832,12 +30954,25 @@ mod tests {
                     _ => {
                         app.sticker_draft = Some(crate::model::StickerDraft {
                             source: PathBuf::from("synthetic-sticker.png"),
+                            preview: PathBuf::from("synthetic-sticker.png"),
+                            kind: crate::model::StickerSourceKind::Static,
                             width: 1,
                             height: 1,
+                            duration_secs: None,
+                            trim_start: 0.0,
+                            trim_duration: 6.0,
+                            audio_duration: 6.0,
+                            use_full_video: false,
+                            no_loop: false,
+                            has_audio: false,
+                            include_audio: false,
                             transparent: false,
                             crop: crate::model::StickerCrop::centered(1, 1),
                             keep_transparent: false,
                             emojis: String::new(),
+                            converting: false,
+                            error: None,
+                            created: None,
                         });
                         Action::MakeSticker { send: true }
                     }

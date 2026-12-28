@@ -1701,16 +1701,163 @@ fn sticker_pack(app: &mut App, ui: &mut egui::Ui) {
 /// Height of the sticker maker's picture area.
 const MAKER_VIEW: f32 = 300.0;
 
-/// Crops a chosen picture into a sticker: drag the square to move it, use the
-/// slider to size it, and tag it with emojis before adding or sending it.
+/// Crops a chosen picture or video into a sticker.
 fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     title(ui, app, &crate::i18n::gettext(locale, "Make a sticker"));
+
+    let active_kind = app.sticker_draft.as_ref().map(|d| d.kind);
+    ui.horizontal(|ui| {
+        if theme::soft_button(
+            ui,
+            &palette,
+            Some(Icon::Image),
+            &crate::i18n::gettext(locale, "Picture"),
+            active_kind == Some(crate::model::StickerSourceKind::Static),
+        )
+        .clicked()
+        {
+            app.actions.push(Action::PickStickerSource(
+                crate::model::StickerSourceKind::Static,
+            ));
+        }
+        if theme::soft_button(
+            ui,
+            &palette,
+            Some(Icon::Play),
+            &crate::i18n::gettext(locale, "Video / audio"),
+            active_kind == Some(crate::model::StickerSourceKind::Video),
+        )
+        .clicked()
+        {
+            app.actions.push(Action::PickStickerSource(
+                crate::model::StickerSourceKind::Video,
+            ));
+        }
+    });
+    ui.add_space(8.0);
+
     let Some(mut draft) = app.sticker_draft.clone() else {
+        theme::paragraph(
+            ui,
+            crate::i18n::gettext(
+                locale,
+                "Choose a picture, or a video to make a sticker with sound.",
+            ),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+        ui.add_space(8.0);
         cancel_row(app, ui);
         return;
     };
+
+    if let Some(created) = draft.created.clone() {
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 220.0), Sense::hover());
+        if ui.is_rect_visible(area) {
+            ui.painter()
+                .rect_filled(area, CornerRadius::same(theme::RADIUS), palette.surface);
+            let preview_rect = egui::Rect::from_center_size(area.center(), vec2(200.0, 200.0));
+            if created.animated {
+                match crate::animation::frame(ui, &created.path, preview_rect, app.window_focused) {
+                    crate::animation::Frame::Ready(texture) => {
+                        ui.painter().image(
+                            texture.id(),
+                            preview_rect,
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                    _ => {
+                        theme::paint_icon(ui, Icon::Sticker, preview_rect, 40.0, palette.secondary);
+                    }
+                }
+            } else {
+                super::widgets::file_image(ui, &created.path)
+                    .fit_to_exact_size(preview_rect.size())
+                    .paint_at(ui, preview_rect);
+            }
+        }
+        ui.add_space(6.0);
+        let kind_label = if created.animated {
+            crate::i18n::gettext(locale, "Animated")
+        } else {
+            crate::i18n::gettext(locale, "Static")
+        };
+        let kb = format!("{:.0}", (created.bytes as f64 / 1024.0).max(1.0));
+        let summary = if created.audio_path.is_some() {
+            crate::i18n::gettext(locale, "Sticker ready · 512x512 · {kind} · audio · {kb} KB")
+                .replace("{kind}", &kind_label)
+                .replace("{kb}", &kb)
+        } else {
+            crate::i18n::gettext(locale, "Sticker ready · 512x512 · {kind} · {kb} KB")
+                .replace("{kind}", &kind_label)
+                .replace("{kb}", &kb)
+        };
+        theme::text(ui, summary, theme::medium(12.5), palette.secondary);
+        if let Some(audio_path) = &created.audio_path {
+            let preview_id = "sticker-maker-preview";
+            let playing = app.player.status(preview_id).state == crate::audio::State::Playing;
+            let label = if playing {
+                crate::i18n::gettext(locale, "Stop sound")
+            } else {
+                crate::i18n::gettext(locale, "Play sound")
+            };
+            if theme::soft_button(
+                ui,
+                &palette,
+                Some(if playing { Icon::Pause } else { Icon::Play }),
+                &label,
+                playing,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::PlayStickerAudio {
+                    message: preview_id.to_owned(),
+                    path: audio_path.clone(),
+                });
+            }
+        }
+        ui.add_space(10.0);
+        let can_send = app.open_chat.is_some();
+        ui.horizontal(|ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+                if can_send
+                    && theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Send"), true)
+                        .clicked()
+                {
+                    app.actions
+                        .push(Action::SendCreatedSticker(created.path.clone()));
+                }
+                if theme::pill_button(
+                    ui,
+                    &palette,
+                    &crate::i18n::gettext(locale, "Save"),
+                    !can_send,
+                )
+                .clicked()
+                {
+                    app.actions
+                        .push(Action::SaveCreatedSticker(created.path.clone()));
+                }
+                if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Back"), false)
+                    .clicked()
+                    && let Some(d) = app.sticker_draft.as_mut()
+                {
+                    d.created = None;
+                    d.error = None;
+                }
+                if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
+                    .clicked()
+                {
+                    app.actions.push(Action::CloseDialog);
+                }
+            });
+        });
+        return;
+    }
+
     let (area, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), MAKER_VIEW), Sense::drag());
     let scale = (area.width() / draft.width as f32).min(area.height() / draft.height as f32);
@@ -1730,14 +1877,13 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     if ui.is_rect_visible(area) {
         ui.painter()
             .rect_filled(area, CornerRadius::same(theme::RADIUS), palette.surface);
-        super::widgets::file_image(ui, &draft.source)
+        super::widgets::file_image(ui, &draft.preview)
             .fit_to_exact_size(picture.size())
             .paint_at(ui, picture);
         let crop = egui::Rect::from_min_size(
             picture.min + vec2(draft.crop.x as f32, draft.crop.y as f32) * scale,
             egui::Vec2::splat(draft.crop.side as f32 * scale),
         );
-        // Dim what the sticker leaves out.
         let shade = palette.shadow.gamma_multiply(1.6);
         for outside in [
             egui::Rect::from_min_max(picture.min, pos2(picture.max.x, crop.min.y)),
@@ -1762,8 +1908,8 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             egui::StrokeKind::Inside,
         );
     }
-    let response = response.on_hover_cursor(egui::CursorIcon::Grab);
-    let _ = response;
+    let _ = response.on_hover_cursor(egui::CursorIcon::Grab);
+
     let largest = draft.width.min(draft.height).max(1);
     let smallest = (largest / 8).max(1);
     let mut side = draft.crop.side;
@@ -1780,6 +1926,77 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     if side != draft.crop.side {
         draft.crop = draft.crop.resized(side, draft.width, draft.height);
     }
+
+    if draft.kind == crate::model::StickerSourceKind::Video
+        && let Some(duration) = draft.duration_secs
+    {
+        ui.add_space(4.0);
+        let max_start = (duration - 0.5).max(0.0);
+        ui.horizontal(|ui| {
+            theme::text(
+                ui,
+                crate::i18n::gettext(locale, "Start"),
+                theme::regular(13.0),
+                palette.secondary,
+            );
+            ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+            ui.add(
+                egui::Slider::new(&mut draft.trim_start, 0.0..=max_start)
+                    .suffix(" s")
+                    .clamping(egui::SliderClamping::Always),
+            );
+        });
+        let max_len = if draft.include_audio && draft.has_audio {
+            60.0f32.min(duration)
+        } else {
+            6.0f32.min(duration)
+        };
+        ui.horizontal(|ui| {
+            theme::text(
+                ui,
+                crate::i18n::gettext(locale, "Length"),
+                theme::regular(13.0),
+                palette.secondary,
+            );
+            ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+            ui.add(
+                egui::Slider::new(&mut draft.trim_duration, 0.5..=max_len)
+                    .suffix(" s")
+                    .clamping(egui::SliderClamping::Always),
+            );
+        });
+        if draft.has_audio {
+            ui.horizontal(|ui| {
+                super::widgets::switch(ui, &mut draft.include_audio);
+                theme::text(
+                    ui,
+                    crate::i18n::gettext(locale, "Include sound"),
+                    theme::regular(13.0),
+                    palette.text,
+                );
+            });
+            if draft.include_audio {
+                ui.horizontal(|ui| {
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(locale, "Sound length"),
+                        theme::regular(13.0),
+                        palette.secondary,
+                    );
+                    ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+                    ui.add(
+                        egui::Slider::new(
+                            &mut draft.audio_duration,
+                            0.5..=60.0f32.min(duration.max(0.5)),
+                        )
+                        .suffix(" s")
+                        .clamping(egui::SliderClamping::Always),
+                    );
+                });
+            }
+        }
+    }
+
     if draft.transparent {
         ui.horizontal(|ui| {
             super::widgets::switch(ui, &mut draft.keep_transparent);
@@ -1791,6 +2008,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             );
         });
     }
+
     Frame::new()
         .fill(palette.surface)
         .corner_radius(CornerRadius::same(theme::RADIUS))
@@ -1814,26 +2032,24 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             )
             .bidi_hint(&hint);
         });
+
+    if let Some(error) = &draft.error {
+        ui.add_space(4.0);
+        theme::text(ui, error.clone(), theme::regular(12.0), palette.danger);
+    }
+
+    let converting = draft.converting;
     app.sticker_draft = Some(draft);
     ui.add_space(10.0);
-    let can_send = app.open_chat.is_some();
     ui.horizontal(|ui| {
         ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
-            if can_send
-                && theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Send"), true)
-                    .clicked()
-            {
-                app.actions.push(Action::MakeSticker { send: true });
-            }
-            if theme::pill_button(
-                ui,
-                &palette,
-                &crate::i18n::gettext(locale, "Add to favorites"),
-                !can_send,
-            )
-            .clicked()
-            {
-                app.actions.push(Action::MakeSticker { send: false });
+            let label = if converting {
+                crate::i18n::gettext(locale, "Creating…")
+            } else {
+                crate::i18n::gettext(locale, "Create sticker")
+            };
+            if theme::pill_button(ui, &palette, &label, !converting).clicked() && !converting {
+                app.actions.push(Action::CreateSticker);
             }
             if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
                 .clicked()

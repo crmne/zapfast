@@ -1009,6 +1009,29 @@ pub enum Command {
     StickerPicturePicked {
         result: Result<(PathBuf, u32, u32, bool), String>,
     },
+    /// Opens a file dialog filtered for static, animated, or video stickers.
+    PickStickerSource(crate::model::StickerSourceKind),
+    /// Inspects a local file and opens the sticker maker with it.
+    InspectStickerSource {
+        path: PathBuf,
+        kind: crate::model::StickerSourceKind,
+    },
+    /// Internal result of picking/inspecting a sticker source file.
+    StickerSourcePicked(Result<crate::model::StickerSourceInspection, String>),
+    /// Converts the drafted media into a 512x512 WebP sticker.
+    CreateSticker {
+        source: PathBuf,
+        kind: crate::model::StickerSourceKind,
+        crop: crate::model::StickerCrop,
+        transparent: bool,
+        trim_start: f32,
+        trim_duration: f32,
+        audio_duration: f32,
+        include_audio: bool,
+        emojis: Vec<String>,
+    },
+    /// Internal result of `CreateSticker`.
+    StickerCreated(Result<(PathBuf, bool, usize, Option<PathBuf>), String>),
     /// Makes a sticker from a picture, then adds it to favorites or, with a
     /// chat, sends it there.
     MakeSticker {
@@ -1745,6 +1768,10 @@ pub enum Event {
         height: u32,
         transparent: bool,
     },
+    /// Inspected static/animated/video source ready in the sticker creator.
+    StickerSourceReady(crate::model::StickerSourceInspection),
+    /// Created 512x512 WebP sticker ready to preview and add/send.
+    StickerCreated(Result<(PathBuf, bool, usize, Option<PathBuf>), String>),
     /// Bounded preview pixels; only the UI uploads the texture.
     PicturePreviewReady {
         target: crate::app::AttachmentId,

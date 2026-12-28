@@ -240,7 +240,7 @@ the rail, or press Escape, to go back to the chats.
 
 You can pin a message for everyone in the chat. Choose **Pin message** in a
 message's menu and pick how long it stays pinned: **24 hours**, **7 days**, or
-**Always**, until someone unpins it. A chat holds three pins at a time, and ZapFast refuses a fourth
+**30 days**. A chat holds three pins at a time, and ZapFast refuses a fourth
 instead of quietly replacing one. A line under the chat's header shows the
 newest pin, with a small bar at its left marking how many pins there are and
 which one is shown. Click the line to open that message; the line then moves on
@@ -313,13 +313,16 @@ sticker, named by the sticker's content, so the same picture is added once
 however many chats it came from. Deleting a pack removes its copies and leaves
 your favorites and other packs alone.
 
-To make a sticker from a picture, click **Make a sticker from a picture…**
-under **+** and choose a PNG, JPEG, WebP, or GIF. Drag the square to choose
-the part you want and use **Size** to resize it. A picture with a transparent
-background keeps it unless you turn that off, and then the background becomes
-white. Type the emojis that describe it, for search here and for WhatsApp's
-sticker suggestions, then **Send** it to the open chat or **Add to favorites**.
-The sticker is a 512 × 512 WebP under WhatsApp's 100 KB limit.
+To make a sticker, click **Make a sticker…** under **+** and choose a
+picture (PNG, JPEG, WebP, or GIF) or a video. Drag the square to choose the
+part you want and use **Size** to resize it. For a video, choose the start and
+length, and turn **Include sound** on to keep its audio as a sound sticker. A
+picture with a transparent background keeps it unless you turn that off, and
+then the background becomes white. Type the emojis that describe it, for
+search here and for WhatsApp's sticker suggestions, then click **Create
+sticker** and **Send** it to the open chat or **Save** it to favorites. Still
+stickers are 512 x 512 WebP files under WhatsApp's 100 KB limit; animated and
+sound stickers are limited to 500 KB.
 
 ## Attachments
 
@@ -640,8 +643,7 @@ GIFs and animated stickers play inside their message. One larger than 4096
 pixels on a side, or that needs more than 64 MiB to decode, does not play. A
 GIF sent as a video in a codec other than H.264 plays through `ffmpeg` when it
 is installed, and only from an MP4, MOV, 3GP, WebM, or Matroska file; ZapFast
-lets `ffmpeg` read that local file and nothing else. On Windows, `ffmpeg` runs
-without opening a console window.
+lets `ffmpeg` read that local file and nothing else.
 
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
@@ -665,8 +667,7 @@ empty space around the picture, at any zoom, or Escape, closes the viewer. It al
 when its chat is removed, becomes locked outside the unlocked folder, or when
 you close the locked folder. **Save as…** in a downloaded attachment's
 right-click menu keeps a copy wherever you choose: it starts in your
-Downloads folder, then in the folder you last saved to. On Windows, a name you
-type without an extension gets the attachment's own. A document keeps the
+Downloads folder, then in the folder you last saved to. A document keeps the
 name it was sent with. Anything else is offered a name with its kind and the
 time it was sent, such as `WhatsApp Audio 2026-08-06 at 20.07.49.ogg`, so saved
 files of one kind sort by date. One whose send time is unknown keeps the name

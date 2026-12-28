@@ -1556,8 +1556,25 @@ impl Worker {
 fn prepare_sticker(source: &Path, file: &Path, saved: &Path) -> Result<PreparedSticker, String> {
     let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
     // A favorite carries its sound; an identical picture from a pack or
-    // Recent stays silent.
-    let sound = super::super::sticker_store::sound_for(source, saved, &bytes)?;
+    // Recent stays silent. A sticker made with audio keeps its sound in a
+    // sidecar next to the file.
+    let sound = match super::super::sticker_store::sound_for(source, saved, &bytes)? {
+        Some(sound) => Some(sound),
+        None => {
+            let sidecar = super::super::sticker_maker::audio_sidecar(source);
+            match std::fs::read(&sidecar) {
+                Ok(audio) if !audio.is_empty() => {
+                    let seconds = super::super::sticker_maker::ogg_opus_duration_secs(&audio);
+                    Some(super::super::sticker_store::SavedSound {
+                        bytes: audio,
+                        mime: "audio/ogg; codecs=opus".to_owned(),
+                        seconds: Some(seconds),
+                    })
+                }
+                _ => None,
+            }
+        }
+    };
     let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
         .map_err(|error| error.to_string())?;
     let animated = decoder.has_animation();
