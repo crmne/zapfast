@@ -19,6 +19,16 @@ fn ffmpeg_command() -> std::process::Command {
     cmd
 }
 
+fn ffmpeg_format(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "m4v" | "mov" | "3gp" | "3gpp" | "quicktime" | "x-m4v" => Some("mov"),
+        "webm" | "mkv" | "x-matroska" => Some("matroska"),
+        "avi" => Some("avi"),
+        _ => None,
+    }
+}
+
 fn ensure_ffmpeg() -> Result<(), String> {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let ok = *OK.get_or_init(|| {
@@ -188,11 +198,24 @@ fn inspect_video(source: &Path, cache_dir: &Path) -> Result<StickerSourceInspect
     if ensure_ffmpeg().is_ok() {
         let (probed_duration, has_audio) = probe_video_info_ffmpeg(source);
         let duration = probed_duration.unwrap_or(6.0).max(0.5);
-        let status = ffmpeg_command()
-            .args(["-y", "-v", "error", "-ss", "0", "-i"])
+        let mut cmd = ffmpeg_command();
+        cmd.args([
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            "0",
+            "-protocol_whitelist",
+            "file",
+        ]);
+        if let Some(format) = ffmpeg_format(source) {
+            cmd.args(["-f", format]);
+        }
+        cmd.args(["-i"])
             .arg(source)
             .args(["-frames:v", "1", "-f", "image2"])
-            .arg(&preview_path)
+            .arg(&preview_path);
+        let status = cmd
             .status()
             .map_err(|error| format!("Error running ffmpeg: {error}"))?;
         if status.success() && preview_path.is_file() {
@@ -239,7 +262,13 @@ fn inspect_video(source: &Path, cache_dir: &Path) -> Result<StickerSourceInspect
 }
 
 fn probe_video_info_ffmpeg(source: &Path) -> (Option<f32>, bool) {
-    let Ok(out) = ffmpeg_command().arg("-i").arg(source).output() else {
+    let mut cmd = ffmpeg_command();
+    cmd.args(["-v", "error", "-protocol_whitelist", "file"]);
+    if let Some(format) = ffmpeg_format(source) {
+        cmd.args(["-f", format]);
+    }
+    cmd.arg("-i").arg(source);
+    let Ok(out) = cmd.output() else {
         return (None, false);
     };
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -414,31 +443,34 @@ fn extract_video_audio(
     let (fast, fine) = hybrid_seek_args(trim_start);
     let duration = audio_duration.clamp(0.5, MAX_STICKER_AUDIO_SECS);
     let bitrate = if duration > 15.0 { "48k" } else { "64k" };
-    let output = ffmpeg_command()
-        .args(["-v", "error", "-ss", &fast, "-i"])
-        .arg(source)
-        .args([
-            "-ss",
-            &fine,
-            "-t",
-            &format!("{duration:.3}"),
-            "-vn",
-            "-map",
-            "0:a:0",
-            "-af",
-            "asetpts=PTS-STARTPTS",
-            "-c:a",
-            "libopus",
-            "-b:a",
-            bitrate,
-            "-ac",
-            "1",
-            "-ar",
-            "48000",
-            "-f",
-            "ogg",
-            "pipe:1",
-        ])
+    let mut cmd = ffmpeg_command();
+    cmd.args(["-v", "error", "-protocol_whitelist", "file"]);
+    if let Some(format) = ffmpeg_format(source) {
+        cmd.args(["-f", format]);
+    }
+    cmd.args(["-ss", &fast, "-i"]).arg(source).args([
+        "-ss",
+        &fine,
+        "-t",
+        &format!("{duration:.3}"),
+        "-vn",
+        "-map",
+        "0:a:0",
+        "-af",
+        "asetpts=PTS-STARTPTS",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        bitrate,
+        "-ac",
+        "1",
+        "-ar",
+        "48000",
+        "-f",
+        "ogg",
+        "pipe:1",
+    ]);
+    let output = cmd
         .output()
         .map_err(|error| format!("Failed to extract audio with ffmpeg: {error}"))?;
     if !output.status.success() || output.stdout.is_empty() {
@@ -699,6 +731,10 @@ fn encode_video_webp_pass(
         cmd.args(["-y", "-v", "error"]);
         if use_hwaccel {
             cmd.args(["-hwaccel", "auto"]);
+        }
+        cmd.args(["-protocol_whitelist", "file"]);
+        if let Some(format) = ffmpeg_format(source) {
+            cmd.args(["-f", format]);
         }
         cmd.args(["-ss", fast, "-i"])
             .arg(source)
