@@ -386,8 +386,9 @@ document instead, or is not sent at all if **View once** is on. **Send as
 document** always sends the original file.
 
 Some apps save a JPEG, PNG or WebP picture with a name that ends in `.heic`.
-ZapFast sends such a file as a photo, but as it is, with any metadata in it,
-such as the place where it was taken.
+ZapFast sends such a file as a photo. A JPEG goes as it is, with any metadata in
+it, such as the place where it was taken. A PNG or WebP picture is encoded again
+without its metadata: to a PNG when any part is see-through, or a JPEG otherwise.
 
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
