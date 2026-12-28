@@ -9721,6 +9721,14 @@ impl Worker {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Save attachment"))
                         .set_file_name(&name);
+                    // The Windows dialog adds a type's extension to a name typed
+                    // without one, and asks about replacing the file it ends
+                    // up with. Without a type it keeps the bare name.
+                    if cfg!(windows)
+                        && let Some((label, extension)) = save_dialog_type(&name)
+                    {
+                        dialog = dialog.add_filter(label, &[extension]);
+                    }
                     if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
                         dialog = dialog.set_directory(start);
                     }
@@ -15628,6 +15636,15 @@ fn save_dialog_dir(remembered: Option<PathBuf>) -> Option<PathBuf> {
     })
 }
 
+/// The file type a save dialog offers for `name`: its label and extension.
+/// The sender picks the name, so an extension that could mean something to the
+/// dialog's `*.jpg;*.png` patterns gives no type.
+fn save_dialog_type(name: &str) -> Option<(String, String)> {
+    let extension = Path::new(name).extension()?.to_str()?;
+    (!extension.is_empty() && extension.chars().all(char::is_alphanumeric))
+        .then(|| (format!("*.{extension}"), extension.to_owned()))
+}
+
 /// Whether `dir` belongs to the document portal, which stands in for the
 /// folder the person chose when the Flatpak cannot see it. It holds that one
 /// file, so a dialog opened there would show nothing else.
@@ -19178,6 +19195,16 @@ mod tests {
         let other = root.path().join("other.pdf");
         copy_unless_same_file(&source, &other).unwrap();
         assert_eq!(std::fs::read(&other).unwrap(), b"synthetic");
+    }
+
+    #[test]
+    fn a_save_dialog_offers_the_type_of_the_attachment() {
+        let offered = |label: &str, extension: &str| Some((label.into(), extension.into()));
+        assert_eq!(save_dialog_type("photo.jpg"), offered("*.jpg", "jpg"));
+        assert_eq!(save_dialog_type("Notes v1.2.PDF"), offered("*.PDF", "PDF"));
+        for name in ["README", ".profile", "photo.", "photo.jpg;*", "photo.*", ""] {
+            assert_eq!(save_dialog_type(name), None, "{name}");
+        }
     }
 
     /// A save dialog reopens where the last one settled, not in Downloads (#1435).

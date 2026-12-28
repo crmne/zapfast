@@ -665,7 +665,8 @@ empty space around the picture, at any zoom, or Escape, closes the viewer. It al
 when its chat is removed, becomes locked outside the unlocked folder, or when
 you close the locked folder. **Save as…** in a downloaded attachment's
 right-click menu keeps a copy wherever you choose: it starts in your
-Downloads folder, then in the folder you last saved to. A document keeps the
+Downloads folder, then in the folder you last saved to. On Windows, a name you
+type without an extension gets the attachment's own. A document keeps the
 name it was sent with. Anything else is offered a name with its kind and the
 time it was sent, such as `WhatsApp Audio 2026-08-06 at 20.07.49.ogg`, so saved
 files of one kind sort by date. One whose send time is unknown keeps the name
