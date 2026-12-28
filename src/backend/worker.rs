@@ -2447,6 +2447,8 @@ struct AlbumCleanup {
     dispatched: bool,
     #[serde(default)]
     recover: bool,
+    #[serde(default)]
+    running: bool,
 }
 
 enum AlbumRowDiscard {
@@ -11182,6 +11184,8 @@ impl Worker {
                     self.settle_album_journal_entry(&id);
                 } else if persisted {
                     self.settle_album_journal_entry(&id);
+                } else {
+                    self.mark_album_journal_recover(&id);
                 }
                 self.emit_message(&chat, &id);
                 self.emit_chat(&chat);
@@ -12385,6 +12389,7 @@ impl Worker {
                             mark_failed: false,
                             dispatched: false,
                             recover: false,
+                            running: false,
                         })
                         .collect();
                     let staging_ids: Vec<String> =
@@ -12513,6 +12518,7 @@ impl Worker {
                             mark_failed: false,
                             dispatched: false,
                             recover: false,
+                            running: false,
                         });
                     }
                 }
@@ -12621,6 +12627,9 @@ impl Worker {
     fn retry_pending_album_cleanup(&mut self) {
         if !self.pending_album_cleanup_loaded {
             self.load_pending_album_cleanup();
+            if self.pending_album_cleanup_loaded {
+                self.recover_dispatched_album_jobs();
+            }
         }
         if !self.pending_album_cleanup_loaded {
             return;
@@ -12692,6 +12701,39 @@ impl Worker {
         }
     }
 
+    fn mark_album_journal_recover(&mut self, id: &str) {
+        let mut changed = false;
+        for entry in &mut self.pending_album_cleanup {
+            if !entry.mark_failed && entry.dispatched && entry.id == id {
+                entry.dispatched = false;
+                entry.recover = true;
+                entry.running = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.write_pending_album_cleanup();
+        }
+    }
+
+    fn mark_album_journal_running(&mut self, id: &str) {
+        let mut changed = false;
+        for entry in &mut self.pending_album_cleanup {
+            if !entry.mark_failed
+                && !entry.recover
+                && entry.dispatched
+                && !entry.running
+                && entry.id == id
+            {
+                entry.running = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.write_pending_album_cleanup();
+        }
+    }
+
     /// Removes a dispatched album child from the journal once its send result
     /// is known, so the journal only retains unfinished album commitments.
     fn settle_album_journal_entry(&mut self, id: &str) {
@@ -12752,8 +12794,31 @@ impl Worker {
             }
             if entry.dispatched {
                 entry.dispatched = false;
-                entry.recover = true;
                 changed = true;
+                if entry.running {
+                    entry.running = false;
+                    entry.recover = true;
+                } else {
+                    let canonical = self.canonical_str(&entry.chat);
+                    entry.chat = canonical.clone();
+                    match self.archive.set_status(
+                        &canonical,
+                        &entry.id,
+                        Delivery::Failed,
+                        crate::util::now(),
+                    ) {
+                        Ok(_) => {
+                            self.emit_message(&canonical, &entry.id);
+                            self.emit_chat(&canonical);
+                            continue;
+                        }
+                        Err(_) => {
+                            entry.mark_failed = true;
+                            remaining.push(entry);
+                            continue;
+                        }
+                    }
+                }
             }
             if entry.recover {
                 if self.reconcile_interrupted_album_entry(&mut entry) {
@@ -12796,6 +12861,7 @@ impl Worker {
             mark_failed: true,
             dispatched: false,
             recover: false,
+            running: false,
         });
         self.write_pending_album_cleanup();
     }
@@ -12904,6 +12970,7 @@ impl Worker {
             let chat = self.canonical_str(&job.chat);
             if self.forward_writable(&chat) {
                 job.chat = chat;
+                self.mark_album_journal_running(&id);
                 return Some((id, job));
             }
             // Never sent, so never acked.
@@ -27514,6 +27581,7 @@ mod tests {
             mark_failed: false,
             dispatched: false,
             recover: false,
+            running: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27558,6 +27626,7 @@ mod tests {
             mark_failed: false,
             dispatched: true,
             recover: false,
+            running: true,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27569,7 +27638,43 @@ mod tests {
         assert_eq!(
             row.status,
             Delivery::Sent,
-            "a dispatched child left Pending is reconciled as Sent, not deleted or resent"
+            "the running child left Pending is reconciled as Sent, not deleted or resent"
+        );
+        assert!(worker.pending_album_cleanup.is_empty());
+    }
+
+    #[test]
+    fn startup_marks_a_queued_album_child_failed() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "15550009982@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Destination").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(chat, "queued-child", 300, true),
+                None,
+            )
+            .unwrap();
+        worker.pending_album_cleanup.push(AlbumCleanup {
+            chat: chat.into(),
+            id: "queued-child".into(),
+            activity: Some(50),
+            mark_failed: false,
+            dispatched: true,
+            recover: false,
+            running: false,
+        });
+        assert!(worker.write_pending_album_cleanup());
+        worker.recover_dispatched_album_jobs();
+        assert_eq!(
+            worker
+                .archive
+                .message(chat, "queued-child")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Failed,
+            "a queued child never started is failed, not marked Sent"
         );
         assert!(worker.pending_album_cleanup.is_empty());
     }
@@ -27593,6 +27698,7 @@ mod tests {
             mark_failed: false,
             dispatched: true,
             recover: false,
+            running: true,
         });
         assert!(worker.write_pending_album_cleanup());
         worker
@@ -27693,6 +27799,7 @@ mod tests {
             mark_failed: false,
             dispatched: false,
             recover: false,
+            running: false,
         });
         for trigger in ["insert", "update"] {
             worker.archive.execute_for_tests(&format!(
@@ -27766,6 +27873,7 @@ mod tests {
             mark_failed: false,
             dispatched: false,
             recover: false,
+            running: false,
         });
         assert!(worker.write_pending_album_cleanup());
 
