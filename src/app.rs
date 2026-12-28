@@ -11520,6 +11520,9 @@ impl App {
             }
             Action::CreateSticker => {
                 let generation = self.sticker_create_generation.wrapping_add(1);
+                // A source pick may still be inspecting; invalidate it so its
+                // late result cannot replace this draft's finished sticker.
+                let invalidate_pick = self.sticker_draft.as_ref().is_some_and(|d| !d.converting);
                 let cmd = self.sticker_draft.as_mut().and_then(|draft| {
                     if draft.converting {
                         return None;
@@ -11542,6 +11545,9 @@ impl App {
                     })
                 });
                 if let Some(cmd) = cmd {
+                    if invalidate_pick {
+                        self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                    }
                     self.sticker_create_generation = generation;
                     self.backend.send(cmd);
                 }
