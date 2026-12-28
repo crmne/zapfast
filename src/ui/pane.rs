@@ -5,11 +5,12 @@
 
 use std::ops::Range;
 
-use egui::{Align, Align2, Frame, Key, Layout, Margin, Modifiers, Rect, Sense, Stroke, Vec2};
+use egui::{Align, Align2, Frame, Key, Margin, Modifiers, Rect, Sense, Stroke, Vec2};
 use egui::{pos2, vec2};
 use jiff::civil::Date;
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::model::{Action, ChatKind, Message};
 use crate::theme::{self, Icon, Palette};
 use crate::util;
@@ -112,16 +113,24 @@ pub(super) fn docked(
     // is the reader's, so it comes back when the window widens again.
     ui.ctx()
         .data_mut(|data| data.remove::<egui::PanelState>(id));
-    let response = egui::Panel::right(id)
-        .resizable(true)
-        .default_size(wanted)
-        .size_range(min..=max)
-        .show_separator_line(false)
-        .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
-        .show(ui, |ui| contents(app, ui));
+    let response = if app.locale.rtl() {
+        egui::Panel::left(id)
+    } else {
+        egui::Panel::right(id)
+    }
+    .resizable(true)
+    .default_size(wanted)
+    .size_range(min..=max)
+    .show_separator_line(false)
+    .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
+    .show(ui, |ui| contents(app, ui));
     let rect = response.response.rect;
     ui.painter().vline(
-        rect.left(),
+        if app.locale.rtl() {
+            rect.right()
+        } else {
+            rect.left()
+        },
         rect.y_range(),
         Stroke::new(1.0, palette.outline),
     );
@@ -142,7 +151,14 @@ pub(super) fn overlay(
 ) {
     let palette = app.palette;
     let width = width.max(MIN_WIDTH).min(region.width());
-    let rect = Rect::from_min_max(pos2(region.right() - width, region.top()), region.max);
+    // Over the end of the conversation: its left when the interface is
+    // mirrored.
+    let rtl = app.locale.rtl();
+    let rect = if rtl {
+        Rect::from_min_max(region.min, pos2(region.left() + width, region.bottom()))
+    } else {
+        Rect::from_min_max(pos2(region.right() - width, region.top()), region.max)
+    };
     // Above the conversation's header too, which a vibrant window draws on
     // a layer of its own over the messages, so the header keeps its glass.
     egui::Area::new(egui::Id::unique(id))
@@ -154,7 +170,7 @@ pub(super) fn overlay(
             Frame::new()
                 .fill(palette.panel)
                 .shadow(egui::epaint::Shadow {
-                    offset: [-4, 0],
+                    offset: [if rtl { 4 } else { -4 }, 0],
                     blur: 16,
                     spread: 0,
                     color: palette.shadow,
@@ -165,7 +181,7 @@ pub(super) fn overlay(
                     contents(app, ui);
                 });
             ui.painter().vline(
-                rect.left(),
+                if rtl { rect.right() } else { rect.left() },
                 rect.y_range(),
                 Stroke::new(1.0, palette.outline),
             );
@@ -214,9 +230,10 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
         .show(ui, |ui| {
             let room = caption_header(ui, vec2(14.0, 8.0));
             // The title's row is the chat header's, so the two titles line up.
-            ui.horizontal(|ui| {
+            let rtl = super::mirror::rtl(ui.ctx());
+            super::mirror::horizontal(ui, rtl, |ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
+                ui.add_space(if rtl { room.right } else { room.left });
                 let close = crate::i18n::gettext(app.locale, "Close search");
                 if theme::icon_button(ui, Icon::X, 18.0, palette.secondary, palette.text, &close)
                     .tab_stop(Stop::ChatSearchClose)
@@ -364,6 +381,21 @@ fn search(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
                     let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
                     line.paint(ui, rect.min, palette.dim);
                 });
+                ui.add_space(8.0);
+                // An id of its own: one counted from the rows above would change
+                // as the list grows, and the keyboard would lose the button.
+                let fixed = egui::UiBuilder::new().scope_id(egui::Id::unique("chat-search-more"));
+                ui.scope_builder(fixed, |ui| {
+                    ui.vertical_centered(|ui| {
+                        let label = crate::i18n::gettext(app.locale, "Show older matches");
+                        if theme::soft_button(ui, &palette, None, &label, false)
+                            .tab_stop(Stop::ChatSearchMore)
+                            .clicked()
+                        {
+                            app.actions.push(Action::MoreChatHits);
+                        }
+                    });
+                });
             }
             ui.add_space(8.0);
         });
@@ -490,19 +522,20 @@ fn month_header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let month = app.chat_search_month;
     let current = util::today();
     let latest = (month.year(), month.month()) >= (current.year(), current.month());
-    ui.horizontal(|ui| {
+    let rtl = app.locale.rtl();
+    super::mirror::horizontal(ui, rtl, |ui| {
         theme::text(
             ui,
             util::month_heading(app.locale, month),
             theme::medium(14.5),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             // Nothing has been said in a month still to come.
             if !latest
                 && theme::icon_button(
                     ui,
-                    Icon::ChevronRight,
+                    super::mirror::icon(Icon::ChevronRight, rtl),
                     16.0,
                     palette.secondary,
                     palette.text,
@@ -514,7 +547,7 @@ fn month_header(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             }
             if theme::icon_button(
                 ui,
-                Icon::ChevronLeft,
+                super::mirror::icon(Icon::ChevronLeft, rtl),
                 16.0,
                 palette.secondary,
                 palette.text,
@@ -535,14 +568,16 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let head = 18.0;
     let height = head + 4.0 + CELL * 6.0;
     let (rect, _) = ui.allocate_exact_size(vec2(block, height), Sense::hover());
-    let left = rect.left();
     let top = rect.top() + head + 4.0;
+    // The week runs in the reading direction: Monday on the right, mirrored.
+    let rtl = app.locale.rtl();
+    let column = |day: usize| {
+        let day = if rtl { 6 - day } else { day };
+        rect.left() + CELL * day as f32 + CELL / 2.0
+    };
     for (offset, name) in util::weekday_headings(app.locale).iter().enumerate() {
-        ui.painter().text(
-            pos2(
-                left + CELL * offset as f32 + CELL / 2.0,
-                rect.top() + head / 2.0,
-            ),
+        ui.painter().bidi_text(
+            pos2(column(offset), rect.top() + head / 2.0),
             Align2::CENTER_CENTER,
             name,
             theme::regular(11.0),
@@ -558,7 +593,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         let index = lead + usize::try_from(day - 1).unwrap_or(0);
         let cell = Rect::from_center_size(
             pos2(
-                left + CELL * (index % 7) as f32 + CELL / 2.0,
+                column(index % 7),
                 top + CELL * (index / 7) as f32 + CELL / 2.0,
             ),
             Vec2::splat(CELL),
@@ -603,7 +638,7 @@ fn month_grid(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         } else {
             palette.text
         };
-        ui.painter().text(
+        ui.painter().bidi_text(
             cell.center(),
             Align2::CENTER_CENTER,
             day.to_string(),
@@ -653,7 +688,6 @@ fn hit_row(
     selected: bool,
     scroll_to: bool,
 ) -> bool {
-    let palette = app.palette;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     #[cfg(any(test, feature = "demo"))]
@@ -664,7 +698,33 @@ fn hit_row(
     }
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect.shrink(2.0), 6.0);
-    let stamp = util::chat_stamp(app.locale, hit.timestamp);
+    response.widget_info(|| {
+        let stamp = util::chat_stamp(app.locale, hit.timestamp);
+        let (line, who) = hit_line(app, hit, query);
+        let text = match &who {
+            Some(who) => format!("{stamp}, {who}: {line}"),
+            None => format!("{stamp}, {line}"),
+        };
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
+    });
+    // The list can hold many pages, so a row out of sight is put into words
+    // only when a screen reader asks for them, above.
+    if ui.is_rect_visible(rect) {
+        paint_hit(app, ui, hit, query, selected, rect, &response);
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        app.actions.push(Action::OpenMessage {
+            chat: hit.chat.clone(),
+            message: hit.id.clone(),
+        });
+        return true;
+    }
+    false
+}
+
+/// The line of a result the query matched, and who said it in a group.
+fn hit_line(app: &App, hit: &Message, query: &str) -> (String, Option<String>) {
     // The preview comes from the line the query matched: the archive searches
     // the whole text, so a hit on a later line would otherwise preview a first
     // line the query is nowhere in.
@@ -672,7 +732,6 @@ fn hit_row(
         .text_matching(query)
         .unwrap_or_else(|| hit.summary_in(app.locale));
     let line = app.preview_line(&line, hit);
-    let (snippet, found) = snippet(&line, query);
     let who = if hit.from_me {
         None
     } else if ChatKind::from_id(&hit.chat) == ChatKind::Group {
@@ -687,14 +746,25 @@ fn hit_row(
     } else {
         None
     };
-    response.widget_info(|| {
-        let text = match &who {
-            Some(who) => format!("{stamp}, {who}: {line}"),
-            None => format!("{stamp}, {line}"),
-        };
-        egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
-    });
-    if ui.is_rect_visible(rect) {
+    (line, who)
+}
+
+/// Paints one result inside `rect`.
+fn paint_hit(
+    app: &App,
+    ui: &mut egui::Ui,
+    hit: &Message,
+    query: &str,
+    selected: bool,
+    rect: Rect,
+    response: &egui::Response,
+) {
+    let palette = app.palette;
+    let stamp = util::chat_stamp(app.locale, hit.timestamp);
+    let (line, who) = hit_line(app, hit, query);
+    let (snippet, found) = snippet(&line, query);
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::mirrored(ui, rtl, |ui| {
         // Highlighted like a chat-list row; the cards keep hits apart, so
         // no rule runs between them.
         if selected {
@@ -704,7 +774,7 @@ fn hit_row(
         }
         let left = rect.left() + 16.0;
         let right = rect.right() - 16.0;
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(left, rect.top() + 10.0),
             Align2::LEFT_TOP,
             &stamp,
@@ -720,7 +790,7 @@ fn hit_row(
         } else if let Some(who) = &who {
             let name = widgets::line(
                 ui,
-                &format!("{who}: "),
+                &super::chats::sender_prefix(app.locale, who),
                 theme::regular(13.5),
                 palette.dim,
                 (right - x) * 0.5,
@@ -729,67 +799,58 @@ fn hit_row(
             name.paint(ui, pos2(x, line_y), palette.dim);
             x += name.size().x;
         }
-        paint_snippet(
-            ui,
-            pos2(x, line_y),
-            (right - x).max(0.0),
-            &snippet,
-            found,
-            &palette,
-        );
-    }
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        app.actions.push(Action::OpenMessage {
-            chat: hit.chat.clone(),
-            message: hit.id.clone(),
+        // The snippet's pieces keep their order, as one line.
+        super::mirror::unit(ui, || {
+            paint_snippet(
+                ui,
+                pos2(x, line_y),
+                (right - x).max(0.0),
+                &snippet,
+                &found,
+                &palette,
+            );
         });
-        return true;
-    }
-    false
+    });
 }
 
-/// The part of `line` a one-line preview shows, and where `query` sits in
-/// it. A match deep in a long line keeps a little context before it behind
-/// an ellipsis, so it is not cut off at the end.
-fn snippet(line: &str, query: &str) -> (String, Option<Range<usize>>) {
-    let Some(found) = find_ignoring_case(line, query) else {
-        return (line.to_owned(), None);
+/// The part of `line` a one-line preview shows, and where the words of
+/// `query` sit in it. A match deep in a long line keeps a little context
+/// before it behind an ellipsis, so it is not cut off at the end.
+fn snippet(line: &str, query: &str) -> (String, Vec<Range<usize>>) {
+    let found = find_words(line, query);
+    let Some(first) = found.first().map(|range| range.start) else {
+        return (line.to_owned(), found);
     };
-    let before = line[..found.start].chars().count();
+    let before = line[..first].chars().count();
     if before <= LEAD {
-        return (line.to_owned(), Some(found));
+        return (line.to_owned(), found);
     }
     // Start at a word within the lead when there is one.
     let skip = before - LEAD;
     let mut start = line
         .char_indices()
         .nth(skip)
-        .map_or(found.start, |(index, _)| index);
-    if let Some(space) = line[start..found.start].find(char::is_whitespace) {
+        .map_or(first, |(index, _)| index);
+    if let Some(space) = line[start..first].find(char::is_whitespace) {
         start += space;
     }
     let kept = line[start..].trim_start();
     let start = line.len() - kept.len();
     let ellipsis = '…'.len_utf8();
-    let found = found.start - start + ellipsis..found.end - start + ellipsis;
-    (format!("…{kept}"), Some(found))
+    let found = found
+        .into_iter()
+        .map(|range| range.start - start + ellipsis..range.end - start + ellipsis)
+        .collect();
+    (format!("…{kept}"), found)
 }
 
-/// Where `needle` first appears in `text`, ignoring case and accents as
-/// `util::search_key` does, as a byte range of `text`. Folding can change a
-/// letter's length, so `text` is folded once, letter by letter, remembering
-/// where each folded byte came from: ß compares as ss, so "WEISS" finds
-/// "Weiß", and "voce" finds "Você". Accents written as separate marks stay
-/// inside the range.
-fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
-    // Trimmed after folding too: a query that starts with a lone accent folds
-    // to one that starts with a space, which would start the match on it.
-    let needle = crate::util::search_key(needle.trim());
-    let needle = needle.trim();
-    if needle.is_empty() {
-        return None;
-    }
+/// Where each word of `query` first appears in `text`, ignoring case and
+/// accents as `util::search_key` does, as byte ranges of `text` in order,
+/// merged where they overlap. Folding can change a letter's length, so
+/// `text` is folded once, letter by letter, remembering where each folded
+/// byte came from: ß compares as ss, so "WEISS" finds "Weiß", and "voce"
+/// finds "Você". Accents written as separate marks stay inside the range.
+fn find_words(text: &str, query: &str) -> Vec<Range<usize>> {
     let mut folded = String::with_capacity(text.len());
     // For each byte of `folded`, where its letter starts in `text`.
     let mut origin = Vec::with_capacity(text.len());
@@ -801,30 +862,45 @@ fn find_ignoring_case(text: &str, needle: &str) -> Option<Range<usize>> {
         }
         origin.resize(folded.len(), at);
     }
-    // A match can begin or end inside a letter that folds to several, such as
-    // the second s of a ß: "se" in "Straße", "weis" in "Weiß".
-    let found = folded.find(needle)?;
-    let after = found + needle.len();
-    let last = origin[after - 1];
-    let last_end = last + text[last..].chars().next().map_or(0, char::len_utf8);
-    // Letters that fold to nothing, such as separate marks, belong to the
-    // letter before them, so the range runs to the next letter that does not.
-    let end = origin[after..]
+    let mut ranges: Vec<Range<usize>> = crate::util::search_terms(query)
         .iter()
-        .copied()
-        .find(|&next| next >= last_end)
-        .unwrap_or(text.len());
-    Some(origin[found]..end)
+        .filter_map(|word| {
+            // A match can begin or end inside a letter that folds to several,
+            // such as the second s of a ß: "se" in "Straße", "weis" in "Weiß".
+            let found = folded.find(word.as_str())?;
+            let after = found + word.len();
+            let last = origin[after - 1];
+            let last_end = last + text[last..].chars().next().map_or(0, char::len_utf8);
+            // Letters that fold to nothing, such as separate marks, belong to
+            // the letter before them, so the range runs to the next letter
+            // that does not.
+            let end = origin[after..]
+                .iter()
+                .copied()
+                .find(|&next| next >= last_end)
+                .unwrap_or(text.len());
+            Some(origin[found]..end)
+        })
+        .collect();
+    ranges.sort_by_key(|range| range.start);
+    ranges.dedup_by(|next, kept| {
+        let overlap = next.start < kept.end;
+        if overlap {
+            kept.end = kept.end.max(next.end);
+        }
+        overlap
+    });
+    ranges
 }
 
-/// One line of preview with the match in bold, colour emoji, and
+/// One line of preview with the matches in bold, colour emoji, and
 /// right-to-left runs in reading order.
 fn paint_snippet(
     ui: &egui::Ui,
     pos: egui::Pos2,
     width: f32,
     text: &str,
-    found: Option<Range<usize>>,
+    found: &[Range<usize>],
     palette: &Palette,
 ) {
     let mut job = egui::text::LayoutJob::default();
@@ -835,22 +911,18 @@ fn paint_snippet(
     let plain = egui::TextFormat::simple(theme::regular(13.5), palette.secondary);
     let strong = egui::TextFormat::simple(theme::semibold(13.5), palette.text);
     let mut placements = Vec::new();
-    match found {
-        Some(found) => {
-            for (part, format) in [
-                (&text[..found.start], &plain),
-                (&text[found.clone()], &strong),
-                (&text[found.end..], &plain),
-            ] {
-                if !part.is_empty() {
-                    emoji::append(ui, &mut job, &mut placements, part, format);
-                }
-            }
+    let mut append = |part: &str, format: &egui::TextFormat| {
+        if !part.is_empty() {
+            emoji::append(ui, &mut job, &mut placements, part, format);
         }
-        None => {
-            emoji::append(ui, &mut job, &mut placements, text, &plain);
-        }
+    };
+    let mut at = 0;
+    for range in found {
+        append(&text[at..range.start], &plain);
+        append(&text[range.clone()], &strong);
+        at = range.end;
     }
+    append(&text[at..], &plain);
     let galley = bidi::layout_job(ui, job);
     ui.painter().galley(pos, galley.clone(), palette.secondary);
     emoji::paint(ui, &galley, pos, &placements);
@@ -870,35 +942,57 @@ mod tests {
         assert_eq!(month_step(january, -1).year(), 2025);
     }
 
+    fn first_match(text: &str, query: &str) -> Option<Range<usize>> {
+        find_words(text, query).first().cloned()
+    }
+
+    #[test]
+    fn every_word_is_found_in_the_order_of_the_line() {
+        let found = |text: &str, query: &str| -> Vec<String> {
+            let (shown, found) = snippet(text, query);
+            found.into_iter().map(|at| shown[at].to_owned()).collect()
+        };
+        assert_eq!(
+            found("O boleto de MARÇO já foi", "marco boleto"),
+            ["boleto", "MARÇO"]
+        );
+        // Words that overlap are one match.
+        assert_eq!(found("ana banana", "ban nana"), ["banana"]);
+        assert_eq!(found("The engine", "engine ENGINE"), ["engine"]);
+        // Behind an ellipsis, each range still covers its word.
+        let line = "We talked for a very long time about everything before the engine failed";
+        assert_eq!(found(line, "failed engine"), ["engine", "failed"]);
+    }
+
     #[test]
     fn a_match_is_found_whatever_its_case_and_letters() {
-        assert_eq!(find_ignoring_case("The Engine room", "engine"), Some(4..10));
-        assert_eq!(find_ignoring_case("ÜBER alles", "über"), Some(0..5));
-        assert_eq!(find_ignoring_case("Herr Weiß", "WEISS"), Some(5..10));
-        assert_eq!(find_ignoring_case("Weiß", "weis"), Some(0..5));
-        assert_eq!(find_ignoring_case("Straße", "se"), Some(4..7));
-        assert_eq!(find_ignoring_case("STRASSE", "straße"), Some(0..7));
+        assert_eq!(first_match("The Engine room", "engine"), Some(4..10));
+        assert_eq!(first_match("ÜBER alles", "über"), Some(0..5));
+        assert_eq!(first_match("Herr Weiß", "WEISS"), Some(5..10));
+        assert_eq!(first_match("Weiß", "weis"), Some(0..5));
+        assert_eq!(first_match("Straße", "se"), Some(4..7));
+        assert_eq!(first_match("STRASSE", "straße"), Some(0..7));
         // "İ" lowercases to two characters; the range still covers the
         // original letter.
-        assert_eq!(find_ignoring_case("İstanbul", "i\u{307}s"), Some(0..3));
-        assert_eq!(find_ignoring_case("مرحبا بالعالم", "بالعالم"), Some(11..25));
-        assert_eq!(find_ignoring_case("nothing here", "engine"), None);
-        assert_eq!(find_ignoring_case("anything", "  "), None);
+        assert_eq!(first_match("İstanbul", "i\u{307}s"), Some(0..3));
+        assert_eq!(first_match("مرحبا بالعالم", "بالعالم"), Some(11..25));
+        assert_eq!(first_match("nothing here", "engine"), None);
+        assert_eq!(first_match("anything", "  "), None);
     }
 
     #[test]
     fn a_match_is_found_whatever_its_accents() {
-        assert_eq!(find_ignoring_case("Você vem?", "voce"), Some(0..5));
-        assert_eq!(find_ignoring_case("na AÇÃO de hoje", "acao"), Some(3..9));
-        assert_eq!(find_ignoring_case("um cafe", "café"), Some(3..7));
+        assert_eq!(first_match("Você vem?", "voce"), Some(0..5));
+        assert_eq!(first_match("na AÇÃO de hoje", "acao"), Some(3..9));
+        assert_eq!(first_match("um cafe", "café"), Some(3..7));
         // An accent written as its own mark stays with its letter.
-        assert_eq!(find_ignoring_case("Cafe\u{301} aberto", "cafe"), Some(0..6));
-        assert_eq!(find_ignoring_case("Ñandú", "nandu"), Some(0..7));
+        assert_eq!(first_match("Cafe\u{301} aberto", "cafe"), Some(0..6));
+        assert_eq!(first_match("Ñandú", "nandu"), Some(0..7));
         // A lone accent finds nothing rather than every letter.
-        assert_eq!(find_ignoring_case("Você", "\u{301}"), None);
+        assert_eq!(first_match("Você", "\u{301}"), None);
         // A query that starts with one does not start the match on a space.
         assert_eq!(
-            find_ignoring_case("The Engine room", "\u{301} engine"),
+            first_match("The Engine room", "\u{301} engine"),
             Some(4..10)
         );
     }
@@ -913,21 +1007,123 @@ mod tests {
     fn a_match_deep_in_a_long_line_keeps_a_little_context() {
         let line = "We talked for a very long time about everything before the engine failed";
         let (shown, found) = snippet(line, "engine");
-        let found = found.expect("a match");
+        let found = found.first().cloned().expect("a match");
         assert!(shown.starts_with('…'), "{shown}");
         assert_eq!(&shown[found.clone()], "engine");
         let lead = shown[..found.start].chars().count();
         assert!(lead <= LEAD + 1, "{lead} characters before the match");
         assert_eq!(shown, "…before the engine failed", "from a word");
         // A match near the start shows the line as it is.
-        assert_eq!(
-            snippet("The engine failed", "engine"),
-            ("The engine failed".to_owned(), Some(4..10))
-        );
+        let (shown, found) = snippet("The engine failed", "engine");
+        assert_eq!(shown, "The engine failed");
+        assert_eq!(found.first(), Some(&(4..10)));
         // Emoji and right-to-left text keep their characters whole.
         let (shown, found) = snippet("🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉 party 🎉", "party");
-        assert_eq!(&shown[found.expect("a match")], "party");
+        assert_eq!(&shown[found[0].clone()], "party");
         let (shown, found) = snippet("שלום לכולם, היום נדבר הרבה מאוד על המנוע החדש", "המנוע");
-        assert_eq!(&shown[found.expect("a match")], "המנוע");
+        assert_eq!(&shown[found[0].clone()], "המנוע");
+    }
+
+    /// The search pane with `count` matches for "engine".
+    fn list_matches(app: &mut App, count: i64) {
+        app.chat_search = "engine".into();
+        app.chat_search_hits = (0..count)
+            .map(|index| Message {
+                id: format!("m{index:03}"),
+                chat: "1@s.whatsapp.net".into(),
+                sender: "1@s.whatsapp.net".into(),
+                sender_name: None,
+                from_me: false,
+                timestamp: 1_000 - index,
+                content: crate::model::Content::text(format!("the engine, note m{index:03}")),
+                status: crate::model::Delivery::None,
+                delivered_at: None,
+                read_at: None,
+                quoted: None,
+                reactions: Vec::new(),
+                history_order: None,
+                edited: false,
+                mentions: Vec::new(),
+                forwarded: false,
+                thumbnail: None,
+            })
+            .collect();
+    }
+
+    fn search_frame(app: &mut App, ctx: &egui::Context) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(380.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| search(app, ui, false));
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    /// A list of many pages paints only the rows in sight, and a screen
+    /// reader still hears the rest (#1665).
+    #[test]
+    fn results_out_of_sight_are_named_but_not_painted() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        list_matches(&mut app, 400);
+        ctx.enable_accesskit();
+        let output = search_frame(&mut app, &ctx);
+        let named = output
+            .platform_output
+            .accesskit_update
+            .expect("an accessibility tree")
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label().is_some_and(|label| label.contains("note m")))
+            .count();
+        assert_eq!(named, 400, "every result has a label");
+        let painted = output
+            .shapes
+            .iter()
+            .filter(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => text.galley.text().contains("engine"),
+                _ => false,
+            })
+            .count();
+        assert!((5..=30).contains(&painted), "{painted} rows were painted");
+    }
+
+    /// Listing another page leaves the keyboard on **Show older matches**, so
+    /// it can be pressed again (#1665).
+    #[test]
+    fn show_older_matches_keeps_the_keyboard_when_the_list_grows() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        list_matches(&mut app, 80);
+        app.chat_search_truncated = true;
+        search_frame(&mut app, &ctx);
+        let more = super::super::focus::stops(&ctx)
+            .into_iter()
+            .find_map(|(stop, id)| (stop == Stop::ChatSearchMore).then_some(id))
+            .expect("the button");
+        ctx.memory_mut(|memory| memory.request_focus(more));
+        search_frame(&mut app, &ctx);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(more));
+        list_matches(&mut app, 160);
+        for _ in 0..3 {
+            search_frame(&mut app, &ctx);
+        }
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(more));
+        assert!(super::super::focus::focused(&ctx, Stop::ChatSearchMore));
     }
 }

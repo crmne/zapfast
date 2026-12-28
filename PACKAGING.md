@@ -12,7 +12,7 @@ configuration from the matching tag to rebuild an older FastsApp release.
 Existing release files keep their original names.
 
 ```sh
-gem install native-packages --version 0.14.1
+gem install native-packages --version 0.17.0
 native-packages validate
 native-packages doctor --target linux-amd64 --target linux-arm64
 native-packages build --release v1.2.3 --target linux-amd64 --target linux-arm64
@@ -20,7 +20,7 @@ native-packages build --release v1.2.3 --target linux-amd64 --target linux-arm64
 
 Replace `v1.2.3` with an existing stable application release. Local use also
 requires nFPM 2.47.0, `bsdtar`, `readelf` and, for the AppImage,
-`mksquashfs` (squashfs-tools); AUR generation needs `makepkg`
+`mksquashfs` (squashfs-tools) and `zsyncmake` (zsync); AUR generation needs `makepkg`
 or Docker. CI installs its tooling. To package local release archives, put
 every configured input and recipe asset under `dist/`, then run
 `native-packages build --version 1.2.3 --target linux-amd64 --target linux-arm64`. Outputs go to
@@ -31,6 +31,7 @@ Stable tags run the existing native build jobs first. After binaries and
 builds the configured packages, and attaches them to the GitHub release.
 Configured recipes are attached as an archive. Package checksums are separate
 from the original binary checksums. PR validation never publishes.
+Prerelease tags run the same jobs; see [Prereleases](#prereleases).
 
 Review or publish an existing build with the same installed CLI:
 
@@ -72,9 +73,18 @@ under a lock so apps can release at the same time, and keeps the newest 5
 versions of each package. The AppImage is attached to the release only, and
 the AUR recipes are separate and unchanged.
 
+Each AppImage carries update information
+(`gh-releases-zsync|crmne|zapfast|latest|zapfast-*-x86_64.AppImage.zsync`, and
+the same for `aarch64`), and its `.zsync` file is attached beside it, so
+AppImageUpdate and similar tools find the newest stable release and download
+only what changed. A prerelease's AppImage points at the newest stable release
+too.
+
 The shared workflow publishes them right after attaching the packages to the
-release, for a stable release only and only while the repository variable
-`PUBLISH_HOSTED` is `true`. It needs these repository secrets, the same ones
+release, only while the repository variable `PUBLISH_HOSTED` is `true`: a
+stable release to the stable and the beta channel, a prerelease to the beta
+channel alone (see [Prereleases](#prereleases)). It needs these repository
+secrets, the same ones
 Takt uses; the Takt session that set up the repositories sets them from
 1Password:
 
@@ -86,6 +96,38 @@ Takt uses; the Takt session that set up the repositories sets them from
 The install script, `docs/install` (served at zapfast.rocks/install), adds the
 same repositories: the same URL, prefixes, repository name and key. Change
 them together.
+
+## Prereleases
+
+A tag with a `-` (`v1.2.3-beta.1`, `-alpha.N`, `-rc.N`) runs the same release
+workflow: everything is built, signed and notarized, and the GitHub release
+is published marked as a prerelease, never as the latest release. Its notes
+are `packaging/release-notes/v1.2.3-beta.1.md` if committed, else a one-line
+placeholder. The release is not a draft, because the packaging job downloads
+its files by tag, which a draft does not serve.
+
+Its Linux packages are the DEB, RPM, Arch package and AppImage, built from
+the same `native-packages.yaml`, attached to the prerelease, and the first
+three published to the **beta channel** of the repositories at
+`pkgs.plenty.is`. The beta channel is a repository of its own in each stable
+one's `beta/` folder (`apt/beta`, `rpm/beta`, `arch/beta`), named
+`plenty-beta` and signed by the same key. A prerelease goes there alone; a
+stable release goes to stable and then to beta, so beta always offers the
+newest build of either kind. `beta: true` on `apt`, `dnf` and `pacman` turns
+it on, with `release.prereleases: true`.
+
+Nobody gets a prerelease without asking: the stable repositories, the AUR,
+the Homebrew tap, Flathub, the Nix flake and zapfast.rocks never see one.
+native-packages renders no recipe from `templates` for a prerelease and says
+so in the build's log, and the shared workflow skips the AUR and Homebrew
+steps. `docs/install` adds the stable repositories only.
+
+The repositories are shared with Plenty's other apps. Every app that
+publishes there must use native-packages 0.16.1 or later, or its stable
+release indexes the beta RPMs into the stable repository.
+
+Delete a test prerelease with `gh release delete v1.2.3-beta.1 --cleanup-tag`.
+That leaves its packages in the beta repositories.
 
 ## Automatic macOS notarization
 
@@ -140,6 +182,14 @@ from the same configuration with `--defer-recipes`, leaving Linux inputs and AUR
 recipe generation to the Linux packaging job after release assets exist.
 
 ## Windows installer
+
+Windows releases statically link the Visual C++ runtime for x64 and ARM64,
+so neither the ZIP nor the per-user MSI needs a separate Redistributable.
+The release build uses `-C target-feature=+crt-static` with an explicit
+`--target` to keep the flag off host proc macros. Before packaging, the
+runtime check rejects normal or delay-loaded Visual C++ runtime DLL imports.
+Validate startup on clean Windows too; the import check does not exercise
+the interface or dynamically loaded libraries.
 
 Windows releases ship the portable zip and a per-user Windows Installer
 package, `zapfast-vX.Y.Z-<target>.msi`, built by native-packages from

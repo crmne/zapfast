@@ -36,7 +36,7 @@ pub struct Look {
     /// Whether the doodles are drawn over the colour.
     pub doodles: bool,
     /// A decoded image of the reader's, which wins over colour and doodles.
-    pub image: Option<(u64, Arc<ColorImage>)>,
+    pub image: Option<Ready>,
 }
 
 /// Paint the wallpaper over the conversation panel.
@@ -53,9 +53,12 @@ pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
 
     match &look.image {
         Some(image) => {
-            let texture = image_texture(ui.ctx(), image);
-            let uv = cover_uv(texture.resolution_vec2(), rect.size());
-            painter.image(texture.id(), rect, uv, Color32::WHITE);
+            // Without a texture the image is being decoded again for this
+            // window: the colour stands in for a moment.
+            if let Some(texture) = image_texture(ui.ctx(), image) {
+                let uv = cover_uv(texture.resolution_vec2(), rect.size());
+                painter.image(texture.id(), rect, uv, Color32::WHITE);
+            }
             return;
         }
         None => forget_image(ui.ctx()),
@@ -157,30 +160,45 @@ fn image_texture_id() -> egui::Id {
     egui::Id::unique("chat-wallpaper-image")
 }
 
-/// The custom image's texture, uploaded once per image and window.
-fn image_texture(
-    ctx: &egui::Context,
-    (generation, image): &(u64, Arc<ColorImage>),
-) -> TextureHandle {
+/// The custom image's texture, uploaded once per image and window. The
+/// upload takes the decoded pixels, so no copy stays in memory beside the
+/// texture; a window that finds them gone asks for another decode and has
+/// none until it lands.
+fn image_texture(ctx: &egui::Context, ready: &Ready) -> Option<TextureHandle> {
     let cached = ctx.data(|data| data.get_temp::<ImageTexture>(image_texture_id()));
-    if let Some(cached) = cached.filter(|cached| cached.generation == *generation) {
-        return cached.texture;
+    if let Some(cached) = cached.filter(|cached| cached.generation == ready.generation) {
+        return Some(cached.texture);
     }
+    let image = {
+        let mut shared = ready.shared.lock().unwrap_or_else(|p| p.into_inner());
+        if shared.generation != ready.generation {
+            return None;
+        }
+        match shared.image.take() {
+            Some(image) => image,
+            None => {
+                if !std::mem::replace(&mut shared.wanted, true) {
+                    ctx.request_repaint();
+                }
+                return None;
+            }
+        }
+    };
     let options = TextureOptions {
         mipmap_mode: Some(egui::TextureFilter::Linear),
         ..TextureOptions::LINEAR
     };
-    let texture = ctx.load_texture("chat-wallpaper-image", Arc::clone(image), options);
+    let texture = ctx.load_texture("chat-wallpaper-image", image, options);
     ctx.data_mut(|data| {
         data.insert_temp(
             image_texture_id(),
             ImageTexture {
-                generation: *generation,
+                generation: ready.generation,
                 texture: texture.clone(),
             },
         );
     });
-    texture
+    Some(texture)
 }
 
 /// Drops the custom image's texture, which frees it once nothing draws it.
@@ -248,6 +266,9 @@ fn rasterize() -> Option<ColorImage> {
 /// The wallpaper image named in the settings, decoded off the interface
 /// thread. A file that is missing or cannot be decoded leaves the colour in
 /// place and is not tried again until the setting changes.
+///
+/// The decoded pixels only wait here for a window to upload them, and go
+/// with the upload: a window opened later has the file decoded again.
 #[derive(Default)]
 pub struct CustomImage {
     /// The file last asked for.
@@ -255,18 +276,45 @@ pub struct CustomImage {
     /// Bumped for every new file, so a window's texture of an earlier one is
     /// replaced even when the copy kept its name.
     generation: u64,
-    image: Option<Arc<ColorImage>>,
+    /// Whether the file decoded, so the conversation draws it.
+    decoded: bool,
+    shared: Arc<Mutex<Shared>>,
     pending: Option<mpsc::Receiver<Result<ColorImage, String>>>,
+}
+
+/// The pixels on their way to a window's texture.
+#[derive(Default)]
+struct Shared {
+    /// The generation the pixels and the request are for.
+    generation: u64,
+    image: Option<Arc<ColorImage>>,
+    /// A window has no texture and found no pixels: decode the file again.
+    wanted: bool,
+}
+
+/// A decoded wallpaper image, for the windows to upload.
+#[derive(Clone)]
+pub struct Ready {
+    generation: u64,
+    shared: Arc<Mutex<Shared>>,
 }
 
 impl CustomImage {
     /// Follows the setting: decodes a newly named file on a thread, drops the
     /// image when the setting is cleared, and collects a finished decode.
     pub fn sync(&mut self, wanted: Option<&Path>, waker: &crate::backend::Waker) {
-        if self.path.as_deref() != wanted {
-            self.path = wanted.map(Path::to_path_buf);
-            self.generation += 1;
-            self.image = None;
+        let again =
+            self.pending.is_none() && self.decoded && std::mem::take(&mut self.lock().wanted);
+        if self.path.as_deref() != wanted || again {
+            if self.path.as_deref() != wanted {
+                self.path = wanted.map(Path::to_path_buf);
+                self.generation += 1;
+                self.decoded = false;
+                *self.lock() = Shared {
+                    generation: self.generation,
+                    ..Shared::default()
+                };
+            }
             self.pending = None;
             if let Some(path) = self.path.clone() {
                 let (sender, receiver) = mpsc::channel();
@@ -288,7 +336,12 @@ impl CustomImage {
         };
         match pending.try_recv() {
             Ok(Ok(image)) => {
-                self.image = Some(Arc::new(image));
+                let mut shared = self.lock();
+                shared.image = Some(Arc::new(image));
+                // A window that asked while this decode ran is answered by it.
+                shared.wanted = false;
+                drop(shared);
+                self.decoded = true;
                 self.pending = None;
             }
             Ok(Err(error)) => {
@@ -299,6 +352,13 @@ impl CustomImage {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 log::debug!("wallpaper image {name} is not shown: {error}");
+                // Not tried again until the setting changes, even by a window that has no
+                // texture: it draws the colour.
+                self.decoded = false;
+                *self.lock() = Shared {
+                    generation: self.generation,
+                    ..Shared::default()
+                };
                 self.pending = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -312,11 +372,16 @@ impl CustomImage {
         self.path = None;
     }
 
-    /// The decoded image, if one is ready, with its generation.
-    pub fn ready(&self) -> Option<(u64, Arc<ColorImage>)> {
-        self.image
-            .as_ref()
-            .map(|image| (self.generation, Arc::clone(image)))
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The decoded image, once the file has decoded.
+    pub fn ready(&self) -> Option<Ready> {
+        self.decoded.then(|| Ready {
+            generation: self.generation,
+            shared: Arc::clone(&self.shared),
+        })
     }
 
     /// Shows `image` for `path` at once, for demos and layout tests.
@@ -324,7 +389,12 @@ impl CustomImage {
     pub fn show_now(&mut self, path: &Path, image: ColorImage) {
         self.path = Some(path.to_path_buf());
         self.generation += 1;
-        self.image = Some(Arc::new(image));
+        self.decoded = true;
+        *self.lock() = Shared {
+            generation: self.generation,
+            image: Some(Arc::new(image)),
+            wanted: false,
+        };
         self.pending = None;
     }
 }
@@ -611,12 +681,105 @@ mod tests {
             std::thread::yield_now();
             custom.sync(Some(&path), &waker);
         }
-        let (generation, image) = custom.ready().expect("decoded");
-        assert_eq!(image.resolution(), [20, 10]);
+        let generation = custom.ready().expect("decoded").generation;
+        assert_eq!(
+            custom.lock().image.as_ref().map(|image| image.resolution()),
+            Some([20, 10])
+        );
         custom.reload();
         custom.sync(Some(&path), &waker);
-        assert!(custom.ready().is_none_or(|(next, _)| next > generation));
+        assert!(
+            custom
+                .ready()
+                .is_none_or(|next| next.generation > generation)
+        );
         custom.sync(None, &waker);
         assert!(custom.ready().is_none());
+    }
+
+    #[test]
+    fn the_pixels_go_with_the_upload_and_a_window_without_them_decodes_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("wallpaper.png");
+        write_image(&path, 20, 10);
+        let waker = crate::backend::Waker::default();
+        let mut custom = CustomImage::default();
+        let decode = |custom: &mut CustomImage| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            custom.sync(Some(&path), &waker);
+            while custom.lock().image.is_none() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+                custom.sync(Some(&path), &waker);
+            }
+        };
+        decode(&mut custom);
+        let ready = custom.ready().expect("decoded");
+        let window = egui::Context::default();
+        let texture = image_texture(&window, &ready).expect("uploaded");
+        assert_eq!(texture.resolution(), [20, 10]);
+        assert!(
+            custom.lock().image.is_none(),
+            "the pixels stayed beside the texture"
+        );
+        // The same window draws from its texture without asking for anything.
+        assert!(image_texture(&window, &ready).is_some());
+        assert!(!custom.lock().wanted);
+
+        // A second window finds no pixels: it has none for now, and the file
+        // decodes again for it. It keeps asking while the decode runs.
+        let other = egui::Context::default();
+        assert!(image_texture(&other, &ready).is_none());
+        custom.sync(Some(&path), &waker);
+        if custom.pending.is_some() {
+            assert!(image_texture(&other, &ready).is_none());
+        } else {
+            // A file this small can be decoded within that same call.
+            assert!(custom.lock().image.is_some(), "decoding again");
+        }
+        decode(&mut custom);
+        let ready = custom.ready().expect("still decoded");
+        assert_eq!(ready.generation, texture_generation(&window));
+        assert!(image_texture(&other, &ready).is_some());
+        assert!(custom.lock().image.is_none());
+        // Both windows have their texture: that decode answered the asking, and no third one
+        // starts to leave its pixels behind.
+        custom.sync(Some(&path), &waker);
+        assert!(custom.pending.is_none(), "decoded a third time");
+    }
+
+    /// A file that stopped decoding since it was shown is not decoded again and again for a
+    /// window that has no texture: that window draws the colour until the setting changes.
+    #[test]
+    fn a_wallpaper_that_no_longer_decodes_is_not_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("wallpaper.png");
+        write_image(&path, 20, 10);
+        let waker = crate::backend::Waker::default();
+        let mut custom = CustomImage::default();
+        let settle = |custom: &mut CustomImage| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            custom.sync(Some(&path), &waker);
+            while custom.pending.is_some() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+                custom.sync(Some(&path), &waker);
+            }
+        };
+        settle(&mut custom);
+        let ready = custom.ready().expect("decoded");
+        assert!(image_texture(&egui::Context::default(), &ready).is_some());
+        std::fs::write(&path, b"not a picture any more").unwrap();
+        let other = egui::Context::default();
+        assert!(image_texture(&other, &ready).is_none());
+        settle(&mut custom);
+        assert!(custom.ready().is_none(), "the colour, not a half image");
+        assert!(image_texture(&other, &ready).is_none());
+        custom.sync(Some(&path), &waker);
+        assert!(custom.pending.is_none(), "tried again");
+    }
+
+    fn texture_generation(ctx: &egui::Context) -> u64 {
+        ctx.data(|data| data.get_temp::<ImageTexture>(image_texture_id()))
+            .expect("a texture")
+            .generation
     }
 }

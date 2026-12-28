@@ -2,7 +2,8 @@
 
 use super::widgets;
 use crate::app::App;
-use crate::model::{Action, Content, Dialog, Message, PollState};
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
+use crate::model::{Action, Content, Message, PollState};
 use crate::theme::{self, Icon, Palette};
 use egui::{Align, Layout, Sense, Stroke, pos2, vec2};
 
@@ -17,7 +18,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             theme::bold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -51,15 +52,16 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         };
         let question_hint = crate::i18n::gettext(locale, "Ask a question");
         ui.add(
-            egui::TextEdit::singleline(&mut app.poll_draft.question)
+            widgets::one_line(&mut app.poll_draft.question)
                 .id_salt("poll-question")
-                .hint_text(question_hint)
+                .bidi_hint_text(ui, &*question_hint, theme::regular(14.0))
                 .char_limit(255)
                 .font(theme::regular(14.0))
                 .desired_width(f32::INFINITY)
-                .align(egui::Align2([question_align, egui::Align::TOP]))
+                .align(egui::Align2([question_align, egui::Align::Center]))
                 .layouter(&mut layouter),
-        );
+        )
+        .bidi_hint(&question_hint);
         ui.add_space(8.0);
         theme::text(
             ui,
@@ -89,15 +91,16 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                         let answer_hint = crate::i18n::gettext(locale, "Answer {index}")
                             .replace("{index}", &(index + 1).to_string());
                         ui.add(
-                            egui::TextEdit::singleline(answer)
+                            widgets::one_line(answer)
                                 .id_salt(("poll-answer", index))
-                                .hint_text(answer_hint)
+                                .bidi_hint_text(ui, answer_hint.as_str(), theme::regular(14.0))
                                 .char_limit(100)
                                 .font(theme::regular(14.0))
                                 .desired_width(width)
-                                .align(egui::Align2([answer_align, egui::Align::TOP]))
+                                .align(egui::Align2([answer_align, egui::Align::Center]))
                                 .layouter(&mut answer_layouter),
-                        );
+                        )
+                        .bidi_hint(&answer_hint);
                         if removable
                             && theme::icon_button(
                                 ui,
@@ -201,7 +204,7 @@ pub fn ballot(
             let question = widgets::line(
                 ui,
                 question,
-                theme::semibold(14.0),
+                theme::semibold(15.0),
                 palette.text,
                 width,
                 usize::MAX,
@@ -217,7 +220,7 @@ pub fn ballot(
                 } else {
                     crate::i18n::gettext(locale, "Select answers")
                 },
-                theme::regular(11.5),
+                theme::regular(13.0),
                 palette.secondary,
             );
             ui.add_space(4.0);
@@ -244,7 +247,9 @@ pub fn ballot(
                     if active && response.hovered() {
                         ui.painter().rect_filled(rect, 5.0, palette.surface_hover);
                     }
-                    let center = pos2(rect.left() + 10.0, rect.top() + 16.0);
+                    // The choice's mark and count sit on its first line.
+                    let line = label.size().y / label.galley.rows.len().max(1) as f32;
+                    let center = pos2(rect.left() + 10.0, rect.top() + 6.0 + line / 2.0);
                     if selected {
                         ui.painter().circle_filled(center, 8.0, palette.accent);
                         theme::paint_icon(
@@ -263,7 +268,7 @@ pub fn ballot(
                     }
                     label.paint(ui, pos2(rect.left() + 25.0, rect.top() + 6.0), palette.text);
                     let count = state.counts.get(index).copied().unwrap_or_default();
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         pos2(rect.right() - 5.0, center.y),
                         egui::Align2::RIGHT_CENTER,
                         count.to_string(),
@@ -372,81 +377,6 @@ pub fn ballot(
     }
 }
 
-/// The message timestamp stays above this full-width action, like interactive cards.
-pub fn results_button(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    locale: crate::i18n::Locale,
-    message: &Message,
-    width: f32,
-    actions: &mut Vec<Action>,
-) {
-    let Content::Poll { state, .. } = &message.content else {
-        return;
-    };
-    let enabled = state.voters > 0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 39.0), Sense::hover());
-    let rect = rect.expand2(vec2(10.0, 0.0));
-    let rect = egui::Rect::from_min_max(rect.min, rect.max + vec2(0.0, 5.0));
-    let response = ui.interact(
-        rect,
-        super::conversation::bubble_id(&message.chat, &message.id).with("poll-results"),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let show_votes = crate::i18n::gettext(locale, "Show votes");
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, show_votes.as_ref())
-    });
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            super::conversation::bubble_id(&message.chat, &message.id).with("poll-results-rect"),
-            rect,
-        )
-    });
-    if enabled && (response.hovered() || response.has_focus()) {
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius {
-                sw: 10,
-                se: 10,
-                ..Default::default()
-            },
-            palette.text.gamma_multiply(0.04),
-        );
-    }
-    ui.painter().hline(
-        rect.x_range(),
-        rect.top(),
-        Stroke::new(1.0, palette.secondary.gamma_multiply(0.2)),
-    );
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        crate::i18n::gettext(locale, "Show votes"),
-        theme::medium(13.5),
-        if enabled {
-            palette.link
-        } else {
-            palette.secondary
-        },
-    );
-    theme::reveal_focus(&response);
-    if enabled
-        && response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-    {
-        actions.push(Action::ShowDialog(Dialog::PollResults {
-            chat: message.chat.clone(),
-            message: message.id.clone(),
-        }));
-    }
-}
-
 pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
     let palette = app.palette;
     let locale = app.locale;
@@ -457,7 +387,7 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
             theme::semibold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -563,7 +493,7 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
                             34.0,
                             picture.as_deref(),
                         );
-                        ui.vertical(|ui| {
+                        super::mirror::vertical(ui, |ui| {
                             widgets::rich_text(ui, &voter.name, theme::regular(14.0), palette.text);
                             theme::text(
                                 ui,

@@ -30,8 +30,8 @@ RAM, compared with 1.13 GB for WhatsApp Web and its Chromium processes.
   restart, and older messages are fetched from your phone as you scroll.
 - **Sends common message types.** Send formatted text, replies, edits,
   reactions, forwards, pictures, files, stickers, GIFs, and recorded voice
-  messages. You can add captions to attachments and send one photo as a
-  WhatsApp view-once message.
+  messages. You can add captions to attachments and send one photo or
+  video as a WhatsApp view-once message.
 - **Makes calls.** Place and answer one-to-one voice and video calls, with
   mute, camera and a choice of microphone, speaker and camera, and see every
   call, group calls included, in its chat and on the Calls page.
@@ -41,8 +41,9 @@ RAM, compared with 1.13 GB for WhatsApp Web and its Chromium processes.
   after downloading to the local cache; other formats open in your system
   player. [Download limits and playback controls](/using-zapfast/#videos-and-photos).
 - **Uses interactive messages.** Business templates show their text, images,
-  and options. Reply buttons and simple lists send the selected response with
-  a quote, web links open in your browser, and copy-code buttons use the clipboard. [See examples and limitations](/using-zapfast/#interactive-messages).
+  documents, and options. Reply buttons and simple lists send the selected
+  response with a quote, web links open in your browser, and copy-code buttons
+  use the clipboard. [See examples and limitations](/using-zapfast/#interactive-messages).
 - **Uses consistent names.** Address-book names take priority over public
   WhatsApp profile names for chats, mentions, replies, and notifications.
 - **Runs in the background.** Closing the window keeps ZapFast in the system
@@ -73,13 +74,8 @@ ZapFast does not currently support:
   them, never automatically.
 - Interactive forms, payments, shopping flows, carousel selections, or forwarding
   interactive messages. Use these in WhatsApp Web or on your phone. Embedded
-  videos, documents, and templates without readable text
+  videos, carousel documents, and templates without readable text
   also need another client.
-
-In **0.19.0**, **Delete for me** for individual messages affects only the local
-copy. Syncing these deletions with the phone and other linked devices is now
-implemented on main, but has not yet been released. See
-[deletion behavior](/using-zapfast/#writing).
 
 When reporting [an issue](https://github.com/crmne/zapfast/issues), include
 what happened, what you expected, and when it happened. This helps match the

@@ -66,10 +66,15 @@ pub fn item_focusable(
     if accessible != label {
         row = row.accessibility_label(accessible);
     }
+    let rtl = super::mirror::rtl(menu.ui().ctx());
     if let Some(icon) = icon {
-        row = row.icon(icon.image(Color32::WHITE, ICON));
+        row = row.icon(super::mirror::icon(icon, rtl).image(Color32::WHITE, ICON));
     }
-    let response = menu.add(row);
+    // Mirrored, the icon leads from the right.
+    let response = match super::mirror::Flip::of(menu.ui(), rtl) {
+        Some(flip) => flip.after(|| menu.add(row)),
+        None => menu.add(row),
+    };
     theme::no_focus_ring_in_layer(menu.ui());
     response
 }
@@ -81,10 +86,13 @@ pub fn submenu<R>(
     label: &str,
     add: impl FnOnce(&mut MenuUi<'_>) -> R,
 ) -> Option<R> {
-    let shown = menu.submenu(
-        MenuItem::new(label).icon(icon.image(Color32::WHITE, ICON)),
-        add,
-    );
+    let rtl = super::mirror::rtl(menu.ui().ctx());
+    let row = MenuItem::new(label).icon(super::mirror::icon(icon, rtl).image(Color32::WHITE, ICON));
+    // The submenu opens on a layer of its own; only the row is mirrored.
+    let shown = match super::mirror::Flip::of(menu.ui(), rtl) {
+        Some(flip) => flip.after(|| menu.submenu(row, add)),
+        None => menu.submenu(row, add),
+    };
     theme::no_focus_ring_in_layer(menu.ui());
     shown.inner
 }

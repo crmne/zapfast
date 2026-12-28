@@ -148,8 +148,8 @@ fn attempts(path: &Path) -> Vec<Attempt<'_>> {
 /// (#446). This takes every `OpenUrl` out of the frame's output before eframe
 /// sees it and queues it for [`Links`], which opens it with a launcher that is
 /// reaped. Every link, from message bodies to egui's own `Hyperlink`, goes
-/// through it. macOS and Windows open links through the system without a
-/// child process, so they keep eframe's own handling.
+/// through it. Windows has `SystemLinks` instead; macOS opens links through
+/// the system, so it keeps eframe's own handling.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub struct DetachedLinks {
     waiting: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -311,6 +311,100 @@ fn open_link(link: &str, token: Option<&str>) {
     }
 }
 
+/// Opens the window's web links through the Windows shell.
+///
+/// eframe hands `ctx.open_url` to the `webbrowser` crate, which on Windows
+/// starts the default browser's registered command itself and puts the address
+/// where that command says `%1`. The command of a packaged browser such as
+/// DuckDuckGo has no such place, because Windows passes it the address another
+/// way, so the browser opened on its start page (#1497). This takes every
+/// `OpenUrl` out of the frame's output before eframe sees it and asks the
+/// shell to open the address, which works for both kinds.
+#[cfg(target_os = "windows")]
+pub struct SystemLinks {
+    open: fn(Vec<String>),
+}
+
+#[cfg(target_os = "windows")]
+impl Default for SystemLinks {
+    fn default() -> Self {
+        Self {
+            open: |links| {
+                // The shell can take a moment to start a browser.
+                std::thread::spawn(move || windows_links::open(&links));
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl egui::plugin::Plugin for SystemLinks {
+    fn debug_name(&self) -> &'static str {
+        "zapfast-links"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let mut links = Vec::new();
+        output.platform_output.commands.retain(|command| {
+            let egui::OutputCommand::OpenUrl(link) = command else {
+                return true;
+            };
+            // The shell would start a program or open a file just as well, so
+            // it is only ever given a web or mail address.
+            match crate::safety::external_url(&link.url) {
+                Some(url) => links.push(url),
+                None => log::warn!("a link that is no web or mail address was not opened"),
+            }
+            false
+        });
+        if !links.is_empty() {
+            (self.open)(links);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_links {
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    /// Opens each address in the program Windows has for it. Call it on a
+    /// thread of its own: it sets COM up for the shell there.
+    pub(super) fn open(links: &[String]) {
+        // SAFETY: balanced below when it succeeded.
+        let com =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        for link in links {
+            let file = HSTRING::from(link.as_str());
+            let mut request = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                // The thread ends right after, so the shell must be done by
+                // the time it returns.
+                fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                lpVerb: w!("open"),
+                lpFile: PCWSTR(file.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            // SAFETY: `request` and the strings it points to outlive the call.
+            if let Err(error) = unsafe { ShellExecuteExW(&raw mut request) } {
+                // The address may come from a message, so it is not logged.
+                log::warn!("could not open a link: {error}");
+            }
+        }
+        if com.is_ok() {
+            // SAFETY: matches the successful call above, on the same thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux {
     use std::path::Path;
@@ -455,6 +549,42 @@ mod tests {
             file_uri(Path::new("/home/José Ω/a#b%c.log")),
             "file:///home/Jos%C3%A9%20%CE%A9/a%23b%25c.log"
         );
+    }
+
+    /// #1497: eframe never sees a link, and the shell never sees anything but
+    /// a web or mail address.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn links_open_through_the_shell_instead_of_eframe() {
+        static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let ctx = egui::Context::default();
+        ctx.add_plugin(SystemLinks {
+            open: |links| OPENED.lock().unwrap().extend(links),
+        });
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for url in [
+                "https://example.invalid/a?b=c&d=%25",
+                "file:///C:/Windows/System32/calc.exe",
+                r"C:\Windows\System32\calc.exe",
+                "ms-settings:",
+                "mailto:ada@example.invalid",
+            ] {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+            ui.ctx().copy_text("kept".into());
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            *OPENED.lock().unwrap(),
+            [
+                "https://example.invalid/a?b=c&d=%25",
+                "mailto:ada@example.invalid"
+            ]
+        );
+        assert!(matches!(
+            output.platform_output.commands.as_slice(),
+            [egui::OutputCommand::CopyText(text)] if text == "kept"
+        ));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use tokio::net::TcpStream;
 use whatsapp_rust::transport::{
-    Connector, Transport, TransportEvent, TransportFactory, default_tls_connector, from_websocket,
+    Connector, Transport, TransportEvent, TransportFactory, from_websocket,
 };
 use whatsapp_rust::wacore::net::{TransportError, WHATSAPP_WEB_ORIGIN, WHATSAPP_WEB_WS_URL};
 
@@ -265,7 +265,7 @@ pub async fn websocket(
     let connector = match connector.get() {
         Some(connector) => connector,
         None => {
-            let fresh = default_tls_connector()?;
+            let fresh = crate::tls::connector()?;
             connector.get_or_init(|| fresh)
         }
     };

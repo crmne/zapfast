@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
+<defs>
+<filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy=".8" stdDeviation="1" flood-color="#000" flood-opacity=".45"/></filter>
+</defs>
+<g transform="translate(8 36) rotate(45)">
+<path filter="url(#s)" d="M-3 1.6V-6.5l-2.3-3.5V-24.5a2.5 2.5 0 0 1 2.5-2.5h5.6a2.5 2.5 0 0 1 2.5 2.5V-10L3-6.5v5.1z" fill="#fff" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M-3 1.6V-6.5h6v5.1z" fill="#ff00ff" stroke="#2b3238" stroke-width=".5" stroke-opacity=".4" stroke-linejoin="round"/>
+<path d="M-3-6.5-5.3-10h10.6L3-6.5z" fill="#59656d"/>
+<path d="M-5.3-10V-24.5a2.5 2.5 0 0 1 2.5-2.5h5.6a2.5 2.5 0 0 1 2.5 2.5V-10z" fill="#2b3238"/>
+<path d="M-5.3-19.5h10.6v5h-10.6z" fill="#ff00ff"/>
+</g>
+</svg>

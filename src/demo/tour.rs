@@ -1592,6 +1592,7 @@ mod tests {
             app.info = Some(crate::model::InfoPanel {
                 chat: id.clone(),
                 view: crate::model::InfoView::Overview,
+                back_to: None,
             });
             for _ in 0..3 {
                 frame(&mut app, &mut tour, &ctx, Vec::new());

@@ -1,5 +1,5 @@
 //! Deliberate Tab navigation for the main chat view. Message text and chat rows
-//! remain pointer/accessibility targets; phone links join the primary cycle, and
+//! remain pointer/accessibility targets; phone links and mentions join the primary cycle, and
 //! the message list as a whole is one stop.
 
 use egui::{Context, FocusDirection, Id, Response};
@@ -17,7 +17,7 @@ pub enum Stop {
     ReviewAdd,
     ReviewEdit,
     ReviewClose,
-    PhoneLink(u32),
+    MessageLink(u32),
     /// The chat header's Search, then the search pane's controls in reading
     /// order. The arrows walk its results from the field.
     ChatSearch,
@@ -25,11 +25,15 @@ pub enum Stop {
     ChatSearchDate,
     ChatSearchField,
     ChatSearchDay,
+    /// Show older matches, under a list that was cut.
+    ChatSearchMore,
     /// The info panel's close or back button, then its buttons and tabs
     /// in reading order. Its members, pictures, documents and links are
     /// pointer and accessibility targets, like chat rows.
     InfoClose,
     InfoControl(u8),
+    /// The link that asks the phone for an empty or short chat's history.
+    HistoryLink,
     /// The open chat's message list: one stop, the arrows walk its messages.
     Messages,
     /// The rail on the left, top to bottom, then the list header's Back
@@ -46,6 +50,7 @@ pub enum Stop {
     Settings,
     Profile,
     Back,
+    ClearCallLog,
     NewChat,
     Sidebar,
     Search,
@@ -108,21 +113,21 @@ impl TabStop for Response {
     }
 }
 
-/// Register each phone link in draw order so Tab can reach every link,
+/// Register each inline link in draw order so Tab can reach every link,
 /// including multiple wrapped hit regions in a conversation.
-pub(crate) fn phone_link(response: Response) -> Response {
+pub(crate) fn message_link(response: Response) -> Response {
     let index = response.ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<Order>(order_id())
             .controls
             .iter()
             .filter_map(|(stop, _)| match stop {
-                Stop::PhoneLink(index) => Some(*index),
+                Stop::MessageLink(index) => Some(*index),
                 _ => None,
             })
             .max()
             .map_or(0, |index| index.saturating_add(1))
     });
-    response.tab_stop(Stop::PhoneLink(index))
+    response.tab_stop(Stop::MessageLink(index))
 }
 
 /// The widget last registered for `stop`, such as an icon button without
@@ -243,6 +248,19 @@ pub fn finish(ctx: &Context, active: bool) {
             memory.request_focus(target);
         });
     }
+}
+
+/// Whether `stop` is the focused control this pass.
+pub fn focused(ctx: &Context, stop: Stop) -> bool {
+    let focused = ctx.memory(|memory| memory.focused());
+    ctx.data(|data| {
+        data.get_temp::<Order>(order_id()).is_some_and(|order| {
+            order
+                .controls
+                .iter()
+                .any(|(known, id)| *known == stop && Some(*id) == focused)
+        })
+    })
 }
 
 fn next(controls: &[(Stop, Id)], movement: Move) -> Option<Id> {
