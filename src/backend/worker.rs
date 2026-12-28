@@ -12291,7 +12291,15 @@ impl Worker {
         );
         spell_out_body(&mut message, &names);
         let mut source = source;
-        spell_out_content(&mut source.content, &names);
+        // A rebuilt edit can lose a picture-only preview when its picture is unavailable.
+        if source.edited
+            && matches!(source.content, Content::Text { .. })
+            && let Some(sent @ Content::Text { .. }) = classify_base(&message)
+        {
+            source.content = sent;
+        } else {
+            spell_out_content(&mut source.content, &names);
+        }
         let client = self.client.clone()?;
         let id = client.generate_message_id().into_string();
         let mentions = self.mentions_of(&recorded_mention_ids(&message));
@@ -31443,6 +31451,50 @@ mod receipt_tests {
         assert_eq!(copy.content, Content::text(spelled));
         assert_eq!(copy.thumbnail, None);
         assert_eq!(worker.archive.raw(PEER, &row.id).unwrap(), Some(raw));
+    }
+
+    #[tokio::test]
+    async fn edited_copies_store_the_preview_that_was_forwarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut worker, _, _, _) = worker();
+        worker.client = Some(tests::offline_client(&dir).await);
+        let destination = "12025550123@s.whatsapp.net".to_owned();
+        worker
+            .archive
+            .ensure_chat(&destination, "Destination")
+            .unwrap();
+        worker.archive.ensure_chat(PEER, "Source").unwrap();
+
+        let mut row = own_message("original", 100);
+        row.thumbnail = Some(vec![1]);
+        let original = wa::Message::text("Original").encode_to_vec();
+        worker
+            .archive
+            .insert_message(&row, Some(&original))
+            .unwrap();
+        let url = "https://example.net/document";
+        let edited = Content::Text {
+            text: url.into(),
+            preview: Some(LinkPreview {
+                url: url.into(),
+                title: None,
+                description: None,
+            }),
+        };
+        assert!(
+            worker
+                .archive
+                .set_edited_content(PEER, &row.id, &edited, &[])
+                .unwrap()
+        );
+
+        let (id, forwarded, _) = worker
+            .forward_job(&PEER.into(), &row.id, &destination)
+            .unwrap();
+        let stored = worker.archive.message(&destination, &id).unwrap().unwrap();
+        assert_eq!(classify(&forwarded), Some(Content::text(url)));
+        assert_eq!(stored.content, Content::text(url));
+        assert_eq!(stored.thumbnail, None);
     }
 
     #[tokio::test]
