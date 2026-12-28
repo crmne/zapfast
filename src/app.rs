@@ -6413,7 +6413,7 @@ impl App {
                 height,
                 transparent,
             } => {
-                if !live {
+                if !live || self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
                     return;
                 }
                 if self
@@ -6452,7 +6452,9 @@ impl App {
                 self.dialog = Some(Dialog::StickerMaker);
             }
             Event::StickerSourceReady(inspection) => {
-                if !(live && self.dialog == Some(Dialog::StickerMaker)) {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || self.sticker_draft.as_ref().is_some_and(|d| d.converting)
+                {
                     return;
                 }
                 if self
@@ -11459,6 +11461,9 @@ impl App {
                 }
             }
             Action::PickStickerPicture => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    return;
+                }
                 self.backend.send(Command::PickStickerPicture);
             }
             Action::OpenStickerMaker => {
