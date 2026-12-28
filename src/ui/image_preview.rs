@@ -2102,11 +2102,17 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::splat(side), egui::Sense::CLICK);
                 if let Some(message) = &preview.sound {
+                    let state = app
+                        .open_chat
+                        .as_deref()
+                        .map_or(crate::audio::State::Idle, |chat| {
+                            app.player.status_for(chat, message).state
+                        });
                     super::conversation::sound_in_step(
                         ui.ctx(),
                         sticker_modal_id().with("sound-step"),
                         preview.path(),
-                        app.player.status(message).state,
+                        state,
                     );
                 }
                 paint_sticker(ui, &preview, rect, &palette);
@@ -2176,7 +2182,7 @@ fn sticker_sound_badge(ui: &mut egui::Ui, app: &mut App, message: &str, rect: eg
     else {
         return;
     };
-    let state = app.player.status(message).state;
+    let state = app.player.status_for(&chat, message).state;
     let id = sticker_modal_id().with("sound");
     let badge = super::conversation::sound_badge(ui, id, rect, state, audio, app.locale);
     if badge.clicked() {

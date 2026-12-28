@@ -3671,6 +3671,7 @@ impl App {
         self.clear_chat_notifications(id);
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
+        self.player.forget_chat(id);
         // The recorded places belong to the account on screen, and chat ids
         // repeat across accounts.
         if !self.events_hidden {
@@ -3740,6 +3741,7 @@ impl App {
         if self.open_chat.as_deref() == Some(id) {
             self.stop_composing(id);
             self.set_open_chat(None);
+            self.voice_clip_chat = None;
             self.composer.clear();
             self.composer_mentions.clear();
             self.pending.clear();
@@ -3757,7 +3759,9 @@ impl App {
             self.dialog = None;
             self.recording = None;
             self.camera = None;
-            self.player.stop();
+            self.player.stop_preserving_place();
+            self.voice_chat = None;
+            self.voice_wanted = None;
         }
     }
 
@@ -10289,7 +10293,7 @@ impl App {
                     if let Some((chat, message, audio)) = &sound
                         && self.motion_playing != Some((chat.clone(), message.clone()))
                         && !matches!(
-                            self.player.status(message).state,
+                            self.player.status_for(chat, message).state,
                             crate::audio::State::Playing
                         )
                     {
@@ -11059,16 +11063,27 @@ impl App {
                 self.hold_recording_playback();
                 self.voice_wanted = None;
                 self.cancel_sticker_sound();
+                let chat = self.open_chat.clone().unwrap_or_default();
+                let keep_place = !self.is_sticker_sound(&chat, &message);
                 self.voice_chat = self.open_chat.clone();
                 self.voice_clip_chat = self.open_chat.clone();
                 self.player
                     .set_speed(self.voice_speed_for(Some(message.as_str())));
-                if let Err(error) = self.player.seek(&message, &path, fraction) {
+                if let Err(error) = self
+                    .player
+                    .seek_in(&chat, &message, &path, fraction, keep_place)
+                {
                     self.toast_error(error);
                 }
             }
             Action::ToggleVoice => {
-                if let Err(error) = self.player.toggle_current() {
+                let target = self.voice_elsewhere();
+                if let Some((chat, message)) = target
+                    && self.player.is_paused_previous(&chat, &message)
+                    && !self.player.is_active(&chat, &message)
+                {
+                    self.resume_saved_voice(&chat, &message, None);
+                } else if let Err(error) = self.player.toggle_current() {
                     self.toast_error(error);
                 } else if self.player.is_playing() {
                     // One sound at a time, from whichever bar started it.
@@ -11076,9 +11091,38 @@ impl App {
                 }
             }
             Action::StopVoice => {
-                self.player.stop();
-                self.voice_chat = None;
-                self.voice_wanted = None;
+                let target = self.voice_elsewhere();
+                let active = target
+                    .as_ref()
+                    .is_some_and(|(chat, message)| self.player.is_active(chat, message));
+                let paused_previous = target
+                    .as_ref()
+                    .is_some_and(|(chat, message)| self.player.is_paused_previous(chat, message));
+                if let Some((chat, message)) = target
+                    && !active
+                    && paused_previous
+                {
+                    // The bar showed the paused previous clip: dismiss the bar
+                    // and keep its place, leaving an active clip on screen.
+                    self.player.hide_paused_previous(&chat, &message);
+                } else {
+                    self.player.stop_preserving_place();
+                    self.voice_chat = None;
+                    self.voice_wanted = None;
+                    self.voice_clip_chat = None;
+                }
+            }
+            Action::StopStickerSound { chat, message } => {
+                if self.player.is_active(&chat, &message) {
+                    self.player.stop_active();
+                    if self.voice_clip_chat.as_deref() == Some(chat.as_str()) {
+                        self.voice_clip_chat = None;
+                    }
+                    if self.voice_chat.as_deref() == Some(chat.as_str()) {
+                        self.voice_chat = None;
+                        self.voice_wanted = None;
+                    }
+                }
             }
             Action::SetVoiceSpeed(speed) => {
                 self.settings.voice_speed = crate::audio::supported_speed(speed);
@@ -11088,8 +11132,9 @@ impl App {
             Action::StartRecording => {
                 if self.open_chat.is_some() && self.recording.is_none() {
                     // Stop any active or pending voice playback before opening
-                    // the microphone so speakers do not bleed into the recording.
-                    self.player.stop();
+                    // the microphone so speakers do not bleed into the recording,
+                    // keeping the interrupted clip's place for its bubble.
+                    self.player.stop_preserving_place();
                     self.voice_chat = None;
                     self.voice_clip_chat = None;
                     self.voice_wanted = None;
@@ -13625,6 +13670,7 @@ impl App {
         self.player.stop();
         self.video.stop();
         self.voice_chat = None;
+        self.voice_clip_chat = None;
         self.voice_wanted = None;
         self.video_wanted = None;
         if let Some(preview) = &mut self.image_preview {
@@ -13926,7 +13972,7 @@ impl App {
     fn play_video(&mut self, message: String, path: PathBuf) {
         // A status's video plays in the Updates viewer, which no chat owns.
         if self.showing_status(&message) {
-            self.player.stop();
+            self.player.stop_preserving_place();
             self.hold_recording_playback();
             self.voice_chat = None;
             self.voice_wanted = None;
@@ -13944,8 +13990,9 @@ impl App {
         let Some(chat) = self.open_chat.clone() else {
             return;
         };
-        // One sound at a time; a video also ends a run of voice messages.
-        self.player.stop();
+        // One sound at a time; a video also ends a run of voice messages,
+        // keeping the interrupted clip's place for its bubble.
+        self.player.stop_preserving_place();
         self.hold_recording_playback();
         self.voice_chat = None;
         self.voice_wanted = None;
@@ -14055,14 +14102,17 @@ impl App {
     fn play_voice(&mut self, message: String, path: PathBuf) {
         // Clips play from the open chat. One queued for a chat that closed
         // since, locked for one, stays silent.
+        let Some(chat) = self.open_chat.clone() else {
+            return;
+        };
         if !self
-            .open_chat
-            .as_ref()
-            .and_then(|chat| self.conversations.get(chat))
+            .conversations
+            .get(&chat)
             .is_some_and(|conversation| conversation.message(&message).is_some())
         {
             return;
         }
+        let resuming = self.player.has_saved_place(&chat, &message);
         self.video.stop();
         self.hold_recording_playback();
         self.voice_wanted = None;
@@ -14071,12 +14121,48 @@ impl App {
         self.voice_clip_chat = self.open_chat.clone();
         let speed = self.voice_speed_for(Some(&message));
         self.player.set_speed(speed);
-        if let Err(error) = self.player.toggle(&message, &path) {
+        let keep_place = !self.is_sticker_sound(&chat, &message);
+        if let Err(error) = self.player.toggle_in(&chat, &message, &path, keep_place) {
             self.toast_error(error);
             return;
         }
-        if !self.voice_is_sticker(&message) {
+        if !resuming && !self.is_sticker_sound(&chat, &message) {
             self.tell_played(message);
+        }
+    }
+
+    /// Resumes a saved previous clip from its place, restoring its chat for
+    /// the bar title, speed and sticker/file handling, without resending its
+    /// played receipt.
+    fn resume_saved_voice(&mut self, chat: &str, message: &str, fraction: Option<f32>) {
+        let Some(path) = self
+            .conversations
+            .get(chat)
+            .and_then(|conversation| conversation.message(message))
+            .and_then(|row| row.content.media())
+            .and_then(|media| media.path.clone())
+        else {
+            return;
+        };
+        self.video.stop();
+        self.hold_recording_playback();
+        self.voice_wanted = None;
+        self.cancel_sticker_sound();
+        self.voice_chat = Some(chat.to_owned());
+        self.voice_clip_chat = Some(chat.to_owned());
+        let speed = self.voice_speed_for(Some(message));
+        self.player.set_speed(speed);
+        let keep_place = !self.is_sticker_sound(chat, message);
+        let played = match fraction {
+            Some(fraction) => self
+                .player
+                .seek_in(chat, message, &path, fraction, keep_place),
+            None => self.player.toggle_in(chat, message, &path, keep_place),
+        };
+        if let Err(error) = played {
+            self.toast_error(error);
+        } else if self.player.is_playing() {
+            self.hold_recording_playback();
         }
     }
 
@@ -14143,14 +14229,27 @@ impl App {
             .set_speed(self.voice_speed_for(current.as_deref()));
     }
 
-    /// The clip in the player and its chat, while that chat is not the one
-    /// on screen, whose bubble has the controls.
+    /// The clip the bar shows: the active clip when its chat is not on
+    /// screen, else the paused previous clip when its chat is off screen and
+    /// a chat is open. With no chat open a paused previous clip has no bar.
     pub fn voice_elsewhere(&self) -> Option<(ChatId, String)> {
-        let message = self.player.current()?;
-        let chat = self.voice_clip_chat.as_ref()?;
+        let chat_open = self.chat_view() && self.current_chat().is_some();
         let on_screen =
-            self.chat_view() && self.current_chat().is_some_and(|open| open.id == *chat);
-        (!on_screen).then(|| (chat.clone(), message.to_owned()))
+            |chat: &str| chat_open && self.current_chat().is_some_and(|open| open.id == chat);
+        if let Some((_, message)) = self.player.active_place()
+            && let Some(chat) = self.voice_clip_chat.as_ref()
+            && !on_screen(chat)
+        {
+            return Some((chat.clone(), message.to_owned()));
+        }
+        if let Some((chat, message, hidden)) = self.player.paused_previous()
+            && !hidden
+            && chat_open
+            && !on_screen(chat)
+        {
+            return Some((chat.to_owned(), message.to_owned()));
+        }
+        None
     }
 
     /// What the bar for a clip in `chat` calls it. A locked chat stays
@@ -14168,6 +14267,7 @@ impl App {
     /// Files the clip in the player under `chat`, as playing it there would.
     #[cfg(any(test, feature = "demo"))]
     pub fn play_clip_from(&mut self, chat: &str) {
+        self.player.rehome_active(chat);
         self.voice_clip_chat = Some(chat.to_owned());
     }
 
@@ -16139,6 +16239,7 @@ fn composer_format_spans(
 mod tests {
     use super::*;
     use crate::model::{ChatKind, Content, Dialog, Media, MediaState, ReplyTarget, ToastKind};
+    use std::path::Path;
 
     fn composer_undo_boundary_frame(
         app: &mut App,
@@ -27292,6 +27393,288 @@ mod tests {
         );
     }
 
+    fn two_voice_chats() -> (App, &'static str, &'static str) {
+        let mut app = app();
+        let (ada, bob) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        app.chats = vec![
+            Chat::new(ada.into(), "Ada".into()),
+            Chat::new(bob.into(), "Bob".into()),
+        ];
+        app.conversations.entry(ada.into()).or_default().merge(
+            vec![
+                voice(ada, "first", 1, Some("missing-first.ogg")),
+                voice(ada, "shared", 2, Some("missing-ada.ogg")),
+            ],
+            false,
+        );
+        app.conversations.entry(bob.into()).or_default().merge(
+            vec![
+                voice(bob, "second", 1, Some("missing-second.ogg")),
+                voice(bob, "shared", 2, Some("missing-bob.ogg")),
+            ],
+            false,
+        );
+        (app, ada, bob)
+    }
+
+    #[test]
+    fn a_paused_previous_voice_shows_in_another_chats_bar_and_resumes_from_its_place() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(ada.into());
+        app.player.hold_paused_in(ada, "first");
+        app.play_clip_from(ada);
+        app.voice_chat = Some(ada.into());
+        app.voice_clip_chat = Some(ada.into());
+        assert_eq!(app.voice_elsewhere(), None);
+
+        app.open_chat = Some(bob.into());
+        app.apply(
+            Action::PlayVoice {
+                message: "second".into(),
+                path: "missing-second.ogg".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.player.status_for(bob, "second").state,
+            crate::audio::State::Loading
+        );
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(
+            app.voice_elsewhere(),
+            Some((ada.into(), "first".into())),
+            "the bar shows the paused previous clip while the current chat loads"
+        );
+
+        app.apply(Action::ToggleVoice, &ctx);
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Loading
+        );
+        assert_eq!(app.player.decoding_start(), Some(0.25));
+        assert_eq!(app.voice_chat.as_deref(), Some(ada));
+        assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
+        assert_eq!(
+            app.player.status_for(bob, "second").state,
+            crate::audio::State::Idle,
+            "the clip that never played has no place to keep"
+        );
+    }
+
+    #[test]
+    fn stopping_a_voice_keeps_its_bubble_place_and_hides_the_bar() {
+        let (mut app, ada, _) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(ada.into());
+        app.player.hold_paused_in(ada, "first");
+        app.play_clip_from(ada);
+        app.voice_chat = Some(ada.into());
+        app.apply(Action::StopVoice, &ctx);
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert!(app.voice_chat.is_none());
+        assert!(app.player.current().is_none());
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn starting_a_recording_preserves_the_interrupted_voice_place() {
+        let (mut app, ada, _) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(ada.into());
+        app.player.hold_playing_in(ada, "first");
+        app.play_clip_from(ada);
+        app.voice_chat = Some(ada.into());
+        app.voice_clip_chat = Some(ada.into());
+        app.apply(Action::StartRecording, &ctx);
+        assert!(app.recording.is_some());
+        assert!(!app.player.is_playing());
+        assert!(app.player.current().is_none());
+        assert!(app.voice_chat.is_none() && app.voice_clip_chat.is_none());
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn playing_a_video_preserves_the_interrupted_voice_place() {
+        let (mut app, ada, _) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(ada.into());
+        app.player.hold_playing_in(ada, "first");
+        app.play_clip_from(ada);
+        app.voice_chat = Some(ada.into());
+        app.apply(
+            Action::PlayVideo {
+                message: "video".into(),
+                path: "/missing-video.mp4".into(),
+            },
+            &ctx,
+        );
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn resuming_a_saved_clip_uses_its_chat_speed_without_resending_the_receipt() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.chats
+            .iter_mut()
+            .find(|chat| chat.id == ada)
+            .expect("ada")
+            .voice_speed = Some(1.5);
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        // Make first the held previous clip and second the active on-screen
+        // clip without opening a sound device.
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the paused first clip");
+        app.player.stop_active();
+        app.player.hold_playing_in(bob, "second");
+        app.play_clip_from(bob);
+        app.voice_chat = Some(bob.into());
+        app.voice_clip_chat = Some(bob.into());
+        assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
+        while commands.try_recv().is_ok() {}
+
+        app.apply(Action::ToggleVoice, &ctx);
+        assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
+        assert_eq!(app.voice_chat.as_deref(), Some(ada));
+        assert_eq!(app.player.speed(), 1.5);
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Loading
+        );
+        assert_eq!(app.player.decoding_start(), Some(0.25));
+        assert!(
+            !matches!(
+                commands.try_recv(),
+                Ok(Command::MarkPlayed { message, .. }) if message == "first"
+            ),
+            "resuming a saved clip does not resend its played receipt"
+        );
+    }
+
+    #[test]
+    fn stopping_the_bar_of_a_paused_previous_clip_keeps_the_current_clip_playing() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the paused clip");
+        app.player.stop_active();
+        app.player.hold_playing_in(bob, "second");
+        app.play_clip_from(bob);
+        app.voice_chat = Some(bob.into());
+        app.voice_clip_chat = Some(bob.into());
+        assert!(app.player.is_active(bob, "second"));
+        assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
+
+        app.apply(Action::StopVoice, &ctx);
+        assert_eq!(
+            app.player.status_for(bob, "second").state,
+            crate::audio::State::Playing
+        );
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Paused
+        );
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn the_same_message_id_in_two_chats_keeps_its_own_place() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(ada.into());
+        app.player.hold_paused_in(ada, "shared");
+        app.play_clip_from(ada);
+        app.open_chat = Some(bob.into());
+        app.apply(
+            Action::PlayVoice {
+                message: "shared".into(),
+                path: "missing-bob.ogg".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.player.status_for(bob, "shared").state,
+            crate::audio::State::Loading
+        );
+        let kept = app.player.status_for(ada, "shared");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+    }
+
+    #[test]
+    fn locking_the_app_clears_active_and_saved_voice_places() {
+        let (mut app, ada, bob) = two_voice_chats();
+        app.settings.app_lock_hash = Some(crate::app_lock::verifier("secret"));
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the paused clip");
+        app.player.stop_active();
+        app.player.hold_playing_in(bob, "second");
+        app.play_clip_from(bob);
+        app.voice_chat = Some(bob.into());
+        app.voice_clip_chat = Some(bob.into());
+        app.lock_app();
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Idle
+        );
+        assert_eq!(
+            app.player.status_for(bob, "second").state,
+            crate::audio::State::Idle
+        );
+        assert_eq!(app.voice_elsewhere(), None);
+        assert!(app.voice_chat.is_none() && app.voice_clip_chat.is_none());
+    }
+
+    #[test]
+    fn clearing_the_account_clears_active_and_saved_voice_places() {
+        let (mut app, ada, bob) = two_voice_chats();
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the paused clip");
+        app.player.stop_active();
+        app.player.hold_playing_in(bob, "second");
+        app.play_clip_from(bob);
+        app.voice_clip_chat = Some(bob.into());
+        app.clear_account_ui();
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Idle
+        );
+        assert_eq!(
+            app.player.status_for(bob, "second").state,
+            crate::audio::State::Idle
+        );
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
     #[test]
     fn blocked_or_unopened_recording_leaves_voice_playback_alone() {
         let mut app = app();
@@ -34482,6 +34865,17 @@ mod tests {
             crate::audio::State::Paused,
         );
         assert!(matches!(action, Action::SeekVoice { fraction, .. } if fraction == 0.0));
+        let playing = crate::ui::conversation::sound_action(
+            chat,
+            "sticker",
+            audio,
+            crate::audio::State::Playing,
+        );
+        assert!(matches!(
+            playing,
+            Action::StopStickerSound { ref chat, ref message }
+                if chat == "1@s.whatsapp.net" && message == "sticker"
+        ));
     }
 
     #[test]

@@ -494,12 +494,14 @@ mod tests {
         let double = Arc::new(vec![0.5; 24_000]);
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
+            chat: String::new(),
             message: "clip".to_owned(),
             samples: Arc::clone(&samples),
             buffer: Arc::clone(&double),
             factor: 2.0,
             base: Duration::ZERO,
             paused: false,
+            keep_place: true,
         });
         player.stretches.push((2.0, Arc::clone(&double)));
         player.output = Some((
@@ -547,12 +549,14 @@ mod tests {
         let samples = Arc::new(vec![0.5; 480_000]);
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
+            chat: String::new(),
             message: "clip".to_owned(),
             buffer: Arc::clone(&samples),
             samples,
             factor: 2.0,
             base: Duration::from_secs(1),
             paused: false,
+            keep_place: true,
         });
         player.output = Some((
             Output {

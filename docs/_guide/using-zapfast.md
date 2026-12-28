@@ -698,7 +698,18 @@ Voice messages play in the chat with a seekable waveform; audio files show a
 music icon and a seek bar instead. Click or drag along either to seek. Audio longer than
 an hour (less for a file with more than two channels or above 48 kHz) does not play in
 ZapFast. Pausing releases the sound output so it can
-sleep; playing again resumes from the same position. The chip beside the waveform or seek bar
+sleep; playing again resumes from the same position. Starting another voice message or audio file
+keeps the previous one paused at the position where it stopped, for one clip only: starting a
+third drops the oldest saved place. In its own chat the paused bubble shows that elapsed time and
+filled waveform or track; in another chat the bar under the header shows the paused previous clip
+with its chat title, time, filled progress and play button, even while the chat on screen plays
+another clip. Playing it again resumes from the saved position and pauses the clip that was
+active. With no chat open, a paused previous clip has no bar; active playback keeps its bar at
+the top of the window, below the window buttons. Stop, starting a recording and playing a video
+still stop playback, keeping the interrupted clip's partial position. Audio stickers always
+restart their sound from the beginning, and the recording preview uses its own player. Saved
+places are session-only metadata: they are cleared when you switch accounts or lock the app, and
+a clip that plays to its end resets to the start. The chip beside the waveform or seek bar
 cycles the playback speed between 1x, 1.5x, and 2x. Right-click the
 message for every speed, including 1.25x and 1.75x. The choice is remembered
 for later messages. A message may start at 1x for a moment, also when you
@@ -707,8 +718,7 @@ list and pick **Voice message speed**. That chat then always plays at its own
 speed, and the chip there changes only that chat. Pick **Default** to follow
 the speed of the other chats again. A voice message keeps playing when you
 open another chat, with a bar under the header there to pause it, stop it, or
-go back to it. With no chat open, the bar sits at the top of the window,
-below the window buttons. When a voice message ends, playback carries on
+go back to it. When a voice message ends, playback carries on
 through the voice messages right after it that you have not heard yet, as on the phone;
 any other message ends the run. The speaker's pitch stays the same at every
 speed. The first play sends

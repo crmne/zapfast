@@ -125,10 +125,38 @@ pub struct Player {
     finished: Option<String>,
     /// The last message that played to its end and its length, which its
     /// bubble still shows once the samples are gone.
-    ended: Option<(String, Duration)>,
+    ended: Option<Ended>,
+    /// Where the previous clip stopped part way: only metadata is kept, so
+    /// the paused clip releases its samples and sound device.
+    held: Option<Held>,
+}
+
+/// The paused place of a clip that is not loaded.
+#[derive(Clone, Debug)]
+struct Held {
+    chat: String,
+    message: String,
+    position: Duration,
+    total: Duration,
+    /// Hidden from the voice bar after Stop/X, recording or video dismissed
+    /// it there; its bubble still shows the paused place.
+    bar_hidden: bool,
+}
+
+/// The clip that was active when a saved clip started loading, kept paused
+/// until the resume actually plays.
+struct Resume {
+    previous: Option<Held>,
+}
+
+struct Ended {
+    chat: String,
+    message: String,
+    total: Duration,
 }
 
 struct Loaded {
+    chat: String,
     message: String,
     samples: Arc<Vec<f32>>,
     /// Samples queued in the sink: the clip itself or its compression.
@@ -138,6 +166,9 @@ struct Loaded {
     /// Restart position in the clip's own timeline.
     base: Duration,
     paused: bool,
+    /// Voice messages and audio files keep their place; sticker sounds and
+    /// the recording preview do not.
+    keep_place: bool,
 }
 
 struct Stretching {
@@ -157,10 +188,15 @@ impl Drop for Stretching {
 type StretchedSlot = Arc<Mutex<Option<Arc<Vec<f32>>>>>;
 
 struct Decoding {
+    chat: String,
     message: String,
     /// Requested start position after decoding, from 0 to 1.
     start: f32,
     slot: Decoded,
+    keep_place: bool,
+    /// Set when decoding a previously saved place: its saved place stays
+    /// until playback starts, and `previous` becomes the saved previous clip.
+    resume: Option<Resume>,
 }
 
 impl Player {
@@ -177,6 +213,7 @@ impl Player {
             bars: HashMap::new(),
             finished: None,
             ended: None,
+            held: None,
         }
     }
 
@@ -243,8 +280,9 @@ impl Player {
             return;
         }
         let total = clip_length(loaded.samples.len());
+        let position = position_of(loaded, &self.output);
         let fraction = if total > Duration::ZERO {
-            (self.status(&loaded.message).position.as_secs_f64() / total.as_secs_f64()) as f32
+            (position.as_secs_f64() / total.as_secs_f64()) as f32
         } else {
             0.0
         }
@@ -306,41 +344,120 @@ impl Player {
         }
     }
 
-    /// Plays or pauses a message. New and finished clips decode first.
+    /// Plays or pauses a message without a chat association.
     pub fn toggle(&mut self, message: &str, path: &Path) -> Result<(), String> {
-        match self.loaded.as_mut() {
-            Some(loaded) if loaded.message == message => {
-                if self.output.is_none() {
-                    // Paused clips release their player so the shared device
-                    // can sleep. Reopen it at the remembered position.
-                    let fraction = fraction_of(loaded.base, loaded.samples.len());
-                    return self.restart(fraction);
-                }
-                if let Some((_, sink)) = &self.output {
-                    sink.pause();
-                    loaded.base = (loaded.base + sink.get_pos().mul_f32(loaded.factor))
-                        .min(clip_length(loaded.samples.len()));
-                    loaded.paused = true;
-                }
-                // A paused rodio player still produces silence forever and
-                // keeps the mixer busy, preventing the device from idling.
-                self.output = None;
-                Ok(())
+        self.toggle_in("", message, path, true)
+    }
+
+    /// Plays or pauses `message` in `chat`. Switching clips keeps the active
+    /// clip's place and resumes a saved previous clip from its own place.
+    pub fn toggle_in(
+        &mut self,
+        chat: &str,
+        message: &str,
+        path: &Path,
+        keep_place: bool,
+    ) -> Result<(), String> {
+        if let Some(loaded) = self.loaded.as_mut()
+            && loaded.chat == chat
+            && loaded.message == message
+        {
+            if self.output.is_none() {
+                // Paused clips release their player so the shared device
+                // can sleep. Reopen it at the remembered position.
+                let fraction = fraction_of(loaded.base, loaded.samples.len());
+                return self.restart(fraction);
             }
-            _ => self.load(message, path, 0.0),
+            if let Some((_, sink)) = &self.output {
+                sink.pause();
+                loaded.base = (loaded.base + sink.get_pos().mul_f32(loaded.factor))
+                    .min(clip_length(loaded.samples.len()));
+                loaded.paused = true;
+            }
+            // A paused rodio player still produces silence forever and
+            // keeps the mixer busy, preventing the device from idling.
+            self.output = None;
+            return Ok(());
         }
+        if let Some(previous) = self.previous_in_decoding(chat, message) {
+            let fraction = fraction_of_held(&previous);
+            self.clear_active();
+            return self.load_clip(chat, message, path, fraction, keep_place, false);
+        }
+        if let Some(held) = self
+            .held
+            .as_ref()
+            .filter(|held| held.chat == chat && held.message == message)
+            .cloned()
+        {
+            let fraction = fraction_of_held(&held);
+            return self.load_clip(chat, message, path, fraction, keep_place, true);
+        }
+        self.load_clip(chat, message, path, 0.0, keep_place, false)
     }
 
-    /// Seeks to a fraction from 0 to 1 and starts playback.
+    /// Seeks to a fraction from 0 to 1 and starts playback without a chat
+    /// association.
     pub fn seek(&mut self, message: &str, path: &Path, fraction: f32) -> Result<(), String> {
-        match &self.loaded {
-            Some(loaded) if loaded.message == message => self.restart(fraction),
-            _ => self.load(message, path, fraction),
+        self.seek_in("", message, path, fraction, true)
+    }
+
+    /// Seeks `message` in `chat` to a fraction from 0 to 1 and starts
+    /// playback. Seeking a saved clip overrides its saved place.
+    pub fn seek_in(
+        &mut self,
+        chat: &str,
+        message: &str,
+        path: &Path,
+        fraction: f32,
+        keep_place: bool,
+    ) -> Result<(), String> {
+        if let Some(loaded) = self.loaded.as_ref()
+            && loaded.chat == chat
+            && loaded.message == message
+        {
+            return self.restart(fraction);
+        }
+        if self.previous_in_decoding(chat, message).is_some() {
+            self.clear_active();
+            return self.load_clip(chat, message, path, fraction, keep_place, false);
+        }
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|held| held.chat == chat && held.message == message)
+        {
+            return self.load_clip(chat, message, path, fraction, keep_place, true);
+        }
+        self.load_clip(chat, message, path, fraction, keep_place, false)
+    }
+
+    /// Clears the loaded clip, the output device and any saved place.
+    pub fn stop(&mut self) {
+        self.clear_active();
+        self.held = None;
+    }
+
+    /// Stops active playback, keeping the interrupted clip's partial place
+    /// and dismissing the voice bar. Used by Stop/X, recording and video.
+    pub fn stop_preserving_place(&mut self) {
+        let captured = self.capture_loaded();
+        self.clear_active();
+        if let Some(place) = captured {
+            self.held = Some(place);
+        }
+        if let Some(held) = self.held.as_mut() {
+            held.bar_hidden = true;
         }
     }
 
-    /// Clears the loaded clip and releases the output device.
-    pub fn stop(&mut self) {
+    /// Stops the active clip without saving or touching a previous place.
+    /// Used for an audio sticker's own sound, which starts over next time.
+    pub fn stop_active(&mut self) {
+        self.clear_active();
+    }
+
+    fn clear_active(&mut self) {
         self.output = None;
         self.loaded = None;
         self.decoding = None;
@@ -362,7 +479,11 @@ impl Player {
         self.stretches.clear();
         self.stretching = None;
         self.finished = Some(loaded.message.clone());
-        self.ended = Some((loaded.message, clip_length(loaded.samples.len())));
+        self.ended = Some(Ended {
+            chat: loaded.chat.clone(),
+            message: loaded.message,
+            total: clip_length(loaded.samples.len()),
+        });
     }
 
     /// The message of the clip in the player, until it ends.
@@ -370,13 +491,140 @@ impl Player {
         self.loaded.as_ref().map(|loaded| loaded.message.as_str())
     }
 
+    /// The message of the clip playing, paused or still loading.
+    pub fn active_place(&self) -> Option<(&str, &str)> {
+        if let Some(loaded) = &self.loaded {
+            Some((&loaded.chat, &loaded.message))
+        } else {
+            self.decoding
+                .as_ref()
+                .map(|decoding| (decoding.chat.as_str(), decoding.message.as_str()))
+        }
+    }
+
+    /// Whether `message` in `chat` is the clip in the player, loading or
+    /// loaded.
+    pub fn is_active(&self, chat: &str, message: &str) -> bool {
+        self.active_place()
+            .is_some_and(|(active_chat, active_message)| {
+                active_chat == chat && active_message == message
+            })
+    }
+
+    /// Whether `message` in `chat` has a saved place, held or captured while
+    /// its resume decodes.
+    pub fn has_saved_place(&self, chat: &str, message: &str) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|held| held.chat == chat && held.message == message)
+            || self.previous_in_decoding(chat, message).is_some()
+    }
+
+    /// The paused previous clip shown for the bar: a pending resume's
+    /// captured previous first, else the held place.
+    pub fn paused_previous(&self) -> Option<(&str, &str, bool)> {
+        if let Some(previous) = self
+            .decoding
+            .as_ref()
+            .and_then(|decoding| decoding.resume.as_ref())
+            .and_then(|resume| resume.previous.as_ref())
+        {
+            return Some((&previous.chat, &previous.message, previous.bar_hidden));
+        }
+        self.held
+            .as_ref()
+            .map(|held| (held.chat.as_str(), held.message.as_str(), held.bar_hidden))
+    }
+
+    /// Whether `message` in `chat` is the paused previous clip the bar shows.
+    pub fn is_paused_previous(&self, chat: &str, message: &str) -> bool {
+        self.paused_previous()
+            .is_some_and(|(previous_chat, previous_message, _)| {
+                previous_chat == chat && previous_message == message
+            })
+    }
+
+    /// Hides the paused previous clip from the voice bar, keeping its place.
+    pub fn hide_paused_previous(&mut self, chat: &str, message: &str) {
+        if let Some(decoding) = self.decoding.as_mut()
+            && let Some(previous) = decoding
+                .resume
+                .as_mut()
+                .and_then(|resume| resume.previous.as_mut())
+            && previous.chat == chat
+            && previous.message == message
+        {
+            previous.bar_hidden = true;
+        }
+        if let Some(held) = self.held.as_mut()
+            && held.chat == chat
+            && held.message == message
+        {
+            held.bar_hidden = true;
+        }
+    }
+
+    /// Drops a chat's saved places, e.g. when the chat is removed.
+    pub fn forget_chat(&mut self, chat: &str) {
+        if self.held.as_ref().is_some_and(|held| held.chat == chat) {
+            self.held = None;
+        }
+        if let Some(decoding) = self.decoding.as_mut()
+            && let Some(resume) = decoding.resume.as_mut()
+            && resume
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous.chat == chat)
+        {
+            resume.previous = None;
+        }
+        if self.ended.as_ref().is_some_and(|ended| ended.chat == chat) {
+            self.ended = None;
+        }
+    }
+
+    fn previous_in_decoding(&self, chat: &str, message: &str) -> Option<Held> {
+        self.decoding
+            .as_ref()
+            .and_then(|decoding| decoding.resume.as_ref())
+            .and_then(|resume| resume.previous.as_ref())
+            .filter(|previous| previous.chat == chat && previous.message == message)
+            .cloned()
+    }
+
+    /// Captures where the loaded clip stopped, if its place is worth saving.
+    fn capture_loaded(&self) -> Option<Held> {
+        let loaded = self.loaded.as_ref()?;
+        if !loaded.keep_place {
+            return None;
+        }
+        let total = clip_length(loaded.samples.len());
+        let position = position_of(loaded, &self.output);
+        if position <= Duration::ZERO || position >= total {
+            return None;
+        }
+        Some(Held {
+            chat: loaded.chat.clone(),
+            message: loaded.message.clone(),
+            position,
+            total,
+            bar_hidden: false,
+        })
+    }
+
     /// Plays or pauses the clip in the player, whichever chat is on screen.
     pub fn toggle_current(&mut self) -> Result<(), String> {
-        match self.current().map(str::to_owned) {
-            // Holding the clip, `toggle` never reads the path.
-            Some(message) => self.toggle(&message, Path::new("")),
-            None => Ok(()),
-        }
+        let Some((chat, message, keep_place)) = self.loaded.as_ref().map(|loaded| {
+            (
+                loaded.chat.clone(),
+                loaded.message.clone(),
+                loaded.keep_place,
+            )
+        }) else {
+            return Ok(());
+        };
+        // Holding the clip, `toggle` never reads the path.
+        self.toggle_in(&chat, &message, Path::new(""), keep_place)
     }
 
     /// Plays `samples`, mono 48 kHz, as the clip of `message`, from a
@@ -387,11 +635,12 @@ impl Player {
         samples: Arc<Vec<f32>>,
         start: f32,
     ) -> Result<(), String> {
-        self.stop();
+        self.clear_active();
         if samples.is_empty() {
             return Err("The clip is empty".to_owned());
         }
         self.loaded = Some(Loaded {
+            chat: String::new(),
             message: message.to_owned(),
             buffer: Arc::clone(&samples),
             samples,
@@ -400,6 +649,7 @@ impl Player {
             // Playing only once `restart` has a sound device: a device that
             // fails to open leaves the clip paused, to try again on Play.
             paused: true,
+            keep_place: false,
         });
         self.restart(start)?;
         self.ensure_stretch();
@@ -428,23 +678,48 @@ impl Player {
     /// Holds a paused clip of `message`, without a sound device.
     #[cfg(any(test, feature = "demo"))]
     pub fn hold_paused(&mut self, message: &str) {
+        self.hold_paused_in("", message);
+    }
+
+    /// Holds a paused clip of `message` in `chat`, without a sound device.
+    #[cfg(any(test, feature = "demo"))]
+    pub fn hold_paused_in(&mut self, chat: &str, message: &str) {
         let samples = Arc::new(vec![0.0; 48_000 * 4]);
         self.loaded = Some(Loaded {
+            chat: chat.to_owned(),
             message: message.to_owned(),
             buffer: samples.clone(),
             samples,
             factor: 1.0,
             base: Duration::from_secs(1),
             paused: true,
+            keep_place: true,
         });
+    }
+
+    /// Holds a playing clip of `message` in `chat`, without a sound device.
+    #[cfg(any(test, feature = "demo"))]
+    pub fn hold_playing_in(&mut self, chat: &str, message: &str) {
+        self.hold_paused_in(chat, message);
+        if let Some(loaded) = &mut self.loaded {
+            loaded.paused = false;
+        }
     }
 
     /// Holds a playing clip of `message`, without a sound device.
     #[cfg(test)]
     pub(crate) fn hold_playing(&mut self, message: &str) {
-        self.hold_paused(message);
+        self.hold_playing_in("", message);
+    }
+
+    /// Files the active test clip under `chat`.
+    #[cfg(any(test, feature = "demo"))]
+    pub fn rehome_active(&mut self, chat: &str) {
         if let Some(loaded) = &mut self.loaded {
-            loaded.paused = false;
+            loaded.chat = chat.to_owned();
+        }
+        if let Some(decoding) = &mut self.decoding {
+            decoding.chat = chat.to_owned();
         }
     }
 
@@ -465,41 +740,72 @@ impl Player {
         self.decoding.is_some() || self.loaded.as_ref().is_some_and(|loaded| !loaded.paused)
     }
 
+    /// Playback state for `message` in any chat; prefer [`Player::status_for`]
+    /// when the chat is known, as message ids repeat across chats.
     pub fn status(&self, message: &str) -> Status {
+        self.status_match(None, message)
+    }
+
+    /// Playback state for `message` in `chat`, including its saved paused
+    /// place while another clip is active.
+    pub fn status_for(&self, chat: &str, message: &str) -> Status {
+        self.status_match(Some(chat), message)
+    }
+
+    fn status_match(&self, chat: Option<&str>, message: &str) -> Status {
+        let matches = |clip_chat: &str, clip_message: &str| {
+            clip_message == message && chat.is_none_or(|chat| chat == clip_chat)
+        };
         if let Some(decoding) = &self.decoding
-            && decoding.message == message
+            && matches(&decoding.chat, &decoding.message)
         {
             return Status {
                 state: State::Loading,
                 ..Status::IDLE
             };
         }
-        match &self.loaded {
-            Some(loaded) if loaded.message == message => {
-                let total = clip_length(loaded.samples.len());
-                let position = self
-                    .output
-                    .as_ref()
-                    .map(|(_, sink)| loaded.base + sink.get_pos().mul_f32(loaded.factor))
-                    .unwrap_or(loaded.base)
-                    .min(total);
-                Status {
-                    state: if loaded.paused {
-                        State::Paused
-                    } else {
-                        State::Playing
-                    },
-                    position,
-                    total,
-                }
-            }
-            _ => match &self.ended {
-                Some((ended, total)) if ended == message => Status {
-                    total: *total,
-                    ..Status::IDLE
+        if let Some(loaded) = &self.loaded
+            && matches(&loaded.chat, &loaded.message)
+        {
+            let total = clip_length(loaded.samples.len());
+            return Status {
+                state: if loaded.paused {
+                    State::Paused
+                } else {
+                    State::Playing
                 },
-                _ => Status::IDLE,
+                position: position_of(loaded, &self.output),
+                total,
+            };
+        }
+        if let Some(previous) = self
+            .decoding
+            .as_ref()
+            .and_then(|decoding| decoding.resume.as_ref())
+            .and_then(|resume| resume.previous.as_ref())
+            && matches(&previous.chat, &previous.message)
+        {
+            return Status {
+                state: State::Paused,
+                position: previous.position,
+                total: previous.total,
+            };
+        }
+        if let Some(held) = &self.held
+            && matches(&held.chat, &held.message)
+        {
+            return Status {
+                state: State::Paused,
+                position: held.position,
+                total: held.total,
+            };
+        }
+        match &self.ended {
+            Some(ended) if matches(&ended.chat, &ended.message) => Status {
+                total: ended.total,
+                ..Status::IDLE
             },
+            _ => Status::IDLE,
         }
     }
 
@@ -510,18 +816,32 @@ impl Player {
 
     /// Takes a decoded clip, paused at `start` until the output opens: if it
     /// cannot, play tries again, with the faster copy on its way.
+    #[cfg(test)]
     fn take_decoded(&mut self, message: String, samples: Vec<f32>, start: f32) {
+        self.take_decoded_in(String::new(), message, samples, start, true);
+    }
+
+    fn take_decoded_in(
+        &mut self,
+        chat: String,
+        message: String,
+        samples: Vec<f32>,
+        start: f32,
+        keep_place: bool,
+    ) {
         let samples = Arc::new(samples);
         self.bars
             .entry(message.clone())
             .or_insert_with(|| voice::waveform(&samples));
         self.loaded = Some(Loaded {
+            chat,
             message,
             buffer: Arc::clone(&samples),
             factor: 1.0,
             base: clip_length(samples.len()).mul_f32(start.clamp(0.0, 1.0)),
             samples,
             paused: true,
+            keep_place,
         });
         self.ensure_stretch();
     }
@@ -536,13 +856,28 @@ impl Player {
                 .take()
         });
         if let Some(result) = decoded {
-            let Decoding { message, start, .. } = self.decoding.take().expect("just seen");
-            let samples = result?;
-            if samples.is_empty() {
-                return Err("The clip is empty".to_owned());
+            let Decoding {
+                chat,
+                message,
+                start,
+                keep_place,
+                resume,
+                ..
+            } = self.decoding.take().expect("just seen");
+            let samples = match result {
+                Ok(samples) if !samples.is_empty() => samples,
+                Ok(_) => return Err("The clip is empty".to_owned()),
+                Err(error) => return Err(error),
+            };
+            self.take_decoded_in(chat, message, samples, start, keep_place);
+            match self.restart(start) {
+                Ok(()) => {
+                    if let Some(resume) = resume {
+                        self.held = resume.previous;
+                    }
+                }
+                Err(error) => return Err(error),
             }
-            self.take_decoded(message, samples, start);
-            self.restart(start)?;
         }
         let compressed = self
             .stretching
@@ -576,11 +911,15 @@ impl Player {
         {
             return Ok(());
         }
-        let Some(message) = self.loaded.as_ref().map(|loaded| loaded.message.clone()) else {
+        let Some((chat, message)) = self
+            .loaded
+            .as_ref()
+            .map(|loaded| (loaded.chat.clone(), loaded.message.clone()))
+        else {
             self.output = None;
             return Ok(());
         };
-        let position = self.status(&message).position;
+        let position = self.status_for(&chat, &message).position;
         self.output = None;
         let Some(loaded) = self.loaded.as_mut() else {
             return Ok(());
@@ -602,8 +941,29 @@ impl Player {
         self.restart(fraction)
     }
 
-    fn load(&mut self, message: &str, path: &Path, start: f32) -> Result<(), String> {
-        self.stop();
+    fn load_clip(
+        &mut self,
+        chat: &str,
+        message: &str,
+        path: &Path,
+        start: f32,
+        keep_place: bool,
+        resuming: bool,
+    ) -> Result<(), String> {
+        let captured = self.capture_loaded();
+        let had_loaded = self.loaded.is_some();
+        self.clear_active();
+        let previous = if resuming {
+            // The saved place stays in `held` until the resume plays; the
+            // captured active clip waits as its pending previous.
+            captured
+        } else {
+            if had_loaded {
+                // Switching clips replaces the one previous slot immediately.
+                self.held = captured;
+            }
+            None
+        };
         let slot: Decoded = Default::default();
         let path = path.to_owned();
         let waker = self.waker.clone();
@@ -619,9 +979,12 @@ impl Player {
             return Err(format!("Could not decode audio: {error}"));
         }
         self.decoding = Some(Decoding {
+            chat: chat.to_owned(),
             message: message.to_owned(),
             start,
             slot,
+            keep_place,
+            resume: resuming.then_some(Resume { previous }),
         });
         Ok(())
     }
@@ -670,6 +1033,22 @@ fn fraction_of(position: Duration, samples: usize) -> f32 {
         return 0.0;
     }
     (position.as_secs_f64() / total.as_secs_f64()).clamp(0.0, 1.0) as f32
+}
+
+fn fraction_of_held(held: &Held) -> f32 {
+    if held.total.is_zero() {
+        return 0.0;
+    }
+    (held.position.as_secs_f64() / held.total.as_secs_f64()).clamp(0.0, 1.0) as f32
+}
+
+fn position_of(loaded: &Loaded, output: &Option<(Output, rodio::Player)>) -> Duration {
+    let total = clip_length(loaded.samples.len());
+    output
+        .as_ref()
+        .map(|(_, sink)| loaded.base + sink.get_pos().mul_f32(loaded.factor))
+        .unwrap_or(loaded.base)
+        .min(total)
 }
 
 fn clip_length(samples: usize) -> Duration {
@@ -1640,9 +2019,12 @@ mod tests {
         let mut player = Player::new(Waker::default());
         let slot: Decoded = Arc::default();
         player.decoding = Some(Decoding {
+            chat: String::new(),
             message: "voice".into(),
             start: 0.0,
             slot: Arc::clone(&slot),
+            keep_place: true,
+            resume: None,
         });
         assert!(player.is_playing());
         player.hold().unwrap();
@@ -2109,12 +2491,14 @@ mod tests {
         let one_and_a_half = Arc::new(vec![0.0; 8]);
         let double = Arc::new(vec![0.0; 6]);
         let loaded = Loaded {
+            chat: String::new(),
             message: "clip".to_owned(),
             samples: Arc::clone(&samples),
             buffer: Arc::clone(&one_and_a_half),
             factor: 1.5,
             base: Duration::ZERO,
             paused: false,
+            keep_place: true,
         };
         let mut stretches = vec![(1.5, Arc::clone(&one_and_a_half))];
 
@@ -2139,12 +2523,14 @@ mod tests {
         let samples = Arc::new(vec![0.0; 12]);
         let mut player = Player::new(Waker::default());
         player.loaded = Some(Loaded {
+            chat: String::new(),
             message: "clip".to_owned(),
             buffer: Arc::clone(&samples),
             samples,
             factor: 1.0,
             base: Duration::ZERO,
             paused: true,
+            keep_place: true,
         });
         assert!(!player.preparing_speed("clip"));
         player.speed = 2.0;
@@ -2283,6 +2669,214 @@ mod tests {
             heard.len()
         );
         assert!(levels.len() >= 15, "{}", levels.len());
+    }
+
+    /// Issue-gate probe: starting another clip must keep the previous clip's
+    /// paused position instead of resetting it to the start.
+    #[test]
+    fn issue_gate_probe_previous_audio_keeps_paused_position() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        assert_eq!(player.status("first").state, State::Paused);
+        assert_eq!(player.status("first").position, Duration::from_secs(1));
+        player
+            .toggle("second", Path::new("missing-probe.ogg"))
+            .expect("starts decoding the second clip");
+        assert_eq!(player.status("second").state, State::Loading);
+        let kept = player.status("first");
+        assert_eq!(kept.state, State::Paused, "previous clip stays paused");
+        assert_eq!(
+            kept.position,
+            Duration::from_secs(1),
+            "previous position kept"
+        );
+        assert_eq!(kept.total, Duration::from_secs(4), "previous total kept");
+    }
+
+    #[test]
+    fn switching_clips_keeps_only_the_previous_place() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("second", Path::new("missing-second.ogg"))
+            .expect("starts decoding the second clip");
+        assert_eq!(player.status("first").state, State::Paused);
+        player.take_decoded("second".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("third", Path::new("missing-third.ogg"))
+            .expect("starts decoding the third clip");
+        assert_eq!(
+            player.status("first").state,
+            State::Idle,
+            "starting a third clip drops the older saved place"
+        );
+        let kept = player.status("second");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(player.status("third").state, State::Loading);
+    }
+
+    #[test]
+    fn resuming_the_previous_clip_decodes_from_its_saved_place() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("second", Path::new("missing-second.ogg"))
+            .expect("starts decoding the second clip");
+        player.take_decoded("second".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("first", Path::new("missing-first.ogg"))
+            .expect("starts resuming the first clip");
+        assert_eq!(player.status("first").state, State::Loading);
+        assert_eq!(player.decoding_start(), Some(0.25));
+        assert_eq!(
+            player.status("second").state,
+            State::Paused,
+            "the clip being replaced stays paused while the resume decodes"
+        );
+        // Starting another clip before the resume decodes keeps the saved place.
+        player
+            .toggle("third", Path::new("missing-third.ogg"))
+            .expect("starts decoding the third clip");
+        let kept = player.status("first");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(player.status("second").state, State::Idle);
+        assert_eq!(player.status("third").state, State::Loading);
+    }
+
+    #[test]
+    fn a_failed_resume_keeps_the_saved_place() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("second", Path::new("missing-second.ogg"))
+            .expect("starts decoding the second clip");
+        player
+            .toggle("first", Path::new("missing-first.ogg"))
+            .expect("starts resuming the first clip");
+        assert_eq!(player.decoding_start(), Some(0.25));
+        let started = Instant::now();
+        let mut failed = false;
+        while started.elapsed() < Duration::from_secs(3) {
+            match player.poll() {
+                Ok(()) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        assert!(failed, "decoding a missing file fails");
+        let kept = player.status("first");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+    }
+
+    #[test]
+    fn seeking_a_saved_place_overrides_it() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("second", Path::new("missing-second.ogg"))
+            .expect("starts decoding the second clip");
+        player.take_decoded("second".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .seek("first", Path::new("missing-first.ogg"), 0.5)
+            .expect("starts seeking the saved clip");
+        assert_eq!(player.status("first").state, State::Loading);
+        assert_eq!(player.decoding_start(), Some(0.5));
+        assert_eq!(player.status("second").state, State::Paused);
+    }
+
+    #[test]
+    fn a_natural_finish_leaves_no_paused_place_and_keeps_the_previous_one() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("second", Path::new("missing-second.ogg"))
+            .expect("starts decoding the second clip");
+        player.decoding = None;
+        player.take_decoded("second".to_owned(), vec![0.0; 48_000 * 2], 0.5);
+        player.finish();
+        let ended = player.status("second");
+        assert_eq!(ended.state, State::Idle);
+        assert_eq!(ended.position, Duration::ZERO);
+        assert_eq!(ended.total, Duration::from_secs(2));
+        let kept = player.status("first");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+    }
+
+    #[test]
+    fn the_same_message_id_in_two_chats_keeps_separate_places() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded_in(
+            "chat-one".into(),
+            "shared".into(),
+            vec![0.0; 48_000 * 4],
+            0.25,
+            true,
+        );
+        player
+            .toggle_in("chat-two", "shared", Path::new("missing.ogg"), true)
+            .expect("starts the other chat's clip");
+        let kept = player.status_for("chat-one", "shared");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(
+            player.status_for("chat-two", "shared").state,
+            State::Loading
+        );
+    }
+
+    #[test]
+    fn stopping_preserves_the_interrupted_place_and_hides_it_from_the_bar() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("second", Path::new("missing-second.ogg"))
+            .expect("switches from the first clip");
+        player.decoding = None;
+        player.take_decoded("second".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player.stop_preserving_place();
+        let kept = player.status("second");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(player.status("first").state, State::Idle);
+        assert_eq!(
+            player.paused_previous(),
+            Some(("", "second", true)),
+            "the stopped clip is hidden from the bar"
+        );
+        assert!(player.current().is_none());
+        assert!(!player.is_playing());
+    }
+
+    #[test]
+    fn sticker_sounds_and_the_recording_preview_do_not_keep_a_place() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded_in(
+            String::new(),
+            "sticker".into(),
+            vec![0.0; 48_000 * 4],
+            0.25,
+            false,
+        );
+        player
+            .toggle("after-sticker", Path::new("missing.ogg"))
+            .expect("starts the next clip");
+        assert_eq!(player.status("sticker").state, State::Idle);
+        let _ = player.play_samples(TAKE_SO_FAR, Arc::new(vec![0.0; 48_000 * 4]), 0.25);
+        player
+            .toggle("after-preview", Path::new("missing.ogg"))
+            .expect("starts the clip after the preview");
+        assert_eq!(player.status(TAKE_SO_FAR).state, State::Idle);
     }
 
     /// An M4A whose index (moov) follows its audio, as many recorders and

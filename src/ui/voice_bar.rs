@@ -20,7 +20,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let Some((chat, message)) = app.voice_elsewhere() else {
         return;
     };
-    let status = app.player.status(&message);
+    let status = app.player.status_for(&chat, &message);
     let palette = app.palette;
     let title = app.voice_chat_title(&chat);
     // Without a chat header, keep the full-width player below any caption

@@ -4153,8 +4153,13 @@ pub enum Action {
     /// Plays or pauses the clip in the player from the bar another chat
     /// shows it in.
     ToggleVoice,
-    /// Stops the clip in the player.
+    /// Stops the clip in the player or dismisses its saved bar.
     StopVoice,
+    /// Stops an audio sticker's own sound, leaving any saved message place.
+    StopStickerSound {
+        chat: ChatId,
+        message: String,
+    },
     /// Sets the voice playback speed to one of the supported speeds.
     SetVoiceSpeed(f32),
     /// Plays or pauses a downloaded video inside its message.

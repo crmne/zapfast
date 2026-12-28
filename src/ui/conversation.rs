@@ -12495,7 +12495,7 @@ fn picture(
                         ui.ctx(),
                         bubble_id(&view.chat.id, &message.id).with("sound-step"),
                         path,
-                        view.player.status(&message.id).state,
+                        view.player.status_for(&view.chat.id, &message.id).state,
                     );
                 let moving = view.animate && sounding || view.hover_plays && response.hovered();
                 match animation::frame(ui, path, rect, moving) {
@@ -12815,7 +12815,7 @@ fn sticker_sound(
     if !ui.is_rect_visible(picture) {
         return;
     }
-    let state = view.player.status(&message.id).state;
+    let state = view.player.status_for(&view.chat.id, &message.id).state;
     let id = bubble_id(&view.chat.id, &message.id).with("sticker-sound");
     if sound_badge(ui, id, picture, state, audio, view.locale).clicked() {
         actions.push(sound_action(&view.chat.id, &message.id, audio, state));
@@ -12850,7 +12850,10 @@ pub(crate) fn sound_action(
     state: crate::audio::State,
 ) -> Action {
     match &audio.path {
-        Some(_) if matches!(state, crate::audio::State::Playing) => Action::StopVoice,
+        Some(_) if matches!(state, crate::audio::State::Playing) => Action::StopStickerSound {
+            chat: chat.to_owned(),
+            message: message.to_owned(),
+        },
         Some(path) => Action::SeekVoice {
             message: message.to_owned(),
             path: path.clone(),
@@ -13704,7 +13707,7 @@ fn voice_player(
 ) -> Option<Rect> {
     use crate::audio::State;
     let palette = view.palette;
-    let status = view.player.status(&message.id);
+    let status = view.player.status_for(&view.chat.id, &message.id);
     let button = 36.0;
     let bar_height = 30.0;
     let chip = 44.0;
