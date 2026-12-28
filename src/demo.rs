@@ -20628,6 +20628,43 @@ mod tests {
             crate::backend::Command::SearchGifs { offset: 24, key, .. } if key == "corrected-offline-demo")));
     }
 
+    /// Escape closes a composer menu opened from the keyboard and leaves the
+    /// draft as it was: focused, with the same text selected.
+    #[test]
+    fn escape_from_the_composer_menu_returns_to_the_selected_text() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.composer = "Hi 👋 café!".into();
+        render(&mut app, &ctx);
+        let id = egui::Id::unique("composer-text");
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(3),
+                egui::text::CCursor::new(9),
+            )));
+        egui::TextEdit::store_state(&ctx, id, state);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        render(&mut app, &ctx);
+        for (pressed, modifiers) in [
+            (egui::Key::F10, egui::Modifiers::SHIFT),
+            (egui::Key::Escape, egui::Modifiers::NONE),
+        ] {
+            frame_sized(&mut app, &ctx, 780.0, vec![key(pressed, modifiers)]);
+            // The passes after the key are where focus used to be lost.
+            render(&mut app, &ctx);
+            render(&mut app, &ctx);
+            let open = pressed == egui::Key::F10;
+            assert_eq!(egui::Popup::is_id_open(&ctx, id.with("popup")), open);
+            assert_eq!(ctx.memory(|memory| memory.has_focus(id)), !open);
+        }
+        // Typing replaces the text that is still selected.
+        frame_sized(&mut app, &ctx, 780.0, vec![egui::Event::Text("x".into())]);
+        assert_eq!(app.composer, "Hi x!");
+    }
+
     #[test]
     fn composer_format_menu_preserves_selection_for_mouse_and_keyboard() {
         for keyboard in [false, true] {
