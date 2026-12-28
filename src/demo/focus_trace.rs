@@ -874,7 +874,7 @@ fn walk_to(trace: &mut Trace, label: &str) {
 /// them back on the message.
 #[test]
 fn message_menu_items_open_dialogs_with_one_focus_change() {
-    for item in ["Forward", "Delete for me", "Message info"] {
+    for item in ["Delete for me", "Message info"] {
         let mut trace = Trace::new(app());
         focus_stop(&mut trace, Stop::Messages);
         let row = trace.last().clone();
@@ -892,6 +892,36 @@ fn message_menu_items_open_dialogs_with_one_focus_change() {
         );
         escape_back_to_the_list(&mut trace, &row, &scenario);
     }
+}
+
+/// Choosing Forward from a chat message's menu starts bulk selection with
+/// that message selected instead of opening the forward dialog directly,
+/// and Escape exits selection.
+#[test]
+fn message_menu_forward_starts_bulk_selection() {
+    let mut trace = Trace::new(app());
+    focus_stop(&mut trace, Stop::Messages);
+    trace.press("Shift+F10", egui::Key::F10, egui::Modifiers::SHIFT);
+    walk_to(&mut trace, "Forward");
+    let _ = tap(&mut trace, "Enter", egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        trace.app.dialog.is_none(),
+        "the message menu's Forward enters selection instead of opening a dialog"
+    );
+    assert!(
+        trace
+            .app
+            .selection
+            .as_ref()
+            .is_some_and(|(_, ids)| ids.len() == 1),
+        "the message menu's Forward selects the focused message, got {:?}",
+        trace.app.selection
+    );
+    trace.press("Escape", egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(
+        trace.app.selection.is_none(),
+        "Escape clears bulk selection started from the message menu"
+    );
 }
 
 /// A primary click at `pos`, pressed in one frame and released in the next,
