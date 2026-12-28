@@ -18580,12 +18580,15 @@ mod tests {
         click_review_button(&mut app, &ctx, "Send");
         assert_eq!(app.video.message(), None, "sending stops it");
         let commands = app.backend.take_demo_commands();
+        use sha2::{Digest, Sha256};
+        let expected: [u8; 32] = Sha256::digest(std::fs::read(&path).unwrap()).into();
         assert!(
             commands.iter().any(|command| matches!(
                 command,
-                Command::SendFiles { paths, reviews, documents: false, .. } if paths.contains(&path) && reviews.contains_key(&0)
+                Command::SendFiles { paths, reviews, documents: false, .. }
+                    if paths.first() == Some(&path) && reviews.get(&0) == Some(&expected)
             )),
-            "it goes as the file picked, as a video"
+            "the first video carries the digest of the reviewed clip"
         );
         apply_flags(&mut app, Some("staged-video"));
         render(&mut app, &ctx);

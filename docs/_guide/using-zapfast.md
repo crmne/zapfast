@@ -351,10 +351,11 @@ and sound controls. Playback stops when you select another file, remove the
 video, send or discard the attachments. If ZapFast cannot preview the video,
 **Open file** opens it in your system player.
 
-ZapFast makes a temporary local copy to preview an MP4 up to 2 GiB. Clips
-over 8 MiB use temporary disk space until the preview is ready. Before
-uploading a previewed clip, ZapFast checks that its contents still match
-the preview. If the file changed, attach it again to review the new version.
+ZapFast makes a temporary local copy to generate the still image for an MP4
+up to 2 GiB. Clips over 8 MiB use temporary disk space until the still is ready.
+After that, ZapFast checks the upload against the copy used for the still.
+Playback opens the original file, so you may see a different recording if
+the file changes. If you edit or replace the file, attach it again before sending.
 
 Click a tile along the bottom to review another file, or **+** to add more. The
 normal composer stays below the preview for your caption, emoji and mentions;

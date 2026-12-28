@@ -1413,7 +1413,19 @@ pub(crate) fn still(path: &Path, side: u32, review: &std::sync::Weak<Review>) ->
     if review.strong_count() == 0 {
         return None;
     }
-    let mut file = std::fs::File::open(path).ok()?;
+    // Opening a FIFO can wait indefinitely for a writer, tying up a preview slot.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    // The path can be replaced between metadata and open. Recheck the handle below.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).ok()?;
     let before = file.metadata().ok()?;
     // Bound temporary storage even for a sparse file claiming a huge size.
     if !before.is_file() || before.len() > 2 * 1024 * 1024 * 1024 {
@@ -2282,6 +2294,29 @@ mod tests {
             shift: 0,
         };
         assert_eq!(timeline.still_samples(Duration::from_secs(1)).count(), 512);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_video_fifo_does_not_wait_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let review = Arc::new(Review::new());
+            let _ = tx.send(still(&path, 160, &Arc::downgrade(&review)).is_none());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("preview blocked on a FIFO")
+        );
     }
 
     #[test]
