@@ -14430,8 +14430,78 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
                     );
                 });
             app.actions.extend(actions);
+            save_files_button(app, ui, chat, selected, delete.rect.width());
         });
     });
+}
+
+/// Saves the selected messages' files into one folder. Messages without a
+/// file are left out. While files are still on their way, or some could not
+/// be had, the button leads back to them. In a narrow chat it folds to its
+/// icon, which keeps the count clear; `delete` is its neighbour's width.
+fn save_files_button(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    chat: &str,
+    selected: &[String],
+    delete: f32,
+) {
+    let palette = app.palette;
+    let messages: Vec<String> = app
+        .conversations
+        .get(chat)
+        .map(|conversation| {
+            conversation
+                .messages
+                .iter()
+                .filter(|message| {
+                    message.content.media().is_some() && selected.contains(&message.id)
+                })
+                .map(|message| message.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let label = crate::i18n::gettext(app.locale, "Save files…");
+    let text = |text: &str| {
+        ui.painter()
+            .bidi_layout_no_wrap(text.to_owned(), theme::medium(14.0), palette.text)
+            .size()
+            .x
+    };
+    // Both buttons have the same room around their text.
+    let fits = delete - text(&crate::i18n::gettext(app.locale, "Delete…")) + text(&label)
+        <= ui.available_width();
+    let save = ui
+        .add_enabled_ui(!messages.is_empty(), |ui| {
+            if fits {
+                theme::pill_button(ui, &palette, &label, false)
+            } else {
+                theme::icon_button(
+                    ui,
+                    Icon::Download,
+                    18.0,
+                    palette.secondary,
+                    palette.text,
+                    &label,
+                )
+            }
+        })
+        .inner;
+    if save.clicked() {
+        if app.saving_files_private() {
+            app.toast(crate::i18n::gettext(
+                app.locale,
+                "Files from a locked chat are still being saved. Open your locked chats to see them.",
+            ));
+        } else if app.saving_files.is_some() {
+            app.actions.push(Action::ShowDialog(Dialog::SavingFiles));
+        } else {
+            app.actions.push(Action::SaveSelectedFiles {
+                chat: chat.to_owned(),
+                messages,
+            });
+        }
+    }
 }
 
 /// The file name to suggest when saving an attachment: the sender's name for
@@ -14446,16 +14516,8 @@ fn attachment_name(content: &Content, timestamp: i64, path: &Path) -> String {
     if let Some(name) = named.filter(|name| !name.trim().is_empty()) {
         return plain(name);
     }
-    let kind = match content {
-        _ if named.is_some() => "Document",
-        Content::Video { .. } => "Video",
-        Content::Audio { .. } => "Audio",
-        Content::Sticker { .. } => "Sticker",
-        // A photo, or an interactive message's card picture.
-        _ => "Image",
-    };
     plain(
-        &crate::util::saved_file_name(kind, timestamp, path).unwrap_or_else(|| {
+        &crate::util::saved_file_name(content.file_kind(), timestamp, path).unwrap_or_else(|| {
             path.file_name().map_or_else(
                 || "attachment".to_owned(),
                 |name| name.to_string_lossy().into_owned(),

@@ -1589,6 +1589,18 @@ impl Content {
         }
     }
 
+    /// What a saved file without a name of its own is called after.
+    pub fn file_kind(&self) -> &'static str {
+        match self {
+            _ if self.document_name().is_some() => "Document",
+            Self::Video { .. } => "Video",
+            Self::Audio { .. } => "Audio",
+            Self::Sticker { .. } => "Sticker",
+            // A photo, or an interactive message's card picture.
+            _ => "Image",
+        }
+    }
+
     /// The whole message as [`Self::summary`] would label it: every line of
     /// a text or a photo or video caption. Other content has nothing more
     /// to say than its summary.
@@ -2164,6 +2176,71 @@ impl Content {
                 .or_else(|| card.document.as_mut().map(|document| &mut document.media)),
             _ => None,
         }
+    }
+}
+
+/// Files of selected messages on their way into a folder the reader picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavingFiles {
+    /// Tells one run from the next.
+    pub request: u64,
+    pub chat: ChatId,
+    /// In the chat's order.
+    pub files: Vec<SavingFile>,
+    /// Stopped by the reader: only the copies being written are still counted.
+    pub stopped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavingFile {
+    /// The message it came with.
+    pub message: String,
+    /// Its name in the folder.
+    pub name: String,
+    pub state: SavingState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavingState {
+    Waiting,
+    /// Waits for the connection to WhatsApp to come back.
+    Reconnecting,
+    Downloading,
+    /// WhatsApp's servers no longer have it, so the phone is asked to upload
+    /// it again.
+    AskingPhone,
+    Copying,
+    Saved,
+    /// Not saved, and why.
+    Failed(String),
+}
+
+impl SavingState {
+    /// Whether the file is not on this computer and being brought here.
+    pub fn fetching(&self) -> bool {
+        matches!(
+            self,
+            Self::Reconnecting | Self::Downloading | Self::AskingPhone
+        )
+    }
+}
+
+impl SavingFiles {
+    pub fn saved(&self) -> usize {
+        self.count(|state| *state == SavingState::Saved)
+    }
+
+    pub fn failed(&self) -> usize {
+        self.count(|state| matches!(state, SavingState::Failed(_)))
+    }
+
+    /// Whether every file is either saved or given up.
+    pub fn finished(&self) -> bool {
+        self.saved() + self.failed() == self.files.len()
+    }
+
+    fn count(&self, wanted: impl Fn(&SavingState) -> bool) -> usize {
+        self.files.iter().filter(|file| wanted(&file.state)).count()
     }
 }
 
@@ -3646,6 +3723,8 @@ pub enum Dialog {
         chat: ChatId,
         include_media: bool,
     },
+    /// The selected files on their way to a folder, and those that failed.
+    SavingFiles,
     /// Leaves a group or channel, optionally archiving the chat.
     ConfirmLeaveGroup(ChatId),
     /// Confirms deleting one message. The archive is the only copy, so a
@@ -4251,6 +4330,15 @@ pub enum Action {
     SaveAttachments {
         files: Vec<(PathBuf, String)>,
     },
+    /// Saves the files of the selected messages into one chosen folder.
+    SaveSelectedFiles {
+        chat: ChatId,
+        messages: Vec<String>,
+    },
+    /// Tries the files that could not be saved once more.
+    RetrySavingFiles,
+    /// Ends saving the selected files, finished or not.
+    StopSavingFiles,
     OpenUrl(String),
     /// Joins a call link once its confirmation is accepted.
     JoinCallLink {

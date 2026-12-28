@@ -1292,6 +1292,49 @@ fn quote_sample(app: &mut App) {
     }
 }
 
+/// The files the demo saves together, as a relative would send them.
+const SAVED_FILES: [&str; 5] = [
+    "Invoice March.pdf",
+    "Invoice April.pdf",
+    "Insurance letter.pdf",
+    "Bank statement.pdf",
+    "Rental agreement.pdf",
+];
+
+/// Adds documents to the open chat and selects them all.
+fn save_files_sample(app: &mut App) {
+    let chat = SAMPLES[0].id;
+    let now = crate::util::now();
+    let documents: Vec<_> = SAVED_FILES
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            message(
+                chat,
+                &format!("saved-{index}"),
+                false,
+                now - 300 + index as i64,
+                Content::Document {
+                    media: media("application/pdf", 182_113 * (index as u64 + 1), None, None),
+                    file_name: (*name).into(),
+                    caption: None,
+                    pages: Some(index as u32 + 1),
+                },
+            )
+        })
+        .collect();
+    let ids = documents
+        .iter()
+        .map(|document| document.id.clone())
+        .collect();
+    app.open_chat = Some(chat.to_owned());
+    if let Some(conversation) = app.conversations.get_mut(chat) {
+        conversation.messages.extend(documents);
+    }
+    app.selection = Some((chat.to_owned(), ids));
+    app.scroll_to_bottom = true;
+}
+
 /// Incoming and outgoing replies with text, a sticker, a GIF and a round video.
 fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
     let chat = SAMPLES[0].id;
@@ -4261,6 +4304,54 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         })
                         .unwrap_or_default();
                     app.selection = Some((chat, ids));
+                }
+            }
+            "save-files" => save_files_sample(app),
+            "saving-files" | "saving-files-failed" => {
+                save_files_sample(app);
+                use crate::model::SavingState as State;
+                let failed = part == "saving-files-failed";
+                let gone = "This file is no longer on WhatsApp's servers or on your phone. Ask the sender to send it again";
+                let states = if failed {
+                    [
+                        State::Saved,
+                        State::Saved,
+                        State::Failed(
+                            "Your phone did not answer. Open WhatsApp on it and try again".into(),
+                        ),
+                        State::Saved,
+                        State::Failed(gone.into()),
+                    ]
+                } else {
+                    [
+                        State::Saved,
+                        State::Saved,
+                        State::AskingPhone,
+                        State::Downloading,
+                        State::Waiting,
+                    ]
+                };
+                if let Some((chat, messages)) = app.selection.take() {
+                    app.download_progress
+                        .entry(chat.clone())
+                        .or_default()
+                        .insert(messages[3].clone(), 40);
+                    app.saving_files = Some(crate::model::SavingFiles {
+                        request: 1,
+                        chat,
+                        stopped: false,
+                        files: messages
+                            .into_iter()
+                            .zip(SAVED_FILES)
+                            .zip(states)
+                            .map(|((message, name), state)| crate::model::SavingFile {
+                                message,
+                                name: name.into(),
+                                state,
+                            })
+                            .collect(),
+                    });
+                    app.dialog = Some(Dialog::SavingFiles);
                 }
             }
             "media-replies" => media_reply_sample(app, None),
@@ -12577,6 +12668,12 @@ mod tests {
             "quotes",
             "quote-jump",
             "select",
+            "save-files",
+            "save-files,light",
+            "saving-files",
+            "saving-files,light",
+            "saving-files-failed",
+            "saving-files-failed,light",
             "delete-message",
             "delete-message-mine",
             "remove-pack",
@@ -23502,6 +23599,176 @@ mod tests {
             )),
             "the bubble menu sends SetStar for that message: {commands:?}"
         );
+    }
+
+    /// Asks for the files of the selected messages, in the chat's order and
+    /// without those that have none. A narrow window keeps the button, with
+    /// the count clear of it.
+    #[test]
+    fn the_selection_bar_saves_the_selected_files() {
+        for (width, narrow) in [(1180.0, false), (420.0, true)] {
+            let mut app = app();
+            let (backend, mut commands) = crate::backend::Backend::recording();
+            app.backend = backend;
+            apply_flags(&mut app, Some("save-files"));
+            let (chat, files) = app.selection.clone().unwrap();
+            // A text among them has nothing to save.
+            let words = app.conversations[&chat]
+                .messages
+                .iter()
+                .find(|message| message.content.media().is_none())
+                .expect("the sample has a text")
+                .id
+                .clone();
+            app.selection = Some((
+                chat.clone(),
+                std::iter::once(words.clone())
+                    .chain(files.clone())
+                    .collect(),
+            ));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 780.0));
+            for _ in 0..4 {
+                accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            }
+            let nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+            let at = |label: &str| {
+                let found: Vec<_> = nodes.iter().filter(|(text, _, _)| text == label).collect();
+                assert_eq!(found.len(), 1, "{label} at {width}: {found:?}");
+                found[0].2
+            };
+            let (save, delete) = (at("Save files…"), at("Delete…"));
+            assert!((save.y - delete.y).abs() < 4.0);
+            // Beside Delete: as wide as its words, or folded to its icon.
+            let apart = delete.x - save.x;
+            assert!(
+                if narrow {
+                    (40.0..80.0).contains(&apart)
+                } else {
+                    (90.0..130.0).contains(&apart)
+                },
+                "{apart} at {width}"
+            );
+            assert!(at("6 selected").x < save.x, "narrow: {narrow}");
+            let click = |app: &mut App| {
+                let event = |pressed| egui::Event::PointerButton {
+                    pos: save,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                for events in [
+                    vec![egui::Event::PointerMoved(save), event(true)],
+                    vec![event(false)],
+                    Vec::new(),
+                ] {
+                    accessible_nodes_in(app, &ctx, screen, events);
+                }
+            };
+            click(&mut app);
+            let asked =
+                std::iter::from_fn(|| commands.try_recv().ok()).find_map(|command| match command {
+                    crate::backend::Command::SaveSelectedFiles { chat, messages } => {
+                        Some((chat, messages))
+                    }
+                    _ => None,
+                });
+            assert_eq!(asked, Some((chat.clone(), files)));
+            // The picker can still be cancelled, so the selection stays.
+            assert!(app.selection.is_some());
+
+            // Files still on their way are shown instead of a second picker.
+            let mut other = self::app();
+            apply_flags(&mut other, Some("saving-files"));
+            app.saving_files = other.saving_files.take();
+            click(&mut app);
+            assert_eq!(app.dialog, Some(Dialog::SavingFiles));
+            assert!(
+                !std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                    command,
+                    crate::backend::Command::SaveSelectedFiles { .. }
+                ))
+            );
+        }
+    }
+
+    /// The dialog of files being saved names what is missing and what helps.
+    #[test]
+    fn files_that_could_not_be_saved_are_named_and_tried_again() {
+        let mut app = app();
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        apply_flags(&mut app, Some("saving-files-failed"));
+        // Their own chat would name them behind the dialog.
+        app.open_chat = Some(SAMPLES[1].id.to_owned());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        for _ in 0..3 {
+            render(&mut app, &ctx);
+        }
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        let has = |label: &str| nodes.iter().any(|(text, _, _)| text == label);
+        assert!(has("2 files could not be saved"), "{nodes:?}");
+        assert!(has("Saved 3 of 5 files"));
+        assert!(has("Insurance letter.pdf") && !has("Invoice March.pdf"));
+        assert!(has(
+            "Your phone did not answer. Open WhatsApp on it and try again"
+        ));
+        let again = nodes
+            .iter()
+            .find(|(text, _, _)| text == "Try again")
+            .expect("a way to try again")
+            .2;
+        let event = |pressed| egui::Event::PointerButton {
+            pos: again,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(again), event(true)],
+        );
+        frame_with(&mut app, &ctx, vec![event(false)]);
+        render(&mut app, &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, crate::backend::Command::RetrySavingFiles))
+        );
+        assert_eq!(app.dialog, Some(Dialog::SavingFiles), "it stays open");
+
+        // Outside its folder, a locked chat's files are neither named nor
+        // tried again.
+        let mut app = self::app();
+        apply_flags(&mut app, Some("saving-files-failed"));
+        let chat = app.saving_files.as_ref().unwrap().chat.clone();
+        app.chats
+            .iter_mut()
+            .find(|known| known.id == chat)
+            .unwrap()
+            .locked = true;
+        app.open_chat = Some(SAMPLES[1].id.to_owned());
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        assert!(app.dialog.is_none());
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        assert!(
+            !nodes
+                .iter()
+                .any(|(text, _, _)| SAVED_FILES.iter().any(|name| text.contains(name))),
+            "{nodes:?}"
+        );
+        app.chats
+            .iter_mut()
+            .find(|known| known.id == chat)
+            .unwrap()
+            .locked = false;
+        render(&mut app, &ctx);
+        assert_eq!(app.dialog, Some(Dialog::SavingFiles));
     }
 
     #[test]

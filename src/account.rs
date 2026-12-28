@@ -73,6 +73,13 @@ pub struct Account {
     pub storage_clearing: bool,
     pub chat_export: Option<(u64, crate::archive::chat_export::Counts)>,
     pub(crate) chat_export_sequence: u64,
+    /// The selected files on their way to a folder, and those that failed.
+    pub saving_files: Option<crate::model::SavingFiles>,
+    /// Their dialog has something the reader has not seen: one has to be
+    /// fetched, or some could not be saved. It opens once nothing is in its way.
+    pub(crate) saving_files_unseen: bool,
+    /// Closed while files were being fetched, it stays closed until the end.
+    pub(crate) saving_files_offered: bool,
     pub(crate) chat_export_allowed_sent: Option<bool>,
     pub(crate) attachment_drafts: HashMap<ChatId, AttachmentDraft>,
     /// New texts of edits that could not be sent, by chat and message. Each
@@ -294,6 +301,9 @@ impl Account {
             storage_clearing: false,
             chat_export: None,
             chat_export_sequence: 0,
+            saving_files: None,
+            saving_files_unseen: false,
+            saving_files_offered: false,
             chat_export_allowed_sent: None,
             draft_mentions: HashMap::new(),
             attachment_drafts: HashMap::new(),

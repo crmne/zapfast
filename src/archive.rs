@@ -1700,6 +1700,24 @@ impl Archive {
         rows.collect()
     }
 
+    /// Whether another message of the chat names this file as well. That
+    /// happens in a download folder: a file was moved, and a later one took
+    /// its name. Compared without case, as Windows and macOS do.
+    pub fn file_named_elsewhere(&self, chat: &str, id: &str, path: &Path) -> Result<bool> {
+        let wanted = path.to_string_lossy().to_lowercase();
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(content, '$.media.path') AS path FROM messages
+             WHERE chat = ?1 AND id <> ?2 AND path IS NOT NULL",
+        )?;
+        let mut rows = statement.query(params![chat, id])?;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, String>(0)?.to_lowercase() == wanted {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Returns all recorded attachment paths.
     pub fn media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
         let mut statement = self.connection.prepare(

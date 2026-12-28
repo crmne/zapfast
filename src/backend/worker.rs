@@ -66,6 +66,8 @@ mod new_group;
 mod poll_history;
 mod polls;
 mod prefetch;
+mod save_files;
+pub use save_files::Copied;
 mod star_recovery;
 mod statuses;
 mod sticker_pace;
@@ -403,7 +405,9 @@ fn failure_text(locale: crate::i18n::Locale, failure: &str) -> String {
             crate::i18n::gettext(locale, "Could not attach the reply context")
         }
         ATTACHMENT_LIMIT_ERROR => std::borrow::Cow::Owned(attachment_limit_text(locale)),
-        written => std::borrow::Cow::Borrowed(written),
+        written => {
+            save_files::failure_text(locale, written).unwrap_or(std::borrow::Cow::Borrowed(written))
+        }
     }
     .into_owned()
 }
@@ -586,6 +590,28 @@ async fn download_attachment(
     fetch_attachment(client, downloadable, dir, path, limit, false, None, None).await
 }
 
+/// Asks the phone to upload a message's file again. `None` when the message
+/// cannot be asked for, such as a channel's, whose files have no key.
+async fn ask_phone_for_file(
+    client: &Client,
+    chat: &Jid,
+    id: &str,
+    participant: Option<&Jid>,
+    is_from_me: bool,
+    media_key: &[u8],
+) -> Option<Result<MediaRetryResult, whatsapp_rust::MediaReuploadError>> {
+    let target = whatsapp_rust::MessageId::new(id)
+        .and_then(|id| whatsapp_rust::MessageRef::new(chat, id, participant, is_from_me))
+        .ok()?;
+    let media_key =
+        whatsapp_rust::download::MediaKey::from_bytes(<[u8; 32]>::try_from(media_key).ok()?);
+    let request = MediaReuploadRequest {
+        target,
+        media_key: &media_key,
+    };
+    Some(client.media_reupload().request(&request).await)
+}
+
 /// Asks the phone to re-upload media whose download failed with `error`
 /// because the server no longer has it, and returns its new direct path.
 /// Any other failure comes back as `error`.
@@ -601,18 +627,15 @@ async fn request_reupload(
     let expired = ["403", "404", "410"]
         .iter()
         .any(|code| error.contains(code));
-    let target = whatsapp_rust::MessageId::new(id)
-        .and_then(|id| whatsapp_rust::MessageRef::new(chat, id, participant, is_from_me));
-    let (true, Ok(target), Ok(media_key)) = (expired, target, <[u8; 32]>::try_from(media_key))
+    if !expired {
+        return Err(error);
+    }
+    let Some(answer) =
+        ask_phone_for_file(client, chat, id, participant, is_from_me, media_key).await
     else {
         return Err(error);
     };
-    let media_key = whatsapp_rust::download::MediaKey::from_bytes(media_key);
-    let request = MediaReuploadRequest {
-        target,
-        media_key: &media_key,
-    };
-    match client.media_reupload().request(&request).await {
+    match answer {
         Ok(MediaRetryResult::Success { direct_path, .. }) => Ok(direct_path),
         Ok(_) => Err("No longer available on WhatsApp's servers".to_owned()),
         // The phone is already fetching another file of this message, such
@@ -642,11 +665,40 @@ async fn fetch_attachment(
     cache: Option<&Path>,
     progress: Option<Progress>,
 ) -> Result<PathBuf, String> {
+    try_fetch_attachment(
+        client,
+        downloadable,
+        dir,
+        path,
+        limit,
+        keep_others,
+        cache,
+        progress,
+    )
+    .await
+    .map_err(|(error, _)| error)
+}
+
+/// [`fetch_attachment`], which also says what a failure means for the next
+/// try.
+#[allow(clippy::too_many_arguments)]
+async fn try_fetch_attachment(
+    client: &Client,
+    downloadable: &dyn Downloadable,
+    dir: &Path,
+    path: &Path,
+    limit: u64,
+    keep_others: bool,
+    cache: Option<&Path>,
+    progress: Option<Progress>,
+) -> Result<PathBuf, (String, save_files::FetchFailure)> {
+    use save_files::FetchFailure;
+    let local = |error: String| (error.clone(), FetchFailure::Final(error));
     if downloadable.file_length().is_some_and(|size| size > limit) {
-        return Err(ATTACHMENT_LIMIT_ERROR.to_owned());
+        return Err(local(ATTACHMENT_LIMIT_ERROR.to_owned()));
     }
     debug_assert_eq!(path.parent(), Some(dir));
-    let (target, temporary, file) = stage_attachment(path, cache).await?;
+    let (target, temporary, file) = stage_attachment(path, cache).await.map_err(local)?;
     let _staged = Staged(temporary.clone());
     let result = client
         .download_to_writer(
@@ -661,16 +713,117 @@ async fn fetch_attachment(
             drop(writer);
             // The staging file is removed on the way out if it was not
             // published.
-            publish_download(&temporary, &target, keep_others && target == path, cache).await
+            publish_download(&temporary, &target, keep_others && target == path, cache)
+                .await
+                .map_err(local)
         }
         Err(error) => {
+            let failure = FetchFailure::of(&error);
             let error = error.to_string();
             if error.contains(ATTACHMENT_LIMIT_ERROR) {
-                Err(ATTACHMENT_LIMIT_ERROR.to_owned())
+                Err(local(ATTACHMENT_LIMIT_ERROR.to_owned()))
             } else {
-                Err(error)
+                Err((error, failure))
             }
         }
+    }
+}
+
+/// A file the phone uploaded again. It can be encrypted anew, so the digest
+/// of the first upload no longer holds; the message's key and the digest of
+/// the file itself still prove it is the right one.
+struct Reuploaded(Box<dyn Downloadable>);
+
+impl Downloadable for Reuploaded {
+    fn direct_path(&self) -> Option<&str> {
+        self.0.direct_path()
+    }
+    fn media_key(&self) -> Option<&[u8]> {
+        self.0.media_key()
+    }
+    fn file_enc_sha256(&self) -> Option<&[u8]> {
+        None
+    }
+    fn file_sha256(&self) -> Option<&[u8]> {
+        self.0.file_sha256()
+    }
+    fn file_length(&self) -> Option<u64> {
+        self.0.file_length()
+    }
+    fn app_info(&self) -> MediaType {
+        self.0.app_info()
+    }
+    fn requires_encrypted_hash(&self) -> bool {
+        false
+    }
+}
+
+/// One message's file for [`save_files::fetch_patiently`].
+struct Attachment<'a> {
+    client: &'a Client,
+    downloadable: Box<dyn Downloadable>,
+    /// The same file under the path the phone gave it.
+    refreshed: &'a mut (dyn FnMut(String) -> Option<Box<dyn Downloadable>> + Send + Sync),
+    dir: &'a Path,
+    path: &'a Path,
+    cache: &'a Path,
+    limit: u64,
+    keep_others: bool,
+    progress: Option<Progress>,
+    /// For one transfer.
+    deadline: Duration,
+    chat: Option<&'a Jid>,
+    id: &'a str,
+    participant: Option<&'a Jid>,
+    is_from_me: bool,
+    media_key: &'a [u8],
+}
+
+impl save_files::Source for Attachment<'_> {
+    fn connected(&self) -> bool {
+        self.client.is_socket_connected()
+    }
+
+    async fn fetch(
+        &mut self,
+        direct_path: Option<&str>,
+    ) -> Result<PathBuf, save_files::FetchFailure> {
+        if let Some(again) = direct_path.and_then(|path| (self.refreshed)(path.to_owned())) {
+            self.downloadable = Box::new(Reuploaded(again));
+        }
+        let transfer = try_fetch_attachment(
+            self.client,
+            &*self.downloadable,
+            self.dir,
+            self.path,
+            self.limit,
+            self.keep_others,
+            Some(self.cache),
+            self.progress.clone(),
+        );
+        match tokio::time::timeout(self.deadline, transfer).await {
+            Ok(Ok(path)) => Ok(path),
+            Ok(Err((_, failure))) => Err(failure),
+            Err(_) => Err(save_files::FetchFailure::Network),
+        }
+    }
+
+    async fn ask_phone(&mut self) -> save_files::PhoneAnswer {
+        let answer = match self.chat {
+            Some(chat) => {
+                ask_phone_for_file(
+                    self.client,
+                    chat,
+                    self.id,
+                    self.participant,
+                    self.is_from_me,
+                    self.media_key,
+                )
+                .await
+            }
+            None => None,
+        };
+        save_files::PhoneAnswer::of(answer)
     }
 }
 
@@ -1563,6 +1716,7 @@ pub async fn run(
         poll_sending: HashSet::new(),
         prefetch: prefetch::State::default(),
         chat_export: chat_export::State::default(),
+        saving: save_files::State::default(),
         older_serial: 0,
         late_older: VecDeque::new(),
         older_ids_match: false,
@@ -2145,6 +2299,8 @@ struct Worker {
     /// Serial background phone-history prefetch.
     prefetch: prefetch::State,
     chat_export: chat_export::State,
+    /// The selected files on their way to a folder the reader picked.
+    saving: save_files::State,
     /// Numbers phone-history requests, so a send result or a late answer is
     /// matched to the request it belongs to rather than to whichever request
     /// the chat has now.
@@ -2903,6 +3059,7 @@ impl Worker {
         self.group_info_requested.remove(chat);
         self.group_info_tries.remove(chat);
         self.cancel_chat_export_for(chat);
+        self.stop_saving_from(chat);
         match self.archive.remove_chat_through(chat, through, true) {
             Ok(removed) => {
                 self.pending_older.remove(chat);
@@ -4095,6 +4252,7 @@ impl Worker {
                 };
                 self.client = Some(client);
                 self.handle = Some(handle);
+                self.saving_client_changed();
                 self.set_status(status);
             }
             Err(error) => self.set_status(LinkStatus::Failed(
@@ -5847,6 +6005,7 @@ impl Worker {
 
     async fn on_logged_out(&mut self) {
         self.stop_chat_export().await;
+        self.drop_saving_files();
         self.contact_generation = self.contact_generation.wrapping_add(1);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
         self.wasa_roots_recovered = true;
@@ -9858,6 +10017,25 @@ impl Worker {
                     waker.wake();
                 });
             }
+            Command::SaveSelectedFiles { chat, messages } => {
+                self.save_selected_files(&chat, &messages)
+            }
+            Command::SaveFolderPicked { request, picked } => {
+                self.save_folder_picked(request, picked)
+            }
+            Command::SavingStage {
+                request,
+                index,
+                state,
+            } => self.saving_stage(request, index, state),
+            Command::SavingCopied {
+                request,
+                index,
+                result,
+            } => self.saving_copied(request, index, result),
+            Command::RetrySavingFiles => self.retry_saving_files(),
+            Command::StopSavingFiles => self.stop_saving_files(),
+            Command::SavingStopped { request } => self.saving_stopped(request),
             Command::PrepareClipboardImage(path) => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();
@@ -12498,6 +12676,18 @@ impl Worker {
     /// Downloads an attachment. A `manual` one, asked for by the reader, has
     /// no size limit; every download's deadline grows with its size.
     fn download_media(&mut self, chat: ChatId, id: String, card: Option<usize>, manual: bool) {
+        self.start_download(chat, id, card, manual, None);
+    }
+
+    /// [`Self::download_media`]; with `patience` a failure is tried again.
+    fn start_download(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        card: Option<usize>,
+        manual: bool,
+        patience: Option<save_files::Patience>,
+    ) {
         if !self.downloads.insert((chat.clone(), id.clone(), card)) {
             // A click while only the picker is fetching it: the picker's
             // download skips the re-upload, so remember to ask if it fails.
@@ -12542,57 +12732,18 @@ impl Worker {
             );
             return;
         };
-        let (downloadable, mime, file_name): (Box<dyn Downloadable>, String, Option<String>) =
-            if let Some(image) = base.image_message.as_option() {
-                (
-                    Box::new(image.clone()),
-                    image.mimetype.clone().unwrap_or_default(),
-                    None,
-                )
-            } else if let Some(video) = base
-                .video_message
-                .as_option()
-                .or(base.ptv_message.as_option())
-            {
-                (
-                    Box::new(video.clone()),
-                    video.mimetype.clone().unwrap_or_default(),
-                    None,
-                )
-            } else if let Some(audio) = base.audio_message.as_option() {
-                (
-                    Box::new(audio.clone()),
-                    audio.mimetype.clone().unwrap_or_default(),
-                    None,
-                )
-            } else if let Some(document) = base.document_message.as_option() {
-                (
-                    Box::new(document.clone()),
-                    document.mimetype.clone().unwrap_or_default(),
-                    document.file_name.clone(),
-                )
-            } else if let Some(sticker) = sticker_of(&base) {
-                (
-                    Box::new(sticker.clone()),
-                    if base.lottie_sticker_message.is_set() || sticker.is_lottie == Some(true) {
-                        "application/was".to_owned()
-                    } else {
-                        sticker.mimetype.clone().unwrap_or_default()
-                    },
-                    None,
-                )
-            } else {
-                self.downloaded(
-                    chat,
-                    id,
-                    card,
-                    Err(
-                        crate::i18n::gettext(self.locale, "This message has no downloadable file")
-                            .into_owned(),
-                    ),
-                );
-                return;
-            };
+        let Some((downloadable, mime, file_name)) = attachment_of(&base) else {
+            self.downloaded(
+                chat,
+                id,
+                card,
+                Err(
+                    crate::i18n::gettext(self.locale, "This message has no downloadable file")
+                        .into_owned(),
+                ),
+            );
+            return;
+        };
         if !manual && attachment_is_too_large(downloadable.file_length()) {
             self.downloaded(chat, id, card, Err(ATTACHMENT_LIMIT_ERROR.to_owned()));
             return;
@@ -12725,6 +12876,35 @@ impl Worker {
                 .and_then(|name| named_media_path(&dir, &mime, name));
             let keep_others = named.is_some();
             let path = named.unwrap_or_else(|| unnamed(&dir));
+            if let Some(mut patience) = patience {
+                let mut source = Attachment {
+                    client: &client,
+                    downloadable,
+                    refreshed: &mut refreshed,
+                    dir: &dir,
+                    path: &path,
+                    cache: &cache_path,
+                    limit,
+                    keep_others,
+                    progress,
+                    deadline,
+                    // What the phone needs to find the file again.
+                    chat: jid.as_ref(),
+                    id: &id,
+                    participant: participant.as_ref(),
+                    is_from_me,
+                    media_key: &media_key,
+                };
+                let result = save_files::fetch_patiently(&mut source, &mut patience).await;
+                drop(source);
+                let _ = commands.send(Command::Downloaded {
+                    card,
+                    chat,
+                    id,
+                    result,
+                });
+                return;
+            }
             let result = with_attachment_deadline(deadline, async {
                 match fetch_attachment(
                     &client,
@@ -12758,7 +12938,7 @@ impl Worker {
                             Some(again) => {
                                 fetch_attachment(
                                     &client,
-                                    &*again,
+                                    &Reuploaded(again),
                                     &dir,
                                     &path,
                                     limit,
@@ -13026,10 +13206,11 @@ impl Worker {
         let result_ok = result.is_ok();
         self.emit(Event::Media {
             card,
-            chat,
-            message: id,
-            result,
+            chat: chat.clone(),
+            message: id.clone(),
+            result: result.clone(),
         });
+        self.saving_downloaded(&chat, &id, card, &result);
         if retried && !for_picker && result_ok {
             self.emit_stickers();
         }
@@ -15702,27 +15883,33 @@ fn is_same_file(source: &Path, target: &Path) -> bool {
     false
 }
 
+/// `name` for the first file, `name (2)`, `name (3)` and so on for the next,
+/// before the extension.
+fn numbered_name(name: &str, number: usize) -> String {
+    if number == 1 {
+        return name.to_owned();
+    }
+    let path = Path::new(name);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    format!("{stem} ({number}){extension}")
+}
+
 /// Reserve each destination atomically, including when another save is racing
 /// us. Checking existence before fs::copy could still overwrite a user's file.
 fn save_album_copy(source: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
     use std::io::ErrorKind;
     let name = Path::new(name)
         .file_name()
-        .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "Invalid attachment name"))?;
-    let path = Path::new(name);
-    let stem = path.file_stem().unwrap_or(name).to_string_lossy();
-    let extension = path
-        .extension()
-        .map(|value| format!(".{}", value.to_string_lossy()))
-        .unwrap_or_default();
+        .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "Invalid attachment name"))?
+        .to_string_lossy();
     let mut input = std::fs::File::open(source)?;
     let mut number = 1usize;
     loop {
-        let target = if number == 1 {
-            folder.join(name)
-        } else {
-            folder.join(format!("{stem} ({number}){extension}"))
-        };
+        let target = folder.join(numbered_name(&name, number));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -16226,6 +16413,50 @@ fn live_location_newer(share: &Message, incoming: &Content) -> bool {
     } else {
         *updated > live_location_time(share)
     }
+}
+
+/// The file a message holds, with its type and the name it was sent with.
+fn attachment_of(base: &wa::Message) -> Option<(Box<dyn Downloadable>, String, Option<String>)> {
+    Some(if let Some(image) = base.image_message.as_option() {
+        (
+            Box::new(image.clone()),
+            image.mimetype.clone().unwrap_or_default(),
+            None,
+        )
+    } else if let Some(video) = base
+        .video_message
+        .as_option()
+        .or(base.ptv_message.as_option())
+    {
+        (
+            Box::new(video.clone()),
+            video.mimetype.clone().unwrap_or_default(),
+            None,
+        )
+    } else if let Some(audio) = base.audio_message.as_option() {
+        (
+            Box::new(audio.clone()),
+            audio.mimetype.clone().unwrap_or_default(),
+            None,
+        )
+    } else if let Some(document) = base.document_message.as_option() {
+        (
+            Box::new(document.clone()),
+            document.mimetype.clone().unwrap_or_default(),
+            document.file_name.clone(),
+        )
+    } else {
+        let sticker = sticker_of(base)?;
+        (
+            Box::new(sticker.clone()),
+            if base.lottie_sticker_message.is_set() || sticker.is_lottie == Some(true) {
+                "application/was".to_owned()
+            } else {
+                sticker.mimetype.clone().unwrap_or_default()
+            },
+            None,
+        )
+    })
 }
 
 /// Lottie and audio stickers keep their media in FutureProofMessage ->
@@ -19512,6 +19743,26 @@ mod tests {
         for document in ["clip.mov", "clip.webm", "clip.mkv", "clip.avi", "clip.wmv"] {
             assert!(!video(document), "{document}");
         }
+    }
+
+    /// The phone may encrypt a file anew when it uploads it again. Only the
+    /// first upload's digest is dropped for it.
+    #[test]
+    fn a_file_uploaded_again_is_checked_by_its_own_digest() {
+        let mut sent = wa::message::DocumentMessage::default();
+        sent.direct_path = Some("/again".to_owned());
+        sent.media_key = Some(vec![1; 32]);
+        sent.file_sha256 = Some(vec![2; 32]);
+        sent.file_enc_sha256 = Some(vec![3; 32]);
+        sent.file_length = Some(4);
+        let again = Reuploaded(Box::new(sent.clone()));
+        assert!(sent.requires_encrypted_hash() && !again.requires_encrypted_hash());
+        assert_eq!(again.file_enc_sha256(), None);
+        assert_eq!(again.file_sha256(), sent.file_sha256());
+        assert_eq!(again.media_key(), sent.media_key());
+        assert_eq!(again.direct_path(), Some("/again"));
+        assert_eq!(again.file_length(), Some(4));
+        assert_eq!(again.app_info(), sent.app_info());
     }
 
     #[tokio::test]
@@ -26309,6 +26560,7 @@ mod receipt_tests {
             poll_sending: HashSet::new(),
             prefetch: prefetch::State::default(),
             chat_export: chat_export::State::default(),
+            saving: save_files::State::default(),
             older_serial: 0,
             late_older: VecDeque::new(),
             older_ids_match: false,
