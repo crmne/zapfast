@@ -1871,7 +1871,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         area.center(),
         vec2(draft.width as f32 * scale, draft.height as f32 * scale),
     );
-    if response.dragged() && scale > 0.0 {
+    if response.dragged() && !draft.converting && scale > 0.0 {
         let delta = response.drag_delta() / scale;
         draft.crop = draft.crop.moved(
             delta.x.round() as i64,
