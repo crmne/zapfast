@@ -206,9 +206,44 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         return;
     }
     // Which pin is shown is the view's own state, kept per chat.
-    let cursor_id = pin_cursor_id(&chat.id);
+    let cursor_id = pin_cursor_id(&app.account().id, &chat.id);
     let cursor = ui.ctx().data(|data| data.get_temp::<String>(cursor_id));
     let shown = shown_pin(&rows, cursor.as_deref());
+    if super::mirror::row(ui, |ui| pin_line_ltr(app, ui, &rows, shown)) {
+        if rows[shown].stored {
+            app.actions.push(Action::OpenMessage {
+                chat: chat.id.clone(),
+                message: rows[shown].id.clone(),
+            });
+        }
+        let next = rows[next_pin(rows.len(), shown)].id.clone();
+        ui.ctx().data_mut(|data| data.insert_temp(cursor_id, next));
+    }
+}
+
+/// What the line says of a pin: the message's words, as its bubble has them.
+/// The chat can pin a message this computer never received; the line still
+/// says there is a pin, and why its words are missing.
+fn pin_words(app: &App, row: &crate::archive::Pinned) -> String {
+    if !row.stored {
+        return crate::i18n::gettext(app.locale, "This message is not stored on this computer")
+            .into_owned();
+    }
+    let text = if row.labelled {
+        crate::model::localized_summary(app.locale, &row.text)
+    } else {
+        std::borrow::Cow::Borrowed(row.text.as_str())
+    };
+    crate::markup::plain(&app.resolve_mention_tokens(&text), &[])
+}
+
+/// The line itself, showing the pin `shown`; true when it was clicked.
+fn pin_line_ltr(
+    app: &App,
+    ui: &mut egui::Ui,
+    rows: &[crate::archive::Pinned],
+    shown: usize,
+) -> bool {
     let row = &rows[shown];
     let palette = app.palette;
     // There is no message to open for a pin that is not stored here, so its
@@ -257,14 +292,11 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     theme::paint_icon(ui, Icon::Pin, icon, 14.0, palette.accent);
     let text_left = icon_left + PIN_ICON + 8.0;
     let text_width = (bar.right() - PIN_ROW_INSET - text_left).max(1.0);
-    // The chat can pin a message this computer never received. The line still
-    // says there is a pin, and why its words are missing.
-    let (words, colour) = if row.stored {
-        let words = crate::markup::plain(&app.resolve_mention_tokens(&row.text), &[]);
-        (words, palette.text)
+    let words = pin_words(app, row);
+    let colour = if row.stored {
+        palette.text
     } else {
-        let words = crate::i18n::gettext(app.locale, "This message is not stored on this computer");
-        (words.into_owned(), palette.secondary)
+        palette.secondary
     };
     let label = widgets::line(ui, &words, theme::regular(13.0), colour, text_width, 1);
     label.paint(
@@ -276,6 +308,7 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     let described = crate::i18n::gettext(app.locale, "Pinned message {index} of {count}: {text}")
         .replace("{index}", &(shown + 1).to_string())
         .replace("{count}", &rows.len().to_string())
+        // Last: the message may hold any of these.
         .replace("{text}", &words);
     let role = if clickable {
         egui::Role::Button
@@ -283,21 +316,13 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         egui::Role::Label
     };
     response.widget_info(|| egui::WidgetInfo::labeled(role, ui.is_enabled(), &described));
-    if response.clicked() {
-        if row.stored {
-            app.actions.push(Action::OpenMessage {
-                chat: chat.id.clone(),
-                message: row.id.clone(),
-            });
-        }
-        let next = rows[next_pin(rows.len(), shown)].id.clone();
-        ui.ctx().data_mut(|data| data.insert_temp(cursor_id, next));
-    }
+    response.clicked()
 }
 
-/// Where the pin line keeps the id of the pin it shows, per chat.
-fn pin_cursor_id(chat: &str) -> egui::Id {
-    egui::Id::unique(("pin-cursor", chat))
+/// Where the pin line keeps the id of the pin it shows, per chat. Two
+/// accounts can share a group, and each walks its pins on its own.
+fn pin_cursor_id(account: &crate::model::AccountId, chat: &str) -> egui::Id {
+    egui::Id::unique(("pin-cursor", account.as_str(), chat))
 }
 
 fn empty(app: &mut App, ui: &mut egui::Ui) {
@@ -8012,9 +8037,12 @@ fn footer(
         )
     });
     let tick_width = if message.from_me { 19.0 } else { 0.0 };
+    let marks =
+        if starred { FOOTER_MARK_SLOT } else { 0.0 } + if pinned { FOOTER_MARK_SLOT } else { 0.0 };
     let width = time.size().x
         + edited.as_ref().map_or(0.0, |galley| galley.size().x + 4.0)
         + failed.as_ref().map_or(0.0, |galley| galley.size().x + 6.0)
+        + marks
         + tick_width;
     let rect = match slot {
         Some(slot) => slot,
@@ -8868,7 +8896,8 @@ fn context_menu(
         ui.close();
     }
     let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
-    if markable {
+    // Channels and broadcast lists have no pinned messages.
+    if markable && crate::model::ChatKind::from_id(chat) != crate::model::ChatKind::Broadcast {
         if pinned {
             if item(
                 ui,
@@ -15637,6 +15666,7 @@ END:VCARD"
             pinned_at: 1,
             expires_at: i64::MAX,
             stored: true,
+            labelled: false,
             text: format!("message {id}"),
             from_me: false,
             sent_at: 1,
@@ -15857,6 +15887,64 @@ END:VCARD"
     }
 
     #[test]
+    fn the_pin_line_names_an_attachment_in_the_readers_language() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        app.locale = crate::i18n::Locale::Spanish;
+        let mut row = pinned("1@s.whatsapp.net", "m1");
+        row.text = "Photo: Menu".into();
+        assert_eq!(pin_words(&app, &row), "Photo: Menu", "typed by a person");
+        row.labelled = true;
+        assert_eq!(pin_words(&app, &row), "Foto: Menu");
+        row.stored = false;
+        assert!(!pin_words(&app, &row).contains("Menu"));
+    }
+
+    #[test]
+    fn two_accounts_walk_the_pins_of_a_shared_group_apart() {
+        let ids = ["1", "2"].map(|id| crate::model::AccountId::parse(id).unwrap());
+        let chat = "1-2@g.us";
+        assert_ne!(pin_cursor_id(&ids[0], chat), pin_cursor_id(&ids[1], chat));
+        assert_eq!(pin_cursor_id(&ids[0], chat), pin_cursor_id(&ids[0], chat));
+    }
+
+    #[test]
+    fn the_pin_line_reads_from_the_right_in_a_mirrored_interface() {
+        for rtl in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (mut app, _) = App::headless(
+                crate::paths::AppDirs::under(directory.path()),
+                crate::settings::Settings::default(),
+            );
+            let chat = Chat::new("1@s.whatsapp.net".into(), "Ada".into());
+            app.chat_pins
+                .insert(chat.id.clone(), vec![pinned(&chat.id, "m1")]);
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            crate::ui::mirror::set_rtl(&ctx, rtl);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| pin_banner(&mut app, ui, &chat));
+            output.textures_delta.clear();
+            let bar = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(bar)
+                    if (bar.rect.width() - PIN_BAR_WIDTH).abs() < 0.1
+                        && bar.fill == app.palette.accent =>
+                {
+                    Some(bar.rect.center().x)
+                }
+                _ => None,
+            });
+            assert_eq!(bar.expect("the pin bar") > 300.0, rtl);
+        }
+    }
+
+    #[test]
     fn a_loose_reply_card_spans_its_media_and_grows_only_to_a_quote_width() {
         with_still_view(|view| {
             let ctx = egui::Context::default();
@@ -15999,6 +16087,34 @@ END:VCARD"
         assert!(unknown.x > unknown.y);
         let tiny = frame_size(&media(Some(40), Some(40)), None, 340.0, PICTURE_HEIGHT);
         assert!(tiny.x >= 120.0);
+    }
+
+    #[test]
+    fn footer_reserves_width_for_its_pin_and_star_marks() {
+        let ctx = egui::Context::default();
+        with_still_view(|view| {
+            let message = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let area = Rect::from_min_size(pos2(100.0, 0.0), vec2(200.0, 40.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                        footer(ui, view, &message, None, true, true, &mut Vec::new());
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            for clipped in &output.shapes {
+                let bounds = clipped.shape.visual_bounding_rect();
+                assert!(
+                    bounds.left() >= 100.0 - 0.5,
+                    "footer painted past its left edge: {bounds:?}"
+                );
+            }
+        });
     }
 
     #[test]
@@ -17551,6 +17667,24 @@ mod reaction_tests {
                 audio: None,
             }),
         ]
+    }
+
+    /// WhatsApp takes no pins for a channel, so its messages offer none.
+    #[test]
+    fn a_channel_message_offers_no_pin() {
+        for (chat, offered) in [("120363000000000002@newsletter", false), ("1-2@g.us", true)] {
+            let row = MenuRow {
+                message: crate::archive::tests::message(chat, "m1", 100, false),
+                marks: Marks { starred: false },
+                pinned: false,
+            };
+            let labels = drawn_menu_labels(crate::i18n::Locale::English, &row);
+            assert_eq!(
+                labels.iter().any(|label| label == "Pin message"),
+                offered,
+                "{chat}"
+            );
+        }
     }
 
     #[test]

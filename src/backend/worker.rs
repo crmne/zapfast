@@ -1462,6 +1462,7 @@ pub async fn run(
         communities_refresh_generation: 0,
         early_acks: HashMap::new(),
         pin_generation: HashMap::new(),
+        pins_sending: HashMap::new(),
         reactions_sending: HashMap::new(),
         withheld_pages: Vec::new(),
         dirs,
@@ -2108,6 +2109,9 @@ struct Worker {
     /// Latest pin or unpin attempt per message. A finished request whose
     /// generation is older than this is dropped.
     pin_generation: HashMap<(String, String), u64>,
+    /// Pins on their way out, by chat and message, with their generation.
+    /// Each already takes one of the chat's three slots.
+    pins_sending: HashMap<(String, String), u64>,
     /// Our reactions on their way out, by chat and message.
     reactions_sending: HashMap<(String, String), SendingReaction>,
     /// Transcript pages asked for while private content was withheld. Their
@@ -2538,7 +2542,7 @@ struct HistoryPollUpdate {
     update: wa::message::PollUpdateMessage,
 }
 
-/// A pin or unpin the phone's history carries for one message.
+/// A pin or unpin of one message, from the phone's history or live.
 struct HistoryPin {
     target: String,
     pinned: bool,
@@ -2846,10 +2850,8 @@ impl Worker {
         } else if stored.is_ok() {
             // Its pin can be here without it, or still come. Nobody can pin it
             // again, so it ends for good.
-            match self.archive.unpin(chat, id, i64::MAX) {
-                Ok(true) => self.emit_pins(chat),
-                Ok(false) => {}
-                Err(error) => log::warn!("could not end a deleted message's pin: {error}"),
+            if let Err(error) = self.archive.unpin(chat, id, i64::MAX) {
+                log::warn!("could not end a deleted message's pin: {error}");
             }
         }
         revoked
@@ -2902,6 +2904,11 @@ impl Worker {
 
     /// Deletes a chat and stops everything that could still bring it back.
     fn remove_chat(&mut self, chat: &str, through: i64, delete_media: bool) {
+        self.remove_chat_at(chat, through, None, delete_media);
+    }
+
+    /// The same, where `at` is when the phone deleted it.
+    fn remove_chat_at(&mut self, chat: &str, through: i64, at: Option<i64>, delete_media: bool) {
         // A group we left would otherwise keep being asked for metadata and
         // log a 403 or 404 for every attempt.
         self.group_info_queue.retain(|id| id != chat);
@@ -2909,7 +2916,11 @@ impl Worker {
         self.group_info_requested.remove(chat);
         self.group_info_tries.remove(chat);
         self.cancel_chat_export_for(chat);
-        match self.archive.remove_chat_through(chat, through, true) {
+        let removed = match at {
+            Some(at) => self.archive.remove_chat_at(chat, through, at),
+            None => self.archive.remove_chat_through(chat, through, true),
+        };
+        match removed {
             Ok(removed) => {
                 self.pending_older.remove(chat);
                 self.late_older.retain(|late| late.chat != chat);
@@ -2955,11 +2966,28 @@ impl Worker {
         delete_media: bool,
         delete_starred: bool,
     ) -> bool {
+        self.empty_chat_at(chat, through, None, delete_media, delete_starred)
+    }
+
+    /// The same, where `at` is when the phone cleared it.
+    fn empty_chat_at(
+        &mut self,
+        chat: &str,
+        through: i64,
+        at: Option<i64>,
+        delete_media: bool,
+        delete_starred: bool,
+    ) -> bool {
         self.cancel_chat_export_for(chat);
-        match self
-            .archive
-            .clear_chat_through(chat, through, delete_starred)
-        {
+        let removed = match at {
+            Some(at) => self
+                .archive
+                .clear_chat_at(chat, through, at, delete_starred),
+            None => self
+                .archive
+                .clear_chat_through(chat, through, delete_starred),
+        };
+        match removed {
             Ok(removed) => {
                 self.pending_older.remove(chat);
                 self.late_older.retain(|late| late.chat != chat);
@@ -3307,6 +3335,16 @@ impl Worker {
         if let Ok(Some(mut message)) = self.archive.message(chat, id) {
             self.polish(&mut message);
             self.emit(Event::MessageUpdated(Box::new(message)));
+        }
+    }
+
+    /// The same for a message whose words changed. The line under the header
+    /// holds a pinned message's words as well. History hands the line over
+    /// once, at its end.
+    fn emit_changed_words(&self, chat: &str, id: &str) {
+        self.emit_message(chat, id);
+        if self.archive.is_pinned(chat, id).unwrap_or_default() {
+            self.emit_pins(chat);
         }
     }
 
@@ -4434,7 +4472,14 @@ impl Worker {
         // chat list they belong to has been sent.
         for page in std::mem::take(&mut self.withheld_pages) {
             match page {
-                WithheldPage::Page(chat, before) => self.send_page(&chat, before),
+                WithheldPage::Page(chat, before) => {
+                    let first = before.is_none();
+                    self.send_page(&chat, before);
+                    // Its pins were withheld with it.
+                    if first {
+                        self.emit_pins(&chat);
+                    }
+                }
                 WithheldPage::Until(chat, id, before) => self.load_until(chat, id, before),
                 WithheldPage::Media(chat, request) => self.load_chat_media(chat, request),
             }
@@ -4485,6 +4530,10 @@ impl Worker {
             .group_messages_received_by(&format!("{lid}@lid"))
             .unwrap_or_default();
         let had_pins = self.has_pins(&format!("{pn}@s.whatsapp.net"));
+        let pinned_in = self
+            .archive
+            .chats_pinned_by(&format!("{lid}@lid"))
+            .unwrap_or_default();
         let changed = match self.archive.put_lid(lid, pn) {
             Ok(changed) => changed,
             Err(error) => {
@@ -4521,6 +4570,13 @@ impl Worker {
         // later unpin.
         if had_pins || self.has_pins(&chat) {
             self.emit_pins(&chat);
+        }
+        // The notice of a pin they made elsewhere names them now.
+        for other in pinned_in
+            .iter()
+            .filter(|id| **id != lid_chat && **id != chat)
+        {
+            self.emit_pins(other);
         }
         if statuses_moved {
             self.emit_statuses();
@@ -5647,7 +5703,8 @@ impl Worker {
                         .and_then(|range| range.last_message_timestamp),
                     update.timestamp.as_secs(),
                 );
-                self.remove_chat(&chat, through, update.delete_media);
+                let at = Some(update.timestamp.as_secs());
+                self.remove_chat_at(&chat, through, at, update.delete_media);
             }
             E::ClearChatUpdate(update) => {
                 log::info!("chat removal: received clear update");
@@ -5660,7 +5717,13 @@ impl Worker {
                         .and_then(|range| range.last_message_timestamp),
                     update.timestamp.as_secs(),
                 );
-                let _ = self.empty_chat(&chat, through, update.delete_media, update.delete_starred);
+                let _ = self.empty_chat_at(
+                    &chat,
+                    through,
+                    Some(update.timestamp.as_secs()),
+                    update.delete_media,
+                    update.delete_starred,
+                );
             }
             E::DeleteMessageForMeUpdate(update) => {
                 self.canonical_sync_chat(&update.chat_jid).await;
@@ -5939,6 +6002,7 @@ impl Worker {
         self.star_generation.clear();
         self.archive_requests.clear();
         self.pin_generation.clear();
+        self.pins_sending.clear();
         self.reactions_sending.clear();
         // Pin answers carry the same session as star answers.
         self.star_session = self.star_session.wrapping_add(1);
@@ -6604,10 +6668,15 @@ impl Worker {
                     // A late answer to an edit or a delete for everyone sent
                     // from here must not replace what the phone did since.
                     self.edits.remove(&(chat.clone(), target.clone()));
+                    // Its pin can be here without it.
+                    let was_pinned = self.archive.is_pinned(&chat, &target).unwrap_or_default();
                     if self.revoke_here(&chat, &target) {
                         self.emit_message(&chat, &target);
                         self.emit_chat(&chat);
                         self.media_changed(&chat, old.as_ref().map(|old| &old.content), None);
+                    }
+                    if was_pinned {
+                        self.emit_pins(&chat);
                     }
                 }
                 Some(Type::MESSAGE_EDIT) => {
@@ -6638,7 +6707,7 @@ impl Worker {
                             .archive
                             .set_edited_content(&chat, &target, &content, &mentions)
                         {
-                            self.emit_message(&chat, &target);
+                            self.emit_changed_words(&chat, &target);
                             self.emit_chat(&chat);
                             self.media_changed(
                                 &chat,
@@ -6798,7 +6867,7 @@ impl Worker {
             log::warn!("could not store a live location update: {error}");
             return true;
         }
-        self.emit_message(chat, &share.id);
+        self.emit_changed_words(chat, &share.id);
         true
     }
 
@@ -7430,6 +7499,17 @@ impl Worker {
         poll_baseline: bool,
     ) -> bool {
         if self.removed_from_chat(&message.chat, &message.id, message.timestamp) {
+            // Its pin came first, before it was known to be from before a
+            // clear. One the clear kept for its star stays pinned, and so does
+            // one pinned since.
+            if self.pinned_ids(&message.chat).contains(&message.id)
+                && matches!(self.archive.message(&message.chat, &message.id), Ok(None))
+            {
+                if let Err(error) = self.archive.end_cleared_pin(&message.chat, &message.id) {
+                    log::warn!("could not end a cleared message's pin: {error}");
+                }
+                self.emit_pins(&message.chat);
+            }
             return false;
         }
         let chat = message.chat.clone();
@@ -7870,6 +7950,7 @@ impl Worker {
             }
         }
         let mut filed = Vec::new();
+        let mut pinned_in = Vec::new();
         for (id, name) in &parsed.push_names {
             let id = self.canonical_str(id);
             self.remember_push_name(&id, name);
@@ -7880,10 +7961,72 @@ impl Worker {
                 continue;
             }
             let existing = self.archive.chat(&id).ok().flatten();
+            let had_pins = !chat.pins.is_empty() || self.has_pins(&id);
             if let Some(through) = self.archive.removal_point(&id).ok().flatten() {
+                // A cleared message takes a pin from before the clear along,
+                // unless the clear kept the message for its star.
+                let pinned = self.pinned_ids(&id);
+                let named: HashSet<&str> = chat
+                    .pins
+                    .iter()
+                    .map(|pin| pin.target.as_str())
+                    .chain(pinned.iter().map(String::as_str))
+                    .collect();
+                let cleared: HashSet<String> = chat
+                    .messages
+                    .iter()
+                    .filter(|message| {
+                        message.timestamp <= through
+                            && named.contains(message.id.as_str())
+                            && matches!(self.archive.message(&id, &message.id), Ok(None))
+                    })
+                    .map(|message| message.id.clone())
+                    .collect();
+                for pin in &mut chat.pins {
+                    if pin.pinned
+                        && cleared.contains(&pin.target)
+                        && self
+                            .archive
+                            .made_before_clear(&id, pin.at, &pin.pinner)
+                            .unwrap_or(true)
+                    {
+                        // Kept as the unpin just after it, against a replay.
+                        pin.pinned = false;
+                        pin.at = pin.pinner.after(pin.at);
+                        pin.pinner = crate::archive::Pinner::here();
+                    }
+                }
+                let mut ended = false;
+                for message in cleared.intersection(&pinned) {
+                    match self.archive.end_cleared_pin(&id, message) {
+                        Ok(changed) => ended |= changed,
+                        Err(error) => {
+                            log::warn!("could not end a cleared message's pin: {error}");
+                        }
+                    }
+                }
                 chat.messages.retain(|message| message.timestamp > through);
                 // Nothing newer than the deletion: leave the chat deleted.
                 if existing.is_none() && chat.messages.is_empty() {
+                    // The ended pins stay ended, should one come again later
+                    // without its message, and one made since waits for the
+                    // chat to return.
+                    for mut pin in chat.pins {
+                        if !pin.pinner.sender.is_empty() {
+                            pin.pinner.sender = self.canonical_str(&pin.pinner.sender);
+                        }
+                        ended |= pinned.contains(&pin.target);
+                        if let Err(error) = self.file_pin(&id, &pin) {
+                            log::warn!("could not store a history pin: {error}");
+                        }
+                    }
+                    for revoked in &chat.revoked {
+                        ended |= pinned.contains(revoked);
+                        self.revoke_here(&id, revoked);
+                    }
+                    if ended {
+                        pinned_in.push(id);
+                    }
                     continue;
                 }
             }
@@ -8211,21 +8354,11 @@ impl Worker {
             for reaction in chat.reactions {
                 self.apply_history_reaction(&id, reaction, &secrets);
             }
-            let had_pins = !chat.pins.is_empty() || !chat.revoked.is_empty();
-            for pin in chat.pins {
-                let written = if pin.pinned {
-                    self.archive.pin_from(
-                        &id,
-                        &pin.target,
-                        pin.at,
-                        pin_expiry(pin.at, pin.duration_secs),
-                        &pin.pinner,
-                    )
-                } else {
-                    self.archive
-                        .set_pin(&id, &pin.target, false, pin.at, 0, &pin.pinner)
-                };
-                if let Err(error) = written {
+            for mut pin in chat.pins {
+                if !pin.pinner.sender.is_empty() {
+                    pin.pinner.sender = self.canonical_str(&pin.pinner.sender);
+                }
+                if let Err(error) = self.file_pin(&id, &pin) {
                     log::warn!("could not store a history pin: {error}");
                 }
             }
@@ -8257,9 +8390,9 @@ impl Worker {
                 self.revoke_here(&id, &revoked);
             }
             // Older history can also bring the message a pin already here was
-            // waiting for.
-            if had_pins || self.has_pins(&id) {
-                self.emit_pins(&id);
+            // waiting for, or delete one.
+            if had_pins {
+                pinned_in.push(id.clone());
             }
             for clip in chat.clips {
                 let sender = if clip.from_me {
@@ -8306,6 +8439,11 @@ impl Worker {
         self.pump_poll_history();
         for (id, _, _) in &filed {
             self.emit_chat(id);
+        }
+        // After the chats, whose locks say whether the words may show, and
+        // once per chat, with the deletions of this chunk settled.
+        for id in &pinned_in {
+            self.emit_pins(id);
         }
         for chat in media_changed_in {
             self.emit(Event::ChatSharedChanged(chat));
@@ -10758,6 +10896,13 @@ impl Worker {
                 expires_at,
                 result,
             } => {
+                // The same pin can be asked for again meanwhile: only the
+                // latest answer frees its slot.
+                let sent = (chat.clone(), message.clone());
+                if self.star_session == session && self.pins_sending.get(&sent) == Some(&generation)
+                {
+                    self.pins_sending.remove(&sent);
+                }
                 if self.star_session != session
                     || self
                         .pin_generation
@@ -10772,6 +10917,21 @@ impl Worker {
                 } else {
                     // The chat may have moved to its phone number meanwhile.
                     let chat = self.canonical_str(&chat);
+                    // Cleared while the pin was on its way: it went along.
+                    if duration.is_some()
+                        && matches!(self.archive.message(&chat, &message), Ok(None))
+                    {
+                        let after = crate::archive::Pinner::here().after(at);
+                        match self.archive.unpin(&chat, &message, after) {
+                            // WhatsApp's own copy of the pin can be here.
+                            Ok(true) => self.emit_pins(&chat),
+                            Ok(false) => {}
+                            Err(error) => {
+                                log::warn!("could not end a cleared message's pin: {error}");
+                            }
+                        }
+                        return;
+                    }
                     let written = if duration.is_some() {
                         self.archive.pin(&chat, &message, at, expires_at)
                     } else {
@@ -13881,7 +14041,7 @@ impl Worker {
                     .archive
                     .set_edited_content(&chat, &id, &content, &mentions)
                 {
-                    self.emit_message(&chat, &id);
+                    self.emit_changed_words(&chat, &id);
                     self.emit_chat(&chat);
                     self.media_changed(&chat, old.as_ref().map(|old| &old.content), Some(&content));
                 }
@@ -14252,7 +14412,7 @@ impl Worker {
                 Vec::new()
             });
         if let Ok(true) = self.archive.mark_revoking(chat, id) {
-            self.emit_message(chat, id);
+            self.emit_changed_words(chat, id);
             self.emit_chat(chat);
             self.media_changed(chat, old.as_ref().map(|old| &old.content), None);
         }
@@ -14292,7 +14452,7 @@ impl Worker {
             && still_revoking
             && let Ok(true) = self.archive.set_content(chat, id, &content, edited)
         {
-            self.emit_message(chat, id);
+            self.emit_changed_words(chat, id);
             self.emit_chat(chat);
             self.media_changed(chat, None, Some(&content));
             // The interface dropped this message's star when the deletion
@@ -15019,7 +15179,20 @@ impl Worker {
         let commands = self.commands.clone();
         let now = crate::util::now();
         let expires_at = duration.map_or(0, |d| d.expires_at(now));
-        if pinned && self.archive.pin_full(&chat, &id, now).unwrap_or(true) {
+        let at = self.archive.next_pin_time(&chat, &id, now).unwrap_or(now);
+        // A chat can have moved to its phone number since a pin was sent.
+        let here = self.canonical_str(&chat);
+        let sending = self
+            .pins_sending
+            .keys()
+            .filter(|(of, _)| self.canonical_str(of) == here)
+            .map(|(_, message)| message.as_str());
+        if pinned
+            && self
+                .archive
+                .pin_full(&chat, &id, now, sending)
+                .unwrap_or(true)
+        {
             self.emit(Event::Error(
                 "This chat already has three pinned messages".to_owned(),
             ));
@@ -15030,7 +15203,7 @@ impl Worker {
                 chat,
                 message: id,
                 duration,
-                at: now,
+                at,
                 generation,
                 session,
                 expires_at,
@@ -15045,7 +15218,7 @@ impl Worker {
                 chat,
                 message: id,
                 duration,
-                at: now,
+                at,
                 generation,
                 session,
                 expires_at,
@@ -15058,34 +15231,64 @@ impl Worker {
             return;
         };
         let from_me = target.from_me;
-        let participant = (jid.is_group() && !from_me)
-            .then(|| target.sender.clone())
-            .and_then(|sender| Self::jid_of(&sender));
-        tokio::spawn(async move {
-            let target = whatsapp_rust::MessageId::new(&id).and_then(|message_id| {
-                whatsapp_rust::MessageRef::new(&jid, message_id, participant.as_ref(), from_me)
+        // A member's message is named as its own key names it, as when it is
+        // deleted for everyone.
+        let member = (jid.is_group() && !from_me)
+            .then(|| Self::jid_of(&target.sender))
+            .flatten()
+            .map(|sender| {
+                let known_lid = self.known_lid(&sender);
+                (sender, known_lid)
             });
-            let result = match target {
-                Ok(target) => match duration {
-                    Some(duration) => client
-                        .pin_message(&target, wire_pin_duration(duration))
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| error.to_string()),
-                    None => client
-                        .unpin_message(&target)
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| error.to_string()),
-                },
+        let locale = self.locale;
+        if pinned {
+            self.pins_sending
+                .insert((chat.clone(), id.clone()), generation);
+        }
+        tokio::spawn(async move {
+            let result = async {
+                let participant = match member {
+                    Some((sender, known_lid)) => {
+                        Some(original_participant(&client, &jid, sender, known_lid).await?)
+                    }
+                    None => None,
+                };
                 // Only an empty id or a group message without its author fails here.
-                Err(error) => Err(error.to_string()),
-            };
+                let target = whatsapp_rust::MessageId::new(&id)
+                    .and_then(|message_id| {
+                        whatsapp_rust::MessageRef::new(
+                            &jid,
+                            message_id,
+                            participant.as_ref(),
+                            from_me,
+                        )
+                    })
+                    .map_err(|error| error.to_string())?;
+                match duration {
+                    Some(duration) => {
+                        client
+                            .pin_message(&target, wire_pin_duration(duration))
+                            .await
+                    }
+                    None => client.unpin_message(&target).await,
+                }
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            }
+            .await
+            .map_err(|error: String| {
+                let what = if duration.is_some() {
+                    crate::i18n::gettext(locale, "Could not pin the message: {error}")
+                } else {
+                    crate::i18n::gettext(locale, "Could not unpin the message: {error}")
+                };
+                what.replace("{error}", &error)
+            });
             let _ = commands.send(Command::MessagePinned {
                 chat,
                 message: id,
                 duration,
-                at: now,
+                at,
                 generation,
                 session,
                 expires_at,
@@ -15112,19 +15315,20 @@ impl Worker {
         let Some((id, pinned, duration)) = pin_action(pin, duration) else {
             return;
         };
-        self.next_pin_generation(chat, &id);
+        // A pin of ours still on its way is not dropped for this one: the
+        // archive keeps whichever was made later.
         let by = crate::archive::Pinner {
             by_me: from_me,
             sender: sender.to_owned(),
         };
-        let written = if pinned {
-            self.archive
-                .pin_from(chat, &id, at, pin_expiry(at, duration), &by)
-        } else {
-            // The notice names whoever made it, so an unpin keeps it too.
-            self.archive.set_pin(chat, &id, false, at, 0, &by)
+        let pin = HistoryPin {
+            target: id,
+            pinned,
+            duration_secs: duration,
+            at,
+            pinner: by,
         };
-        match written {
+        match self.file_pin(chat, &pin) {
             Ok(true) => self.emit_pins(chat),
             Ok(false) => {}
             Err(error) => self.emit(Event::Error(error.to_string())),
@@ -15132,18 +15336,44 @@ impl Worker {
     }
 
     fn has_pins(&self, chat: &str) -> bool {
+        !self.pinned_ids(chat).is_empty()
+    }
+
+    /// Files a pin or an unpin from elsewhere, live or from history.
+    fn file_pin(&self, chat: &str, pin: &HistoryPin) -> crate::archive::Result<bool> {
+        let (id, at) = (&pin.target, pin.at);
+        if !pin.pinned {
+            // The notice names whoever made it, so an unpin keeps it too.
+            return self.archive.set_pin(chat, id, false, at, 0, &pin.pinner);
+        }
+        // One that names no duration keeps the end already known for it.
+        let known = match pin.duration_secs {
+            None => self.archive.pin_expiry(chat, id, at)?,
+            Some(_) => None,
+        };
+        let expires_at = known.unwrap_or_else(|| pin_expiry(at, pin.duration_secs));
+        self.archive.pin_from(chat, id, at, expires_at, &pin.pinner)
+    }
+
+    /// The messages a chat's active pins name.
+    fn pinned_ids(&self, chat: &str) -> HashSet<String> {
         self.archive
             .pinned_ids(chat, crate::util::now())
-            .is_ok_and(|ids| !ids.is_empty())
+            .unwrap_or_default()
     }
 
     /// Hands one chat's active pins to the interface.
     fn emit_pins(&self, chat: &str) {
         match self.archive.chat_pins(chat, crate::util::now()) {
-            Ok(items) => self.emit(Event::Pins {
-                chat: chat.to_owned(),
-                items,
-            }),
+            Ok(mut items) => {
+                for item in &mut items {
+                    item.text = self.pn_tokens(&item.text);
+                }
+                self.emit(Event::Pins {
+                    chat: chat.to_owned(),
+                    items,
+                });
+            }
             Err(error) => self.emit(Event::Error(error.to_string())),
         }
     }
@@ -16326,10 +16556,11 @@ impl BaseMessage for wa::Message {
 }
 
 /// A group member as their message's own key names them, for an admin
-/// revoke. The archive files a member under their phone number once it is
-/// known, but a group that addresses its members by privacy id (LID) keyed
-/// the message with that id, and a revoke naming the number matches nothing
-/// on the other devices: WhatsApp accepts it and nobody's copy goes away.
+/// revoke or a pin. The archive files a member under their phone number once
+/// it is known, but a group that addresses its members by privacy id (LID)
+/// keyed the message with that id, and a revoke naming the number matches
+/// nothing on the other devices: WhatsApp accepts it and nobody's copy goes
+/// away.
 async fn original_participant(
     client: &Client,
     group: &Jid,
@@ -18181,7 +18412,12 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
                     at: timestamp,
                     pinner: crate::archive::Pinner {
                         by_me: from_me,
-                        sender: sender.clone().unwrap_or_default(),
+                        // A group whose history leaves out who pinned is not
+                        // the one who did.
+                        sender: sender
+                            .clone()
+                            .filter(|id| ChatKind::from_id(id) == ChatKind::Direct)
+                            .unwrap_or_default(),
                     },
                 });
             }
@@ -18394,10 +18630,12 @@ fn pin_action(
         .as_option()
         .and_then(|key| key.id.clone())
         .filter(|id| !id.is_empty())?;
-    let pinned = !matches!(
-        pin.r#type,
-        Some(wa::message::pin_in_chat_message::Type::UnpinForAll)
-    );
+    use wa::message::pin_in_chat_message::Type;
+    let pinned = match pin.r#type {
+        Some(Type::PinForAll) => true,
+        Some(Type::UnpinForAll) => false,
+        _ => return None,
+    };
     Some((id, pinned, duration))
 }
 
@@ -18431,7 +18669,13 @@ fn read_attached_history_pins(
             pinner: crate::archive::Pinner {
                 by_me: actor.and_then(|key| key.from_me).unwrap_or(false),
                 sender: actor
-                    .and_then(|key| key.participant.clone().or_else(|| key.remote_jid.clone()))
+                    .and_then(|key| {
+                        // Without a participant the chat is who acted, but a
+                        // group is nobody.
+                        let chat = key.remote_jid.clone();
+                        let chat = chat.filter(|id| ChatKind::from_id(id) == ChatKind::Direct);
+                        key.participant.clone().or(chat)
+                    })
                     .unwrap_or_default(),
             },
         })
@@ -24672,6 +24916,32 @@ mod tests {
                 .any(|event| matches!(event, Event::UnlinkRefused))
         );
     }
+
+    /// Opening a chat while its content is withheld asks once. The pins come
+    /// with the page when the content is shown.
+    #[test]
+    fn a_chat_opened_while_withheld_gets_its_pins_with_its_page() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        let chat = receipt_tests::PEER;
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        worker
+            .archive
+            .insert_message(&receipt_tests::own_message("target", 100), None)
+            .unwrap();
+        worker.archive.pin(chat, "target", 110, i64::MAX).unwrap();
+        unconfirmed(&mut worker);
+        worker.load_chat(chat.into(), None);
+        let pins = |events: &std::sync::mpsc::Receiver<Event>| {
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Pins { items, .. } if items.len() == 1))
+        };
+        assert!(!pins(&events), "withheld");
+
+        worker.preferences_recovered(0, false, false);
+
+        assert!(pins(&events));
+    }
 }
 
 #[cfg(test)]
@@ -26244,6 +26514,7 @@ mod receipt_tests {
             communities_refresh_generation: 0,
             early_acks: HashMap::new(),
             pin_generation: HashMap::new(),
+            pins_sending: HashMap::new(),
             reactions_sending: HashMap::new(),
             withheld_pages: Vec::new(),
             dirs: crate::paths::AppDirs::under(&root).as_account(),
@@ -26953,6 +27224,14 @@ mod receipt_tests {
             pin_action(&unpin, Some(0)),
             Some(("target".into(), false, Some(0)))
         );
+        // One that does not say what it does pins nothing.
+        for unknown in [
+            None,
+            Some(wa::message::pin_in_chat_message::Type::UnknownType),
+        ] {
+            unpin.r#type = unknown;
+            assert_eq!(pin_action(&unpin, None), None);
+        }
     }
 
     #[test]
@@ -27212,6 +27491,37 @@ mod receipt_tests {
         assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
     }
 
+    /// The phones can hold back an older pin while three newer ones stand.
+    /// When one of those is deleted, the line and the cap still agree.
+    #[test]
+    fn deleting_a_pinned_message_brings_an_older_pin_back_on_the_line() {
+        let (mut worker, events, _, _) = worker();
+        let now = crate::util::now();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        for (id, at) in [("a", 50), ("b", 40), ("c", 30), ("target", 20)] {
+            worker
+                .archive
+                .insert_message(&own_message(id, now - 60), None)
+                .unwrap();
+            worker.archive.pin(PEER, id, now - at, i64::MAX).unwrap();
+        }
+        events.try_iter().for_each(drop);
+
+        let mut revoke = wa::message::ProtocolMessage::default();
+        revoke.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+        revoke.key = target_pin().key;
+        let mut message = wa::Message::default();
+        message.protocol_message = MessageField::some(revoke);
+        worker.ingest(&Arc::new(message), &live_info("revoke", now - 10));
+
+        let line: Vec<String> = last_pins(&events)
+            .expect("the line is handed over")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(line, ["c", "b", "a"]);
+    }
+
     /// The archive drops the pin with the message; the open chat has to hear.
     #[test]
     fn history_with_a_pinned_message_and_its_deletion_empties_the_line() {
@@ -27262,6 +27572,254 @@ mod receipt_tests {
             assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
             assert_eq!(last_pins(&events), Some(Vec::new()), "{together}");
         }
+    }
+
+    /// WhatsApp's "Always" is a pin with a length of zero. It lasts until
+    /// someone unpins it, live and in history, and corrects a row that an
+    /// earlier version gave seven days.
+    #[test]
+    fn a_pin_for_always_stays_until_it_is_unpinned() {
+        let month = 31 * 86_400;
+        for from_history in [false, true] {
+            let (mut worker, _, _, _) = worker();
+            let now = crate::util::now();
+            let made = now - month;
+            let mut body = wa::Message::default();
+            body.conversation = Some("House rules".into());
+            worker.ingest(&Arc::new(body.clone()), &live_info("target", made - 10));
+            let seven = crate::model::PinDuration::Days7.expires_at(made);
+            worker.archive.pin(PEER, "target", made, seven).unwrap();
+            assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+
+            if from_history {
+                let mut entry = history_entry(PEER, "target", false, None, body, vec![], None);
+                let mut context = wa::MessageAddOnContextInfo::default();
+                context.message_add_on_duration_in_secs = Some(0);
+                let mut pin = wa::PinInChat::default();
+                pin.r#type = Some(wa::pin_in_chat::Type::PinForAll);
+                pin.server_timestamp_ms = Some(made * 1000);
+                pin.message_add_on_context_info = MessageField::some(context);
+                entry.message.get_or_insert_default().pin_in_chat = MessageField::some(pin);
+                file_history_entries(&mut worker, vec![entry]);
+            } else {
+                let mut context = wa::MessageContextInfo::default();
+                context.message_add_on_duration_in_secs = Some(0);
+                let mut pin = wa::Message::default();
+                pin.pin_in_chat_message = MessageField::some(target_pin());
+                pin.message_context_info = MessageField::some(context);
+                worker.ingest(&Arc::new(pin), &live_info("pin", made));
+            }
+            let pins = worker.archive.chat_pins(PEER, now + 100 * month).unwrap();
+            assert_eq!(pins.len(), 1, "from history: {from_history}");
+
+            let mut unpin = target_pin();
+            unpin.r#type = Some(wa::message::pin_in_chat_message::Type::UnpinForAll);
+            worker.ingest_pin(PEER, &unpin, &wa::Message::default(), now, PEER, false);
+            assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+        }
+    }
+
+    /// A group's history can leave out who pinned. The notice then names
+    /// nobody, rather than the group.
+    #[test]
+    fn a_group_pin_without_its_pinner_names_nobody() {
+        let (mut worker, _, _, _) = worker();
+        let group = "123-456@g.us";
+        for (chat, expected) in [(group, ""), (PEER, PEER)] {
+            let mut body = wa::Message::default();
+            body.conversation = Some("A pinned message".into());
+            let mut entry = history_entry(chat, "target", false, Some(PEER), body, vec![], None);
+            let mut actor = wa::MessageKey::default();
+            actor.id = Some("pin-action".into());
+            actor.remote_jid = Some(chat.into());
+            let mut pin = wa::PinInChat::default();
+            pin.r#type = Some(wa::pin_in_chat::Type::PinForAll);
+            pin.server_timestamp_ms = Some((crate::util::now() - 60) * 1000);
+            pin.key = MessageField::some(actor);
+            entry.message.get_or_insert_default().pin_in_chat = MessageField::some(pin);
+            file_history_entries_for(&mut worker, chat, vec![entry]);
+            let pins = worker.archive.chat_pins(chat, crate::util::now()).unwrap();
+            assert_eq!(pins[0].pinner.sender, expected);
+        }
+    }
+
+    /// What the line was last handed for its newest pin.
+    fn last_pin_text(events: &std::sync::mpsc::Receiver<Event>) -> Option<String> {
+        events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Pins { items, .. } => items.into_iter().next().map(|item| item.text),
+                _ => None,
+            })
+            .last()
+    }
+
+    /// The line holds its own copy of the words: an edit, and the message a
+    /// "Waiting for this message" placeholder stood for, have to reach it.
+    #[test]
+    fn a_pinned_message_that_changes_changes_on_the_line() {
+        let (mut worker, events, _, _) = worker();
+        let now = crate::util::now();
+        worker.ingest_undecryptable(
+            &live_info("target", now - 20),
+            wa_events::UnavailableType::Unknown,
+            wa_events::DecryptFailMode::Show,
+        );
+        worker
+            .archive
+            .pin(PEER, "target", now - 10, now + 60)
+            .unwrap();
+        events.try_iter().for_each(drop);
+
+        let mut body = wa::Message::default();
+        body.conversation = Some("Meet at 5".into());
+        worker.ingest(&Arc::new(body), &live_info("target", now - 20));
+        assert_eq!(last_pin_text(&events).as_deref(), Some("Meet at 5"));
+
+        let mut edit = wa::message::ProtocolMessage::default();
+        edit.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+        edit.key = target_pin().key;
+        let mut edited = wa::Message::default();
+        edited.conversation = Some("Meet at 6".into());
+        edit.edited_message = MessageField::some(edited);
+        let mut message = wa::Message::default();
+        message.protocol_message = MessageField::some(edit);
+        worker.ingest(&Arc::new(message), &live_info("edit", now - 5));
+        assert_eq!(last_pin_text(&events).as_deref(), Some("Meet at 6"));
+    }
+
+    #[test]
+    fn the_pin_line_gets_a_privacy_id_mention_as_a_number() {
+        let (mut worker, events, _, _) = worker();
+        worker.learn_lid("167650256810092", "4917663430455");
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        let mut row = own_message("target", 100);
+        row.content = Content::text("Ask @167650256810092");
+        worker.archive.insert_message(&row, None).unwrap();
+        worker.archive.pin(PEER, "target", 110, i64::MAX).unwrap();
+        worker.emit_pins(PEER);
+        assert_eq!(
+            last_pin_text(&events).as_deref(),
+            Some("Ask @4917663430455")
+        );
+    }
+
+    #[test]
+    fn a_pin_from_history_names_its_pinner_by_number() {
+        let (mut worker, _, _, _) = worker();
+        worker.learn_lid("167650256810092", "4917663430455");
+        let now = crate::util::now();
+        let group = "123-456@g.us";
+        worker.archive.ensure_chat(group, "Group").unwrap();
+        let mut action = wa::Message::default();
+        action.pin_in_chat_message = MessageField::some(target_pin());
+        let mut pin = history_entry(group, "pin", false, Some(PEER_LID), action, vec![], None);
+        pin.message.get_or_insert_default().message_timestamp =
+            Some(u64::try_from(now - 60).unwrap());
+        file_history_entries_for(&mut worker, group, vec![pin]);
+        let pins = worker.archive.chat_pins(group, now).unwrap();
+        assert_eq!(pins[0].pinner.sender, PEER);
+    }
+
+    #[test]
+    fn a_refused_delete_for_everyone_gives_the_pin_back() {
+        let (worker, events, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        worker
+            .archive
+            .insert_message(&own_message("target", 100), None)
+            .unwrap();
+        worker.archive.pin(PEER, "target", 110, i64::MAX).unwrap();
+        let (_, restore) = worker.start_revoke(PEER, "target");
+        events.try_iter().for_each(drop);
+
+        worker.revoke_failed(PEER, "target", restore, "refused".into());
+
+        assert_eq!(last_pins(&events), Some(vec![("target".to_owned(), true)]));
+    }
+
+    /// An older pin delivered while an unpin of ours is on its way changes
+    /// nothing, and must not make the worker drop the answer to ours.
+    #[tokio::test]
+    async fn an_older_pin_does_not_cancel_an_unpin_on_its_way() {
+        let (mut worker, _, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        worker
+            .archive
+            .insert_message(&own_message("target", 100), None)
+            .unwrap();
+        worker.archive.pin(PEER, "target", 200, i64::MAX).unwrap();
+        let generation = worker.next_pin_generation(PEER, "target");
+        worker.ingest_pin(
+            PEER,
+            &target_pin(),
+            &wa::Message::default(),
+            150,
+            PEER,
+            false,
+        );
+
+        worker
+            .handle_command(Command::MessagePinned {
+                chat: PEER.into(),
+                message: "target".into(),
+                duration: None,
+                at: 300,
+                generation,
+                session: worker.star_session,
+                expires_at: 0,
+                result: Ok(()),
+            })
+            .await;
+
+        assert!(worker.archive.chat_pins(PEER, 400).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pin_on_its_way_takes_one_of_the_three_slots() {
+        let (mut worker, events, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        for id in ["a", "b", "c", "d"] {
+            worker
+                .archive
+                .insert_message(&own_message(id, 100), None)
+                .unwrap();
+        }
+        let now = crate::util::now();
+        worker.archive.pin(PEER, "a", now, i64::MAX).unwrap();
+        worker.archive.pin(PEER, "b", now, i64::MAX).unwrap();
+        let generation = worker.next_pin_generation(PEER, "c");
+        worker
+            .pins_sending
+            .insert((PEER.into(), "c".into()), generation);
+        let refused = |events: &std::sync::mpsc::Receiver<Event>| {
+            events.try_iter().any(|event| {
+                matches!(event, Event::Error(error) if error.contains("three pinned messages"))
+            })
+        };
+        let day = Some(crate::model::PinDuration::Hours24);
+        worker.set_pin(PEER.into(), "d".into(), day);
+        assert!(
+            refused(&events),
+            "a fourth pin waits for the third's answer"
+        );
+
+        // WhatsApp refused the third: its slot is free again.
+        worker
+            .handle_command(Command::MessagePinned {
+                chat: PEER.into(),
+                message: "c".into(),
+                duration: day,
+                at: now,
+                generation,
+                session: worker.star_session,
+                expires_at: now + 60,
+                result: Err("refused".into()),
+            })
+            .await;
+        events.try_iter().for_each(drop);
+        worker.set_pin(PEER.into(), "d".into(), day);
+        assert!(!refused(&events));
     }
 
     #[test]
@@ -33390,6 +33948,209 @@ mod receipt_tests {
         let stranger: Jid = "4917600000000@s.whatsapp.net".parse().unwrap();
         assert_eq!(worker.known_lid(&stranger), None);
     }
+
+    #[tokio::test]
+    async fn a_stale_pin_callback_keeps_the_newer_attempts_slot() {
+        let (mut worker, events, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        for id in ["a", "b", "c", "d"] {
+            worker
+                .archive
+                .insert_message(&own_message(id, 100), None)
+                .unwrap();
+        }
+        for id in ["a", "b"] {
+            worker.archive.pin(PEER, id, 150, i64::MAX).unwrap();
+        }
+
+        let first = worker.next_pin_generation(PEER, "c");
+        worker.pins_sending.insert((PEER.into(), "c".into()), first);
+        let second = worker.next_pin_generation(PEER, "c");
+        worker
+            .pins_sending
+            .insert((PEER.into(), "c".into()), second);
+        assert!(second > first);
+
+        worker
+            .handle_command(Command::MessagePinned {
+                chat: PEER.into(),
+                message: "c".into(),
+                duration: Some(crate::model::PinDuration::Hours24),
+                at: 200,
+                generation: first,
+                session: worker.star_session,
+                expires_at: i64::MAX,
+                result: Err("refused".into()),
+            })
+            .await;
+
+        worker.set_pin(
+            PEER.into(),
+            "d".into(),
+            Some(crate::model::PinDuration::Hours24),
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Error(error) if error.contains("three pinned messages")
+        )));
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_lid_pin_counts_in_the_phone_chat() {
+        let (mut worker, events, _, _) = worker();
+        for chat in [PEER, PEER_LID] {
+            worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        }
+        for id in ["a", "b", "d"] {
+            worker
+                .archive
+                .insert_message(&own_message(id, 100), None)
+                .unwrap();
+        }
+        for id in ["a", "b"] {
+            worker.archive.pin(PEER, id, 150, i64::MAX).unwrap();
+        }
+        worker
+            .archive
+            .insert_message(
+                &Message {
+                    chat: PEER_LID.into(),
+                    ..own_message("c", 100)
+                },
+                None,
+            )
+            .unwrap();
+
+        let generation = worker.next_pin_generation(PEER_LID, "c");
+        worker
+            .pins_sending
+            .insert((PEER_LID.into(), "c".into()), generation);
+        worker.learn_lid("167650256810092", "4917663430455");
+        events.try_iter().for_each(drop);
+
+        worker.set_pin(
+            PEER.into(),
+            "d".into(),
+            Some(crate::model::PinDuration::Hours24),
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Error(error) if error.contains("three pinned messages")
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_slow_clock_unpin_survives_replay_of_the_pin_it_answered() {
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 970,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let (mut worker, _, mut inbox, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        worker
+            .archive
+            .insert_message(&own_message("target", 900), None)
+            .unwrap();
+        worker.archive.pin(PEER, "target", 1_000, i64::MAX).unwrap();
+
+        worker.set_pin(PEER.into(), "target".into(), None);
+        let mut callback = inbox.try_recv().unwrap();
+        if let Command::MessagePinned { result, .. } = &mut callback {
+            *result = Ok(());
+        }
+        worker.handle_command(callback).await;
+        assert!(worker.archive.chat_pins(PEER, 1_030).unwrap().is_empty());
+
+        worker.ingest_pin(
+            PEER,
+            &target_pin(),
+            &wa::Message::default(),
+            1_000,
+            PEER,
+            false,
+        );
+        assert!(worker.archive.chat_pins(PEER, 1_040).unwrap().is_empty());
+    }
+
+    #[test]
+    fn learning_a_member_mapping_refreshes_the_open_groups_pin_notice() {
+        let (mut worker, events, _, _) = worker();
+        let group = "123-456@g.us";
+        worker.archive.ensure_chat(group, "Fixture").unwrap();
+        worker
+            .archive
+            .pin_from(
+                group,
+                "target",
+                200,
+                i64::MAX,
+                &crate::archive::Pinner {
+                    by_me: false,
+                    sender: PEER_LID.into(),
+                },
+            )
+            .unwrap();
+        worker.emit_pins(group);
+        events.try_iter().for_each(drop);
+
+        worker.learn_lid("167650256810092", "4917663430455");
+
+        assert_eq!(
+            worker.archive.chat_pins(group, 400).unwrap()[0]
+                .pinner
+                .sender,
+            PEER
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Pins { chat, items }
+                if chat == group && items.iter().any(|p| p.pinner.sender == PEER)
+        )));
+    }
+
+    #[test]
+    fn a_standalone_group_history_pin_without_an_actor_names_nobody() {
+        let (mut worker, _, _, _) = worker();
+        let group = "123-456@g.us";
+        worker.archive.ensure_chat(group, "Weekend plans").unwrap();
+
+        let mut body = wa::Message::default();
+        body.pin_in_chat_message = MessageField::some(target_pin());
+        let mut entry = history_entry(group, "pin-action", false, None, body, vec![], None);
+        entry.message.get_or_insert_default().message_timestamp = Some(200);
+        file_history_entries_for(&mut worker, group, vec![entry]);
+
+        let pins = worker.archive.chat_pins(group, 300).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert!(pins[0].pinner.sender.is_empty());
+    }
+
+    #[test]
+    fn live_delivery_of_a_cleared_target_retires_its_pin() {
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 400,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let (mut worker, events, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        assert!(worker.empty_chat(PEER, 200, false, false));
+
+        let mut pin = wa::Message::default();
+        pin.pin_in_chat_message = MessageField::some(target_pin());
+        worker.ingest(&Arc::new(pin), &live_info("pin", 250));
+        assert_eq!(last_pins(&events), Some(vec![("target".into(), false)]));
+
+        worker.ingest(
+            &Arc::new(wa::Message::text("Fixture")),
+            &live_info("target", 100),
+        );
+
+        assert!(worker.archive.message(PEER, "target").unwrap().is_none());
+        assert!(worker.archive.chat_pins(PEER, 400).unwrap().is_empty());
+        assert_eq!(last_pins(&events), Some(Vec::new()));
+    }
 }
 
 #[cfg(test)]
@@ -34497,6 +35258,90 @@ mod chat_removal_tests {
         );
     }
 
+    /// A chunk can hold the deletion of a pinned message. The line must not
+    /// be handed the deleted words on the way.
+    #[test]
+    fn a_deletion_in_history_never_shows_the_pinned_words_again() {
+        // The deletion alone, and beside the message, here a poll, whose row
+        // is handed over whenever history brings it.
+        for times in [&[][..], &[100]] {
+            let poll = |mut chunk: ParsedHistory| {
+                for message in &mut chunk.chats[0].messages {
+                    message.content = Content::Poll {
+                        question: "Lunch?".into(),
+                        options: vec!["Yes".into(), "No".into()],
+                        state: Default::default(),
+                    };
+                }
+                chunk
+            };
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            worker.apply_history(poll(history(CHAT, &[100])), true);
+            worker.archive.pin(CHAT, "m100", 110, i64::MAX).unwrap();
+            events.try_iter().for_each(drop);
+
+            let mut chunk = poll(history(CHAT, times));
+            chunk.chats[0].revoked.push("m100".into());
+            worker.apply_history(chunk, false);
+
+            let handed: Vec<usize> = events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Pins { items, .. } => Some(items.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(handed, [0], "once, and empty: {times:?}");
+        }
+    }
+
+    /// The deletion of a message in a chat that was deleted here can come in
+    /// a chunk of its own. The pin must not wait for the chat to return.
+    #[test]
+    fn a_deletion_reaches_the_pin_of_a_deleted_chat() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100]), true);
+        worker.remove_chat(CHAT, 200, false);
+        let later = crate::util::now() + 60;
+        worker
+            .archive
+            .pin(CHAT, "elsewhere", later, i64::MAX)
+            .unwrap();
+        assert!(worker.has_pins(CHAT));
+        events.try_iter().for_each(drop);
+
+        let mut chunk = history(CHAT, &[]);
+        chunk.chats[0].revoked.push("elsewhere".into());
+        worker.apply_history(chunk, false);
+
+        assert!(!worker.has_pins(CHAT));
+        let emptied = |event| matches!(event, Event::Pins { items, .. } if items.is_empty());
+        assert!(events.try_iter().any(emptied), "the window hears of it");
+    }
+
+    /// History built before a clear still holds the cleared messages and
+    /// their pins, which can be later than the clear's boundary.
+    #[test]
+    fn history_does_not_pin_a_message_the_clear_took() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100, 300]), true);
+        assert!(worker.empty_chat(CHAT, 200, false, false));
+
+        let mut chunk = history(CHAT, &[100, 300]);
+        chunk.chats[0].pins = [100, 300]
+            .map(|at| HistoryPin {
+                target: format!("m{at}"),
+                pinned: true,
+                duration_secs: None,
+                at: crate::util::now(),
+                pinner: crate::archive::Pinner::here(),
+            })
+            .into();
+        worker.apply_history(chunk, false);
+
+        assert_eq!(worker.pinned_ids(CHAT), HashSet::from(["m300".to_owned()]));
+    }
+
     /// The window drops the pins of a cleared chat, so the ones made since are
     /// handed over again, also of a message that is not stored here.
     #[tokio::test]
@@ -34680,6 +35525,68 @@ mod chat_removal_tests {
         assert!(worker.archive.pinned_ids(CHAT, 200).unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn sending_a_pin_takes_its_slot_at_once() {
+        const CHAT: &str = "1@s.whatsapp.net";
+        let directory = tempfile::tempdir().unwrap();
+        let store = whatsapp_rust::store::SqliteStore::open(
+            &directory.path().join("fixture.db").to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        // Build only: never run this bot, so the fixture stays offline.
+        let bot = Bot::builder().with_backend(store).build().await.unwrap();
+        let (mut worker, _events, _inbox, _) = receipt_tests::worker();
+        worker.client = Some(bot.client());
+        worker.archive.ensure_chat(CHAT, "Ada").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(CHAT, "m1", 100, false),
+                None,
+            )
+            .unwrap();
+        worker.set_pin(
+            CHAT.into(),
+            "m1".into(),
+            Some(crate::model::PinDuration::Hours24),
+        );
+        let sent = (CHAT.to_owned(), "m1".to_owned());
+        assert!(worker.pins_sending.contains_key(&sent));
+        worker.set_pin(CHAT.into(), "m1".into(), None);
+        assert!(worker.pins_sending.contains_key(&sent), "until its answer");
+    }
+
+    /// The server dates the pins of others. An unpin made here on a clock
+    /// that runs behind still comes after the pin it answers.
+    #[tokio::test]
+    async fn an_unpin_counts_when_this_clock_is_behind() {
+        let (mut worker, _events, mut inbox, _) = receipt_tests::worker();
+        const CHAT: &str = "1@s.whatsapp.net";
+        worker.archive.ensure_chat(CHAT, "Ada").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(CHAT, "m1", 100, false),
+                None,
+            )
+            .unwrap();
+        worker.archive.pin(CHAT, "m1", 1_000, i64::MAX).unwrap();
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 970,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        worker.set_pin(CHAT.into(), "m1".into(), None);
+        // There is no connection here: take the request and accept it.
+        let mut answer = inbox.try_recv().expect("MessagePinned command");
+        if let Command::MessagePinned { result, .. } = &mut answer {
+            *result = Ok(());
+        }
+        worker.handle_command(answer).await;
+        assert!(worker.archive.pinned_ids(CHAT, 1_001).unwrap().is_empty());
+    }
+
     #[test]
     fn wire_pin_duration_matches_all_three_whatsapp_choices() {
         assert!(matches!(
@@ -34731,7 +35638,7 @@ mod chat_removal_tests {
                     ..
                 } => {
                     assert_eq!(got_duration, Some(duration));
-                    assert_eq!(at, AT);
+                    assert_eq!(at, AT + index as i64, "after the one before");
                     assert_eq!(expires_at, duration.expires_at(AT));
                     assert_eq!(got_generation, generation);
                 }
@@ -34805,6 +35712,449 @@ mod chat_removal_tests {
                 .motion_downloads
                 .contains_key(&(CHAT.to_owned(), "m1".to_owned())),
             "the next account's transfer is untouched"
+        );
+    }
+
+    /// Someone whose chat was not cleared can pin an old message again. The
+    /// phone says when it cleared the chat, and a clear here is dated here.
+    #[tokio::test]
+    async fn a_pin_made_after_a_clear_outlasts_a_reload_of_its_message() {
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 400,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let pin = |at| HistoryPin {
+            target: "m100".into(),
+            pinned: true,
+            duration_secs: Some(9_000),
+            at,
+            pinner: crate::archive::Pinner {
+                by_me: false,
+                sender: CHAT.into(),
+            },
+        };
+        for by_phone in [false, true] {
+            for (at, stays) in [(350, false), (910, true)] {
+                for known_before in [false, true] {
+                    let (mut worker, _events, _, _) = receipt_tests::worker();
+                    worker.apply_history(history(CHAT, &[100, 300]), true);
+                    if by_phone {
+                        assert!(worker.empty_chat_at(CHAT, 200, Some(400), false, false));
+                    } else {
+                        assert!(worker.empty_chat(CHAT, 200, false, false));
+                    }
+                    let mut chunk = history(CHAT, &[100, 300]);
+                    if known_before {
+                        assert!(worker.file_pin(CHAT, &pin(at)).unwrap());
+                    } else {
+                        chunk.chats[0].pins.push(pin(at));
+                    }
+                    worker.apply_history(chunk, false);
+                    worker.apply_history(history(CHAT, &[100, 300]), false);
+                    assert!(worker.archive.message(CHAT, "m100").unwrap().is_none());
+                    assert_eq!(
+                        worker.pinned_ids(CHAT).contains("m100"),
+                        stays,
+                        "by phone {by_phone}, at {at}, known before {known_before}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn later_history_retires_an_existing_pin_of_a_cleared_message() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[300]), true);
+        assert!(worker.empty_chat(CHAT, 200, false, false));
+
+        worker.archive.pin(CHAT, "m100", 250, i64::MAX).unwrap();
+        assert_eq!(worker.archive.chat_pins(CHAT, 400).unwrap().len(), 1);
+        events.try_iter().for_each(drop);
+
+        worker.apply_history(history(CHAT, &[100]), false);
+
+        assert!(worker.archive.message(CHAT, "m100").unwrap().is_none());
+        assert!(
+            worker.archive.chat_pins(CHAT, 400).unwrap().is_empty(),
+            "history established that the missing target was cleared"
+        );
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Pins { chat, items } if chat == CHAT && items.is_empty()
+        )));
+        assert!(!worker.archive.pin(CHAT, "m100", 250, i64::MAX).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_pin_ack_after_a_clear_cannot_restore_the_cleared_target() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100, 300]), true);
+        let generation = worker.next_pin_generation(CHAT, "m100");
+        worker
+            .pins_sending
+            .insert((CHAT.into(), "m100".into()), generation);
+
+        assert!(worker.empty_chat(CHAT, 200, false, false));
+        // WhatsApp's own copy of it comes first.
+        assert!(worker.archive.pin(CHAT, "m100", 250, i64::MAX).unwrap());
+        events.try_iter().for_each(drop);
+
+        worker
+            .handle_command(Command::MessagePinned {
+                chat: CHAT.into(),
+                message: "m100".into(),
+                duration: Some(crate::model::PinDuration::Days7),
+                at: 250,
+                generation,
+                session: worker.star_session,
+                expires_at: i64::MAX,
+                result: Ok(()),
+            })
+            .await;
+
+        assert!(worker.archive.chat_pins(CHAT, 400).unwrap().is_empty());
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Pins { chat, items } if chat == CHAT && items.is_empty()
+        )));
+        // Nor can the same pin with the server's time.
+        assert!(!worker.archive.pin(CHAT, "m100", 251, i64::MAX).unwrap());
+    }
+
+    #[test]
+    fn history_emits_chat_lock_state_before_its_pins() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        let mut chunk = history(CHAT, &[100]);
+        chunk.chats[0].locked = Some(true);
+        chunk.chats[0].pins.push(HistoryPin {
+            target: "m100".into(),
+            pinned: true,
+            duration_secs: None,
+            at: crate::util::now(),
+            pinner: crate::archive::Pinner::here(),
+        });
+        worker.apply_history(chunk, true);
+
+        let events: Vec<Event> = events.try_iter().collect();
+        let chat_pos = events
+            .iter()
+            .position(|event| matches!(event, Event::ChatUpdated(chat) if chat.id == CHAT))
+            .expect("chat update");
+        let pins_pos = events
+            .iter()
+            .position(|event| matches!(event, Event::Pins { chat, .. } if chat == CHAT))
+            .expect("pins");
+        assert!(
+            chat_pos < pins_pos,
+            "chat lock state must arrive before its pins"
+        );
+    }
+
+    #[test]
+    fn revoking_unstored_pins_in_history_emits_once_after_all_revokes() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.archive.ensure_chat(CHAT, "Somebody").unwrap();
+        let now = crate::util::now();
+        worker.archive.pin(CHAT, "u1", now - 60, i64::MAX).unwrap();
+        worker.archive.pin(CHAT, "u2", now - 50, i64::MAX).unwrap();
+        events.try_iter().for_each(drop);
+
+        let mut chunk = history(CHAT, &[]);
+        chunk.chats[0].revoked = vec!["u1".into(), "u2".into()];
+        worker.apply_history(chunk, false);
+
+        let handed: Vec<usize> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Pins { chat, items } if chat == CHAT => Some(items.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            handed,
+            [0],
+            "once, and empty without intermediate revoked pins"
+        );
+    }
+
+    #[test]
+    fn an_unpin_attached_to_a_cleared_message_blocks_an_older_pin() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100, 300]), true);
+        assert!(worker.empty_chat(CHAT, 200, false, false));
+
+        let action = |pinned, at| HistoryPin {
+            target: "m100".into(),
+            pinned,
+            duration_secs: Some(86_400),
+            at,
+            pinner: crate::archive::Pinner::here(),
+        };
+
+        let mut chunk = history(CHAT, &[100]);
+        chunk.chats[0].pins.push(action(false, 280));
+        worker.apply_history(chunk, false);
+
+        let mut replay = history(CHAT, &[]);
+        replay.chats[0].pins.push(action(true, 250));
+        worker.apply_history(replay, false);
+
+        assert!(worker.archive.chat_pins(CHAT, 400).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_pin_without_duration_does_not_last_as_long_as_an_older_one() {
+        let (worker, _, _, _) = receipt_tests::worker();
+        let pin = |at, duration_secs| HistoryPin {
+            target: "m300".into(),
+            pinned: true,
+            duration_secs,
+            at,
+            pinner: crate::archive::Pinner {
+                by_me: false,
+                sender: CHAT.into(),
+            },
+        };
+        assert!(worker.file_pin(CHAT, &pin(1_000, Some(0))).unwrap());
+        assert!(worker.file_pin(CHAT, &pin(1_000, None)).unwrap());
+        let ends = |worker: &Worker| worker.archive.chat_pins(CHAT, 2_000).unwrap()[0].expires_at;
+        assert_eq!(ends(&worker), i64::MAX, "the same pin");
+        assert!(worker.file_pin(CHAT, &pin(1_500, None)).unwrap());
+        assert_eq!(
+            ends(&worker),
+            crate::model::PinDuration::Days7.expires_at(1_500)
+        );
+    }
+
+    #[test]
+    fn replay_without_duration_keeps_a_known_pin_expiry() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100]), true);
+        worker.archive.pin(CHAT, "m100", 200, 86_600).unwrap();
+
+        let mut replay = history(CHAT, &[100]);
+        replay.chats[0].pins.push(HistoryPin {
+            target: "m100".into(),
+            pinned: true,
+            duration_secs: None,
+            at: 200,
+            pinner: crate::archive::Pinner::here(),
+        });
+        worker.apply_history(replay, false);
+
+        assert!(worker.archive.chat_pins(CHAT, 86_601).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_clear_outlasts_the_servers_time_of_a_pin_made_here() {
+        let clock = |now| {
+            crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+                now,
+                zone: jiff::tz::TimeZone::UTC,
+                twelve_hour: false,
+            })
+        };
+        let (mut worker, _events, mut inbox, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100, 200]), true);
+
+        let _pinning = clock(1_000);
+        worker.set_pin(
+            CHAT.into(),
+            "m100".into(),
+            Some(crate::model::PinDuration::Days7),
+        );
+        // There is no connection here: take the request and accept it.
+        let mut answer = std::iter::from_fn(|| inbox.try_recv().ok())
+            .find(|command| matches!(command, Command::MessagePinned { .. }))
+            .expect("MessagePinned command");
+        if let Command::MessagePinned { result, .. } = &mut answer {
+            *result = Ok(());
+        }
+        worker.handle_command(answer).await;
+        assert_eq!(worker.pinned_ids(CHAT).len(), 1);
+
+        let _clearing = clock(1_010);
+        assert!(worker.empty_chat(CHAT, 200, false, false));
+
+        // The same pin as the server dated it, one second after the click.
+        let mut chunk = history(CHAT, &[]);
+        chunk.chats[0].pins.push(HistoryPin {
+            target: "m100".into(),
+            pinned: true,
+            duration_secs: Some(604_800),
+            at: 1_001,
+            pinner: crate::archive::Pinner::here(),
+        });
+        worker.apply_history(chunk, false);
+
+        assert!(worker.archive.chat_pins(CHAT, 1_020).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_cleared_messages_pin_does_not_come_back_alone() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[300]), true);
+        assert!(worker.empty_chat(CHAT, 200, false, false));
+        let at = crate::util::now() - 60;
+        for messages in [vec![100], vec![]] {
+            let mut chunk = history(CHAT, &messages);
+            chunk.chats[0].pins.push(HistoryPin {
+                target: "m100".into(),
+                pinned: true,
+                duration_secs: None,
+                at,
+                pinner: crate::archive::Pinner {
+                    by_me: false,
+                    sender: CHAT.into(),
+                },
+            });
+            worker.apply_history(chunk, false);
+        }
+        assert!(worker.pinned_ids(CHAT).is_empty());
+    }
+
+    #[test]
+    fn retiring_a_cleared_pin_in_history_allows_a_later_genuine_pin_on_a_fast_clock() {
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_000,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[300]), true);
+        assert!(worker.empty_chat(CHAT, 200, false, false));
+
+        worker.archive.pin(CHAT, "m100", 250, 9_000).unwrap();
+        worker.apply_history(history(CHAT, &[100]), false);
+
+        assert!(worker.archive.chat_pins(CHAT, 950).unwrap().is_empty());
+        assert!(
+            !worker.archive.pin(CHAT, "m100", 250, 9_000).unwrap(),
+            "replay of the cleared pin must still fail"
+        );
+        assert!(
+            worker.archive.pin(CHAT, "m100", 910, 9_000).unwrap(),
+            "a genuine later pin must not be rejected by a leading local clock"
+        );
+        assert_eq!(worker.archive.chat_pins(CHAT, 950).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_pin_made_after_its_chat_was_deleted_waits_for_the_chat() {
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 400,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100]), true);
+        worker.remove_chat(CHAT, 200, false);
+        let mut chunk = history(CHAT, &[100]);
+        chunk.chats[0].pins.push(HistoryPin {
+            target: "m100".into(),
+            pinned: true,
+            duration_secs: Some(9_000),
+            at: 910,
+            pinner: crate::archive::Pinner {
+                by_me: false,
+                sender: CHAT.into(),
+            },
+        });
+        worker.apply_history(chunk, true);
+        assert!(
+            worker.archive.chat(CHAT).unwrap().is_none(),
+            "still deleted"
+        );
+        worker.apply_history(history(CHAT, &[300]), true);
+        assert_eq!(worker.pinned_ids(CHAT), HashSet::from(["m100".to_owned()]));
+    }
+
+    /// The later clear ends less far back, so it did not cover this message.
+    #[test]
+    fn a_later_clear_of_less_leaves_a_pin_beyond_it() {
+        for merged in [false, true] {
+            let (mut worker, _events, _, _) = receipt_tests::worker();
+            let lid = "998@lid";
+            let first = if merged { lid } else { CHAT };
+            worker.apply_history(history(CHAT, &[100, 150, 300]), true);
+            worker.archive.ensure_chat(first, "Fixture").unwrap();
+            worker
+                .archive
+                .clear_chat_at(first, 200, 400, false)
+                .unwrap();
+            worker.archive.clear_chat_at(CHAT, 100, 900, false).unwrap();
+            if merged {
+                let number = CHAT.strip_suffix("@s.whatsapp.net").unwrap();
+                worker.archive.put_lid("998", number).unwrap();
+            }
+            let by = crate::archive::Pinner {
+                by_me: false,
+                sender: CHAT.into(),
+            };
+            assert!(!worker.archive.made_before_clear(CHAT, 700, &by).unwrap());
+            assert!(worker.archive.made_before_clear(CHAT, 400, &by).unwrap());
+            assert_eq!(worker.archive.removal_point(CHAT).unwrap(), Some(200));
+        }
+    }
+
+    #[test]
+    fn a_cleared_pin_of_a_deleted_chat_does_not_come_back_without_its_message() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100]), true);
+        worker.remove_chat(CHAT, 200, false);
+        let mut chunk = history(CHAT, &[100]);
+        chunk.chats[0].pins.push(HistoryPin {
+            target: "m100".into(),
+            pinned: true,
+            duration_secs: Some(0),
+            at: 250,
+            pinner: crate::archive::Pinner {
+                by_me: false,
+                sender: CHAT.into(),
+            },
+        });
+        let mut again = history(CHAT, &[300]);
+        again.chats[0].pins = vec![HistoryPin {
+            target: "m100".into(),
+            pinned: true,
+            duration_secs: Some(0),
+            at: 250,
+            pinner: crate::archive::Pinner {
+                by_me: false,
+                sender: CHAT.into(),
+            },
+        }];
+        worker.apply_history(chunk, true);
+        assert!(
+            worker.archive.chat(CHAT).unwrap().is_none(),
+            "still deleted"
+        );
+        worker.apply_history(again, true);
+        assert!(worker.archive.chat(CHAT).unwrap().is_some());
+        assert!(worker.pinned_ids(CHAT).is_empty());
+    }
+
+    #[test]
+    fn retiring_a_cleared_pin_in_a_deleted_chat_still_emits_pins() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.apply_history(history(CHAT, &[100]), true);
+        worker.remove_chat(CHAT, 200, false);
+        assert!(worker.archive.chat(CHAT).unwrap().is_none());
+
+        worker.archive.pin(CHAT, "m100", 250, i64::MAX).unwrap();
+        events.try_iter().for_each(drop);
+
+        worker.apply_history(history(CHAT, &[100]), false);
+
+        assert!(worker.archive.chat_pins(CHAT, 400).unwrap().is_empty());
+        assert!(
+            events.try_iter().any(|event| matches!(
+                event,
+                Event::Pins { chat, items } if chat == CHAT && items.is_empty()
+            )),
+            "ending a pin before `continue` must still notify the interface"
         );
     }
 }

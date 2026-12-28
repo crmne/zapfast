@@ -84,6 +84,24 @@ fn privacy_mapping_keeps_pins_and_the_latest_unpin() {
     assert!(archive.pinned_ids(PHONE, 1000).unwrap().is_empty());
 }
 
+#[test]
+fn a_privacy_id_that_pinned_a_message_is_named_by_its_number() {
+    let archive = Archive::in_memory().unwrap();
+    let pinner = Pinner {
+        by_me: false,
+        sender: LID.into(),
+    };
+    for chat in [LID, "1-2@g.us"] {
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive.pin_from(chat, "kept", 200, 1000, &pinner).unwrap();
+    }
+    archive.put_lid("9", "1").unwrap();
+    for chat in [PHONE, "1-2@g.us"] {
+        let pins = archive.chat_pins(chat, 500).unwrap();
+        assert_eq!(pins[0].pinner.sender, PHONE, "{chat}");
+    }
+}
+
 fn photo(chat: &str, id: &str) -> Message {
     let mut photo = message(chat, id, 100, false);
     photo.content = Content::Image {
@@ -247,4 +265,40 @@ fn privacy_mapping_moves_metadata_atomically_and_survives_restart() {
         archive.motion_clip(PHONE, "photo").unwrap().as_deref(),
         Some(&b"clip"[..])
     );
+}
+
+#[test]
+fn repeating_a_privacy_mapping_does_not_synthesize_an_unpin() {
+    let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+        now: 300,
+        zone: jiff::tz::TimeZone::UTC,
+        twelve_hour: false,
+    });
+    let archive = Archive::in_memory().unwrap();
+    archive.ensure_chat(LID, "Fixture").unwrap();
+    archive
+        .insert_message(&message(LID, "kept", 100, false), None)
+        .unwrap();
+    archive.pin(LID, "kept", 200, 1_000).unwrap();
+
+    archive.put_lid("9", "1").unwrap();
+    assert!(archive.pinned_ids(PHONE, 400).unwrap().contains("kept"));
+
+    archive.put_lid("9", "1").unwrap();
+    assert!(archive.pinned_ids(PHONE, 400).unwrap().contains("kept"));
+}
+
+#[test]
+fn mapping_keeps_the_length_of_a_pin_for_always() {
+    let archive = Archive::in_memory().unwrap();
+    for chat in [PHONE, LID] {
+        archive.ensure_chat(chat, "Fixture").unwrap();
+    }
+    archive
+        .insert_message(&message(PHONE, "m", 100, false), None)
+        .unwrap();
+    archive.pin(PHONE, "m", 200, 605_000).unwrap();
+    archive.pin(LID, "m", 200, i64::MAX).unwrap();
+    archive.put_lid("9", "1").unwrap();
+    assert!(archive.pinned_ids(PHONE, 605_001).unwrap().contains("m"));
 }
