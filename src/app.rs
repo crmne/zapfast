@@ -5314,8 +5314,8 @@ impl App {
                         Some(crate::model::PinDuration::Days7) => {
                             crate::i18n::gettext(self.locale, "Pinned for 7 days")
                         }
-                        Some(crate::model::PinDuration::Days30) => {
-                            crate::i18n::gettext(self.locale, "Pinned for 30 days")
+                        Some(crate::model::PinDuration::Always) => {
+                            crate::i18n::gettext(self.locale, "Pinned until someone unpins it")
                         }
                         None => crate::i18n::gettext(self.locale, "Pin removed"),
                     };
@@ -6413,6 +6413,9 @@ impl App {
                 height,
                 transparent,
             } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker)) {
+                    return;
+                }
                 self.picked_from_disk(&path);
                 self.sticker_draft = Some(crate::model::StickerDraft {
                     source: path.clone(),
@@ -6436,12 +6439,12 @@ impl App {
                     error: None,
                     created: None,
                 });
-                if live {
-                    self.picker = None;
-                    self.dialog = Some(Dialog::StickerMaker);
-                }
+                self.picker = None;
             }
             Event::StickerSourceReady(inspection) => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker)) {
+                    return;
+                }
                 self.picked_from_disk(&inspection.source);
                 let mut trim_duration = inspection.duration_secs.unwrap_or(6.0).min(6.0);
                 if trim_duration < 0.5 {
@@ -6470,13 +6473,13 @@ impl App {
                     error: None,
                     created: None,
                 });
-                if live {
-                    self.picker = None;
-                    self.dialog = Some(Dialog::StickerMaker);
-                }
+                self.picker = None;
             }
             Event::StickerCreated(result) => {
                 if let Some(draft) = self.sticker_draft.as_mut() {
+                    if !draft.converting {
+                        return;
+                    }
                     draft.converting = false;
                     match result {
                         Ok((path, animated, bytes, audio_path)) => {
@@ -9675,11 +9678,13 @@ impl App {
                 Some((chat.as_str(), quoting.as_ref()))
             }
             Action::SendPending { chat, .. } => Some((chat.as_str(), self.reply_to.as_ref())),
-            Action::SendGif(_) | Action::SendSticker(_) | Action::MakeSticker { send: true } => {
-                self.open_chat
-                    .as_deref()
-                    .map(|chat| (chat, self.reply_to.as_ref()))
-            }
+            Action::SendGif(_)
+            | Action::SendSticker(_)
+            | Action::SendCreatedSticker(_)
+            | Action::MakeSticker { send: true } => self
+                .open_chat
+                .as_deref()
+                .map(|chat| (chat, self.reply_to.as_ref())),
             _ => None,
         };
         if let Some((chat, Some(target))) = reply_send
@@ -11248,10 +11253,7 @@ impl App {
                     }
                     self.picker_focus = tab == PickerTab::Emoji;
                     if tab == PickerTab::Emoji {
-                        crate::emoji::prewarm(
-                            ctx,
-                            crate::ui::picker::first_page(&self.settings.recent_emoji),
-                        );
+                        crate::ui::picker::prewarm(ctx, &self.settings.recent_emoji);
                     }
                     self.emoji_selected = 0;
                     self.emoji_jump = None;
@@ -11318,7 +11320,7 @@ impl App {
                     .iter()
                     .map(|(emoji, _)| emoji.clone())
                     .collect();
-                crate::emoji::prewarm(ctx, crate::ui::picker::first_page(&frequent));
+                crate::ui::picker::prewarm(ctx, &frequent);
                 self.picker_search.clear();
                 self.picker_focus = true;
                 self.emoji_selected = 0;
@@ -11440,10 +11442,20 @@ impl App {
                 self.backend.send(Command::PickStickerPicture);
             }
             Action::OpenStickerMaker => {
+                if self
+                    .player
+                    .current()
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
                 self.sticker_draft = None;
                 self.dialog = Some(Dialog::StickerMaker);
             }
             Action::PickStickerSource(kind) => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    return;
+                }
                 self.backend.send(Command::PickStickerSource(kind));
             }
             Action::CreateSticker => {
@@ -11472,6 +11484,13 @@ impl App {
             }
             Action::SendCreatedSticker(path) => {
                 if let Some(chat) = self.open_chat.clone() {
+                    if self
+                        .player
+                        .current()
+                        .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                    {
+                        self.player.stop();
+                    }
                     let quoting = self.reply_to.take();
                     self.backend.send(Command::SendSticker {
                         chat,
@@ -11482,6 +11501,13 @@ impl App {
                 }
             }
             Action::SaveCreatedSticker(path) => {
+                if self
+                    .player
+                    .current()
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
                 self.backend.send(Command::SaveSticker { path });
                 self.dialog = None;
             }
@@ -11836,6 +11862,14 @@ impl App {
                 self.dialog = Some(dialog);
             }
             Action::CloseDialog => {
+                if matches!(self.dialog, Some(Dialog::StickerMaker))
+                    && self
+                        .player
+                        .current()
+                        .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
                 if matches!(self.dialog, Some(Dialog::ExportChat { .. }))
                     && self.chat_export.is_some()
                 {
@@ -26525,8 +26559,8 @@ mod tests {
             ),
             (Some(crate::model::PinDuration::Days7), "Pinned for 7 days"),
             (
-                Some(crate::model::PinDuration::Days30),
-                "Pinned for 30 days",
+                Some(crate::model::PinDuration::Always),
+                "Pinned until someone unpins it",
             ),
             (None, "Pin removed"),
         ] {

@@ -322,7 +322,7 @@ pub fn make_media(
         }
         StickerSourceKind::Animated => {
             let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
-            let frames = decode_animated_image(&bytes)?;
+            let frames = decode_animated_image(&bytes, crop, transparent)?;
             if frames.len() <= 1 {
                 return Ok((
                     make_with_pack(&bytes, crop, transparent, pack_name, emojis)?,
@@ -330,7 +330,7 @@ pub fn make_media(
                     None,
                 ));
             }
-            let webp = encode_animated_frames(&frames, crop, transparent)?;
+            let webp = encode_animated_frames(&frames)?;
             Ok((attach_metadata(&webp, pack_name, emojis, None), true, None))
         }
         StickerSourceKind::Video => {
@@ -522,7 +522,11 @@ fn crop_and_scale(
 }
 
 /// Decodes frames and delays (in ms) from an animated GIF or animated WebP.
-fn decode_animated_image(bytes: &[u8]) -> Result<Vec<(image::RgbaImage, u32)>, String> {
+fn decode_animated_image(
+    bytes: &[u8],
+    crop: StickerCrop,
+    transparent: bool,
+) -> Result<Vec<(image::RgbaImage, u32)>, String> {
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         use image::AnimationDecoder;
         let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
@@ -533,7 +537,10 @@ fn decode_animated_image(bytes: &[u8]) -> Result<Vec<(image::RgbaImage, u32)>, S
             let frame = frame.map_err(|error| format!("Could not read a GIF frame: {error}"))?;
             let (num, den) = frame.delay().numer_denom_ms();
             let delay = num.checked_div(den).unwrap_or(100).max(20);
-            frames.push((frame.into_buffer(), delay));
+            frames.push((
+                crop_and_scale(&frame.into_buffer(), crop, transparent),
+                delay,
+            ));
             elapsed += u64::from(delay);
             if elapsed >= MAX_ANIMATED_MS || frames.len() >= 180 {
                 break;
@@ -555,7 +562,7 @@ fn decode_animated_image(bytes: &[u8]) -> Result<Vec<(image::RgbaImage, u32)>, S
             let ts = frame.timestamp();
             let delay = (ts - last_ts).clamp(20, 2000) as u32;
             last_ts = ts;
-            frames.push((rgba, delay));
+            frames.push((crop_and_scale(&rgba, crop, transparent), delay));
             if ts as u64 >= MAX_ANIMATED_MS || frames.len() >= 180 {
                 break;
             }
@@ -568,23 +575,14 @@ fn decode_animated_image(bytes: &[u8]) -> Result<Vec<(image::RgbaImage, u32)>, S
     let picture = image::load_from_memory(bytes)
         .map_err(|error| format!("Could not read the image: {error}"))?
         .to_rgba8();
-    Ok(vec![(picture, 100)])
+    Ok(vec![(crop_and_scale(&picture, crop, transparent), 100)])
 }
 
 /// Encodes RGBA frames into a 512x512 animated WebP within WhatsApp's 500 KB limit.
-fn encode_animated_frames(
-    raw_frames: &[(image::RgbaImage, u32)],
-    crop: StickerCrop,
-    transparent: bool,
-) -> Result<Vec<u8>, String> {
+fn encode_animated_frames(raw_frames: &[(image::RgbaImage, u32)]) -> Result<Vec<u8>, String> {
     let prepared: Vec<(image::RgbaImage, u32)> = raw_frames
         .iter()
-        .map(|(img, delay)| {
-            (
-                crop_and_scale(img, crop, transparent),
-                (*delay).clamp(20, 2000),
-            )
-        })
+        .map(|(img, delay)| (img.clone(), (*delay).clamp(20, 2000)))
         .collect();
 
     let mut smallest = Vec::new();
@@ -678,12 +676,11 @@ fn encode_video_webp_pass(
     fine: &str,
     duration: f32,
     vf: &str,
-    fps: u32,
+    _fps: u32,
     quality: u32,
     compression_level: u32,
     hwaccel_ok: &mut bool,
 ) -> Result<Vec<u8>, String> {
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let attempts: &[bool] = if *hwaccel_ok {
         &[true, false]
     } else {
@@ -691,11 +688,11 @@ fn encode_video_webp_pass(
     };
     let mut last_err = String::new();
     for &use_hwaccel in attempts {
-        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp_path = std::env::temp_dir().join(format!(
-            "zapfast-sticker-{}-{seq}-{fps}-{quality}.webp",
-            std::process::id()
-        ));
+        let dir = tempfile::Builder::new()
+            .prefix("zapfast-sticker-")
+            .tempdir()
+            .map_err(|error| error.to_string())?;
+        let tmp_path = dir.path().join("out.webp");
         let mut cmd = ffmpeg_command();
         cmd.args(["-y", "-v", "error"]);
         if use_hwaccel {

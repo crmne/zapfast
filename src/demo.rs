@@ -13012,7 +13012,8 @@ mod tests {
     /// control lies under the caption buttons, at either end of the top edge
     /// and in each layout: GNOME's buttons at the right or the left, and
     /// Windows' taller row. Headers that reach a corner leave the buttons
-    /// room beside their own controls, or move them down when narrow.
+    /// room beside their own controls, or move them down when narrow. The
+    /// same in a mirrored interface, whose buttons change ends too.
     ///
     /// Not on macOS, which never draws them: its headers keep the traffic
     /// lights' layout under any preview, and drag the window from their top
@@ -13095,19 +13096,23 @@ mod tests {
             ("camera", wide),
             ("camera", narrow),
         ];
-        for footprint in footprints {
-            for (page, size) in pages {
-                let mut app = self::app();
-                apply_flags(&mut app, Some(page));
-                let ctx = egui::Context::default();
-                app.attach(&ctx);
-                crate::theme::preview_titlebar(&ctx, footprint);
-                render_sized(&mut app, &ctx, size);
-                let under = widgets_under(&ctx, &caption_rects(footprint, size.x));
-                assert!(
-                    under.is_empty(),
-                    "{page} at {size:?} with {footprint:?}: {under:?} under the caption buttons"
-                );
+        use crate::i18n::Locale;
+        for locale in [Locale::English, Locale::Arabic] {
+            for footprint in footprints {
+                for (page, size) in pages {
+                    let mut app = self::app();
+                    apply_flags(&mut app, Some(page));
+                    app.locale = locale;
+                    let ctx = egui::Context::default();
+                    app.attach(&ctx);
+                    crate::theme::preview_titlebar(&ctx, footprint);
+                    render_sized(&mut app, &ctx, size);
+                    let under = widgets_under(&ctx, &caption_rects(footprint, size.x));
+                    assert!(
+                        under.is_empty(),
+                        "{locale:?}: {page} at {size:?} with {footprint:?}: {under:?} under the caption buttons"
+                    );
+                }
             }
         }
         // Without the room, the chat header's own buttons stand where the
@@ -35434,6 +35439,55 @@ mod rail_tests {
             assert!(
                 (top - side).abs() < 0.5,
                 "{case}: Chats {chats:?} is {top} under {edge} and {side} from the rail's side"
+            );
+        }
+    }
+
+    /// In a mirrored interface the rail stands on the right: the caption
+    /// buttons push its first plate down only at that corner, not at the
+    /// left one, where they go opposite it.
+    #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "macOS has the traffic lights, never the drawn caption buttons"
+    )]
+    fn a_mirrored_rail_makes_room_only_for_buttons_on_its_own_side() {
+        use fastframe_titlebar::Footprint;
+        let bar = crate::theme::TOP_BAR_HEIGHT;
+        let windows = Footprint {
+            left: 113.0,
+            right: 0.0,
+            height: bar,
+        };
+        let over_the_rail = Footprint {
+            left: 0.0,
+            right: 122.0,
+            height: 41.0,
+        };
+        for (footprint, hidden, above) in [
+            (windows, false, 0.0),
+            (windows, true, 0.0),
+            (over_the_rail, false, bar),
+            (over_the_rail, true, 41.0),
+        ] {
+            let mut app = app();
+            apply_flags(&mut app, Some(if hidden { "chat,rail" } else { "chat" }));
+            app.locale = crate::i18n::Locale::Arabic;
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            crate::theme::preview_titlebar(&ctx, footprint);
+            for _ in 0..3 {
+                frame(&mut app, &ctx, 1180.0, Vec::new());
+            }
+            let case = format!("{footprint:?}, hidden={hidden}");
+            let rail = rail_rect(&ctx).expect("the rail is drawn");
+            assert_eq!(rail.right(), 1180.0, "{case}: the rail is on the right");
+            let chats = destination_rect(&ctx, Destination::Chats);
+            let side = rail.right() - chats.right();
+            let top = chats.top() - rail.top() - above;
+            assert!(
+                (top - side).abs() < 0.5,
+                "{case}: Chats is {top} under the buttons and {side} from the rail's side"
             );
         }
     }

@@ -1708,6 +1708,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     title(ui, app, &crate::i18n::gettext(locale, "Make a sticker"));
 
     let active_kind = app.sticker_draft.as_ref().map(|d| d.kind);
+    let converting = app.sticker_draft.as_ref().is_some_and(|d| d.converting);
     ui.horizontal(|ui| {
         if theme::soft_button(
             ui,
@@ -1717,6 +1718,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             active_kind == Some(crate::model::StickerSourceKind::Static),
         )
         .clicked()
+            && !converting
         {
             app.actions.push(Action::PickStickerSource(
                 crate::model::StickerSourceKind::Static,
@@ -1730,6 +1732,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             active_kind == Some(crate::model::StickerSourceKind::Video),
         )
         .clicked()
+            && !converting
         {
             app.actions.push(Action::PickStickerSource(
                 crate::model::StickerSourceKind::Video,
@@ -1797,8 +1800,8 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         };
         theme::text(ui, summary, theme::medium(12.5), palette.secondary);
         if let Some(audio_path) = &created.audio_path {
-            let preview_id = "sticker-maker-preview";
-            let playing = app.player.status(preview_id).state == crate::audio::State::Playing;
+            let preview_id = format!("sticker-maker-preview:{}", audio_path.display());
+            let playing = app.player.status(&preview_id).state == crate::audio::State::Playing;
             let label = if playing {
                 crate::i18n::gettext(locale, "Stop sound")
             } else {
@@ -1814,7 +1817,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             .clicked()
             {
                 app.actions.push(Action::PlayStickerAudio {
-                    message: preview_id.to_owned(),
+                    message: preview_id,
                     path: audio_path.clone(),
                 });
             }
@@ -1843,10 +1846,18 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                 }
                 if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Back"), false)
                     .clicked()
-                    && let Some(d) = app.sticker_draft.as_mut()
                 {
-                    d.created = None;
-                    d.error = None;
+                    if app
+                        .player
+                        .current()
+                        .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                    {
+                        app.player.stop();
+                    }
+                    if let Some(d) = app.sticker_draft.as_mut() {
+                        d.created = None;
+                        d.error = None;
+                    }
                 }
                 if theme::pill_button(ui, &palette, &crate::i18n::gettext(locale, "Cancel"), false)
                     .clicked()
@@ -1946,11 +1957,13 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                     .clamping(egui::SliderClamping::Always),
             );
         });
+        let remaining = (duration - draft.trim_start).max(0.5);
         let max_len = if draft.include_audio && draft.has_audio {
-            60.0f32.min(duration)
+            60.0f32.min(remaining)
         } else {
-            6.0f32.min(duration)
+            6.0f32.min(remaining)
         };
+        draft.trim_duration = draft.trim_duration.clamp(0.5, max_len);
         ui.horizontal(|ui| {
             theme::text(
                 ui,
@@ -1984,13 +1997,11 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                         palette.secondary,
                     );
                     ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+                    draft.audio_duration = draft.audio_duration.clamp(0.5, 60.0f32.min(remaining));
                     ui.add(
-                        egui::Slider::new(
-                            &mut draft.audio_duration,
-                            0.5..=60.0f32.min(duration.max(0.5)),
-                        )
-                        .suffix(" s")
-                        .clamping(egui::SliderClamping::Always),
+                        egui::Slider::new(&mut draft.audio_duration, 0.5..=60.0f32.min(remaining))
+                            .suffix(" s")
+                            .clamping(egui::SliderClamping::Always),
                     );
                 });
             }
