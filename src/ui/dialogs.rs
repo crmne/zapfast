@@ -1861,6 +1861,11 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
 
     let (area, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), MAKER_VIEW), Sense::drag());
+    let response = if draft.converting {
+        response.on_hover_cursor(egui::CursorIcon::NotAllowed)
+    } else {
+        response
+    };
     let scale = (area.width() / draft.width as f32).min(area.height() / draft.height as f32);
     let picture = egui::Rect::from_center_size(
         area.center(),
@@ -1922,7 +1927,10 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             palette.secondary,
         );
         ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-        ui.add(egui::Slider::new(&mut side, smallest..=largest).show_value(false));
+        ui.add_enabled(
+            !draft.converting,
+            egui::Slider::new(&mut side, smallest..=largest).show_value(false),
+        );
     });
     if side != draft.crop.side {
         draft.crop = draft.crop.resized(side, draft.width, draft.height);
@@ -1941,7 +1949,8 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                 palette.secondary,
             );
             ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-            ui.add(
+            ui.add_enabled(
+                !draft.converting,
                 egui::Slider::new(&mut draft.trim_start, 0.0..=max_start)
                     .suffix(" s")
                     .clamping(egui::SliderClamping::Always),
@@ -1962,7 +1971,8 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                 palette.secondary,
             );
             ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-            ui.add(
+            ui.add_enabled(
+                !draft.converting,
                 egui::Slider::new(&mut draft.trim_duration, 0.5..=max_len)
                     .suffix(" s")
                     .clamping(egui::SliderClamping::Always),
@@ -1970,7 +1980,9 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         });
         if draft.has_audio {
             ui.horizontal(|ui| {
-                super::widgets::switch(ui, &mut draft.include_audio);
+                ui.add_enabled_ui(!draft.converting, |ui| {
+                    super::widgets::switch(ui, &mut draft.include_audio);
+                });
                 theme::text(
                     ui,
                     crate::i18n::gettext(locale, "Include sound"),
@@ -1988,7 +2000,8 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                     );
                     ui.spacing_mut().slider_width = ui.available_width() - 8.0;
                     draft.audio_duration = draft.audio_duration.clamp(0.5, 60.0f32.min(remaining));
-                    ui.add(
+                    ui.add_enabled(
+                        !draft.converting,
                         egui::Slider::new(&mut draft.audio_duration, 0.5..=60.0f32.min(remaining))
                             .suffix(" s")
                             .clamping(egui::SliderClamping::Always),
@@ -2000,7 +2013,9 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
 
     if draft.transparent {
         ui.horizontal(|ui| {
-            super::widgets::switch(ui, &mut draft.keep_transparent);
+            ui.add_enabled_ui(!draft.converting, |ui| {
+                super::widgets::switch(ui, &mut draft.keep_transparent);
+            });
             theme::text(
                 ui,
                 crate::i18n::gettext(locale, "Keep the transparent background"),
@@ -2016,7 +2031,8 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             let hint = crate::i18n::gettext(locale, "Emojis that describe it, like 😂 or ❤️");
-            ui.add(
+            ui.add_enabled(
+                !draft.converting,
                 super::widgets::one_line(&mut draft.emojis)
                     .id(egui::Id::unique("sticker-maker-emojis"))
                     .bidi_hint_text(

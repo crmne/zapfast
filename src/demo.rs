@@ -5368,23 +5368,28 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     view
                 });
             }
-            "sticker-maker" => {
+            "sticker-maker" | "sticker-maker-video" => {
                 let (photo, _) = sample_files(app);
                 let crop = crate::model::StickerCrop::centered(900, 1200).resized(620, 900, 1200);
+                let video = part == "sticker-maker-video";
                 app.sticker_draft = Some(crate::model::StickerDraft {
                     source: photo.clone(),
                     preview: photo,
-                    kind: crate::model::StickerSourceKind::Static,
+                    kind: if video {
+                        crate::model::StickerSourceKind::Video
+                    } else {
+                        crate::model::StickerSourceKind::Static
+                    },
                     width: 900,
                     height: 1200,
-                    duration_secs: None,
-                    trim_start: 0.0,
-                    trim_duration: 6.0,
-                    audio_duration: 6.0,
+                    duration_secs: video.then_some(12.0),
+                    trim_start: if video { 1.5 } else { 0.0 },
+                    trim_duration: if video { 4.0 } else { 6.0 },
+                    audio_duration: if video { 8.0 } else { 6.0 },
                     use_full_video: false,
                     no_loop: false,
-                    has_audio: false,
-                    include_audio: false,
+                    has_audio: video,
+                    include_audio: video,
                     transparent: false,
                     crop: crop.moved(0, 130, 900, 1200),
                     keep_transparent: false,
@@ -5393,6 +5398,41 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     create_generation: 0,
                     error: None,
                     created: None,
+                });
+                app.dialog = Some(Dialog::StickerMaker);
+            }
+            "sticker-maker-result" => {
+                let (photo, _) = sample_files(app);
+                let crop = crate::model::StickerCrop::centered(900, 1200).resized(620, 900, 1200);
+                let audio = photo.with_extension("audio.ogg");
+                let _ = std::fs::write(&audio, b"OggS");
+                app.sticker_draft = Some(crate::model::StickerDraft {
+                    source: photo.clone(),
+                    preview: photo.clone(),
+                    kind: crate::model::StickerSourceKind::Video,
+                    width: 900,
+                    height: 1200,
+                    duration_secs: Some(12.0),
+                    trim_start: 1.5,
+                    trim_duration: 4.0,
+                    audio_duration: 8.0,
+                    use_full_video: false,
+                    no_loop: false,
+                    has_audio: true,
+                    include_audio: true,
+                    transparent: false,
+                    crop: crop.moved(0, 130, 900, 1200),
+                    keep_transparent: false,
+                    emojis: "🌅 🌊".into(),
+                    converting: false,
+                    create_generation: 0,
+                    error: None,
+                    created: Some(crate::model::CreatedSticker {
+                        path: photo,
+                        animated: true,
+                        bytes: 420_000,
+                        audio_path: Some(audio),
+                    }),
                 });
                 app.dialog = Some(Dialog::StickerMaker);
             }
@@ -12651,6 +12691,8 @@ mod tests {
             "sticker-pack-message",
             "long-document-names",
             "sticker-maker",
+            "sticker-maker-video",
+            "sticker-maker-result",
             "sticker-pack-view",
             "typing",
             "composer-tools",

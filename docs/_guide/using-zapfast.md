@@ -240,16 +240,16 @@ the rail, or press Escape, to go back to the chats.
 
 You can pin a message for everyone in the chat. Choose **Pin message** in a
 message's menu and pick how long it stays pinned: **24 hours**, **7 days**, or
-**30 days**. A chat holds three pins at a time, and ZapFast refuses a fourth
-instead of quietly replacing one. A line under the chat's header shows the
-newest pin, with a small bar at its left marking how many pins there are and
-which one is shown. Click the line to open that message; the line then moves on
-to the next pin, so repeated clicks walk through them all. A pinned message
-carries a pin beside its time, and the chat shows a notice where the pin was
-made, naming who made it when known. ZapFast also restores pins included in the
-history your phone shares when you link. A pin leaves when it expires. Deleting
-a message here or for everyone removes its pin, even if that pin arrives again
-later.
+**Always, until someone unpins it**. A chat holds three pins at a time, and
+ZapFast refuses a fourth instead of quietly replacing one. A line under the
+chat's header shows the newest pin, with a small bar at its left marking how
+many pins there are and which one is shown. Click the line to open that
+message; the line then moves on to the next pin, so repeated clicks walk
+through them all. A pinned message carries a pin beside its time, and the chat
+shows a notice where the pin was made, naming who made it when known. ZapFast
+also restores pins included in the history your phone shares when you link. A
+timed pin leaves when it expires. Deleting a message here or for everyone
+removes its pin, even if that pin arrives again later.
 
 ## Stickers
 

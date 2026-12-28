@@ -30,16 +30,18 @@ fn ffmpeg_format(path: &Path) -> Option<&'static str> {
 }
 
 fn ensure_ffmpeg() -> Result<(), String> {
-    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let ok = *OK.get_or_init(|| {
-        ffmpeg_command()
-            .arg("-version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    });
+    static OK: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if OK.get().is_some() {
+        return Ok(());
+    }
+    let ok = ffmpeg_command()
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
     if ok {
+        let _ = OK.set(());
         Ok(())
     } else {
         Err("ffmpeg is not installed. Install ffmpeg to create video stickers.".to_owned())
@@ -613,20 +615,32 @@ fn decode_animated_image(
     Ok(vec![(crop_and_scale(&picture, crop, transparent), 100)])
 }
 
-/// Encodes RGBA frames into a 512x512 animated WebP within WhatsApp's 500 KB limit.
-fn encode_animated_frames(mut prepared: Vec<(image::RgbaImage, u32)>) -> Result<Vec<u8>, String> {
+fn truncate_animation_delays(prepared: &mut Vec<(image::RgbaImage, u32)>) {
     // Preserve each frame's hold, truncating only at the overall duration
-    // limit rather than clamping individual holds.
+    // limit rather than clamping individual holds. Drop a final tail shorter
+    // than the minimum frame hold instead of inflating it past the limit.
     let mut elapsed = 0u32;
     let mut kept = 0;
     while kept < prepared.len() && elapsed < MAX_ANIMATED_MS as u32 {
         let remaining = (MAX_ANIMATED_MS as u32).saturating_sub(elapsed);
-        let delay = prepared[kept].1.max(20).min(remaining);
+        let delay = prepared[kept].1.max(20);
+        if delay > remaining {
+            if remaining >= 20 {
+                prepared[kept].1 = remaining;
+                kept += 1;
+            }
+            break;
+        }
         prepared[kept].1 = delay;
-        elapsed = elapsed.saturating_add(delay);
+        elapsed += delay;
         kept += 1;
     }
     prepared.truncate(kept);
+}
+
+/// Encodes RGBA frames into a 512x512 animated WebP within WhatsApp's 500 KB limit.
+fn encode_animated_frames(mut prepared: Vec<(image::RgbaImage, u32)>) -> Result<Vec<u8>, String> {
+    truncate_animation_delays(&mut prepared);
 
     let mut smallest = Vec::new();
     for (stride, quality) in [
@@ -1121,6 +1135,20 @@ mod tests {
         assert!(decoder.has_animation());
         assert_eq!(image::ImageDecoder::dimensions(&decoder), (SIDE, SIDE));
         assert_eq!(crate::sticker_meta::emojis(&webp), vec!["🎬"]);
+    }
+
+    #[test]
+    fn truncation_keeps_animation_within_duration_limit() {
+        let frames = vec![
+            (image::RgbaImage::new(SIDE, SIDE), 5_990u32),
+            (image::RgbaImage::new(SIDE, SIDE), 20u32),
+        ];
+        let mut prepared = frames;
+        truncate_animation_delays(&mut prepared);
+        let total: u32 = prepared.iter().map(|(_, d)| *d).sum();
+        assert!(total <= MAX_ANIMATED_MS as u32);
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].1, 5_990);
     }
 
     #[test]
