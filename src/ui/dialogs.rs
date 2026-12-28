@@ -1850,6 +1850,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                     if app
                         .player
                         .current()
+                        .or_else(|| app.player.pending())
                         .is_some_and(|id| id.starts_with("sticker-maker-preview"))
                     {
                         app.player.stop();

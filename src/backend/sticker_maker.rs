@@ -173,6 +173,9 @@ fn inspect_video(source: &Path, cache_dir: &Path) -> Result<StickerSourceInspect
         h.update(source.to_string_lossy().as_bytes());
         if let Ok(meta) = std::fs::metadata(source) {
             h.update(meta.len().to_le_bytes());
+            if let Ok(modified) = meta.modified() {
+                h.update(format!("{modified:?}").as_bytes());
+            }
         }
         let digest = h.finalize();
         digest[..8]
@@ -330,7 +333,7 @@ pub fn make_media(
                     None,
                 ));
             }
-            let webp = encode_animated_frames(&frames)?;
+            let webp = encode_animated_frames(frames)?;
             Ok((attach_metadata(&webp, pack_name, emojis, None), true, None))
         }
         StickerSourceKind::Video => {
@@ -579,11 +582,10 @@ fn decode_animated_image(
 }
 
 /// Encodes RGBA frames into a 512x512 animated WebP within WhatsApp's 500 KB limit.
-fn encode_animated_frames(raw_frames: &[(image::RgbaImage, u32)]) -> Result<Vec<u8>, String> {
-    let prepared: Vec<(image::RgbaImage, u32)> = raw_frames
-        .iter()
-        .map(|(img, delay)| (img.clone(), (*delay).clamp(20, 2000)))
-        .collect();
+fn encode_animated_frames(mut prepared: Vec<(image::RgbaImage, u32)>) -> Result<Vec<u8>, String> {
+    for (_, delay) in &mut prepared {
+        *delay = (*delay).clamp(20, 2000);
+    }
 
     let mut smallest = Vec::new();
     for (stride, quality) in [

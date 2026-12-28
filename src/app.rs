@@ -6413,7 +6413,7 @@ impl App {
                 height,
                 transparent,
             } => {
-                if !(live && self.dialog == Some(Dialog::StickerMaker)) {
+                if !live {
                     return;
                 }
                 self.picked_from_disk(&path);
@@ -6440,6 +6440,7 @@ impl App {
                     created: None,
                 });
                 self.picker = None;
+                self.dialog = Some(Dialog::StickerMaker);
             }
             Event::StickerSourceReady(inspection) => {
                 if !(live && self.dialog == Some(Dialog::StickerMaker)) {
@@ -11445,6 +11446,7 @@ impl App {
                 if self
                     .player
                     .current()
+                    .or_else(|| self.player.pending())
                     .is_some_and(|id| id.starts_with("sticker-maker-preview"))
                 {
                     self.player.stop();
@@ -11487,6 +11489,7 @@ impl App {
                     if self
                         .player
                         .current()
+                        .or_else(|| self.player.pending())
                         .is_some_and(|id| id.starts_with("sticker-maker-preview"))
                     {
                         self.player.stop();
@@ -11504,6 +11507,7 @@ impl App {
                 if self
                     .player
                     .current()
+                    .or_else(|| self.player.pending())
                     .is_some_and(|id| id.starts_with("sticker-maker-preview"))
                 {
                     self.player.stop();
@@ -11866,6 +11870,7 @@ impl App {
                     && self
                         .player
                         .current()
+                        .or_else(|| self.player.pending())
                         .is_some_and(|id| id.starts_with("sticker-maker-preview"))
                 {
                     self.player.stop();
