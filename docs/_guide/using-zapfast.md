@@ -240,7 +240,7 @@ the rail, or press Escape, to go back to the chats.
 
 You can pin a message for everyone in the chat. Choose **Pin message** in a
 message's menu and pick how long it stays pinned: **24 hours**, **7 days**, or
-**30 days**. A chat holds three pins at a time, and ZapFast refuses a fourth
+**Always**, until someone unpins it. A chat holds three pins at a time, and ZapFast refuses a fourth
 instead of quietly replacing one. A line under the chat's header shows the
 newest pin, with a small bar at its left marking how many pins there are and
 which one is shown. Click the line to open that message; the line then moves on
@@ -640,7 +640,8 @@ GIFs and animated stickers play inside their message. One larger than 4096
 pixels on a side, or that needs more than 64 MiB to decode, does not play. A
 GIF sent as a video in a codec other than H.264 plays through `ffmpeg` when it
 is installed, and only from an MP4, MOV, 3GP, WebM, or Matroska file; ZapFast
-lets `ffmpeg` read that local file and nothing else.
+lets `ffmpeg` read that local file and nothing else. On Windows, `ffmpeg` runs
+without opening a console window.
 
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
@@ -664,7 +665,8 @@ empty space around the picture, at any zoom, or Escape, closes the viewer. It al
 when its chat is removed, becomes locked outside the unlocked folder, or when
 you close the locked folder. **Save as…** in a downloaded attachment's
 right-click menu keeps a copy wherever you choose: it starts in your
-Downloads folder, then in the folder you last saved to. A document keeps the
+Downloads folder, then in the folder you last saved to. On Windows, a name you
+type without an extension gets the attachment's own. A document keeps the
 name it was sent with. Anything else is offered a name with its kind and the
 time it was sent, such as `WhatsApp Audio 2026-08-06 at 20.07.49.ogg`, so saved
 files of one kind sort by date. One whose send time is unknown keeps the name

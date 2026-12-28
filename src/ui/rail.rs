@@ -75,15 +75,26 @@ pub(crate) fn badge_rect_id(destination: Destination) -> egui::Id {
     egui::Id::unique(("nav-rail-badge", destination as u8))
 }
 
+/// The room the window's buttons take at the corner the rail stands in: the
+/// left one, or the right one for the buttons ZapFast draws in a mirrored
+/// interface, which moves the rail there.
+fn buttons_over(ctx: &egui::Context) -> f32 {
+    if super::mirror::rtl(ctx) && !theme::macos_chrome(ctx) {
+        theme::caption_footprint(ctx).right
+    } else {
+        theme::traffic_light_inset(ctx)
+    }
+}
+
 /// The height of the window buttons' row over the rail's top. The first
 /// plate starts [`GAP`] under it, as far as every plate sits from the rail's
 /// side. Beside the list the row is the title bar the buttons share with the
 /// headers. With the list hidden, macOS's lights have a strip of their own
 /// above the rail instead ([`super::macos_title_strip`]), and the caption
-/// buttons ZapFast draws on the left (GNOME's) their own row. Zero when no
+/// buttons ZapFast draws at the rail's end (GNOME's) their own row. Zero when no
 /// buttons sit over the rail.
 pub(crate) fn buttons_row(ctx: &egui::Context, hidden: bool, strip: bool) -> f32 {
-    if strip || theme::traffic_light_inset(ctx) <= 0.0 {
+    if strip || buttons_over(ctx) <= 0.0 {
         0.0
     } else if !hidden || theme::macos_chrome(ctx) {
         theme::TOP_BAR_HEIGHT
@@ -220,7 +231,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     let palette = app.palette;
     let strip = super::macos_title_strip(app, ui.ctx());
     // Beside the list, the window's buttons over the rail (the traffic
-    // lights, or the caption buttons ZapFast draws on the left) sit in one
+    // lights, or the caption buttons ZapFast draws at its end) sit in one
     // title bar with the headers, so the rail's top takes the list's colour.
     let title_bar = !hidden && buttons_row(ui.ctx(), hidden, strip) > 0.0;
     // Its own panel id: sharing the list's would hand that resizable panel

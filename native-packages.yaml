@@ -1,8 +1,8 @@
-# Shared CLI: gem install native-packages --version 0.17.0
+# Shared CLI: gem install native-packages --version 0.18.0
 ---
 schema: 1
 tool:
-  version: 0.17.0
+  version: 0.18.0
   nfpm: 2.47.0
 # Ubuntu 24.04 and Debian 13 use the t64 package names; older releases the
 # plain ones. Sound goes to PipeWire itself, else PulseAudio, else ALSA.

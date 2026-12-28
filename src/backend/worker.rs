@@ -959,16 +959,13 @@ pub const PINNED_CHATS: usize = 3;
 /// WhatsApp Plus raises the limit to twenty.
 pub const PLUS_PINNED_CHATS: usize = 20;
 
-/// Seven days: fallback pin length when a synced pin carries no duration.
-const PIN_SECS: i64 = crate::model::PinDuration::Days7.secs();
-
 /// When a pin made at `at` ends. WhatsApp writes "Always" as a duration of
 /// zero, so that one never does; only a pin without a duration falls back.
 fn pin_expiry(at: i64, duration: Option<u32>) -> i64 {
     match duration {
         Some(0) => i64::MAX,
         Some(secs) => at.saturating_add(i64::from(secs)),
-        None => at.saturating_add(PIN_SECS),
+        None => crate::model::PinDuration::Days7.expires_at(at),
     }
 }
 
@@ -976,7 +973,7 @@ fn wire_pin_duration(duration: crate::model::PinDuration) -> PinDuration {
     match duration {
         crate::model::PinDuration::Hours24 => PinDuration::Hours24,
         crate::model::PinDuration::Days7 => PinDuration::Days7,
-        crate::model::PinDuration::Days30 => PinDuration::Days30,
+        crate::model::PinDuration::Always => PinDuration::Always,
     }
 }
 /// Says in the log whether WhatsApp lets this device start calls, and group
@@ -9724,6 +9721,14 @@ impl Worker {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(crate::i18n::gettext(locale, "Save attachment"))
                         .set_file_name(&name);
+                    // The Windows dialog adds a type's extension to a name typed
+                    // without one, and asks about replacing the file it ends
+                    // up with. Without a type it keeps the bare name.
+                    if cfg!(windows)
+                        && let Some((label, extension)) = save_dialog_type(&name)
+                    {
+                        dialog = dialog.add_filter(label, &[extension]);
+                    }
                     if let Some(start) = save_dialog_dir(remembered_save_dir(&save_dir)) {
                         dialog = dialog.set_directory(start);
                     }
@@ -14988,7 +14993,7 @@ impl Worker {
         let session = self.star_session;
         let commands = self.commands.clone();
         let now = crate::util::now();
-        let expires_at = duration.map_or(0, |d| now.saturating_add(d.secs()));
+        let expires_at = duration.map_or(0, |d| d.expires_at(now));
         if pinned && self.archive.pin_full(&chat, &id, now).unwrap_or(true) {
             self.emit(Event::Error(
                 "This chat already has three pinned messages".to_owned(),
@@ -15629,6 +15634,15 @@ fn save_dialog_dir(remembered: Option<PathBuf>) -> Option<PathBuf> {
     remembered.filter(|dir| dir.is_dir()).or_else(|| {
         directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(Path::to_path_buf))
     })
+}
+
+/// The file type a save dialog offers for `name`: its label and extension.
+/// The sender picks the name, so an extension that could mean something to the
+/// dialog's `*.jpg;*.png` patterns gives no type.
+fn save_dialog_type(name: &str) -> Option<(String, String)> {
+    let extension = Path::new(name).extension()?.to_str()?;
+    (!extension.is_empty() && extension.chars().all(char::is_alphanumeric))
+        .then(|| (format!("*.{extension}"), extension.to_owned()))
 }
 
 /// Whether `dir` belongs to the document portal, which stands in for the
@@ -19181,6 +19195,16 @@ mod tests {
         let other = root.path().join("other.pdf");
         copy_unless_same_file(&source, &other).unwrap();
         assert_eq!(std::fs::read(&other).unwrap(), b"synthetic");
+    }
+
+    #[test]
+    fn a_save_dialog_offers_the_type_of_the_attachment() {
+        let offered = |label: &str, extension: &str| Some((label.into(), extension.into()));
+        assert_eq!(save_dialog_type("photo.jpg"), offered("*.jpg", "jpg"));
+        assert_eq!(save_dialog_type("Notes v1.2.PDF"), offered("*.PDF", "PDF"));
+        for name in ["README", ".profile", "photo.", "photo.jpg;*", "photo.*", ""] {
+            assert_eq!(save_dialog_type(name), None, "{name}");
+        }
     }
 
     /// A save dialog reopens where the last one settled, not in Downloads (#1435).
@@ -34416,7 +34440,7 @@ mod chat_removal_tests {
     }
 
     #[test]
-    fn wire_pin_duration_matches_all_three_whatsapp_lengths() {
+    fn wire_pin_duration_matches_all_three_whatsapp_choices() {
         assert!(matches!(
             wire_pin_duration(crate::model::PinDuration::Hours24),
             PinDuration::Hours24
@@ -34426,12 +34450,12 @@ mod chat_removal_tests {
             PinDuration::Days7
         ));
         assert!(matches!(
-            wire_pin_duration(crate::model::PinDuration::Days30),
-            PinDuration::Days30
+            wire_pin_duration(crate::model::PinDuration::Always),
+            PinDuration::Always
         ));
-        assert_eq!(crate::model::PinDuration::Hours24.secs(), 86_400);
-        assert_eq!(crate::model::PinDuration::Days7.secs(), 604_800);
-        assert_eq!(crate::model::PinDuration::Days30.secs(), 2_592_000);
+        assert_eq!(crate::model::PinDuration::Hours24.expires_at(5), 86_405);
+        assert_eq!(crate::model::PinDuration::Days7.expires_at(5), 604_805);
+        assert_eq!(crate::model::PinDuration::Always.expires_at(5), i64::MAX);
     }
 
     #[tokio::test]
@@ -34467,7 +34491,7 @@ mod chat_removal_tests {
                 } => {
                     assert_eq!(got_duration, Some(duration));
                     assert_eq!(at, AT);
-                    assert_eq!(expires_at, AT + duration.secs());
+                    assert_eq!(expires_at, duration.expires_at(AT));
                     assert_eq!(got_generation, generation);
                 }
                 other => panic!("unexpected command: {other:?}"),
@@ -34480,13 +34504,13 @@ mod chat_removal_tests {
                     at: AT + index as i64,
                     generation,
                     session: worker.star_session,
-                    expires_at: AT + duration.secs(),
+                    expires_at: duration.expires_at(AT),
                     result: Ok(()),
                 })
                 .await;
             let pins = worker.archive.chat_pins(CHAT, AT).unwrap();
             assert_eq!(pins.len(), 1);
-            assert_eq!(pins[0].expires_at, AT + duration.secs());
+            assert_eq!(pins[0].expires_at, duration.expires_at(AT));
             assert!(
                 events.try_iter().any(|event| matches!(
                     event,

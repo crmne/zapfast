@@ -3877,19 +3877,20 @@ pub enum PinDuration {
     Hours24,
     #[default]
     Days7,
-    Days30,
+    /// Until someone unpins it.
+    Always,
 }
 
 impl PinDuration {
     /// Choices in the order WhatsApp presents them.
-    pub const ALL: [Self; 3] = [Self::Hours24, Self::Days7, Self::Days30];
+    pub const ALL: [Self; 3] = [Self::Hours24, Self::Days7, Self::Always];
 
-    /// Length in seconds, matching `whatsapp_rust::send::PinDuration`.
-    pub const fn secs(self) -> i64 {
+    /// When a pin made at `at` ends, in Unix seconds.
+    pub const fn expires_at(self, at: i64) -> i64 {
         match self {
-            Self::Hours24 => 86_400,
-            Self::Days7 => 604_800,
-            Self::Days30 => 2_592_000,
+            Self::Hours24 => at.saturating_add(86_400),
+            Self::Days7 => at.saturating_add(604_800),
+            Self::Always => i64::MAX,
         }
     }
 }

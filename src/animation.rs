@@ -491,11 +491,24 @@ pub fn can_play_video() -> bool {
     true
 }
 
+/// Starts building a call to `ffmpeg` or `ffprobe`. ZapFast has no console on
+/// Windows, so each call would otherwise open a console window of its own.
+fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Whether `ffmpeg` is available for other MP4 codecs.
 fn ffmpeg_present() -> bool {
     static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *KNOWN.get_or_init(|| {
-        Command::new("ffmpeg")
+        media_tool("ffmpeg")
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1005,7 +1018,7 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
     if !ffmpeg_present() {
         return None;
     }
-    let probe = Command::new("ffprobe")
+    let probe = media_tool("ffprobe")
         .args([
             "-v",
             "error",
@@ -1026,7 +1039,7 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
     let (width, height) = displayed_size(&String::from_utf8_lossy(&probe.stdout))?;
     let (out_width, out_height) = ffmpeg_size(width, height);
     let fps = 15u32;
-    let mut child = Command::new("ffmpeg")
+    let mut child = media_tool("ffmpeg")
         .args([
             "-v",
             "error",
@@ -1498,6 +1511,42 @@ mod tests {
         assert_eq!(decoded.frames.len(), 2);
         assert_eq!(decoded.frames[0].1, Duration::from_millis(100));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The runner's console, or its lack of a window, would pass on to the
+    /// tool. This same test therefore runs again without a console, as ZapFast
+    /// does, and starts itself once more the way it starts `ffmpeg`.
+    #[cfg(windows)]
+    #[test]
+    fn a_media_tool_opens_no_console_window() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::{Console::GetConsoleWindow, Threading::DETACHED_PROCESS};
+        const ROLE: &str = "ZAPFAST_TEST_MEDIA_TOOL";
+        let program = std::env::current_exe().unwrap();
+        let (mut command, role) = match std::env::var(ROLE).as_deref() {
+            Ok("tool") => {
+                let window = unsafe { GetConsoleWindow() };
+                assert!(window.is_null(), "the tool has a console window");
+                return;
+            }
+            Ok(_) => (super::media_tool(program), "tool"),
+            Err(_) => {
+                let mut app = std::process::Command::new(program);
+                app.creation_flags(DETACHED_PROCESS);
+                (app, "app")
+            }
+        };
+        let run = command
+            .args([
+                "--exact",
+                "animation::tests::a_media_tool_opens_no_console_window",
+            ])
+            .env(ROLE, role)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
     }
 
     #[test]

@@ -35,6 +35,14 @@ by hand cannot be opened, because its key in the keyring belongs to the folder
 it was made in. For a second set of numbers, change all three. Only one ZapFast
 runs at a time, whatever its folders.
 
+On Windows, launching ZapFast from a packaged app can put its files in the
+launcher's private LocalCache folder. When Windows exposes that copy of the
+archive through a merged folder, ZapFast checks the credential for the actual
+file location. Launching from outside the package can show a separate profile.
+To use the original profile, set the three variables above to its existing
+folders. Do not move the archive or reset the link. Removing the launcher can
+also remove its private files.
+
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.
@@ -172,13 +180,15 @@ name or description, in the interface language or in English.
   Message contents, names, and logs are never translated. In Arabic and
   Hebrew the interface is mirrored to read from the right: the chat list sits
   on the right, rows start with their picture on the right, and back arrows
-  point right. Your messages sit on the left. The window's own buttons stay in
-  their corner.
+  point right. Your messages sit on the left. The desktop's own window buttons
+  stay in their corner; the ones ZapFast draws (Custom title bar) move to the
+  opposite one, away from the chat list.
 - **Custom title bar** (Windows and Linux, off by default): ZapFast draws
   its own title bar instead of the desktop's. The window buttons sit in the
   top corner of whichever pane is there (the open chat's header, the info
   panel, Settings, the Calls page, the call screen), on the left or the
-  right as GNOME's button layout says, or Windows' three square buttons;
+  right as GNOME's button layout says, or Windows' three square buttons (on
+  the other side in Arabic and Hebrew);
   the headers drag the window and a double-click maximizes or restores it,
   and the window's edges resize it. Turning it on or off replaces the
   window at once, keeping the open chat and any call. It is off by default
