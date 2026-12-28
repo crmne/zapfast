@@ -40,8 +40,10 @@ static INSTALLED: std::sync::Once = std::sync::Once::new();
 /// instead of racing the thread spawn.
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 
-/// Whether both signal handlers have been registered. False if
-/// installation has not run or setup failed.
+/// Whether signal handling is ready: SIGTERM is registered, and
+/// SIGINT is registered unless it failed, in which case SIGTERM
+/// alone drives shutdown. False if installation has not run or
+/// the runtime/handler setup failed before any registration.
 pub fn registered() -> bool {
     REGISTERED.load(Ordering::SeqCst)
 }
@@ -129,9 +131,20 @@ pub fn install(waker: Waker) {
                     // stop this task reaching the forced exit below.
                     next_signal(&mut terminate, &mut interrupt).await;
                     REQUESTED.store(true, Ordering::SeqCst);
-                    let _ = std::thread::Builder::new()
+                    let wake_waker = waker.clone();
+                    if std::thread::Builder::new()
                         .name("zapfast-signal-wake".into())
-                        .spawn(move || waker.wake());
+                        .spawn(move || wake_waker.wake())
+                        .is_err()
+                    {
+                        // The detached wake could not start (resource
+                        // limit). Wake inline rather than dropping the
+                        // request: a hidden, idle shell has no other
+                        // wake due, so the latched flag alone would
+                        // never start the quit path.
+                        log::warn!("could not spawn signal wake thread; waking inline");
+                        waker.wake();
+                    }
                     // Second signal: exit at once with a nonzero
                     // status. This is the escape hatch for a main
                     // thread too stalled to poll the flag, so no
@@ -181,7 +194,18 @@ mod tests {
             while !requested() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::process::exit(if requested() { 0 } else { 3 });
+            if !requested() {
+                std::process::exit(3);
+            }
+            println!("requested");
+            let _ = std::io::stdout().flush();
+            // Stay alive until the parent's second signal forces the
+            // exit; the 10 s bound stops a leaked child lingering.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::process::exit(4);
         }
         let exe = std::env::current_exe().expect("current test binary");
         let mut child = Command::new(exe)
@@ -208,13 +232,41 @@ mod tests {
             }
         }
         assert!(ready, "child test did not signal readiness: {seen:?}");
-        let killed = Command::new("kill")
-            .args(["-TERM", &child.id().to_string()])
-            .status()
-            .is_ok_and(|status| status.success());
-        assert!(killed, "could not send SIGTERM to child test");
+        let kill_term = |child: &std::process::Child| {
+            Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        assert!(
+            kill_term(&child),
+            "could not send first SIGTERM to child test"
+        );
+        // Wait until the child reports the request was recorded, so
+        // the second signal exercises the forced-exit path instead
+        // of coalescing with the first.
+        let mut recorded = false;
+        for line in (&mut reader).lines() {
+            match line {
+                Ok(line) if line.starts_with("requested") => {
+                    recorded = true;
+                    break;
+                }
+                Ok(line) => seen.push(line),
+                Err(_) => break,
+            }
+        }
+        assert!(recorded, "child did not record the first SIGTERM: {seen:?}");
+        assert!(
+            kill_term(&child),
+            "could not send second SIGTERM to child test"
+        );
         let status = child.wait().expect("wait for SIGTERM child test");
         drop(reader);
-        assert!(status.success(), "child test exited with {status}");
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "second signal must force exit 1, got {status}"
+        );
     }
 }
