@@ -234,6 +234,19 @@ even after you quit. Translating one message leaves the chat's setting
 unchanged. To stop, open **More > Auto-translate…** and click **Turn off**.
 This also clears the chat's cached translations.
 
+To reply in the other person's language, type a draft in your reading
+language. In an auto-translated chat, a button beside **Send** shows the
+reply language, such as **PT**. Click it to translate the text in place.
+Review or edit the result, or click **Undo translation** to restore your
+draft. Only **Send** or your usual send shortcut sends the message.
+
+The button uses the chat's **Translate from** language. With automatic
+detection, ZapFast checks incoming messages or the message you're replying
+to. Detected Portuguese uses **Portuguese (Portugal)** when available.
+If the language is unclear, choose **Translate from** in **Auto-translate…**.
+TranslateLocally needs the reverse language pair installed. Translating a
+single message leaves the composer unchanged.
+
 ZapFast keeps recent results in the account's encrypted local archive.
 When you scroll back or reopen a chat, it reuses results for unchanged
 messages in the same languages. Edits and deletions remove the old results.

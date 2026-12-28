@@ -3,6 +3,7 @@
 //! account, a different chat, or a previous choice of language.
 #[cfg(target_os = "macos")]
 mod apple;
+pub(crate) mod draft;
 mod local;
 
 use crate::backend::{Command, Waker};
@@ -399,6 +400,8 @@ struct Batch {
 #[derive(Default)]
 pub(crate) struct Translations {
     pub automatic: Option<Target>,
+    /// Only incoming messages are sampled for the composer's destination.
+    pub reply_language: Detection,
     /// Once the reader chooses or turns off a language, a queued chat
     /// snapshot from before that change must not restore the old choice.
     pub initialized: bool,

@@ -1817,6 +1817,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 .round()
                 .max(COMPOSER_CONTROL);
             let button_width = if review_send.is_some() { 0.0 } else { line };
+            let draft_button = app.draft_button();
+            let mut hold_send = matches!(draft_button, Some(crate::app::DraftButton::Working));
+            let translation_width = if draft_button.is_some() {
+                DRAFT_BUTTON_WIDTH + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
             let view_once = app.editing.is_none()
                 && (app.pending_supports_view_once() || app.pending_view_once);
             let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
@@ -1905,7 +1912,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 }
                 // The send button closes the row, flush with the field's end.
                 let field_width =
-                    (ui.available_width() - button_width - view_once_width - ui.spacing().item_spacing.x).max(0.0);
+                    (ui.available_width() - button_width - translation_width - view_once_width - ui.spacing().item_spacing.x).max(0.0);
                 // The ink is centred on the controls, not the line box: the
                 // span from a capital's top to a descender's bottom sits as far
                 // from the field's top as from its bottom. Inter's box leaves
@@ -2233,6 +2240,20 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         ui.add_space(bottom - f32::from(margin.bottom));
                         });
                     });
+                if let Some(button) = draft_button
+                    && last_line(ui, line, |ui| draft_translation_button(app, ui, &button))
+                        .tab_stop(Stop::TranslateDraft)
+                        .clicked()
+                {
+                    hold_send = true;
+                    app.actions.push(match button {
+                        crate::app::DraftButton::Translate(target) => Action::TranslateDraft {
+                            chat: chat.id.clone(),
+                            target: target.code().to_owned(),
+                        },
+                        _ => Action::RevertDraftTranslation,
+                    });
+                }
                 if view_once
                     && last_line(ui, line, |ui| view_once_button(app, ui))
                         .tab_stop(Stop::ViewOnce)
@@ -2266,6 +2287,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         app.actions.push(Action::StartRecording);
                     }
                 } else {
+                    if hold_send {
+                        ui.disable();
+                    }
                     let icon_kind = if app.editing.is_some() {
                         Icon::Check
                     } else {
@@ -2293,7 +2317,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
-            if (send_key || send_click)
+            if !hold_send && (send_key || send_click)
                 && (!app.composer.trim().is_empty()
                     || (!app.pending.is_empty() && app.editing.is_none()))
             {
@@ -2313,7 +2337,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     });
                 }
                 app.focus_composer = true;
-            } else if (send_key || send_click) && unsent_voice.is_some() && app.editing.is_none() {
+            } else if !hold_send && (send_key || send_click) && unsent_voice.is_some() && app.editing.is_none() {
                 // An empty composer with a refused voice message: Send tries
                 // that message again.
                 app.actions.push(Action::SendRecording);
@@ -2405,6 +2429,70 @@ const COMPOSER_PAIR_GAP: f32 = -4.0;
 pub(crate) const COMPOSER_TEXT_GAP: f32 = 6.0;
 /// Width of the plus button: its 22-point icon and `icon_button`'s padding.
 const PLUS_EDGE: f32 = 34.0;
+
+/// Keep Send in the same place while translating and after the edit.
+const DRAFT_BUTTON_WIDTH: f32 = 58.0;
+
+fn draft_translation_button(
+    app: &App,
+    ui: &mut egui::Ui,
+    button: &crate::app::DraftButton,
+) -> egui::Response {
+    use crate::app::DraftButton;
+    use crate::i18n::gettext;
+    let (rect, response) = ui.allocate_exact_size(vec2(DRAFT_BUTTON_WIDTH, 30.0), Sense::click());
+    let label = match button {
+        DraftButton::Translate(target) => {
+            gettext(app.locale, "Translate draft to {}").replace("{}", &target.name)
+        }
+        DraftButton::Working => gettext(app.locale, "Cancel translation").into_owned(),
+        DraftButton::Undo => gettext(app.locale, "Undo translation").into_owned(),
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+    let hovered = response.hovered() || response.has_focus();
+    let color = if hovered {
+        app.palette.text
+    } else {
+        app.palette.secondary
+    };
+    ui.painter().rect_filled(
+        rect,
+        15,
+        color.gamma_multiply(if hovered { 0.18 } else { 0.10 }),
+    );
+    match button {
+        DraftButton::Translate(target) => {
+            let code = target
+                .destination()
+                .unwrap_or_default()
+                .split('-')
+                .next()
+                .unwrap_or_default();
+            theme::paint_icon(
+                ui,
+                Icon::Languages,
+                rect.translate(vec2(-11.0, 0.0)),
+                16.0,
+                color,
+            );
+            ui.painter().bidi_text(
+                rect.center() + vec2(10.0, 0.0),
+                Align2::CENTER_CENTER,
+                code.to_ascii_uppercase(),
+                theme::semibold(12.0),
+                color,
+            );
+        }
+        DraftButton::Working if !hovered => theme::paint_spinner(ui, rect, 16.0, color),
+        DraftButton::Working => theme::paint_icon(ui, Icon::X, rect, 16.0, color),
+        DraftButton::Undo => theme::paint_icon(ui, Icon::Undo, rect, 16.0, color),
+    }
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, 15.0);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .bidi_hover_text(label)
+}
 
 /// The message field.
 pub(crate) fn composer_id() -> egui::Id {

@@ -2942,6 +2942,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "chat-header-menu" => app.open_header_menu = app.open_chat.clone(),
             "translation"
+            | "translation-draft"
             | "translation-picker"
             | "translation-conflict"
             | "translation-no-pairs"
@@ -2977,7 +2978,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     ),
                 ];
                 let targets = crate::translation::sample_targets();
-                if part == "translation" {
+                let translated = matches!(part, "translation" | "translation-draft");
+                if translated {
                     conversation
                         .translations
                         .set_target(Some(targets[0].clone()));
@@ -2991,6 +2993,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     conversation
                         .translations
                         .sample(&conversation.messages[2], "Can we sit outside?");
+                    conversation.translations.reply_language.code = Some("pt".into());
+                    if part == "translation-draft" {
+                        app.composer = SAMPLE_DRAFT.into();
+                    }
                 }
                 match part {
                     "translation-no-pairs" => {
@@ -3003,7 +3009,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                     _ => app.translation_languages = crate::translation::Languages::sample(targets),
                 }
-                if part != "translation" {
+                if !translated {
                     app.translation_picker.detected.code = Some("pt".into());
                     app.translation_picker.sample_search = part == "translation-search";
                     if part == "translation-conflict" {
@@ -5676,6 +5682,19 @@ fn pin_sample(app: &mut App) {
         });
     }
     app.chat_pins.insert(chat.into(), rows);
+}
+
+const SAMPLE_DRAFT: &str = "Yes, I'll save us a table outside.";
+
+/// The offline demo never calls a real translator.
+pub(crate) fn draft_translation(text: &str, target: &str) -> crate::translation::Outcome {
+    if text == SAMPLE_DRAFT && target == "pt-PT" {
+        crate::translation::Outcome::Translated {
+            text: "Sim, vou guardar uma mesa lá fora para nós.".into(),
+        }
+    } else {
+        crate::translation::Outcome::Failed
+    }
 }
 
 /// A request to open `message`'s menu, in the chat that holds it.
@@ -23628,6 +23647,49 @@ mod tests {
         assert_eq!(app.translation_picker.selected, selected);
         press_labelled(&mut app, &ctx, "Cancel", Role::Button);
         assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn translation_draft_is_an_edit_only_in_auto_translated_chats() {
+        use egui::{Key, Modifiers, accesskit::Role};
+        const BUTTON: &str = "Translate draft to Portuguese (Portugal)";
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("translation-draft"));
+        let chat = SAMPLES[0].id;
+        app.backend.record_demo_commands();
+        render(&mut app, &ctx);
+        press_labelled(&mut app, &ctx, BUTTON, Role::Button);
+        assert_eq!(app.composer, "Sim, vou guardar uma mesa lá fora para nós.");
+        press_labelled(&mut app, &ctx, "Undo translation", Role::Button);
+        assert_eq!(app.composer, SAMPLE_DRAFT);
+        press_labelled(&mut app, &ctx, BUTTON, Role::Button);
+        press_key(&mut app, &ctx, Key::Z, Modifiers::COMMAND);
+        assert_eq!(app.composer, SAMPLE_DRAFT);
+        assert!(app.backend.take_demo_commands().iter().all(|c| !matches!(
+            c,
+            crate::backend::Command::SendText { .. }
+                | crate::backend::Command::CacheTranslations { .. }
+        )));
+        app.composer.clear();
+        assert!(
+            !accessible_labels(&mut app, &ctx)
+                .iter()
+                .any(|label| label == BUTTON)
+        );
+        app.composer = SAMPLE_DRAFT.into();
+        let conversation = app.conversations.get_mut(chat).unwrap();
+        conversation.translations.set_target(None);
+        conversation
+            .translations
+            .sample(&conversation.messages[0], "A manual translation");
+        assert!(
+            !accessible_labels(&mut app, &ctx)
+                .iter()
+                .any(|label| label == BUTTON)
+        );
     }
 
     #[test]

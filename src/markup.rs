@@ -495,6 +495,13 @@ pub fn style_draft(job: &mut LayoutJob, markers: Color32, mono: &FontId) {
     job.sections = sections;
 }
 
+/// Keep literal code and formatting delimiters out of draft translations.
+pub(crate) fn draft_literals(text: &str) -> impl Iterator<Item = Range<usize>> {
+    draft_looks(text)
+        .into_iter()
+        .filter_map(|(range, look)| (look.marker || look.mono).then_some(range))
+}
+
 /// The byte ranges of a draft that do not look like plain text.
 fn draft_looks(text: &str) -> Vec<(Range<usize>, Look)> {
     let mut looks = Vec::new();

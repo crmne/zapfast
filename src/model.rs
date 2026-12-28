@@ -3934,6 +3934,11 @@ pub enum Action {
         chat: ChatId,
         messages: Vec<String>,
     },
+    TranslateDraft {
+        chat: ChatId,
+        target: String,
+    },
+    RevertDraftTranslation,
     ToggleOriginal {
         chat: ChatId,
         message: String,

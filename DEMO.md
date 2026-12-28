@@ -79,6 +79,7 @@ Use `--demo-page blocked` to preview a blocked conversation, `blocked-contacts`
 for the privacy list, or `block-confirm` for its confirmation.
 Use `--demo-page translation` for two sample translations with links to
 show each original message.
+Use `translation-draft` for the one-click Portuguese reply button in the composer.
 The `translation-picker`, `translation-search` and `translation-conflict`
 pages show the language dialog, filtered dropdown and same-language warning.
 Use `translation-no-pairs` for TranslateLocally before the first download

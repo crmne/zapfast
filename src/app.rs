@@ -684,6 +684,7 @@ pub struct App {
     picture_checker: Option<PictureChecker>,
     pub composer: String,
     composer_mentions: Vec<ComposerMention>,
+    draft_translation: Option<draft_translation::DraftTranslation>,
     /// The link preview above the composer.
     pub composer_preview: Option<ComposerPreview>,
     /// egui time of the last composer change, while its pause runs.
@@ -2027,6 +2028,7 @@ impl App {
             picture_checker: None,
             composer: String::new(),
             composer_mentions: Vec::new(),
+            draft_translation: None,
             composer_preview: None,
             preview_typed_at: None,
             preview_seen: None,
@@ -11697,6 +11699,10 @@ impl App {
             Action::TranslateVisible { chat, messages } => {
                 self.translate_messages(&chat, &messages, None);
             }
+            Action::TranslateDraft { chat, target } => {
+                self.translate_draft(&chat, &target, ctx);
+            }
+            Action::RevertDraftTranslation => self.revert_draft_translation(ctx),
             Action::ToggleOriginal { chat, message } => {
                 if let Some(conversation) = self.translation_chat(&chat) {
                     conversation.translations.toggle(&message);
@@ -13435,6 +13441,7 @@ impl App {
     }
 
     fn set_chat_translation(&mut self, chat: &str, target: Option<crate::translation::Target>) {
+        self.draft_translation = None;
         let choice = target.as_ref().map(|t| t.choice());
         if let Some(conversation) = self.conversations.get_mut(chat) {
             conversation.translations.set_target(target);
@@ -14923,6 +14930,8 @@ impl App {
         crate::ui::show(self, ui);
         self.settle_spring_load();
         self.apply_actions(ctx);
+        // Process typing and navigation before accepting any draft edit.
+        self.poll_draft_translation(ctx);
         if let Some(reopened) = first_touch {
             self.launch_touched(&reopened);
         }
@@ -15173,6 +15182,7 @@ impl App {
     }
 
     fn invalidate_composer_undo(&mut self) {
+        self.draft_translation = None;
         self.composer_undo_epoch = self.composer_undo_epoch.wrapping_add(1);
     }
 
@@ -16310,7 +16320,9 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64, for_us: bool) -
 }
 
 mod calls;
+mod draft_translation;
 pub use calls::CallPerson;
+pub(crate) use draft_translation::DraftButton;
 
 /// The composer characters in `start..end`, if the range is a real one.
 fn composer_char_range(text: &str, start: usize, end: usize) -> Option<String> {
@@ -25062,6 +25074,56 @@ mod tests {
         app.apply(Action::SetChatFilter(ChatFilter::Groups), &ctx);
         assert!(app.label_filter.is_none());
         assert_eq!(app.chat_filter, ChatFilter::Groups);
+    }
+
+    #[test]
+    fn translation_draft_never_sends_or_overwrites_a_newer_edit() {
+        let mut app = app();
+        crate::demo::populate(&mut app);
+        crate::demo::apply_flags(&mut app, Some("translation-draft"));
+        let ctx = egui::Context::default();
+        composer_undo_boundary_frame(&mut app, &ctx, 0.0, vec![]);
+        let original = app.composer.clone();
+        let chat = app.open_chat.clone().unwrap();
+        app.backend.record_demo_commands();
+        // The demo engine has already returned, but the result hasn't been
+        // applied yet. A simultaneous Enter must not send either version.
+        app.translate_draft(&chat, "pt-PT", &ctx);
+        assert!(matches!(app.draft_button(), Some(DraftButton::Working)));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        composer_undo_boundary_frame(&mut app, &ctx, 0.1, vec![enter]);
+        assert!(matches!(app.draft_button(), Some(DraftButton::Undo)));
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|c| matches!(c, Command::SendText { .. }))
+        );
+        app.revert_draft_translation(&ctx);
+        assert_eq!(app.composer, original);
+
+        app.translate_draft(&chat, "pt-PT", &ctx);
+        app.composer.push('!');
+        app.poll_draft_translation(&ctx);
+        assert_eq!(app.composer, format!("{original}!"));
+        assert!(app.draft_translation.is_none());
+
+        app.composer = original.clone();
+        app.translate_draft(&chat, "pt-PT", &ctx);
+        app.revert_draft_translation(&ctx);
+        app.poll_draft_translation(&ctx);
+        assert_eq!(app.composer, original);
+        app.translate_draft(&chat, "pt-PT", &ctx);
+        app.open_chat = Some("different".into());
+        app.poll_draft_translation(&ctx);
+        assert_eq!(app.composer, original);
+        assert!(app.draft_translation.is_none());
     }
 
     #[test]
