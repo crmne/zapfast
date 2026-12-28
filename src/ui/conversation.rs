@@ -8459,7 +8459,7 @@ fn pin_duration_label(
     match duration {
         PinDuration::Hours24 => crate::i18n::gettext(locale, "24 hours"),
         PinDuration::Days7 => crate::i18n::gettext(locale, "7 days"),
-        PinDuration::Days30 => crate::i18n::gettext(locale, "30 days"),
+        PinDuration::Always => crate::i18n::gettext(locale, "Always"),
     }
 }
 
@@ -17758,7 +17758,7 @@ mod reaction_tests {
         for (duration, label) in [
             (crate::model::PinDuration::Hours24, "24 hours"),
             (crate::model::PinDuration::Days7, "7 days"),
-            (crate::model::PinDuration::Days30, "30 days"),
+            (crate::model::PinDuration::Always, "Always"),
         ] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -17787,7 +17787,7 @@ mod reaction_tests {
                 sub_out =
                     run_pin_bubble(&ctx, &msg, false, None, vec![egui::Event::PointerMoved(at)]).0;
             }
-            for choice in ["24 hours", "7 days", "30 days"] {
+            for choice in ["24 hours", "7 days", "Always"] {
                 assert!(
                     accesskit_button_rect(&sub_out, choice).is_some(),
                     "submenu should offer {choice}"

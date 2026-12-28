@@ -240,7 +240,7 @@ the rail, or press Escape, to go back to the chats.
 
 You can pin a message for everyone in the chat. Choose **Pin message** in a
 message's menu and pick how long it stays pinned: **24 hours**, **7 days**, or
-**30 days**. A chat holds three pins at a time, and ZapFast refuses a fourth
+**Always**, until someone unpins it. A chat holds three pins at a time, and ZapFast refuses a fourth
 instead of quietly replacing one. A line under the chat's header shows the
 newest pin, with a small bar at its left marking how many pins there are and
 which one is shown. Click the line to open that message; the line then moves on

@@ -2588,7 +2588,7 @@ mod tests {
     /// the left has no room for it, it opens to the right after all.
     #[test]
     fn a_submenu_opens_where_the_interface_reads_to() {
-        let items = ["24 hours", "7 days", "30 days"];
+        let items = ["24 hours", "7 days", "Always"];
         let row = pos2(600.0, 60.0);
         // The menu starts 40 points left of that point and is 200 wide.
         let menu = row.x - 40.0..=row.x + 160.0;
