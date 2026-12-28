@@ -644,6 +644,8 @@ pub struct App {
     clipboard_reader: ClipboardReader,
     /// Resolved interface language, from the setting or the system locale.
     pub locale: Locale,
+    /// Only the installed languages are shared. Each account owns its picker and results.
+    pub(crate) translation_languages: crate::translation::Languages,
     settings_dirty: bool,
     last_settings_save: Instant,
     pub roster: AccountRoster,
@@ -1803,6 +1805,7 @@ impl App {
             .unwrap_or(0)
             .min(accounts.len() - 1);
         let mut app = Self::with_accounts(dirs, settings, roster, accounts, active, waker.clone());
+        app.translation_languages = crate::translation::Languages::discover(waker);
         app.clear_stale_call_proxy();
         app.pauses_media = true;
         app.call_tones = crate::call_tones::Tones::new(true);
@@ -1999,6 +2002,7 @@ impl App {
             dirs,
             settings,
             locale,
+            translation_languages: Default::default(),
             settings_dirty: theme_shown,
             last_settings_save: Instant::now(),
             files: fastframe_file::Writer::new(),
@@ -11701,7 +11705,6 @@ impl App {
             }
             Action::ShowDialog(dialog) => {
                 if let Dialog::Translate { chat, message } = &dialog {
-                    let waker = self.waker.clone();
                     self.translation_picker = Default::default();
                     if message.is_none() {
                         self.translation_picker.from = self
@@ -11711,7 +11714,9 @@ impl App {
                             .and_then(|t| t.from.as_deref())
                             .and_then(|code| self.translation_languages.index(code));
                     }
-                    self.translation_languages.refresh(&waker);
+                    if !self.backend.is_offline() {
+                        self.translation_languages.refresh_pairs(&self.waker);
+                    }
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
@@ -13401,7 +13406,7 @@ impl App {
         if self.translation_chat(chat).is_none() {
             return false;
         }
-        let choices = &self.translation_languages.choices;
+        let choices = self.translation_languages.choices();
         let Some(mut target) = choices.get(to).cloned() else {
             return false;
         };
@@ -13463,29 +13468,28 @@ impl App {
             });
         }
 
-        // Defer discovery until a saved chat is visible and unlocked.
-        // Restoring it must not change the account's last language.
-        if restore {
-            let choice = self.chat(&chat).and_then(|row| row.auto_translate.clone());
-            let languages = &mut self.translation_languages;
-            let target = choice.as_ref().and_then(|c| languages.restore(c, &waker));
-            if !languages.loading() {
-                if let Some(target) = &target
-                    && let Some(Dialog::Translate {
-                        chat: id,
-                        message: None,
-                    }) = &self.dialog
-                    && *id == chat
-                {
-                    self.translation_picker.from = target
-                        .from
-                        .as_deref()
-                        .and_then(|code| self.translation_languages.index(code));
-                }
-                if let Some(conversation) = self.conversations.get_mut(&chat) {
-                    conversation.translations.initialized = true;
-                    conversation.translations.automatic = target;
-                }
+        // A chat can open before startup discovery finishes. Keep the saved
+        // choice intact if the engine or its language pair is unavailable.
+        if restore && !self.translation_languages.loading() {
+            let target = self
+                .chat(&chat)
+                .and_then(|row| row.auto_translate.as_ref())
+                .and_then(|choice| self.translation_languages.restore(choice));
+            if let Some(target) = &target
+                && let Some(Dialog::Translate {
+                    chat: id,
+                    message: None,
+                }) = &self.dialog
+                && *id == chat
+            {
+                self.translation_picker.from = target
+                    .from
+                    .as_deref()
+                    .and_then(|code| self.translation_languages.index(code));
+            }
+            if let Some(conversation) = self.conversations.get_mut(&chat) {
+                conversation.translations.initialized = true;
+                conversation.translations.automatic = target;
             }
         }
 
@@ -13497,13 +13501,13 @@ impl App {
             return;
         }
         let message = message.clone();
-        let account = self.account_mut();
-        if account
+        if self
             .translation_languages
-            .choices
+            .choices()
             .first()
             .is_some_and(|target| !target.is_pair())
         {
+            let account = self.account_mut();
             account.translation_picker.detected.update(
                 &account.conversations[&chat].messages,
                 message.as_deref(),
@@ -25078,7 +25082,8 @@ mod tests {
                 .entry(chat.into())
                 .or_default()
                 .messages = archive.messages(chat, None, 10).unwrap();
-            reader.translation_languages.choices = crate::translation::sample_targets();
+            reader.translation_languages =
+                crate::translation::Languages::sample(crate::translation::sample_targets());
             reader.backend.record_demo_commands();
             reader
         };
@@ -25136,7 +25141,9 @@ mod tests {
         {
             let archive = open();
             let mut next = reader(&archive);
-            next.translation_languages.choices.reverse();
+            let mut targets = crate::translation::sample_targets();
+            targets.reverse();
+            next.translation_languages = crate::translation::Languages::sample(targets);
             next.chat_mut(chat).unwrap().locked = true;
             next.poll_translations();
             assert!(next.conversations[chat].translations.automatic.is_none());

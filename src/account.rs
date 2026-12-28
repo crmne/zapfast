@@ -50,7 +50,6 @@ pub struct Account {
     pub chats: Vec<Chat>,
     pub contacts: HashMap<String, Contact>,
     pub conversations: HashMap<ChatId, Conversation>,
-    pub(crate) translation_languages: crate::translation::Languages,
     pub(crate) translation_picker: crate::ui::dialogs::TranslationPicker,
     pub open_chat: Option<ChatId>,
     /// The background-history state last sent to this account's worker: the
@@ -285,7 +284,6 @@ impl Account {
             chats: Vec::new(),
             contacts: HashMap::new(),
             conversations: HashMap::new(),
-            translation_languages: Default::default(),
             translation_picker: Default::default(),
             open_chat,
             prefetch_sent: None,

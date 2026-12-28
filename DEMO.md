@@ -81,6 +81,8 @@ Use `--demo-page translation` for two sample translations with links to
 show each original message.
 The `translation-picker`, `translation-search` and `translation-conflict`
 pages show the language dialog, filtered dropdown and same-language warning.
+Use `translation-no-pairs` for TranslateLocally before the first download
+and `translation-paused` for a saved chat after removing the translator.
 Use `--demo-page chat-menu` to preview the compact chat context menu,
 `--demo-page archive-failed` to simulate a failed archive request while
 keeping the chat open and showing the retry error,

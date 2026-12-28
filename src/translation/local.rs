@@ -74,14 +74,11 @@ fn run(exe: &Path, args: &[&str], input: &[u8]) -> Option<String> {
     })
 }
 
-pub(super) fn targets() -> Vec<Target> {
-    let Some(exe) = installation() else {
-        return Vec::new();
-    };
-    let Some(list) = run(&exe, &["--list-models"], &[]) else {
-        return Vec::new();
-    };
-    list.lines().filter_map(|line| model(&exe, line)).collect()
+/// An empty list means the program works but needs a language pair.
+pub(super) fn targets() -> Option<Vec<Target>> {
+    let exe = installation()?;
+    let list = run(&exe, &["--list-models"], &[])?;
+    Some(list.lines().filter_map(|line| model(&exe, line)).collect())
 }
 
 fn model(exe: &Path, line: &str) -> Option<Target> {

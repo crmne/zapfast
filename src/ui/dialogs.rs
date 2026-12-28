@@ -211,8 +211,9 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
         && app
             .chat(chat)
             .is_some_and(|row| row.auto_translate.is_some());
-    let account = app.account_mut();
-    let languages = &account.translation_languages;
+    let account = &mut app.accounts[app.active];
+    let languages = &app.translation_languages;
+    let choices = languages.choices();
     let current = account
         .conversations
         .get(chat)
@@ -223,11 +224,8 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
     let picker = &mut account.translation_picker;
     if languages.loading() {
         theme::spinner(ui, 18.0, palette.accent);
-    } else if let Some(first) = languages.choices.first() {
-        let active = languages
-            .choices
-            .iter()
-            .position(|t| current.is_some_and(|c| c.same_target(t)));
+    } else if let Some(first) = choices.first() {
+        let active = languages.active_index(current);
         let detected = picker
             .detected
             .code
@@ -246,13 +244,13 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
                     }
                     .into_owned()
                 },
-                |i| gettext(locale, "{} (detected)").replace("{}", &languages.choices[i].name),
+                |i| gettext(locale, "{} (detected)").replace("{}", &choices[i].name),
             );
             picker.dropdown(
                 ui,
                 locale,
                 &palette,
-                &languages.choices,
+                choices,
                 picker.from,
                 (&from, Some(&automatic)),
             );
@@ -272,7 +270,7 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
             ui,
             locale,
             &palette,
-            &languages.choices,
+            choices,
             picker.selected.or(default),
             (&label, None),
         );
@@ -281,15 +279,18 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
             .from
             .or(detected)
             .zip(target)
-            .is_some_and(|(from, to)| {
-                languages.choices[from].same_language(&languages.choices[to])
-            });
+            .is_some_and(|(from, to)| choices[from].same_language(&choices[to]));
         if !same && !waiting {
             choice = target;
         }
         let detail = if same {
             gettext(locale, "Choose two different languages to translate.")
-        } else if saved && current.is_none() {
+        } else if saved && active.is_none() && pair {
+            gettext(
+                locale,
+                "Choose a new pair or download the saved pair in TranslateLocally and reopen this dialog.",
+            )
+        } else if saved && active.is_none() {
             gettext(
                 locale,
                 "Saved languages unavailable. Choose new languages or turn off auto-translate.",
@@ -312,13 +313,38 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
                 .font(theme::regular(13.5)),
         );
     } else {
-        crate::bidi::label(
-            ui,
+        let detail = if languages.available() {
             gettext(
                 locale,
-                "No offline translator found. Install TranslateLocally and a language pair, then try again.",
-            ),
-        );
+                "Download a language pair in TranslateLocally, then reopen this dialog.",
+            )
+        } else if can_stop {
+            gettext(
+                locale,
+                "Auto-translate is paused because the offline translator is unavailable. Turning it off clears this chat’s saved translations.",
+            )
+        } else {
+            gettext(
+                locale,
+                "The offline translator is unavailable. Restart ZapFast after reinstalling it.",
+            )
+        };
+        crate::bidi::label(ui, detail);
+        ui.add_space(6.0);
+        if can_stop {
+            confirm_buttons(
+                app,
+                ui,
+                &gettext(locale, "Turn off"),
+                Action::ChooseTranslation {
+                    from: None,
+                    to: None,
+                },
+            );
+        } else {
+            cancel_row(app, ui);
+        }
+        return;
     }
     let from = picker.from;
     ui.add_space(6.0);

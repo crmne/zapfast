@@ -94,16 +94,16 @@ impl Target {
     }
 }
 
-fn targets() -> Vec<Target> {
+fn targets() -> Option<Vec<Target>> {
     #[cfg(target_os = "macos")]
-    if let Some(targets) = apple::targets() {
-        return targets;
+    if let Some(targets) = apple::targets().filter(|languages| !languages.is_empty()) {
+        return Some(targets);
     }
     local::targets()
 }
 
-// Discovery and translation are occasional, bounded jobs. There is no
-// background scan or timer, and only the active view asks for another batch.
+// Discovery and translation are bounded jobs. There is no periodic scan, and
+// only the active view asks for another batch.
 fn run<T: Send + 'static>(wake: &Waker, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (tx, rx) = mpsc::channel();
     let waker = wake.clone();
@@ -120,28 +120,57 @@ fn run<T: Send + 'static>(wake: &Waker, work: impl FnOnce() -> T + Send + 'stati
     rx
 }
 
+/// The computer's translation capabilities, shared by every account. Only
+/// TranslateLocally can be available with an empty list of installed pairs.
 #[derive(Default)]
 pub(crate) struct Languages {
-    pub choices: Vec<Target>,
-    loading: Option<Receiver<Vec<Target>>>,
-    checked: bool,
+    installed: Option<Vec<Target>>,
+    loading: Option<Receiver<Option<Vec<Target>>>>,
 }
 
 impl Languages {
-    pub fn refresh(&mut self, waker: &Waker) {
-        if !self.loading() && self.choices.first().is_none_or(Target::is_pair) {
-            self.checked = true;
-            self.loading = Some(run(waker, targets));
+    #[cfg(any(test, feature = "demo"))]
+    pub fn sample(targets: Vec<Target>) -> Self {
+        Self {
+            installed: Some(targets),
+            loading: None,
+        }
+    }
+
+    pub fn discover(waker: &Waker) -> Self {
+        Self {
+            installed: None,
+            loading: Some(run(waker, targets)),
+        }
+    }
+
+    pub fn available(&self) -> bool {
+        self.installed.is_some()
+    }
+
+    pub fn choices(&self) -> &[Target] {
+        self.installed.as_deref().unwrap_or_default()
+    }
+
+    /// A pair can disappear when the reader removes a downloaded model.
+    pub fn active_index(&self, current: Option<&Target>) -> Option<usize> {
+        let current = current?;
+        self.choices().iter().position(|t| current.same_target(t))
+    }
+
+    /// The menus use the startup result. Only opening the picker needs a
+    /// fresh list of pairs the reader may have downloaded in TranslateLocally.
+    pub fn refresh_pairs(&mut self, waker: &Waker) {
+        if !self.loading() && self.available() && self.choices().first().is_none_or(Target::is_pair)
+        {
+            self.loading = Some(run(waker, local::targets));
         }
     }
 
     /// Resolve saved identifiers against the installed translator. Never
     /// substitute a different region, model or provider on restart.
-    pub fn restore(&mut self, choice: &ChatTranslation, waker: &Waker) -> Option<Target> {
-        if self.choices.is_empty() && !self.checked {
-            self.refresh(waker);
-        }
-        let target = |id: &str| self.choices.get(self.index(id)?);
+    pub fn restore(&self, choice: &ChatTranslation) -> Option<Target> {
+        let target = |id: &str| self.choices().get(self.index(id)?);
         match choice {
             ChatTranslation::Apple { from, to } => {
                 let mut to = target(to)?.clone();
@@ -158,7 +187,7 @@ impl Languages {
                 Some(to)
             }
             ChatTranslation::TranslateLocally { model } => self
-                .choices
+                .choices()
                 .iter()
                 .find(|t| t.is_pair() && t.id == *model)
                 .cloned(),
@@ -166,7 +195,7 @@ impl Languages {
     }
 
     pub fn index(&self, code: &str) -> Option<usize> {
-        self.choices
+        self.choices()
             .iter()
             .position(|t| t.id.eq_ignore_ascii_case(code))
     }
@@ -175,7 +204,7 @@ impl Languages {
         self.index(code).or_else(|| {
             let base = code.split(['-', '_']).next()?;
             self.index(base).or_else(|| {
-                self.choices.iter().position(|t| {
+                self.choices().iter().position(|t| {
                     t.id.split('-')
                         .next()
                         .is_some_and(|s| s.eq_ignore_ascii_case(base))
@@ -188,10 +217,10 @@ impl Languages {
     /// language. Never silently substitute a different installed local pair.
     fn reading_language(&self, last: Option<&str>) -> Option<usize> {
         let find = |tag: &str| {
-            if self.choices.first()?.is_pair() {
+            if self.choices().first()?.is_pair() {
                 let base = tag.split(['-', '_']).next()?;
                 let mut matches = self
-                    .choices
+                    .choices()
                     .iter()
                     .enumerate()
                     .filter(|(_, t)| t.destination() == Some(base));
@@ -214,7 +243,7 @@ impl Languages {
     pub fn default_to(&self, last: Option<&str>, detected: Option<usize>) -> Option<usize> {
         let recent = self.reading_language(last)?;
         if let Some(from) = detected
-            && self.choices[from].same_language(&self.choices[recent])
+            && self.choices()[from].same_language(&self.choices()[recent])
         {
             return self.reading_language(None).or(Some(recent));
         }
@@ -228,9 +257,9 @@ impl Languages {
     pub fn poll(&mut self) {
         if let Some(rx) = &self.loading {
             match rx.try_recv() {
-                Ok(choices) => self.choices = choices,
+                Ok(choices) => self.installed = choices,
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => self.choices.clear(),
+                Err(TryRecvError::Disconnected) => self.installed = None,
             }
             self.loading = None;
         }
@@ -647,11 +676,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translation_discovery_distinguishes_no_engine_from_no_downloads() {
+        for result in [None, Some(Vec::new()), Some(sample_targets())] {
+            let (send, receive) = mpsc::channel();
+            let mut languages = Languages {
+                loading: Some(receive),
+                ..Default::default()
+            };
+            languages.poll();
+            assert!(languages.loading());
+            assert!(!languages.available());
+            let available = result.is_some();
+            let count = result.as_ref().map_or(0, Vec::len);
+            assert!(send.send(result).is_ok());
+            languages.poll();
+            assert!(!languages.loading());
+            assert_eq!(languages.available(), available);
+            assert_eq!(languages.choices().len(), count);
+        }
+    }
+
+    #[test]
     fn translation_picker_respects_region_history_and_detected_language() {
-        let languages = Languages {
-            choices: sample_targets(),
-            ..Default::default()
-        };
+        let languages = Languages::sample(sample_targets());
         let en = languages.index("en").unwrap();
         let pt = languages.index("pt").unwrap();
         let portugal = languages.index("pt-PT").unwrap();
@@ -662,7 +709,7 @@ mod tests {
             languages.default_to(Some("pt-PT"), Some(en)),
             Some(portugal)
         );
-        assert!(languages.choices[pt].same_language(&languages.choices[portugal]));
+        assert!(languages.choices()[pt].same_language(&languages.choices()[portugal]));
     }
 
     #[test]
@@ -790,27 +837,27 @@ mod tests {
 
     #[test]
     fn translation_restore_requires_the_saved_region_source_and_provider() {
-        let mut languages = Languages {
-            choices: sample_targets(),
-            ..Default::default()
-        };
-        let wake = Waker::default();
+        let mut languages = Languages::sample(sample_targets());
         let choice = ChatTranslation::Apple {
             from: None,
             to: "pt-PT".into(),
         };
-        assert_eq!(languages.restore(&choice, &wake).unwrap().choice(), choice);
-        languages.choices.retain(|t| t.id != "pt-PT");
-        assert!(languages.restore(&choice, &wake).is_none());
+        assert_eq!(languages.restore(&choice).unwrap().choice(), choice);
+        languages
+            .installed
+            .as_mut()
+            .unwrap()
+            .retain(|t| t.id != "pt-PT");
+        assert!(languages.restore(&choice).is_none());
         let missing = ChatTranslation::Apple {
             from: Some("missing".into()),
             to: "en".into(),
         };
-        assert!(languages.restore(&missing, &wake).is_none());
+        assert!(languages.restore(&missing).is_none());
         let model = ChatTranslation::TranslateLocally { model: "en".into() };
-        assert!(languages.restore(&model, &wake).is_none());
-        languages.choices[0].executable = Some("fixture".into());
-        assert_eq!(languages.restore(&model, &wake).unwrap().choice(), model);
+        assert!(languages.restore(&model).is_none());
+        languages.installed.as_mut().unwrap()[0].executable = Some("fixture".into());
+        assert_eq!(languages.restore(&model).unwrap().choice(), model);
     }
 
     #[test]

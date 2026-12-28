@@ -796,11 +796,20 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             ) {
                                 app.actions.push(Action::StartSelection);
                             }
-                            if super::menu::item(
-                                ui,
-                                Some(Icon::Languages),
-                                &crate::i18n::gettext(app.locale, "Auto-translate…"),
-                            ) {
+                            // A saved choice must still be possible to turn off
+                            // after the translator has been removed.
+                            if (app.translation_languages.available()
+                                || chat.auto_translate.is_some()
+                                || app
+                                    .conversations
+                                    .get(&chat.id)
+                                    .is_some_and(|c| c.translations.automatic.is_some()))
+                                && super::menu::item(
+                                    ui,
+                                    Some(Icon::Languages),
+                                    &crate::i18n::gettext(app.locale, "Auto-translate…"),
+                                )
+                            {
                                 app.actions.push(Action::ShowDialog(Dialog::Translate {
                                     chat: chat.id.clone(),
                                     message: None,
@@ -3013,6 +3022,7 @@ struct View<'a> {
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
     interactive_pending: &'a HashSet<(ChatId, String)>,
+    can_translate: bool,
     translations: Option<&'a crate::translation::Translations>,
     /// Whether this chat is selecting whole messages.
     selecting: bool,
@@ -3517,6 +3527,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
+        can_translate: app.translation_languages.available(),
         translations: Some(&conversation.translations),
         selecting: app
             .selection
@@ -3792,6 +3803,10 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let key_start = time - f64::from(ui.input(|input| input.stable_dt.min(0.1)));
     let mut pinned = false;
     let mut visible_day = None;
+    let auto_translate = app
+        .translation_languages
+        .active_index(conversation.translations.automatic.as_ref())
+        .is_some();
     let mut translate = Vec::new();
     // A pending stick-to-bottom adjustment may already have changed the stored
     // offset since the last paint. Start a text drag at the offset the user saw,
@@ -4620,6 +4635,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         });
                         let visible = before + measured > viewport.top() && before < viewport.bottom();
                         if visible && ui.is_visible()
+                            && auto_translate
                             && translate.len() < crate::translation::LOOKUP_LIMIT
                             && conversation.translations.needs(message)
                         {
@@ -8572,6 +8588,7 @@ pub(crate) fn list_menu(
         connected: app.link.is_connected(),
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
+        can_translate: false,
         translations: None,
         // Nothing scrolls, highlights, or selects in a list row.
         anchor: None,
@@ -9045,6 +9062,7 @@ fn context_menu(
         ));
     }
     if origin == MenuOrigin::Chat
+        && view.can_translate
         && crate::translation::body(message).is_some()
         && widgets::menu_item(
             ui,
@@ -9850,7 +9868,14 @@ fn translation_status(
         }
         Some(Outcome::Same) => gettext(locale, "Already in this language"),
         Some(Outcome::Unclear) => gettext(locale, "Couldn’t detect the language"),
-        Some(Outcome::Missing) => gettext(locale, "Language pair unavailable on this Mac"),
+        Some(Outcome::Missing) => {
+            let hint = gettext(locale, "Check language downloads in System Settings");
+            theme::subtle(ui, &view.palette, &hint).bidi_hover_text(gettext(
+                locale,
+                "In General → Language & Region → Translation Languages, download both languages if available. Then try translating again.",
+            ));
+            return None;
+        }
         Some(Outcome::Failed) => gettext(locale, "Translation unavailable"),
         None => gettext(locale, "Translating…"),
     };
@@ -16749,6 +16774,7 @@ END:VCARD"
             connected,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
+            can_translate: false,
             translations: None,
             anchor: None,
             open_menu: None,
@@ -17773,6 +17799,7 @@ mod reaction_tests {
             connected: false,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
+            can_translate: false,
             translations: None,
             anchor: None,
             open_menu,

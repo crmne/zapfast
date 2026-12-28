@@ -201,6 +201,11 @@ require unlinking your account or clearing the archive.
 
 ## Translating messages
 
+ZapFast checks for an offline translator in the background when it starts.
+If it finds none, it hides the translation commands. Restart ZapFast after
+installing a translator. A chat with auto-translate already enabled keeps
+its saved languages and its **Auto-translate…** menu so you can turn it off.
+
 To translate a chat, open **More** (the three dots in the chat header)
 and choose **Auto-translate…**. To translate one message, right-click it
 and choose **Translate…**.
@@ -247,7 +252,8 @@ if available. On macOS 26.4 or later ZapFast prefers Apple Intelligence
 when available.
 
 On Windows, Linux and older Macs, install
-[TranslateLocally](https://translatelocally.com/) and a language pair first.
+[TranslateLocally](https://translatelocally.com/). Download a language pair
+in TranslateLocally, then reopen the translation dialog in ZapFast to see it.
 ZapFast looks for `translateLocally.exe` in the `translateLocally` folder in
 Program Files, `translateLocally` in `/usr/bin` or `/usr/local/bin`, or
 `translateLocally.app` in Applications. In **Language pair**, search for

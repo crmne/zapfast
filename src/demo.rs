@@ -2944,6 +2944,8 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "translation"
             | "translation-picker"
             | "translation-conflict"
+            | "translation-no-pairs"
+            | "translation-paused"
             | "translation-search" => {
                 app.settings.theme = ThemeChoice::Dark;
                 app.composer.clear();
@@ -2990,7 +2992,17 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         .translations
                         .sample(&conversation.messages[2], "Can we sit outside?");
                 }
-                app.translation_languages.choices = targets;
+                match part {
+                    "translation-no-pairs" => {
+                        app.translation_languages =
+                            crate::translation::Languages::sample(Vec::new())
+                    }
+                    "translation-paused" => {
+                        app.chat_mut(&chat).unwrap().auto_translate = Some(targets[0].choice());
+                        app.translation_languages = Default::default();
+                    }
+                    _ => app.translation_languages = crate::translation::Languages::sample(targets),
+                }
                 if part != "translation" {
                     app.translation_picker.detected.code = Some("pt".into());
                     app.translation_picker.sample_search = part == "translation-search";
@@ -23549,7 +23561,7 @@ mod tests {
         assert!(app.conversations[chat].translations.automatic.is_none());
         let index = app.translation_picker.selected.unwrap();
         assert_eq!(
-            app.translation_languages.choices[index].name,
+            app.translation_languages.choices()[index].name,
             "Portuguese (Portugal)"
         );
         press_labelled(&mut app, &ctx, "Translate", Role::Button);
@@ -23616,6 +23628,97 @@ mod tests {
         assert_eq!(app.translation_picker.selected, selected);
         press_labelled(&mut app, &ctx, "Cancel", Role::Button);
         assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn translation_menus_follow_the_offline_translator_and_saved_chat() {
+        for (page, chat_item, message_item) in [
+            ("translation-picker", true, true),
+            ("translation-no-pairs", true, true),
+            ("translation-paused", true, false),
+            ("no-translator", false, false),
+        ] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            if page == "no-translator" {
+                apply_flags(&mut app, Some("translation-picker"));
+                app.translation_languages = Default::default();
+            } else {
+                apply_flags(&mut app, Some(page));
+            }
+            app.dialog = None;
+            render(&mut app, &ctx);
+            apply_flags(&mut app, Some("chat-header-menu"));
+            let labels = accessible_labels(&mut app, &ctx);
+            assert!(labels.iter().any(|s| s == "Select messages"), "{page}");
+            assert_eq!(
+                labels.iter().any(|s| s == "Auto-translate…"),
+                chat_item,
+                "{page}"
+            );
+
+            app.open_header_menu = None;
+            egui::Popup::close_all(&ctx);
+            render(&mut app, &ctx);
+            app.open_message_menu = message_menu(&app, "table");
+            let labels = accessible_labels(&mut app, &ctx);
+            assert!(labels.iter().any(|s| s == "Copy text"), "{page}");
+            assert_eq!(
+                labels.iter().any(|s| s == "Translate…"),
+                message_item,
+                "{page}"
+            );
+        }
+    }
+
+    #[test]
+    fn translation_without_pairs_offers_guidance_and_paused_chats_can_be_stopped() {
+        use egui::accesskit::Role;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("translation-no-pairs"));
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(
+            labels
+                .iter()
+                .any(|s| s.contains("Download a language pair in TranslateLocally"))
+        );
+        assert!(!labels.iter().any(|s| s == "Translate" || s == "Turn off"));
+        press_labelled(&mut app, &ctx, "Close", Role::Button);
+        assert!(app.dialog.is_none());
+
+        apply_flags(&mut app, Some("translation-paused"));
+        let chat = SAMPLES[0].id;
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(
+            labels
+                .iter()
+                .any(|s| s.contains("Auto-translate is paused"))
+        );
+        assert!(!labels.iter().any(|s| s == "Translate"));
+        press_labelled(&mut app, &ctx, "Cancel", Role::Button);
+        assert!(app.chat(chat).unwrap().auto_translate.is_some());
+        assert!(app.conversations[chat].translations.automatic.is_none());
+        apply_flags(&mut app, Some("chat-header-menu"));
+        render(&mut app, &ctx);
+        let at = accessible_nodes(&mut app, &ctx, vec![])
+            .into_iter()
+            .find(|(s, _, _)| s == "Auto-translate…")
+            .unwrap()
+            .2;
+        press_at(&mut app, &ctx, at);
+        app.open_header_menu = None;
+        press_labelled(&mut app, &ctx, "Turn off", Role::Button);
+        assert!(app.dialog.is_none());
+        assert!(app.chat(chat).unwrap().auto_translate.is_none());
+        apply_flags(&mut app, Some("chat-header-menu"));
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(labels.iter().any(|s| s == "Select messages"));
+        assert!(!labels.iter().any(|s| s == "Auto-translate…"));
     }
 
     #[test]
