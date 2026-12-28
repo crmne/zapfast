@@ -106,7 +106,14 @@ sudo apt install ~/Downloads/{{ name }}_{{ v }}_amd64.deb   # or _arm64.deb
 
 ```sh
 sudo dnf install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm      # or .aarch64.rpm
-sudo zypper install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm   # on openSUSE
+```
+
+On openSUSE, add the key that signs the packages first, or zypper refuses the
+file:
+
+```sh
+sudo rpm --import https://pkgs.plenty.is/rpm/plenty.asc
+sudo zypper install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm   # or .aarch64.rpm
 ```
 
 ### Arch Linux
