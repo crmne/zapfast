@@ -82,6 +82,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 header(app, ui, &chat);
                 super::banner(app, ui);
                 super::voice_bar::show(app, ui);
+                pin_banner(app, ui, &chat);
                 let bar = ui.min_rect();
                 // Strongest at the top, both ease off from within the bar to
                 // a little below it, so where they start never shows.

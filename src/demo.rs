@@ -28732,31 +28732,45 @@ mod tests {
         );
     }
 
+    /// What the line under the header says, and as what kind of control.
+    fn pin_lines(app: &mut App) -> Vec<(String, egui::accesskit::Role)> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(app, &ctx);
+        accessible_nodes(app, &ctx, Vec::new())
+            .into_iter()
+            .filter(|(text, _, _)| text.starts_with("Pinned message "))
+            .map(|(text, role, _)| (text, role))
+            .collect()
+    }
+
+    /// The Messages theme draws the header over the messages, on a path of
+    /// its own.
+    #[test]
+    fn the_messages_theme_has_the_pinned_line() {
+        for page in ["pinned,messages", "pinned,messages-light"] {
+            let mut app = app();
+            apply_flags(&mut app, Some(page));
+            let lines = pin_lines(&mut app);
+            assert!(app.palette.vibrant(), "{page}");
+            assert_eq!(lines.len(), 1, "{page}: {lines:?}");
+        }
+    }
+
     /// With no other pin to step to, that line has nothing to do, so it is
     /// not a button.
     #[test]
     fn a_pin_without_its_message_says_so_on_the_line() {
         use egui::accesskit::Role;
-        let line = |pins: usize| {
-            let mut app = app();
-            apply_flags(&mut app, Some("pinned-missing"));
-            let rows = app.chat_pins.get_mut(SAMPLES[0].id).unwrap();
-            rows.truncate(pins);
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            app.attach(&ctx);
-            render(&mut app, &ctx);
-            accessible_nodes(&mut app, &ctx, Vec::new())
-                .into_iter()
-                .filter(|(text, _, _)| text.starts_with("Pinned message "))
-                .map(|(text, role, _)| (text, role))
-                .collect::<Vec<_>>()
-        };
+        let mut app = app();
+        apply_flags(&mut app, Some("pinned-missing"));
         let says = |count: usize| {
             format!("Pinned message 1 of {count}: This message is not stored on this computer")
         };
-        assert_eq!(line(3), [(says(3), Role::Button)]);
-        assert_eq!(line(1), [(says(1), Role::Label)]);
+        assert_eq!(pin_lines(&mut app), [(says(3), Role::Button)]);
+        app.chat_pins.get_mut(SAMPLES[0].id).unwrap().truncate(1);
+        assert_eq!(pin_lines(&mut app), [(says(1), Role::Label)]);
     }
 
     /// A message from before this computer was linked was often pinned before
