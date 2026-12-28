@@ -271,7 +271,13 @@ const ARABIC_DRAFT: &str = "ضِيقٌ جُيُوبُ غُيُومٍ";
 /// European digits, a time, and a phone number, each reading left to right.
 const RTL_NUMBERS: &str = "لدي ٤٥ رسالة، الساعة ١٢:٣٠\nعندي 45 رسالة\nاتصل على +00 (00) 00000-0000";
 
-fn message(chat: &str, id: &str, from_me: bool, timestamp: i64, content: Content) -> Message {
+pub(crate) fn message(
+    chat: &str,
+    id: &str,
+    from_me: bool,
+    timestamp: i64,
+    content: Content,
+) -> Message {
     Message {
         id: id.to_owned(),
         chat: chat.to_owned(),
@@ -2935,6 +2941,51 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 });
             }
             "chat-header-menu" => app.open_header_menu = app.open_chat.clone(),
+            "translation" | "translation-picker" => {
+                app.settings.theme = ThemeChoice::Dark;
+                app.composer.clear();
+                let chat = SAMPLES[0].id.to_owned();
+                app.open_chat = Some(chat.clone());
+                let conversation = app.conversations.get_mut(&chat).unwrap();
+                let now = crate::util::now();
+                conversation.messages = vec![
+                    message(
+                        &chat,
+                        "train",
+                        false,
+                        now - 240,
+                        Content::text("O comboio já está a chegar à estação."),
+                    ),
+                    message(
+                        &chat,
+                        "coffee",
+                        true,
+                        now - 120,
+                        Content::text("Great! I'll find us a table."),
+                    ),
+                    message(
+                        &chat,
+                        "table",
+                        false,
+                        now - 30,
+                        Content::text("Podemos sentar-nos lá fora?"),
+                    ),
+                ];
+                conversation.translations.sample(
+                    &conversation.messages[0],
+                    "The train is arriving at the station.",
+                );
+                conversation
+                    .translations
+                    .sample(&conversation.messages[2], "Can we sit outside?");
+                if part == "translation-picker" {
+                    app.translation_languages.choices = crate::translation::sample_targets();
+                    app.dialog = Some(Dialog::Translate {
+                        chat,
+                        message: None,
+                    });
+                }
+            }
             "interactive-actions" => interactive_actions_sample(app),
             "interactive-document" => interactive_document_sample(app),
             "interactive-list" => interactive_list_sample(app),
@@ -23447,6 +23498,47 @@ mod tests {
             ys[ys.len() - 1] - ys[0] > 40.0,
             "each notice sits with its own message, not beside the others: {ys:?}"
         );
+    }
+
+    #[test]
+    fn translation_picker_and_original_toggle_do_not_change_the_message() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("translation-picker"));
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Auto-translate chat"))
+        );
+        assert!(labels.iter().any(|label| label.contains("Portuguese")));
+        app.actions.push(crate::model::Action::CloseDialog);
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Can we sit outside?"))
+        );
+        assert!(labels.iter().any(|label| label.contains("Show original")));
+        let chat = SAMPLES[0].id.to_owned();
+        let original = app.conversations[&chat].message("table").unwrap().clone();
+        app.actions.push(crate::model::Action::ToggleOriginal {
+            chat: chat.clone(),
+            message: "table".into(),
+        });
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Podemos sentar-nos"))
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("Show translation"))
+        );
+        assert_eq!(app.conversations[&chat].message("table"), Some(&original));
     }
 
     #[test]

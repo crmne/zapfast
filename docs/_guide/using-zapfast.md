@@ -199,6 +199,41 @@ stored on this computer. Keep your phone online. Availability depends on what
 the phone sends; messages deleted for you stay deleted. This action does not
 require unlinking your account or clearing the archive.
 
+## Translating messages
+
+Right-click a text message in an open chat and choose **Translate…**, then
+choose a language. **Show original** brings back the sender's words, links
+and formatting. **Show translation** switches back. Check the original for
+names, times and other details that can be easy to mistranslate.
+
+For a conversation, choose **More** (the three dots in the chat header) >
+**Auto-translate…**. ZapFast translates text as it comes into view, including
+new messages and older ones you scroll to. To stop, open the same menu and
+choose **Turn off**. Each chat has its own choice for this session. Quitting
+ZapFast clears the choices and translations.
+
+Translations stay on this computer. The archive, search, notifications,
+**Copy text**, forwards and the messages other people see all keep the
+originals. Only text messages up to 16 KiB with at least one letter are
+eligible. Captions, quoted previews and voice messages stay as they are.
+
+On macOS 26 or later, ZapFast uses Apple's Translation framework and
+detects the source language of each message. Short messages can be
+ambiguous. If a pair is unavailable, check **System Settings > General >
+Language & Region > Translation Languages** and download both languages
+if available. On macOS 26.4 or later ZapFast prefers Apple Intelligence
+when available.
+
+On Windows, Linux and older Macs, install
+[TranslateLocally](https://translatelocally.com/) and a language pair first.
+ZapFast looks for `translateLocally.exe` in the `translateLocally` folder in
+Program Files, `translateLocally` in `/usr/bin` or `/usr/local/bin`, or
+`translateLocally.app` in Applications. Choose the pair that matches your
+chat. The local program receives text through a pipe and uses the selected
+model for every incoming message in view. This works best when the other
+people in the chat use one language. ZapFast never downloads models or
+falls back to a translation website.
+
 ## Selecting messages
 
 Choose **Select messages** in the chat's menu (the three dots at the top),

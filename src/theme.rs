@@ -945,6 +945,7 @@ fastframe_icons::icons! {
         Inbox => "inbox",
         Info => lucide "info",
         Keyboard => "keyboard",
+        Languages => "languages",
         Link => "link",
         Lock => lucide "lock",
         LockOpen => "lock-open",

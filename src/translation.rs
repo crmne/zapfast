@@ -1,0 +1,427 @@
+//! Transient, display-only translations. Each conversation owns both its
+//! results and the receiving end of its work, so nothing can land in another
+//! account, a different chat, or a previous choice of language.
+#[cfg(target_os = "macos")]
+mod apple;
+mod local;
+
+use crate::backend::Waker;
+use crate::model::{Content, Message};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+pub(crate) const BATCH: usize = 8;
+const MAX_RESULTS: usize = 128;
+const MAX_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, serde::Deserialize)]
+pub(crate) struct Target {
+    id: String,
+    pub name: String,
+    #[serde(skip)]
+    executable: Option<PathBuf>,
+}
+
+impl Target {
+    pub fn is_pair(&self) -> bool {
+        self.executable.is_some()
+    }
+
+    fn translate(&self, texts: &[String]) -> Option<Vec<Outcome>> {
+        if let Some(exe) = &self.executable {
+            return local::translate(exe, &self.id, texts);
+        }
+        #[cfg(target_os = "macos")]
+        return apple::translate(&self.id, texts);
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+}
+
+fn targets() -> Vec<Target> {
+    #[cfg(target_os = "macos")]
+    if let Some(targets) = apple::targets() {
+        return targets;
+    }
+    local::targets()
+}
+
+// Discovery and translation are occasional, bounded jobs. There is no
+// background scan or timer, and only the active view asks for another batch.
+fn run<T: Send + 'static>(wake: &Waker, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    let waker = wake.clone();
+    if std::thread::Builder::new()
+        .name("translation".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+            waker.wake();
+        })
+        .is_err()
+    {
+        wake.wake();
+    }
+    rx
+}
+
+#[derive(Default)]
+pub(crate) struct Languages {
+    pub choices: Vec<Target>,
+    loading: Option<Receiver<Vec<Target>>>,
+}
+
+impl Languages {
+    pub fn refresh(&mut self, waker: &Waker) {
+        if self.loading.is_none() {
+            self.choices.clear();
+            self.loading = Some(run(waker, targets));
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn poll(&mut self) {
+        if let Some(rx) = &self.loading {
+            match rx.try_recv() {
+                Ok(choices) => self.choices = choices,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.choices.clear(),
+            }
+            self.loading = None;
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub(crate) enum Outcome {
+    Translated { text: String },
+    Same,
+    Unclear,
+    Missing,
+    Failed,
+}
+
+/// Keep the exact version for matching. Only the reader-visible text, with
+/// formatting removed and mentions resolved, is passed to the translator.
+pub(crate) struct Input {
+    source: Source,
+    plain: String,
+}
+
+struct Source {
+    id: String,
+    body: String,
+}
+
+impl Source {
+    fn matches(&self, message: &Message) -> bool {
+        self.id == message.id && body(message) == Some(self.body.as_str())
+    }
+}
+
+pub(crate) fn body(message: &Message) -> Option<&str> {
+    if let Content::Text { text, .. } = &message.content
+        && text.len() <= MAX_BYTES
+        && text.contains(char::is_alphabetic)
+    {
+        return Some(text);
+    }
+    None
+}
+
+pub(crate) struct Row {
+    source: Source,
+    pub outcome: Outcome,
+    pub original: bool,
+    pub manual: bool,
+}
+
+impl Row {
+    pub fn silent(&self) -> bool {
+        !self.manual && matches!(self.outcome, Outcome::Same | Outcome::Unclear)
+    }
+
+    pub fn shown(&self) -> Option<&str> {
+        match &self.outcome {
+            Outcome::Translated { text } if !self.original => Some(text),
+            _ => None,
+        }
+    }
+}
+
+struct Batch {
+    sources: Vec<Source>,
+    manual: bool,
+    results: Receiver<Option<Vec<Outcome>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Translations {
+    pub automatic: Option<Target>,
+    rows: VecDeque<Row>,
+    batch: Option<Batch>,
+}
+
+impl Translations {
+    pub fn row(&self, message: &Message) -> Option<&Row> {
+        self.rows
+            .iter()
+            .rev()
+            .find(|row| row.source.matches(message))
+    }
+
+    pub fn pending(&self, message: &Message) -> bool {
+        self.batch.as_ref().is_some_and(|batch| {
+            batch.manual && batch.sources.iter().any(|source| source.matches(message))
+        })
+    }
+
+    pub fn needs(&self, message: &Message) -> bool {
+        self.batch.is_none()
+            && self.automatic.as_ref().is_some_and(|target| {
+                (!target.is_pair() || !message.from_me)
+                    && body(message).is_some()
+                    && self.row(message).is_none()
+            })
+    }
+
+    pub fn toggle(&mut self, id: &str) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.source.id == id) {
+            row.original = !row.original;
+        }
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        self.rows.retain(|row| row.source.id != id);
+    }
+
+    pub fn set_target(&mut self, automatic: Option<Target>) {
+        *self = Self {
+            automatic,
+            ..Self::default()
+        };
+    }
+
+    pub fn input(
+        &self,
+        message: &Message,
+        manual: bool,
+        plain: impl FnOnce() -> String,
+    ) -> Option<Input> {
+        if !manual && !self.needs(message) {
+            return None;
+        }
+        let source = Source {
+            id: message.id.clone(),
+            body: body(message)?.to_owned(),
+        };
+        Some(Input {
+            source,
+            plain: plain(),
+        })
+    }
+
+    pub fn start(&mut self, inputs: Vec<Input>, once: Option<Target>, waker: &Waker) {
+        let manual = once.is_some();
+        let Some(target) = once.or_else(|| self.automatic.clone()) else {
+            return;
+        };
+        if inputs.is_empty() {
+            return;
+        }
+        let (sources, texts): (Vec<_>, Vec<_>) = inputs
+            .into_iter()
+            .map(|input| (input.source, input.plain))
+            .unzip();
+        for source in &sources {
+            self.forget(&source.id);
+        }
+        self.batch = Some(Batch {
+            sources,
+            manual,
+            results: run(waker, move || target.translate(&texts)),
+        });
+    }
+
+    pub fn poll(&mut self, messages: &[Message]) {
+        let Some(batch) = &self.batch else { return };
+        let results = match batch.results.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => None,
+            Ok(results) => results.filter(|rows| rows.len() == batch.sources.len()),
+        };
+        let Some(batch) = self.batch.take() else {
+            return;
+        };
+        let mut results = results.into_iter().flatten();
+        for source in batch.sources {
+            let outcome = results.next().unwrap_or(Outcome::Failed);
+            // An edit, expiry or deletion while the job was running wins.
+            if !messages.iter().any(|message| source.matches(message)) {
+                continue;
+            }
+            let outcome = match outcome {
+                Outcome::Translated { text }
+                    if text.trim().is_empty() || text.len() > MAX_BYTES * 4 =>
+                {
+                    Outcome::Failed
+                }
+                Outcome::Translated { text } if text == source.body => Outcome::Same,
+                other => other,
+            };
+            if self.rows.len() == MAX_RESULTS {
+                self.rows.pop_front();
+            }
+            self.rows.push_back(Row {
+                source,
+                outcome,
+                original: false,
+                manual: batch.manual,
+            });
+        }
+    }
+}
+
+#[cfg(any(test, feature = "demo"))]
+pub(crate) fn sample_targets() -> Vec<Target> {
+    [
+        ("en", "English"),
+        ("fr", "French"),
+        ("de", "German"),
+        ("it", "Italian"),
+        ("pt-PT", "Portuguese (Portugal)"),
+        ("es", "Spanish"),
+    ]
+    .into_iter()
+    .map(|(id, name)| Target {
+        id: id.into(),
+        name: name.into(),
+        executable: None,
+    })
+    .collect()
+}
+
+#[cfg(any(test, feature = "demo"))]
+impl Translations {
+    pub fn sample(&mut self, message: &Message, text: &str) {
+        self.rows.push_back(Row {
+            source: Source {
+                id: message.id.clone(),
+                body: body(message).unwrap().to_owned(),
+            },
+            outcome: Outcome::Translated { text: text.into() },
+            original: false,
+            manual: true,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: &str, body: &str) -> Message {
+        crate::demo::message("sample", id, false, 1, Content::text(body))
+    }
+
+    fn queued(messages: &[Message]) -> (Translations, mpsc::Sender<Option<Vec<Outcome>>>) {
+        let (send, results) = mpsc::channel();
+        let sources = messages
+            .iter()
+            .map(|message| Source {
+                id: message.id.clone(),
+                body: body(message).unwrap().to_owned(),
+            })
+            .collect();
+        let state = Translations {
+            automatic: sample_targets().into_iter().next(),
+            batch: Some(Batch {
+                sources,
+                manual: false,
+                results,
+            }),
+            ..Default::default()
+        };
+        (state, send)
+    }
+
+    #[test]
+    fn translation_ignores_edits_and_deletions_in_flight() {
+        let mut messages = vec![
+            message("a", "Bonjour"),
+            message("b", "Salut"),
+            message("c", "Merci"),
+        ];
+        let (mut state, send) = queued(&messages);
+        messages[0].content = Content::text("Bonsoir");
+        messages.remove(1);
+        send.send(Some(
+            ["Hello", "Hi", "Thanks"]
+                .map(|s| Outcome::Translated { text: s.into() })
+                .into(),
+        ))
+        .ok()
+        .unwrap();
+        state.poll(&messages);
+        assert!(state.needs(&messages[0]));
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.row(&messages[1]).unwrap().shown(), Some("Thanks"));
+        state.toggle("c");
+        assert!(state.row(&messages[1]).unwrap().shown().is_none());
+        assert!(!state.needs(&messages[1]));
+        messages[1].content = Content::text("Merci beaucoup");
+        assert!(state.needs(&messages[1]));
+    }
+
+    #[test]
+    fn changing_languages_discards_the_old_batch_and_stopping_restores_originals() {
+        let messages = [message("a", "Bonjour")];
+        let (mut state, send) = queued(&messages);
+        assert!(!state.needs(&messages[0]));
+        state.set_target(sample_targets().pop());
+        assert!(send.send(Some(vec![Outcome::Same])).is_err());
+        assert!(state.needs(&messages[0]));
+        state.sample(&messages[0], "Hola");
+        state.set_target(None);
+        assert!(state.row(&messages[0]).is_none());
+        assert!(!state.needs(&messages[0]));
+    }
+
+    #[test]
+    fn incomplete_batch_does_not_misattribute_results_or_spin() {
+        let messages = [message("a", "Bonjour"), message("b", "Salut")];
+        let (mut state, send) = queued(&messages);
+        assert!(
+            send.send(Some(vec![Outcome::Translated { text: "Hi".into() }]))
+                .is_ok()
+        );
+        state.poll(&messages);
+        for message in &messages {
+            assert!(matches!(
+                state.row(message).unwrap().outcome,
+                Outcome::Failed
+            ));
+            assert!(!state.needs(message));
+        }
+    }
+
+    #[test]
+    fn only_eligible_visible_text_needs_work() {
+        let mut state = Translations::default();
+        let mut text = message("a", "Bonjour");
+        assert!(!state.needs(&text));
+        state.set_target(sample_targets().pop());
+        assert!(state.needs(&text));
+        assert!(!state.needs(&message("b", "123 🎉")));
+        assert!(!state.needs(&message("c", &"x".repeat(MAX_BYTES + 1))));
+        text.from_me = true;
+        state.automatic.as_mut().unwrap().executable = Some("translateLocally".into());
+        assert!(!state.needs(&text));
+        text.content = Content::DisappearingTimer { seconds: 60 };
+        assert!(body(&text).is_none());
+    }
+}

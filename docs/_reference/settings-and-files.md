@@ -177,7 +177,8 @@ name or description, in the interface language or in English.
   Indonesian, Javanese, Sundanese, Dutch, Polish, Czech, Arabic, and Hebrew are
   available; otherwise English. Auto picks Brazilian Portuguese for a Brazilian
   system and European Portuguese for any other Portuguese one.
-  Message contents, names, and logs are never translated. In Arabic and
+  This setting leaves messages, names and logs unchanged. You can
+  [translate messages](/using-zapfast/#translating-messages) in a chat. In Arabic and
   Hebrew the interface is mirrored to read from the right: the chat list sits
   on the right, rows start with their picture on the right, and back arrows
   point right. Your messages sit on the left. The desktop's own window buttons

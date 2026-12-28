@@ -275,6 +275,7 @@ impl PictureChecker {
 /// Loaded chat history and paging state.
 #[derive(Default)]
 pub struct Conversation {
+    pub(crate) translations: crate::translation::Translations,
     pub messages: Vec<Message>,
     /// Whether the local archive has no earlier messages.
     pub complete: bool,
@@ -3699,6 +3700,9 @@ impl App {
     /// hits and dialogs, and, when it is open, the conversation with its
     /// composer, recording and playback. Keeping a draft is up to the caller.
     fn leave_chat(&mut self, id: &str) {
+        if let Some(conversation) = self.conversations.get_mut(id) {
+            conversation.translations = Default::default();
+        }
         if !self.events_hidden && self.open_chat.as_deref() == Some(id) {
             self.invalidate_composer_undo();
         }
@@ -5983,6 +5987,7 @@ impl App {
                 }
                 if let Some(conversation) = self.conversations.get_mut(&chat) {
                     conversation.messages.retain(|message| message.id != id);
+                    conversation.translations.forget(&id);
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
                     self.end_edit();
@@ -7177,6 +7182,7 @@ impl App {
         {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
             conversation.messages.retain(kept);
+            conversation.translations = Default::default();
             let unloaded_starred = kept_starred
                 && starred.as_ref().is_none_or(|ids| {
                     ids.is_empty() || ids.iter().any(|star| conversation.message(star).is_none())
@@ -11652,7 +11658,43 @@ impl App {
                 }
                 self.backend.send(Command::SetFavorite(chat, favorite));
             }
+            Action::ChooseTranslation(index) => {
+                let Some(Dialog::Translate { chat, message }) = self.dialog.clone() else {
+                    return;
+                };
+                let target = match index {
+                    Some(i) => {
+                        let Some(target) = self.translation_languages.choices.get(i) else {
+                            return;
+                        };
+                        Some(target.clone())
+                    }
+                    None => None,
+                };
+                self.dialog = None;
+                if let Some(id) = message {
+                    if target.is_some() {
+                        self.translate_messages(&chat, &[id], target);
+                    }
+                } else if let Some(conversation) = self.translation_chat(&chat) {
+                    conversation.translations.set_target(target);
+                }
+                ctx.request_repaint();
+            }
+            Action::TranslateVisible { chat, messages } => {
+                self.translate_messages(&chat, &messages, None);
+            }
+            Action::ToggleOriginal { chat, message } => {
+                if let Some(conversation) = self.translation_chat(&chat) {
+                    conversation.translations.toggle(&message);
+                    ctx.request_repaint();
+                }
+            }
             Action::ShowDialog(dialog) => {
+                if matches!(dialog, Dialog::Translate { .. }) {
+                    let waker = self.waker.clone();
+                    self.translation_languages.refresh(&waker);
+                }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
                 if dialog == Dialog::BlockedContacts {
@@ -13331,6 +13373,47 @@ impl App {
         }
     }
 
+    fn translate_messages(
+        &mut self,
+        chat: &str,
+        ids: &[String],
+        once: Option<crate::translation::Target>,
+    ) {
+        if self.translation_chat(chat).is_none() {
+            return;
+        }
+        let conversation = &self.conversations[chat];
+        let inputs = ids
+            .iter()
+            .take(crate::translation::BATCH)
+            .filter_map(|id| {
+                let message = conversation.message(id)?;
+                conversation
+                    .translations
+                    .input(message, once.is_some(), || self.message_text(message))
+            })
+            .collect();
+        let waker = self.waker.clone();
+        if let Some(conversation) = self.conversations.get_mut(chat) {
+            conversation.translations.start(inputs, once, &waker);
+        }
+    }
+
+    fn translation_chat(&mut self, chat: &str) -> Option<&mut Conversation> {
+        if self.window_hidden
+            || self.events_hidden
+            || self.app_lock.is_locked()
+            || !self.chat_view()
+            || self.open_chat.as_deref() != Some(chat)
+            || self
+                .chat(chat)
+                .is_none_or(|chat| chat.locked && !self.locked_folder_open())
+        {
+            return None;
+        }
+        self.conversations.get_mut(chat)
+    }
+
     /// Processes app state shared by windowed and headless modes.
     pub fn background_frame(&mut self, ctx: &egui::Context) {
         // Events are drained before frame_ui observes focus. Losing focus in
@@ -13364,6 +13447,13 @@ impl App {
         // Before this frame's pages: a reader who moved on ends the wait.
         self.end_pending_follow(ctx);
         self.handle_events();
+        let account = self.account_mut();
+        account.translation_languages.poll();
+        if let Some(chat) = &account.open_chat
+            && let Some(conversation) = account.conversations.get_mut(chat)
+        {
+            conversation.translations.poll(&conversation.messages);
+        }
         self.forget_vanished_pictures(Instant::now());
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);

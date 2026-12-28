@@ -798,6 +798,16 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                             }
                             if super::menu::item(
                                 ui,
+                                Some(Icon::Languages),
+                                &crate::i18n::gettext(app.locale, "Auto-translate…"),
+                            ) {
+                                app.actions.push(Action::ShowDialog(Dialog::Translate {
+                                    chat: chat.id.clone(),
+                                    message: None,
+                                }));
+                            }
+                            if super::menu::item(
+                                ui,
                                 Some(if chat.pinned { Icon::PinOff } else { Icon::Pin }),
                                 pin_label.as_ref(),
                             ) {
@@ -3003,6 +3013,7 @@ struct View<'a> {
     account_receipts_off: bool,
     poll_voting: &'a HashSet<(ChatId, String)>,
     interactive_pending: &'a HashSet<(ChatId, String)>,
+    translations: Option<&'a crate::translation::Translations>,
     /// Whether this chat is selecting whole messages.
     selecting: bool,
     anchor: Option<&'a str>,
@@ -3506,6 +3517,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         account_receipts_off: app.account_receipts_off,
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
+        translations: Some(&conversation.translations),
         selecting: app
             .selection
             .as_ref()
@@ -3780,6 +3792,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let key_start = time - f64::from(ui.input(|input| input.stable_dt.min(0.1)));
     let mut pinned = false;
     let mut visible_day = None;
+    let mut translate = Vec::new();
     // A pending stick-to-bottom adjustment may already have changed the stored
     // offset since the last paint. Start a text drag at the offset the user saw,
     // and let edge scrolling move it instead of snapping away from the pointer.
@@ -4480,9 +4493,10 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 | Content::Document { caption, .. } => caption.as_ref(),
                                 _ => None,
                             };
-                            let text = text.map_or_else(String::new, |text| {
-                                markup::plain(text, &mentions_of(&view, message))
-                            });
+                            let text = conversation.translations.row(message).and_then(|row| row.shown())
+                                .map(str::to_owned).unwrap_or_else(|| text.map_or_else(String::new, |text| {
+                                    markup::plain(text, &mentions_of(&view, message))
+                                }));
                             // An album row reads as its bubble draws it: the
                             // items, every member's quote and reactions, and the
                             // footer of its last member.
@@ -4604,10 +4618,14 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 ),
                             );
                         });
-                        if visible_day.is_none()
-                            && before + measured > viewport.top()
-                            && before < viewport.bottom()
+                        let visible = before + measured > viewport.top() && before < viewport.bottom();
+                        if visible && ui.is_visible()
+                            && translate.len() < crate::translation::BATCH
+                            && conversation.translations.needs(message)
                         {
+                            translate.push(message.id.clone());
+                        }
+                        if visible_day.is_none() && visible {
                             visible_day = Some((message.timestamp, day_separator_top));
                         }
                         if before + height <= viewport.top() {
@@ -5047,6 +5065,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         actions.push(Action::LoadOlder {
             chat: chat.id.clone(),
             explicit,
+        });
+    }
+    if !translate.is_empty() {
+        actions.push(Action::TranslateVisible {
+            chat: chat.id.clone(),
+            messages: translate,
         });
     }
     app.actions.extend(actions);
@@ -8481,6 +8505,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Select"),
         gettext(locale, "Copy link"),
         gettext(locale, "Copy text"),
+        gettext(locale, "Translate…"),
         gettext(locale, "Edit"),
         gettext(locale, "Delete for everyone"),
         gettext(locale, "Delete for me"),
@@ -8547,6 +8572,7 @@ pub(crate) fn list_menu(
         connected: app.link.is_connected(),
         poll_voting: &app.poll_voting,
         interactive_pending: &app.interactive_sending,
+        translations: None,
         // Nothing scrolls, highlights, or selects in a list row.
         anchor: None,
         open_menu: None,
@@ -9017,6 +9043,20 @@ fn context_menu(
         actions.push(Action::CopyText(
             selected.unwrap_or_else(|| markup::source(&text, &mentions)),
         ));
+    }
+    if origin == MenuOrigin::Chat
+        && crate::translation::body(message).is_some()
+        && widgets::menu_item(
+            ui,
+            &palette,
+            Some(Icon::Languages),
+            &crate::i18n::gettext(view.locale, "Translate…"),
+        )
+    {
+        actions.push(Action::ShowDialog(Dialog::Translate {
+            chat: chat.clone(),
+            message: Some(message.id.clone()),
+        }));
     }
     let age = view.now - message.timestamp;
     let editable = message.from_me && message.content.editable_text().is_some();
@@ -9777,6 +9817,47 @@ fn shared_contact_details(vcard: &str, fallback_name: &str) -> Option<SharedCont
     })
 }
 
+/// Keep the original links and mentions actionable only in the original text.
+/// Where there is room, the time shares the line with the translation link.
+fn translation_status(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    row: Option<&crate::translation::Row>,
+    reserve: f32,
+    actions: &mut Vec<Action>,
+) -> Option<Rect> {
+    use crate::i18n::gettext;
+    use crate::translation::Outcome;
+    let locale = view.locale;
+    let note = match row.map(|row| &row.outcome) {
+        Some(Outcome::Translated { .. }) => {
+            let label = if row.is_some_and(|row| row.original) {
+                gettext(locale, "Show translation")
+            } else {
+                gettext(locale, "Show original")
+            };
+            let link = theme::link(ui, label, theme::medium(12.0), view.palette.link);
+            if link.clicked() {
+                actions.push(Action::ToggleOriginal {
+                    chat: message.chat.clone(),
+                    message: message.id.clone(),
+                });
+            }
+            let right = ui.min_rect().right();
+            return (link.rect.right() + 8.0 + reserve <= right)
+                .then(|| Rect::from_x_y_ranges(right - reserve..=right, link.rect.y_range()));
+        }
+        Some(Outcome::Same) => gettext(locale, "Already in this language"),
+        Some(Outcome::Unclear) => gettext(locale, "Couldn’t detect the language"),
+        Some(Outcome::Missing) => gettext(locale, "Language pair unavailable on this Mac"),
+        Some(Outcome::Failed) => gettext(locale, "Translation unavailable"),
+        None => gettext(locale, "Translating…"),
+    };
+    theme::subtle(ui, &view.palette, &note);
+    None
+}
+
 /// Draws a message body and returns optional footer space on its last line.
 fn content(
     ui: &mut egui::Ui,
@@ -9865,7 +9946,31 @@ fn content(
                 preview_card(ui, view, message, preview, width, actions);
             }
             let span = (message.quoted.is_some() || preview.is_some()).then_some(width);
-            rich_body(ui, view, message, text, width, Some(reserve), span, actions)
+            let row = view
+                .translations
+                .and_then(|t| t.row(message))
+                .filter(|row| !row.silent());
+            if row.is_none() && !view.translations.is_some_and(|t| t.pending(message)) {
+                return rich_body(ui, view, message, text, width, Some(reserve), span, actions);
+            }
+            if let Some(translated) = row.and_then(|row| row.shown()) {
+                ui.scope(|ui| {
+                    ui.set_max_width(width);
+                    ui.add(
+                        crate::bidi::label_widget(
+                            ui,
+                            egui::RichText::new(translated)
+                                .font(theme::regular(BODY_SIZE))
+                                .color(view.palette.text),
+                            egui::TextWrapMode::Wrap,
+                        )
+                        .selectable(true),
+                    );
+                });
+            } else {
+                rich_body(ui, view, message, text, width, None, span, actions);
+            }
+            translation_status(ui, view, message, row, reserve, actions)
         }
         Content::Image {
             caption,
@@ -16644,6 +16749,7 @@ END:VCARD"
             connected,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
+            translations: None,
             anchor: None,
             open_menu: None,
             reaction: None,
@@ -17575,14 +17681,14 @@ mod reaction_tests {
             assert!(measured.contains(label), "menu width leaves out {label}");
         }
         // The fixtures reach every entry a list row's menu can show. A private
-        // reply starts from the group on screen, and Copy link only appears
-        // when right-clicking a link inside a chat bubble.
+        // reply starts from the group on screen. Copy link and Translate
+        // both require a bubble inside the conversation.
         let undrawn: Vec<&str> = measured
             .iter()
             .map(String::as_str)
             .filter(|label| !labels.iter().any(|drawn| drawn == label))
             .collect();
-        assert_eq!(undrawn, ["Reply privately", "Copy link"]);
+        assert_eq!(undrawn, ["Reply privately", "Copy link", "Translate…"]);
         // Hover texts are not in the accessibility tree (React with any
         // emoji is, as its button's name).
         labels.extend(["React with any emoji".into(), "Remove your reaction".into()]);
@@ -17667,6 +17773,7 @@ mod reaction_tests {
             connected: false,
             poll_voting: &app.poll_voting,
             interactive_pending: &app.interactive_sending,
+            translations: None,
             anchor: None,
             open_menu,
             reaction: None,

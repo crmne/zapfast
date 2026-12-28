@@ -52,7 +52,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     380.0
                 }
                 Dialog::ConfirmClearChat(_) | Dialog::ConfirmRemoveContact(_) => 380.0,
-                Dialog::ExportChat { .. } => {
+                Dialog::Translate { .. } | Dialog::ExportChat { .. } => {
                     380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
                 }
                 Dialog::ConfirmBlock { .. } => 380.0,
@@ -116,6 +116,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmDeleteChat(id) => confirm_delete_chat(app, ui, &id),
                 Dialog::ConfirmClearChat(id) => confirm_clear_chat(app, ui, &id),
                 Dialog::ConfirmRemoveContact(id) => confirm_remove_contact(app, ui, &id),
+                Dialog::Translate { chat, message } => {
+                    translation_picker(app, ui, &chat, message.is_some())
+                }
                 Dialog::ExportChat {
                     chat,
                     include_media,
@@ -180,6 +183,87 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if response.should_close() {
         app.actions.push(Action::CloseDialog);
     }
+}
+
+fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool) {
+    use crate::i18n::gettext;
+    let locale = app.locale;
+    let palette = app.palette;
+    let title = if single {
+        gettext(locale, "Translate message")
+    } else {
+        gettext(locale, "Auto-translate chat")
+    };
+    theme::text(ui, title, theme::medium(20.0), palette.text);
+    let languages = &app.account().translation_languages;
+    let current = app
+        .conversations
+        .get(chat)
+        .and_then(|c| c.translations.automatic.as_ref());
+    let mut choice = None;
+    if languages.loading() {
+        theme::spinner(ui, 18.0, palette.accent);
+    } else if let Some(first) = languages.choices.first() {
+        let detail = if first.is_pair() {
+            gettext(
+                locale,
+                "TranslateLocally will process text on this computer using the selected language pair.",
+            )
+        } else {
+            gettext(locale, "Apple translates on this Mac. Choose a language.")
+        };
+        crate::bidi::label(ui, detail);
+        if !single {
+            crate::bidi::label(
+                ui,
+                gettext(
+                    locale,
+                    "Translate messages as you read this chat until you turn this off or quit.",
+                ),
+            );
+        }
+        let height = (ui.ctx().content_rect().height() - 260.0).clamp(70.0, 340.0);
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .id_salt(("translation", chat, single))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, target) in languages.choices.iter().enumerate() {
+                    let active = !single && current.is_some_and(|t| t.name == target.name);
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 30.0],
+                            egui::Button::selectable(active, crate::bidi::atom(&target.name)),
+                        )
+                        .clicked()
+                    {
+                        choice = Some(i);
+                    }
+                }
+            });
+    } else {
+        crate::bidi::label(
+            ui,
+            gettext(
+                locale,
+                "No offline translator found. Install TranslateLocally and a language pair, then try again.",
+            ),
+        );
+    }
+    let can_stop = !single && current.is_some();
+    if let Some(i) = choice {
+        app.actions.push(Action::ChooseTranslation(Some(i)));
+    }
+    ui.horizontal_wrapped(|ui| {
+        if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {
+            app.actions.push(Action::CloseDialog);
+        }
+        if can_stop
+            && theme::pill_button(ui, &palette, &gettext(locale, "Turn off"), false).clicked()
+        {
+            app.actions.push(Action::ChooseTranslation(None));
+        }
+    });
 }
 
 fn interactive_list(app: &mut App, ui: &mut egui::Ui, chat: &str, message: &str, button: usize) {

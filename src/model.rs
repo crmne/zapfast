@@ -3613,6 +3613,11 @@ pub struct MembersReturn {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
+    /// A target for one message, or for this chat while the app runs.
+    Translate {
+        chat: ChatId,
+        message: Option<String>,
+    },
     Shortcuts,
     About,
     ConfirmUnlink,
@@ -3898,6 +3903,16 @@ impl PinDuration {
 /// Actions queued by views and applied after drawing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// An index in the open translation dialog. None disables auto-translation.
+    ChooseTranslation(Option<usize>),
+    TranslateVisible {
+        chat: ChatId,
+        messages: Vec<String>,
+    },
+    ToggleOriginal {
+        chat: ChatId,
+        message: String,
+    },
     FetchBlocklist,
     SetBlocked {
         chat: ChatId,
