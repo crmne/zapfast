@@ -6027,12 +6027,10 @@ impl App {
                         }
                     }
                     if let Some(rows) = self.chat_pins.get_mut(&chat) {
-                        // A clear keeps a starred message, not a star without one.
                         rows.retain(|row| {
-                            row.stored
-                                && starred
-                                    .as_ref()
-                                    .is_some_and(|stars| stars.contains(&row.id))
+                            starred
+                                .as_ref()
+                                .is_some_and(|stars| stars.contains(&row.id))
                         });
                         if rows.is_empty() {
                             self.chat_pins.remove(&chat);
@@ -26328,34 +26326,6 @@ mod tests {
         app.handle_events();
 
         assert!(!app.chat_pins.contains_key(chat), "the pins went with it");
-    }
-
-    #[test]
-    fn a_clear_that_keeps_starred_messages_drops_the_pin_of_a_missing_one() {
-        let mut app = app();
-        let (backend, events) = Backend::detached();
-        app.backend = backend;
-        let chat = "1@s.whatsapp.net";
-        app.chats.push(Chat::new(chat.into(), "Fixture".into()));
-        let mut missing = pinned_row(chat, "missing");
-        missing.stored = false;
-        app.chat_pins
-            .insert(chat.into(), vec![missing, pinned_row(chat, "m1")]);
-        app.stars.insert(
-            chat.into(),
-            HashSet::from(["missing".to_owned(), "m1".to_owned()]),
-        );
-        events
-            .send(Event::ChatCleared {
-                chat: chat.into(),
-                through: 100,
-                delete_starred: false,
-                kept_starred: true,
-            })
-            .unwrap();
-        app.handle_events();
-        let left: Vec<&str> = app.chat_pins[chat].iter().map(|row| &*row.id).collect();
-        assert_eq!(left, ["m1"]);
     }
 
     #[test]

@@ -2839,13 +2839,11 @@ impl Worker {
                 log::warn!("could not list a revoked message's cached files: {error}");
                 Vec::new()
             });
-        let revoked = matches!(
-            self.archive.set_content(chat, id, &Content::Revoked, false),
-            Ok(true)
-        );
+        let stored = self.archive.set_content(chat, id, &Content::Revoked, false);
+        let revoked = matches!(stored, Ok(true));
         if revoked {
             self.drop_cached_media(&files);
-        } else {
+        } else if stored.is_ok() {
             // Its pin can be here without it, or still come. Nobody can pin it
             // again, so it ends for good.
             match self.archive.unpin(chat, id, i64::MAX) {
@@ -2934,6 +2932,7 @@ impl Worker {
                             delete_starred: true,
                             kept_starred: false,
                         });
+                        self.emit_pins(chat);
                         self.emit_chat(chat);
                         // The older pictures, documents and links went with
                         // the deletion; a full removal closes the panel
@@ -2975,6 +2974,8 @@ impl Worker {
                         delete_starred,
                         kept_starred: removed.kept_starred,
                     });
+                    // The window drops them all; the archive knows which stay.
+                    self.emit_pins(chat);
                     self.emit_chat(chat);
                     self.emit(Event::ChatSharedChanged(chat.to_owned()));
                 }
@@ -4483,6 +4484,7 @@ impl Worker {
             .archive
             .group_messages_received_by(&format!("{lid}@lid"))
             .unwrap_or_default();
+        let had_pins = self.has_pins(&format!("{pn}@s.whatsapp.net"));
         let changed = match self.archive.put_lid(lid, pn) {
             Ok(changed) => changed,
             Err(error) => {
@@ -4515,8 +4517,9 @@ impl Worker {
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
         }
-        // A pin can have waited for a message that was filed under the other id.
-        if changed && self.has_pins(&chat) {
+        // The other id's chat can hold the message a pin was waiting for, or a
+        // later unpin.
+        if had_pins || self.has_pins(&chat) {
             self.emit_pins(&chat);
         }
         if statuses_moved {
@@ -27151,20 +27154,33 @@ mod receipt_tests {
         }
     }
 
+    /// The archive moves pins with the chat; the line follows, both for a
+    /// message a pin was waiting for and for a later unpin.
     #[test]
-    fn a_pin_gets_its_words_when_the_message_moves_from_a_privacy_id() {
-        let (mut worker, events, _, _) = worker();
-        for chat in [PEER, PEER_LID] {
-            worker.archive.ensure_chat(chat, "Fixture").unwrap();
+    fn learning_a_privacy_id_refreshes_the_pins_of_the_phone_number_chat() {
+        for unpinned in [false, true] {
+            let (mut worker, events, _, _) = worker();
+            for chat in [PEER, PEER_LID] {
+                worker.archive.ensure_chat(chat, "Fixture").unwrap();
+            }
+            worker.archive.pin(PEER, "target", 200, i64::MAX).unwrap();
+            if unpinned {
+                worker.archive.unpin(PEER_LID, "target", 300).unwrap();
+            } else {
+                let original = Message {
+                    chat: PEER_LID.into(),
+                    ..own_message("target", 100)
+                };
+                worker.archive.insert_message(&original, None).unwrap();
+            }
+            worker.learn_lid("167650256810092", "4917663430455");
+            let expected = if unpinned {
+                Vec::new()
+            } else {
+                vec![("target".to_owned(), true)]
+            };
+            assert_eq!(last_pins(&events), Some(expected), "unpinned: {unpinned}");
         }
-        worker.archive.pin(PEER, "target", 200, i64::MAX).unwrap();
-        let original = Message {
-            chat: PEER_LID.into(),
-            ..own_message("target", 100)
-        };
-        worker.archive.insert_message(&original, None).unwrap();
-        worker.learn_lid("167650256810092", "4917663430455");
-        assert_eq!(last_pins(&events), Some(vec![("target".to_owned(), true)]));
     }
 
     #[test]
@@ -34479,6 +34495,37 @@ mod chat_removal_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::ChatCleared { chat, .. } if chat == CHAT))
         );
+    }
+
+    /// The window drops the pins of a cleared chat, so the ones made since are
+    /// handed over again, also of a message that is not stored here.
+    #[tokio::test]
+    async fn a_clear_keeps_the_pins_made_after_it() {
+        for deleted in [false, true] {
+            let (mut worker, events, _, _) = receipt_tests::worker();
+            worker.apply_history(history(CHAT, &[100, 300]), true);
+            let expires = crate::util::now() + 60;
+            for (id, at) in [("m100", 110), ("gone", 150), ("m300", 310), ("late", 320)] {
+                worker.archive.pin(CHAT, id, at, expires).unwrap();
+            }
+            if deleted {
+                worker.remove_chat(CHAT, 200, false);
+            } else {
+                assert!(worker.empty_chat(CHAT, 200, false, false));
+            }
+            let events: Vec<Event> = events.try_iter().collect();
+            let cleared = events
+                .iter()
+                .position(|event| matches!(event, Event::ChatCleared { .. }))
+                .expect("cleared");
+            let pins = events[cleared..].iter().find_map(|event| match event {
+                Event::Pins { items, .. } => Some(items),
+                _ => None,
+            });
+            let ids: Option<Vec<&str>> =
+                pins.map(|items| items.iter().map(|item| item.id.as_str()).collect());
+            assert_eq!(ids, Some(vec!["late", "m300"]), "deleted: {deleted}");
+        }
     }
 
     #[tokio::test]

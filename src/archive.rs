@@ -2858,15 +2858,12 @@ impl Archive {
                 "m.chat = ?1 AND m.timestamp <= ?2"
             };
             let mut media = self.cached_media(filter, params![chat, through])?;
-            // With nothing newer than the clear, a pin whose message never got
-            // here goes too.
             self.connection.execute(
                 &format!(
-                    "DELETE FROM message_pins WHERE chat = ?1 AND
-                     (id IN (SELECT m.id FROM messages m WHERE {filter})
-                      OR (?3 AND id NOT IN (SELECT id FROM messages WHERE chat = ?1)))"
+                    "DELETE FROM message_pins WHERE chat = ?1 AND id IN
+                     (SELECT m.id FROM messages m WHERE {filter})"
                 ),
-                params![chat, through, !newer],
+                params![chat, through],
             )?;
             if !keep_starred {
                 self.connection.execute(
@@ -4802,9 +4799,6 @@ pub(crate) mod tests {
                 archive
                     .insert_message(&message(chat, "new", 300, false), None)
                     .unwrap();
-            } else {
-                // The clear ends at the last message, and this came later.
-                archive.pin(chat, "missing-too", 250, 9_000).unwrap();
             }
             assert!(!archive.pinned_ids(chat, 400).unwrap().is_empty());
             archive.clear_chat_through(chat, 200, false).unwrap();
