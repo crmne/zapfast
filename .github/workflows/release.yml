@@ -118,7 +118,7 @@ jobs:
           ruby-version: '4.0'
       - name: Install native-packages
         if: runner.os == 'Windows'
-        run: gem install native-packages --version 0.17.0 --no-document
+        run: gem install native-packages --version 0.18.0 --no-document
       - name: Sign in to Azure for code signing
         if: runner.os == 'Windows' && vars.AZURE_SIGNING_PROFILE != ''
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -180,7 +180,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\windows-packages\packages\$packageTarget\msi\*.msi" dist\
           Remove-Item -Recurse $payload
       - name: Attest release packages
-        uses: crmne/native-packages/.github/actions/attest@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
+        uses: crmne/native-packages/.github/actions/attest@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
         with:
           subject-path: |
             dist/*.tar.gz
@@ -240,7 +240,7 @@ jobs:
         with:
           ruby-version: '4.0'
       - name: Install native packaging
-        run: gem install native-packages --version 0.17.0 --no-document
+        run: gem install native-packages --version 0.18.0 --no-document
 
       - name: App bundle
         run: |
@@ -260,7 +260,7 @@ jobs:
         run: bash packaging/macos/verify.sh "dist/zapfast-${GITHUB_REF_NAME}-macos-universal.dmg"
 
       - name: Attest macOS package
-        uses: crmne/native-packages/.github/actions/attest@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
+        uses: crmne/native-packages/.github/actions/attest@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
         with:
           subject-path: dist/*.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -300,7 +300,7 @@ jobs:
           cache: false
           upload-artifact: false
       - name: Attest Flatpak bundle
-        uses: crmne/native-packages/.github/actions/attest@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
+        uses: crmne/native-packages/.github/actions/attest@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
         with:
           subject-path: "*.flatpak"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -328,7 +328,7 @@ jobs:
         with:
           ruby-version: '4.0'
       - name: Sign update manifest
-        uses: crmne/native-packages/.github/actions/sign-release@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
+        uses: crmne/native-packages/.github/actions/sign-release@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
         with:
           directory: dist
           public-key: assets/update-public-key.hex

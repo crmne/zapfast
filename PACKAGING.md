@@ -12,7 +12,7 @@ configuration from the matching tag to rebuild an older FastsApp release.
 Existing release files keep their original names.
 
 ```sh
-gem install native-packages --version 0.17.0
+gem install native-packages --version 0.18.0
 native-packages validate
 native-packages doctor --target linux-amd64 --target linux-arm64
 native-packages build --release v1.2.3 --target linux-amd64 --target linux-arm64
@@ -90,6 +90,7 @@ Takt uses; the Takt session that set up the repositories sets them from
 
 - `NATIVE_PACKAGES_GPG_KEY`: the repositories' OpenPGP secret key,
   ASCII-armoured (`NATIVE_PACKAGES_GPG_PASSPHRASE` too if it has a passphrase).
+  It also signs each RPM file as it is built.
 - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: an R2 API token with Object
   Read & Write on the `pkgs` bucket alone.
 

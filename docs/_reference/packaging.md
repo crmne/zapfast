@@ -6,7 +6,7 @@ nav_order: 20
 
 ZapFast keeps release asset definitions, nFPM configuration and native AUR
 templates in `native-packages.yaml` and `packaging/`. Common automation comes from the pinned
-[native-packages](https://github.com/crmne/native-packages) gem, installed with `gem install native-packages --version 0.17.0`.
+[native-packages](https://github.com/crmne/native-packages) gem, installed with `gem install native-packages --version 0.18.0`.
 
 Stable releases build the existing Linux, macOS and Windows artifacts first.
 The shared packaging workflow then verifies published checksums and attaches
