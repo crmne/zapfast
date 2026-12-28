@@ -1290,6 +1290,11 @@ does not read or change those. Open **Labels** in any chat's right-click menu
 and choose **Manage labels…** to make one, with a name and one of the offered
 colours. ZapFast keeps up to twenty.
 
+Press `Ctrl+Shift+T` (`Command+Shift+T` on macOS) to open **Labels** for the
+current chat. Use the up and down arrows to choose a label and press Enter to
+add or remove it. Escape closes the menu without changing any labels. If you
+have no labels yet, press Enter to open **Manage labels…**.
+
 A chat can wear several labels at once. The **Labels** submenu of a chat's
 right-click menu lists them, with a checkmark beside the ones the chat wears;
 click one to add or remove it. Deleting a label takes it off every chat and

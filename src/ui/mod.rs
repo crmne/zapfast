@@ -95,6 +95,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 || app.group_name_edit.is_some()
                 || app.group_description_edit.is_some()))
         && !egui::Popup::is_any_open(ctx);
+    if main_navigation && app.current_chat().is_some() && ctx.input_mut(keys::take_label_shortcut) {
+        app.open_label_menu = app.open_chat.clone();
+    }
     focus::begin(ctx, main_navigation);
     // The open chat's composer records its rect again below, if there is one.
     ctx.data_mut(|data| data.remove::<egui::Rect>(composer_rect_id()));
@@ -136,6 +139,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         None => main_view(app, ui, list_only),
     }
     slide_shield(ctx, narrow, slide.is_some());
+    // A hidden header must not leave the shortcut queued for a later frame.
+    app.open_label_menu = None;
     focus::finish(ctx, main_navigation);
     update::show(app, ctx);
     picker::show(app, ctx);

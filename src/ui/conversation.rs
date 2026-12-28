@@ -747,9 +747,28 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     if app.open_header_menu.as_deref() == Some(chat.id.as_str()) {
                         egui::Popup::open_id(ui.ctx(), more.id.with("popup"));
                     }
+                    // Anchor the shortcut at More even when the sidebar is hidden.
+                    // A change of chat or account must not retarget an open menu.
+                    let labels = more.id.with(("labels", &app.account().id, &chat.id));
+                    let ctx = ui.ctx();
+                    if app.open_label_menu.as_deref() == Some(chat.id.as_str()) {
+                        fastframe_ui::Menu::open_from_keyboard_at(
+                            ctx,
+                            labels,
+                            more.rect.left_bottom(),
+                        );
+                    }
+                    let labeling = egui::Popup::is_id_open(ctx, labels);
                     fastframe_ui::Menu::new()
-                        .id(more.id.with("popup"))
+                        .id(if labeling {
+                            labels
+                        } else {
+                            more.id.with("popup")
+                        })
                         .show(&more, |ui| {
+                            if labeling {
+                                return super::labels::chat_items(app, ui, chat);
+                            }
                             if folded {
                                 if super::menu::item(ui, Some(Icon::Search), search_label.as_ref())
                                 {

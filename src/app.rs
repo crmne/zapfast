@@ -849,6 +849,8 @@ pub struct App {
     /// Demo/test: keep the open chat's header menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_header_menu: Option<ChatId>,
+    /// Open the active chat's label menu from the keyboard this frame.
+    pub open_label_menu: Option<ChatId>,
     /// Demo/test: keep the call screen's microphone or camera menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_call_device_menu: Option<crate::calls::DeviceKind>,
@@ -2094,6 +2096,7 @@ impl App {
             open_chat_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_header_menu: None,
+            open_label_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_call_device_menu: None,
             #[cfg(any(test, feature = "demo"))]
