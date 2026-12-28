@@ -1590,6 +1590,7 @@ pub async fn run(
     };
     worker.load_state();
     worker.backfill();
+    worker.backfill_album_children();
     worker.backfill_group_invites();
     worker.backfill_wrapped_stickers();
     worker.backfill_extended_polls();
@@ -2442,6 +2443,8 @@ struct AlbumCleanup {
     activity: Option<i64>,
     #[serde(default)]
     mark_failed: bool,
+    #[serde(default)]
+    dispatched: bool,
 }
 
 enum AlbumRowDiscard {
@@ -3582,16 +3585,17 @@ impl Worker {
             .ok()
             .flatten()
             .filter(|about| !about.is_empty());
-        self.load_pending_album_cleanup();
         if let Ok(lids) = self.archive.lids() {
             self.lid_to_pn = lids.into_iter().collect();
         }
+        self.load_pending_album_cleanup();
         if let Ok(contacts) = self.archive.contacts() {
             self.contacts = contacts
                 .into_iter()
                 .map(|contact| (contact.id.clone(), contact))
                 .collect();
         }
+        self.recover_dispatched_album_jobs();
         self.retry_pending_album_cleanup();
         self.retry_confirmed_message_removals();
         if self.me_pn.is_some() || self.me_lid.is_some() {
@@ -3770,10 +3774,25 @@ impl Worker {
     }
 
     fn backfill(&mut self) {
-        const VERSION: &str = "5";
+        const VERSION: &str = "4";
         if self.archive.meta("derived").ok().flatten().as_deref() == Some(VERSION) {
             return;
         }
+        self.rederive_archive("derived", VERSION);
+    }
+
+    /// Re-derives archived rows once with the classifier that unwraps wrapped
+    /// album-child messages, without changing the merge-base `derived` marker
+    /// that older builds use to skip their own backfill.
+    fn backfill_album_children(&mut self) {
+        const KEY: &str = "album_children";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+            return;
+        }
+        self.rederive_archive(KEY, "1");
+    }
+
+    fn rederive_archive(&mut self, meta_key: &str, meta_value: &str) {
         let rows = match self.archive.rows_with_raw() {
             Ok(rows) => rows,
             Err(error) => {
@@ -3830,7 +3849,7 @@ impl Worker {
         if failed {
             log::warn!("could not re-derive every archived message; will retry on startup");
         } else {
-            let _ = self.archive.set_meta("derived", VERSION);
+            let _ = self.archive.set_meta(meta_key, meta_value);
         }
         if updated > 0 {
             log::info!(
@@ -11139,6 +11158,7 @@ impl Worker {
                 // A row filed before its upload may have moved to the chat's
                 // phone number since.
                 let chat = self.canonical_str(&chat);
+                self.settle_album_journal_entry(&id);
                 let status = match &error {
                     Some(_) => Delivery::Failed,
                     None => Delivery::Sent,
@@ -12354,6 +12374,7 @@ impl Worker {
                             id: item.row.id.clone(),
                             activity: Some(activity),
                             mark_failed: false,
+                            dispatched: false,
                         })
                         .collect();
                     let staging_ids: Vec<String> =
@@ -12400,8 +12421,16 @@ impl Worker {
                         continue;
                     }
                     let before_cleanup = self.pending_album_cleanup.clone();
-                    self.pending_album_cleanup
-                        .retain(|entry| !staging.contains(entry));
+                    for entry in &mut self.pending_album_cleanup {
+                        if !entry.mark_failed
+                            && !entry.dispatched
+                            && staging
+                                .iter()
+                                .any(|staged| staged.chat == entry.chat && staged.id == entry.id)
+                        {
+                            entry.dispatched = true;
+                        }
+                    }
                     if !self.write_pending_album_cleanup() {
                         self.pending_album_cleanup = before_cleanup;
                         self.pending_album_cleanup_unsaved = false;
@@ -12472,6 +12501,7 @@ impl Worker {
                             id: id.clone(),
                             activity,
                             mark_failed: false,
+                            dispatched: false,
                         });
                     }
                 }
@@ -12617,6 +12647,9 @@ impl Worker {
                         false
                     }
                 }
+            } else if entry.dispatched {
+                remaining.push(entry);
+                continue;
             } else {
                 let outcome = self.discard_unsent_album_row(&canonical, &entry.id, entry.activity);
                 match outcome {
@@ -12646,6 +12679,65 @@ impl Worker {
         }
     }
 
+    /// Removes a dispatched album child from the journal once its send result
+    /// is known, so the journal only retains unfinished album commitments.
+    fn settle_album_journal_entry(&mut self, id: &str) {
+        let before = self.pending_album_cleanup.len();
+        self.pending_album_cleanup
+            .retain(|entry| entry.mark_failed || entry.id != id);
+        if self.pending_album_cleanup.len() != before {
+            self.write_pending_album_cleanup();
+        }
+    }
+
+    /// On startup, reconciles album children whose jobs left with the previous
+    /// process running. Never-dispatched staging is still cleaned by the retry
+    /// pass; dispatched Pending rows are marked Failed rather than resent or
+    /// deleted blindly.
+    fn recover_dispatched_album_jobs(&mut self) {
+        if !self.pending_album_cleanup_loaded || self.pending_album_cleanup.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_album_cleanup);
+        let mut remaining = Vec::new();
+        let mut changed = false;
+        for mut entry in pending {
+            if entry.mark_failed || !entry.dispatched {
+                remaining.push(entry);
+                continue;
+            }
+            let canonical = self.canonical_str(&entry.chat);
+            match self.archive.message(&canonical, &entry.id) {
+                Ok(Some(row)) if row.status == Delivery::Pending => match self.archive.set_status(
+                    &canonical,
+                    &entry.id,
+                    Delivery::Failed,
+                    crate::util::now(),
+                ) {
+                    Ok(_) => {
+                        self.emit_message(&canonical, &entry.id);
+                        changed = true;
+                    }
+                    Err(_) => {
+                        entry.chat = canonical;
+                        entry.dispatched = false;
+                        entry.mark_failed = true;
+                        remaining.push(entry);
+                        changed = true;
+                    }
+                },
+                Ok(_) => {
+                    changed = true;
+                }
+                Err(_) => remaining.push(entry),
+            }
+        }
+        self.pending_album_cleanup = remaining;
+        if changed {
+            self.write_pending_album_cleanup();
+        }
+    }
+
     /// Persists a dropped forward's failed state, journaling it for retry if
     /// the archive write fails so it cannot stay Pending without an owner.
     fn persist_forward_failure(&mut self, chat: &str, id: &str) {
@@ -12669,6 +12761,7 @@ impl Worker {
             id: id.to_owned(),
             activity: None,
             mark_failed: true,
+            dispatched: false,
         });
         self.write_pending_album_cleanup();
     }
@@ -12699,6 +12792,7 @@ impl Worker {
         for (id, job) in dropped {
             self.awaiting_ack.remove(&id);
             let chat = self.canonical_str(&job.chat);
+            self.settle_album_journal_entry(&id);
             self.persist_forward_failure(&chat, &id);
             self.emit_message(&chat, &id);
             chats.insert(chat);
@@ -12780,6 +12874,7 @@ impl Worker {
             }
             // Never sent, so never acked.
             self.awaiting_ack.remove(&id);
+            self.settle_album_journal_entry(&id);
             self.persist_forward_failure(&chat, &id);
             self.emit_message(&chat, &id);
             self.emit_chat(&chat);
@@ -12825,6 +12920,7 @@ impl Worker {
         let mut chats = HashSet::new();
         for (chat, id) in &messages {
             let chat = self.canonical_str(chat);
+            self.settle_album_journal_entry(id);
             self.persist_forward_failure(&chat, id);
             self.emit_message(&chat, id);
             chats.insert(chat);
@@ -14436,7 +14532,9 @@ impl Worker {
             }
             let remaining = MAX_PAGE_ALBUM_EXPANSION.saturating_sub(expanded);
             if remaining == 0 {
-                *messages = original;
+                if start.is_some() || end.is_some() {
+                    *messages = original;
+                }
                 return;
             }
             if let Some((_, start_id)) = start {
@@ -20349,17 +20447,22 @@ mod tests {
         worker.archive.set_meta("derived", "4").unwrap();
 
         crate::archive::tests::set_derived_update_failure(&worker.archive, true);
-        worker.backfill();
+        worker.backfill_album_children();
+        assert_eq!(
+            worker.archive.meta("album_children").unwrap().as_deref(),
+            None,
+            "a failed write must not finish the recovery"
+        );
         assert_eq!(
             worker.archive.meta("derived").unwrap().as_deref(),
             Some("4"),
-            "a failed write must not finish the recovery"
+            "the merge-base derived marker stays compatible"
         );
         crate::archive::tests::set_derived_update_failure(&worker.archive, false);
-        worker.backfill();
+        worker.backfill_album_children();
         assert_eq!(
-            worker.archive.meta("derived").unwrap().as_deref(),
-            Some("5")
+            worker.archive.meta("album_children").unwrap().as_deref(),
+            Some("1")
         );
         let stored = worker.archive.message(chat, "child").unwrap().unwrap();
         assert!(
@@ -26110,7 +26213,7 @@ mod tests {
         assert_eq!(jobs.len(), 3);
         let parent = jobs[0].0.clone();
         let child = jobs[1].0.clone();
-        worker.archive.set_meta("derived", "4").unwrap();
+        worker.archive.set_meta("derived", "3").unwrap();
         worker.backfill();
         let row = worker.archive.message(&to, &child).unwrap().unwrap();
         assert_eq!(
@@ -26218,6 +26321,50 @@ mod tests {
             .as_option()
             .and_then(|context| context.message_association.as_option())
             .expect("album child association")
+    }
+
+    #[test]
+    fn a_page_keeps_an_expansion_of_exactly_the_cap() {
+        let (worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        let album_row = |id: &str, timestamp: i64| {
+            let mut row = crate::archive::tests::message(PEER, id, timestamp, false);
+            let mut attachment = media(None, Some(1), Some(640), Some(480));
+            attachment.album = Some("exact-cap".into());
+            row.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: attachment,
+            };
+            row
+        };
+        worker
+            .archive
+            .insert_message(&album_row("a0", 1_000), None)
+            .unwrap();
+        for index in 0..511 {
+            worker
+                .archive
+                .insert_message(
+                    &crate::archive::tests::message(
+                        PEER,
+                        &format!("m{index}"),
+                        1_001 + index,
+                        false,
+                    ),
+                    None,
+                )
+                .unwrap();
+        }
+        worker
+            .archive
+            .insert_message(&album_row("a1", 1_512), None)
+            .unwrap();
+        let mut messages = vec![worker.archive.message(PEER, "a1").unwrap().unwrap()];
+        worker.complete_page_albums(PEER, &mut messages);
+        assert_eq!(messages.len(), 513);
+        assert_eq!(messages.first().unwrap().id, "a0");
+        assert_eq!(messages.last().unwrap().id, "a1");
     }
 
     /// A protocol row wider than the initial neighbour window is still fetched
@@ -27332,6 +27479,7 @@ mod tests {
             id: "staged".into(),
             activity: Some(50),
             mark_failed: false,
+            dispatched: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27355,6 +27503,40 @@ mod tests {
                 .as_deref(),
             Some("[]")
         );
+    }
+
+    #[test]
+    fn startup_reconciles_a_dispatched_album_child_instead_of_dropping_it() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "15550009984@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Destination").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(chat, "sent-child", 300, true),
+                None,
+            )
+            .unwrap();
+        worker.pending_album_cleanup.push(AlbumCleanup {
+            chat: chat.into(),
+            id: "sent-child".into(),
+            activity: Some(50),
+            mark_failed: false,
+            dispatched: true,
+        });
+        assert!(worker.write_pending_album_cleanup());
+        worker.pending_album_cleanup.clear();
+        worker.pending_album_cleanup_unsaved = false;
+        worker.pending_album_cleanup_loaded = false;
+
+        worker.load_state();
+        let row = worker.archive.message(chat, "sent-child").unwrap().unwrap();
+        assert_eq!(
+            row.status,
+            Delivery::Failed,
+            "a dispatched child left Pending is marked failed, not deleted or resent"
+        );
+        assert!(worker.pending_album_cleanup.is_empty());
     }
 
     /// A failed staging metadata write prevents any child row from being
@@ -27437,6 +27619,7 @@ mod tests {
             id: "abandoned".into(),
             activity: Some(50),
             mark_failed: false,
+            dispatched: false,
         });
         for trigger in ["insert", "update"] {
             worker.archive.execute_for_tests(&format!(
@@ -27508,6 +27691,7 @@ mod tests {
             id: "abandoned".into(),
             activity: Some(50),
             mark_failed: false,
+            dispatched: false,
         });
         assert!(worker.write_pending_album_cleanup());
 
@@ -31018,7 +31202,7 @@ mod receipt_tests {
         assert!(image.edited);
         assert_eq!(
             worker.archive.meta("derived").unwrap().as_deref(),
-            Some("5")
+            Some("4")
         );
     }
 

@@ -5495,6 +5495,9 @@ impl App {
                 if live && older {
                     self.settle_pending_follow(&chat, messages_empty, complete);
                 }
+                if live {
+                    self.order_selection(&chat);
+                }
                 if live && self.open_chat.as_deref() == Some(chat.as_str()) {
                     // A message asked for from search or a notification is
                     // gone to as soon as it is here; until then, or when it
@@ -6023,6 +6026,7 @@ impl App {
                 }
                 if let Some(conversation) = self.conversations.get_mut(&chat) {
                     conversation.messages.retain(|message| message.id != id);
+                    conversation.sort();
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
                     self.end_edit();
@@ -7217,6 +7221,7 @@ impl App {
         {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
             conversation.messages.retain(kept);
+            conversation.sort();
             let unloaded_starred = kept_starred
                 && starred.as_ref().is_none_or(|ids| {
                     ids.is_empty() || ids.iter().any(|star| conversation.message(star).is_none())
