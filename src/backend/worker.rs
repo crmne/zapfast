@@ -68,6 +68,7 @@ mod polls;
 mod prefetch;
 mod star_recovery;
 mod statuses;
+use statuses::StatusPrivacySent;
 mod sticker_pace;
 mod stickers;
 mod wasa_recovery;
@@ -1559,6 +1560,8 @@ pub async fn run(
         downloads: HashSet::new(),
         motion_downloads: HashMap::new(),
         status_downloads: HashSet::new(),
+        status_privacy_sent: None,
+        status_privacy_pending: None,
         read_sync: ReadSync::default(),
         favorite_chats,
         poll_decrypting: 0,
@@ -2350,6 +2353,11 @@ struct Worker {
     motion_downloads: HashMap<(ChatId, String), MotionDownload>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
+    /// The status privacy saved here, with the library's as it was then:
+    /// used until the library has something else.
+    status_privacy_sent: Option<StatusPrivacySent>,
+    /// The status privacy being saved, until WhatsApp answers.
+    status_privacy_pending: Option<StatusPrivacySent>,
     /// Serial forward in flight. The next send waits for the running one.
     forward_queue: Option<ForwardQueue<ForwardJob>>,
     call: Option<calls::CallRuntime>,
@@ -2429,6 +2437,8 @@ struct ParsedHistory {
     lids: Vec<(String, String)>,
     /// Recent phone stickers included with history sync.
     stickers: Vec<wa::StickerMetadata>,
+    /// Status posts still live when the chunk was made.
+    statuses: Vec<wa::WebMessageInfo>,
 }
 
 /// A phone-history request waiting for its chunk.
@@ -5937,6 +5947,9 @@ impl Worker {
         self.awaiting_ack.clear();
         self.early_acks.clear();
         self.account_session = self.account_session.wrapping_add(1);
+        // A status privacy saved under the old account is not the next one's.
+        self.status_privacy_sent = None;
+        self.status_privacy_pending = None;
         self.group_pictures_sent.clear();
         self.me_pn = None;
         self.me_lid = None;
@@ -7820,6 +7833,9 @@ impl Worker {
                 self.learn_pair(&lid, &pn);
             }
         }
+        if !parsed.statuses.is_empty() {
+            self.ingest_history_statuses(&parsed.statuses);
+        }
         if !parsed.stickers.is_empty() {
             log::info!(
                 "the phone listed {} recently used stickers",
@@ -8865,12 +8881,19 @@ impl Worker {
                 attempt,
                 text,
                 background,
-            } => self.send_status_text(attempt, text, background),
+            } => self.send_status_text(attempt, text, background).await,
             Command::SendStatusImage {
                 attempt,
                 path,
                 caption,
-            } => self.send_status_image(attempt, path, caption),
+            } => self.send_status_image(attempt, path, caption).await,
+            Command::LoadStatusAudience => self.emit_status_audience(),
+            Command::SetStatusAudience(audience) => self.set_status_audience(audience).await,
+            Command::StatusAudienceSet { session, result } => {
+                if session == self.account_session {
+                    self.status_audience_set(result);
+                }
+            }
             Command::PickStatusImage { token } => self.pick_status_image(token),
             Command::MarkStatusViewed {
                 id,
@@ -8878,6 +8901,22 @@ impl Worker {
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
+            Command::ReactStatus {
+                id,
+                sender,
+                emoji,
+                attempt,
+            } => self.react_status(id, sender, emoji, attempt),
+            Command::StatusReacted {
+                session,
+                id,
+                attempt,
+                result,
+            } => {
+                if session == self.account_session {
+                    self.status_reacted(id, attempt, result);
+                }
+            }
             Command::StatusPosted {
                 session,
                 attempt,
@@ -17879,6 +17918,7 @@ fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
         push_names,
         lids,
         stickers: remainder.recent_stickers,
+        statuses: remainder.status_v3_messages,
     })
 }
 
@@ -18997,6 +19037,7 @@ mod tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -19068,6 +19109,44 @@ mod tests {
         let stored = worker.archive.contact(id).unwrap().expect("kept");
         assert_eq!(stored.full_name, None);
         assert!(!stored.saved);
+    }
+
+    /// Statuses in a history chunk are filed while live, and a post past its
+    /// 24 hours or with no poster is left out.
+    #[tokio::test]
+    async fn history_files_its_live_statuses() {
+        let (mut worker, _events, _, _) = super::receipt_tests::worker();
+        let now = crate::util::now() as u64;
+        let entry = |id: &str, participant: Option<&str>, at: u64| {
+            let mut info = wa::WebMessageInfo::default();
+            info.key = MessageField::some({
+                let mut key = wa::MessageKey::default();
+                key.id = Some(id.into());
+                key.remote_jid = Some("status@broadcast".into());
+                key
+            });
+            info.participant = participant.map(str::to_owned);
+            info.message_timestamp = Some(at);
+            info.message = MessageField::some({
+                let mut message = wa::Message::default();
+                message.conversation = Some("Fixture".into());
+                message
+            });
+            info
+        };
+        worker.ingest_history_statuses(&[
+            entry("LIVE", Some("15550000001@s.whatsapp.net"), now - 60),
+            entry("OLD", Some("15550000001@s.whatsapp.net"), now - 2 * 86_400),
+            entry("NOBODY", None, now - 60),
+        ]);
+        let ids: Vec<String> = worker
+            .archive
+            .statuses()
+            .unwrap()
+            .into_iter()
+            .map(|status| status.id)
+            .collect();
+        assert_eq!(ids, ["LIVE"]);
     }
 
     /// A reconnect preserves valid lookups belonging to the same account.
@@ -20907,6 +20986,7 @@ mod tests {
                     push_names: Vec::new(),
                     lids: Vec::new(),
                     stickers: Vec::new(),
+                    statuses: Vec::new(),
                 },
                 true,
             );
@@ -26278,6 +26358,8 @@ mod receipt_tests {
             downloads: HashSet::new(),
             motion_downloads: HashMap::new(),
             status_downloads: HashSet::new(),
+            status_privacy_sent: None,
+            status_privacy_pending: None,
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
             poll_decrypting: 0,
@@ -26694,6 +26776,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -26744,6 +26827,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -27170,6 +27254,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -27204,6 +27289,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             false,
         );
@@ -28359,6 +28445,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             false,
         );
@@ -28923,6 +29010,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -28991,6 +29079,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -29194,6 +29283,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             false,
         );
@@ -29748,6 +29838,7 @@ mod receipt_tests {
             push_names: Vec::new(),
             lids: Vec::new(),
             stickers: Vec::new(),
+            statuses: Vec::new(),
         }
     }
 
@@ -29810,6 +29901,7 @@ mod receipt_tests {
             push_names: Vec::new(),
             lids: Vec::new(),
             stickers: Vec::new(),
+            statuses: Vec::new(),
         };
         worker.apply_history(replay, true);
         let chat = worker.archive.chat(CHANNEL).unwrap().unwrap();
@@ -32249,6 +32341,7 @@ mod receipt_tests {
                 push_names: Vec::new(),
                 lids: Vec::new(),
                 stickers: Vec::new(),
+                statuses: Vec::new(),
             },
             true,
         );
@@ -33758,6 +33851,7 @@ mod chat_removal_tests {
             push_names: Vec::new(),
             lids: Vec::new(),
             stickers: Vec::new(),
+            statuses: Vec::new(),
         }
     }
 

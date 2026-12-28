@@ -384,7 +384,10 @@ protocol. These notes are for coding agents and new contributors.
   viewer leaves that post, and it starts by itself once per visit. Posting goes through `client.status()` to the audience
   the phone's synced status privacy names, never a wider one: an unsynced
   audience, a restricted one that resolves to nobody, or a deny list naming
-  a privacy id with no known number refuses the post. The viewer marks a
+  a privacy id that leaves nobody it can tell apart refuses the post. A deny
+  list with an unknown privacy id still posts to every contact that can be
+  told apart from it, omitting saved contacts whose own privacy id is unknown.
+  The viewer marks a
   post seen (`Action::MarkStatusViewed`) only while the person sees it, and
   its receipt follows the account's read-receipt setting and privacy.
 - Poll creation, voting, and decryption use whatsapp-rust's `Client::polls()`.
