@@ -3115,7 +3115,7 @@ msgstr "التحديث إلى {version}"
 #: src/ui/settings.rs:2157
 msgctxt "tray icon"
 msgid "Colour"
-msgstr "اللون"
+msgstr "ملوّن"
 
 #: src/ui/settings.rs:2161
 msgctxt "tray icon"
