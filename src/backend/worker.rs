@@ -3822,8 +3822,14 @@ impl Worker {
             if matches!(content, Content::Unsupported { .. }) {
                 continue;
             }
-            let Ok(Some(existing)) = self.archive.message(&chat, &id) else {
-                continue;
+            let existing = match self.archive.message(&chat, &id) {
+                Ok(Some(existing)) => existing,
+                Ok(None) => continue,
+                Err(error) => {
+                    log::warn!("could not read an archived album child: {error}");
+                    failed = true;
+                    continue;
+                }
             };
             if matches!(existing.content, Content::Revoked) || existing.edited {
                 continue;
