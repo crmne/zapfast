@@ -353,10 +353,18 @@ fn rows_for(
     if !query.is_empty() {
         // Every word of the query must be in the name, a shortcode or a
         // keyword: CLDR lists the words of a phrase as separate keywords.
-        let words: Vec<(&str, String)> = query
+        let tokens: Vec<(&str, String)> = query
             .split_whitespace()
             .map(|word| (word, normalize_arabic(word)))
             .collect();
+        // A word of only tatweel or vowel marks normalises away; it must
+        // not fail the whole query, unless every word is like that.
+        let kept: Vec<(&str, String)> = tokens
+            .iter()
+            .filter(|(_, ar_word)| !ar_word.is_empty())
+            .cloned()
+            .collect();
+        let words = if kept.is_empty() { tokens } else { kept };
         let mut found: Vec<(bool, &'static str)> = emoji::catalogue()
             .filter_map(|emoji| {
                 let name = emoji.name().to_lowercase();
@@ -373,7 +381,13 @@ fn rows_for(
                     || words.iter().all(|(word, ar_word)| {
                         named(word)
                             || keywords.contains(word)
-                            || (!ar_word.is_empty() && keywords_ar.contains(ar_word))
+                            // Only an Arabic word searches the Arabic
+                            // keywords: their rows also hold Latin and
+                            // digit fragments such as "7:30".
+                            || (ar_word
+                                .chars()
+                                .any(|c| ('\u{600}'..='\u{6ff}').contains(&c))
+                                && keywords_ar.contains(ar_word))
                     });
                 found.then_some((by_name, emoji.as_str()))
             })
@@ -1053,6 +1067,13 @@ mod emoji_tests {
         // marbuta fold to one form on both sides.
         assert!(found("اكل").contains(&"🦀"), "{:?}", found("اكل"));
         assert!(found("قطه").contains(&"🐱"), "{:?}", found("قطه"));
+        // A standalone tatweel normalises away and must not fail the
+        // query; on its own it still matches nothing.
+        assert!(found("سرطان ـ").contains(&"🦀"), "{:?}", found("سرطان ـ"));
+        assert!(found("ـ").is_empty(), "{:?}", found("ـ"));
+        // Latin and digit queries never search the Arabic keyword rows.
+        assert!(!found("7").contains(&"🕣"), "{:?}", found("7"));
+        assert!(!found("ur").contains(&"💿"), "{:?}", found("ur"));
     }
 
     #[test]
