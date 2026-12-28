@@ -3790,25 +3790,27 @@ impl Worker {
     /// that older builds use to skip their own backfill.
     fn backfill_album_children(&mut self) {
         const KEY: &str = "album_children";
-        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
-            self.repair_wrapped_album_children();
-            return;
+        let completed = self.archive.meta(KEY).ok().flatten().as_deref() == Some("1");
+        let repaired = self.repair_wrapped_album_children();
+        if !completed && repaired {
+            let _ = self.archive.set_meta(KEY, "1");
         }
-        self.rederive_archive(KEY, "1");
     }
 
     /// Older builds can replay a wrapped album child as Unsupported even
-    /// after this migration completed. Repair any such rows on every startup
-    /// so returning to this build restores media and album identity.
-    fn repair_wrapped_album_children(&mut self) {
+    /// after this migration completed. Repair only Unsupported rows with
+    /// retained raw data, leaving live-location progress and other derived
+    /// state untouched. Returns whether every repair write succeeded.
+    fn repair_wrapped_album_children(&mut self) -> bool {
         let rows = match self.archive.unsupported_with_raw() {
             Ok(rows) => rows,
             Err(error) => {
                 log::warn!("could not read unsupported archived messages: {error}");
-                return;
+                return false;
             }
         };
         let mut updated = 0;
+        let mut failed = false;
         for (chat, id, raw) in rows {
             let Ok(message) = wa::Message::decode_from_slice(&raw) else {
                 continue;
@@ -3840,6 +3842,7 @@ impl Worker {
                 Ok(()) => updated += 1,
                 Err(error) => {
                     log::warn!("could not repair album child: {error}");
+                    failed = true;
                 }
             }
         }
@@ -3847,6 +3850,7 @@ impl Worker {
             log::info!("repaired {updated} wrapped album children after rollback");
             self.emit_chats();
         }
+        !failed
     }
 
     fn rederive_archive(&mut self, meta_key: &str, meta_value: &str) {
@@ -20620,6 +20624,44 @@ mod tests {
                 Content::Image { media, .. } if media.album.as_deref() == Some("album-parent")
             ),
             "the retried recovery restores the album child"
+        );
+    }
+
+    #[test]
+    fn album_children_migration_preserves_live_location_progress() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "album-live-location@g.us";
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let mut row = crate::archive::tests::message(chat, "location", 100, true);
+        row.content = Content::LiveLocation {
+            latitude: 12.0,
+            longitude: 34.0,
+            accuracy_m: Some(5),
+            speed_mps: Some(1.5),
+            heading_deg: Some(90),
+            sequence: 7,
+            ended: true,
+            updated: 120,
+            newer_on_phone: true,
+        };
+        let raw = wa::Message::default().encode_to_vec();
+        worker.archive.insert_message(&row, Some(&raw)).unwrap();
+        worker.archive.set_meta("derived", "4").unwrap();
+        worker.backfill_album_children();
+        let stored = worker.archive.message(chat, "location").unwrap().unwrap();
+        assert_eq!(
+            stored.content,
+            Content::LiveLocation {
+                latitude: 12.0,
+                longitude: 34.0,
+                accuracy_m: Some(5),
+                speed_mps: Some(1.5),
+                heading_deg: Some(90),
+                sequence: 7,
+                ended: true,
+                updated: 120,
+                newer_on_phone: true,
+            }
         );
     }
 
