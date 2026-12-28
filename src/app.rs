@@ -18888,6 +18888,91 @@ mod tests {
         assert_eq!(app.open_chat.as_deref(), Some("15550000001@s.whatsapp.net"));
     }
 
+    #[test]
+    fn a_late_source_pick_cannot_replace_a_completed_sticker() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.dialog = Some(Dialog::StickerMaker);
+        let source = PathBuf::from("synthetic-sticker.png");
+        app.sticker_draft = Some(crate::model::StickerDraft {
+            source: source.clone(),
+            preview: source.clone(),
+            kind: crate::model::StickerSourceKind::Static,
+            width: 100,
+            height: 100,
+            duration_secs: None,
+            trim_start: 0.0,
+            trim_duration: 6.0,
+            audio_duration: 6.0,
+            use_full_video: false,
+            no_loop: false,
+            has_audio: false,
+            include_audio: false,
+            transparent: false,
+            crop: crate::model::StickerCrop::centered(100, 100),
+            keep_transparent: false,
+            emojis: String::new(),
+            converting: false,
+            create_generation: 0,
+            error: None,
+            created: None,
+        });
+
+        app.apply(
+            Action::PickStickerSource(crate::model::StickerSourceKind::Video),
+            &ctx,
+        );
+        let pick_generation = app.sticker_pick_generation;
+        assert_eq!(pick_generation, 1);
+
+        app.apply(Action::CreateSticker, &ctx);
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert!(draft.converting);
+        let create_generation = draft.create_generation;
+        assert_eq!(create_generation, 1);
+        assert_eq!(app.sticker_pick_generation, 2);
+
+        app.apply_backend_event(
+            Event::StickerCreated {
+                generation: create_generation,
+                result: Ok((PathBuf::from("made.webp"), false, 123, None)),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert!(!draft.converting);
+        assert_eq!(
+            draft.created.as_ref().map(|created| created.path.clone()),
+            Some(PathBuf::from("made.webp"))
+        );
+
+        app.apply_backend_event(
+            Event::StickerSourceReady {
+                generation: pick_generation,
+                inspection: crate::model::StickerSourceInspection {
+                    source: PathBuf::from("picked.mp4"),
+                    preview: PathBuf::from("picked.png"),
+                    kind: crate::model::StickerSourceKind::Video,
+                    width: 200,
+                    height: 200,
+                    transparent: false,
+                    duration_secs: Some(5.0),
+                    has_audio: true,
+                },
+            },
+            true,
+        );
+
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.source, source);
+        assert_eq!(
+            draft.created.as_ref().map(|created| created.path.clone()),
+            Some(PathBuf::from("made.webp"))
+        );
+    }
+
     /// Settings cancel number-entry lookups while shared-contact requests remain active.
     #[test]
     fn opening_settings_invalidates_dialog_lookups_but_keeps_shared_contacts() {
