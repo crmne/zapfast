@@ -640,7 +640,8 @@ GIFs and animated stickers play inside their message. One larger than 4096
 pixels on a side, or that needs more than 64 MiB to decode, does not play. A
 GIF sent as a video in a codec other than H.264 plays through `ffmpeg` when it
 is installed, and only from an MP4, MOV, 3GP, WebM, or Matroska file; ZapFast
-lets `ffmpeg` read that local file and nothing else.
+lets `ffmpeg` read that local file and nothing else. On Windows, `ffmpeg` runs
+without opening a console window.
 
 Click a downloaded JPEG, PNG, or WebP photo to open it in the full-window
 viewer, with zoom (wheel, Ctrl+wheel, or a pinch, and a double-click between
