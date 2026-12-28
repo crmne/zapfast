@@ -2858,12 +2858,15 @@ impl Archive {
                 "m.chat = ?1 AND m.timestamp <= ?2"
             };
             let mut media = self.cached_media(filter, params![chat, through])?;
+            // With nothing newer than the clear, a pin whose message never got
+            // here goes too.
             self.connection.execute(
                 &format!(
-                    "DELETE FROM message_pins WHERE chat = ?1 AND id IN
-                     (SELECT m.id FROM messages m WHERE {filter})"
+                    "DELETE FROM message_pins WHERE chat = ?1 AND
+                     (id IN (SELECT m.id FROM messages m WHERE {filter})
+                      OR (?3 AND id NOT IN (SELECT id FROM messages WHERE chat = ?1)))"
                 ),
-                params![chat, through],
+                params![chat, through, !newer],
             )?;
             if !keep_starred {
                 self.connection.execute(
@@ -4742,11 +4745,89 @@ pub(crate) mod tests {
         archive.pin("1@s.whatsapp.net", "ghost", 3, 1_000).unwrap();
         let rows = archive.chat_pins("1@s.whatsapp.net", 50).unwrap();
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-        assert_eq!(ids, vec!["new", "old"]);
-        assert_eq!(rows[0].text, "message new");
-        assert!(rows[0].from_me);
-        assert!(rows[0].pinner.by_me, "a pin made here says so");
-        assert!(rows[0].pinner.sender.is_empty());
+        assert_eq!(ids, vec!["ghost", "new", "old"]);
+        assert!(!rows[0].stored, "its message never reached this computer");
+        assert!(rows[0].text.is_empty());
+        assert!(rows[1].stored);
+        assert_eq!(rows[1].text, "message new");
+        assert!(rows[1].from_me);
+        assert!(rows[1].pinner.by_me, "a pin made here says so");
+        assert!(rows[1].pinner.sender.is_empty());
+    }
+
+    /// A chat can pin a message from before this computer was linked. The pin
+    /// takes one of the chat's three slots, so the line has to show it.
+    #[test]
+    fn a_pin_waits_for_a_message_that_is_not_stored_here() {
+        let chat = "1-2@g.us";
+        let by = Pinner {
+            by_me: false,
+            sender: "2@s.whatsapp.net".into(),
+        };
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        for (id, at) in [("a", 210), ("b", 220), ("c", 230)] {
+            archive.pin_from(chat, id, at, 9_000, &by).unwrap();
+        }
+        assert!(archive.pin_full(chat, "d", 300).unwrap());
+        let rows = archive.chat_pins(chat, 300).unwrap();
+        assert_eq!(rows.len(), 3, "the line shows what fills the slots");
+        assert!(rows.iter().all(|row| !row.stored && row.pinner == by));
+
+        // Older history brings one of them.
+        archive
+            .insert_message(&message(chat, "c", 100, false), None)
+            .unwrap();
+        let rows = archive.chat_pins(chat, 300).unwrap();
+        assert!(rows[0].stored);
+        assert_eq!(rows[0].text, "message c");
+        assert_eq!(rows[0].sent_at, 100);
+        assert!(!rows[1].stored);
+    }
+
+    /// A pin from before a clear went with it, whether or not its message was
+    /// here. One made after the clear stands.
+    #[test]
+    fn a_clear_takes_the_pins_of_messages_not_stored_here() {
+        let chat = "1-2@g.us";
+        for newer in [false, true] {
+            let archive = Archive::in_memory().unwrap();
+            archive.ensure_chat(chat, "Fixture").unwrap();
+            archive
+                .insert_message(&message(chat, "old", 100, false), None)
+                .unwrap();
+            archive.star(chat, "old", 110).unwrap();
+            archive.pin(chat, "missing", 150, 9_000).unwrap();
+            if newer {
+                archive
+                    .insert_message(&message(chat, "new", 300, false), None)
+                    .unwrap();
+            } else {
+                // The clear ends at the last message, and this came later.
+                archive.pin(chat, "missing-too", 250, 9_000).unwrap();
+            }
+            assert!(!archive.pinned_ids(chat, 400).unwrap().is_empty());
+            archive.clear_chat_through(chat, 200, false).unwrap();
+            assert!(archive.pinned_ids(chat, 400).unwrap().is_empty());
+            assert!(!archive.pin(chat, "missing", 150, 9_000).unwrap());
+
+            assert!(archive.pin(chat, "missing", 350, 9_000).unwrap());
+            assert_eq!(archive.chat_pins(chat, 400).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn deleting_a_message_that_is_not_stored_here_ends_its_pin() {
+        let chat = "1-2@g.us";
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive.pin(chat, "missing", 100, 9_000).unwrap();
+        assert!(archive.is_pinned(chat, "missing").unwrap());
+        archive.delete_message(chat, "missing").unwrap();
+        assert!(!archive.is_pinned(chat, "missing").unwrap());
+        assert!(archive.chat_pins(chat, 200).unwrap().is_empty());
+        // The same pin again, as a reconnect can send it.
+        assert!(!archive.pin(chat, "missing", 100, 9_000).unwrap());
     }
 
     #[test]

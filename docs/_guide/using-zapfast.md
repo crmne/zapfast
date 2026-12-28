@@ -247,9 +247,11 @@ which one is shown. Click the line to open that message; the line then moves on
 to the next pin, so repeated clicks walk through them all. A pinned message
 carries a pin beside its time, and the chat shows a notice where the pin was
 made, naming who made it when known. ZapFast also restores pins included in the
-history your phone shares when you link. A pin leaves when it expires. Deleting
-a message here or for everyone removes its pin, even if that pin arrives again
-later.
+history your phone shares when you link. A pinned message this computer never
+received, such as one from before you linked it, still has its place on the
+line, which says that the message is not stored here; its words appear if older
+history brings them. A pin leaves when it expires. Deleting a message here or
+for everyone removes its pin, even if that pin arrives again later.
 
 ## Stickers
 

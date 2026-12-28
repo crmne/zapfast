@@ -2845,6 +2845,14 @@ impl Worker {
         );
         if revoked {
             self.drop_cached_media(&files);
+        } else {
+            // Its pin can be here without it, or still come. Nobody can pin it
+            // again, so it ends for good.
+            match self.archive.unpin(chat, id, i64::MAX) {
+                Ok(true) => self.emit_pins(chat),
+                Ok(false) => {}
+                Err(error) => log::warn!("could not end a deleted message's pin: {error}"),
+            }
         }
         revoked
     }
@@ -4506,6 +4514,10 @@ impl Worker {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
+        }
+        // A pin can have waited for a message that was filed under the other id.
+        if changed && self.has_pins(&chat) {
+            self.emit_pins(&chat);
         }
         if statuses_moved {
             self.emit_statuses();
@@ -7476,6 +7488,14 @@ impl Worker {
                 existing.as_ref().map(|existing| &existing.content),
                 Some(&message.content),
             );
+            // Its pin can come before the message itself, or before its words.
+            if self
+                .archive
+                .is_pinned(&chat, &message.id)
+                .unwrap_or_default()
+            {
+                self.emit_pins(&chat);
+            }
         }
         if poll_baseline && let Err(error) = self.archive.mark_poll_history(&chat, &message.id) {
             log::warn!("could not store a live poll baseline: {error}");
@@ -8188,7 +8208,7 @@ impl Worker {
             for reaction in chat.reactions {
                 self.apply_history_reaction(&id, reaction, &secrets);
             }
-            let had_pins = !chat.pins.is_empty();
+            let had_pins = !chat.pins.is_empty() || !chat.revoked.is_empty();
             for pin in chat.pins {
                 let written = if pin.pinned {
                     self.archive.pin_from(
@@ -8205,9 +8225,6 @@ impl Worker {
                 if let Err(error) = written {
                     log::warn!("could not store a history pin: {error}");
                 }
-            }
-            if had_pins {
-                self.emit_pins(&id);
             }
             for update in chat.poll_updates {
                 let sender = if update.from_me {
@@ -8235,6 +8252,11 @@ impl Worker {
                     media_changed_in.insert(id.clone());
                 }
                 self.revoke_here(&id, &revoked);
+            }
+            // Older history can also bring the message a pin already here was
+            // waiting for.
+            if had_pins || self.has_pins(&id) {
+                self.emit_pins(&id);
             }
             for clip in chat.clips {
                 let sender = if clip.from_me {
@@ -15106,6 +15128,12 @@ impl Worker {
         }
     }
 
+    fn has_pins(&self, chat: &str) -> bool {
+        self.archive
+            .pinned_ids(chat, crate::util::now())
+            .is_ok_and(|ids| !ids.is_empty())
+    }
+
     /// Hands one chat's active pins to the interface.
     fn emit_pins(&self, chat: &str) {
         match self.archive.chat_pins(chat, crate::util::now()) {
@@ -17988,6 +18016,11 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
                     sealed_edit: None,
                     edit_id: None,
                 });
+                continue;
+            }
+            // A message deleted for everyone can be filed the same way.
+            if info.message_stub_type == Some(wa::web_message_info::StubType::REVOKE) {
+                revoked.push(id);
                 continue;
             }
             diagnostics.missing_body += 1;
@@ -27051,6 +27084,167 @@ mod receipt_tests {
                 file_history_entries(&mut worker, vec![entry]);
                 assert_eq!(pinned(&worker), expected, "{format}, {duration:?}");
             }
+        }
+    }
+
+    /// The pins the interface was last handed, by id and whether their
+    /// message is stored here.
+    fn last_pins(events: &std::sync::mpsc::Receiver<Event>) -> Option<Vec<(String, bool)>> {
+        events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Pins { chat, items } if chat == PEER => Some(
+                    items
+                        .into_iter()
+                        .map(|item| (item.id, item.stored))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .last()
+    }
+
+    fn live_info(id: &str, at: i64) -> MessageInfo {
+        MessageInfo {
+            id: id.into(),
+            source: MessageSource {
+                chat: PEER.parse().unwrap(),
+                sender: PEER.parse().unwrap(),
+                ..Default::default()
+            },
+            timestamp: whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            ..Default::default()
+        }
+    }
+
+    /// A pin names a message by id only, and the message can come later: live,
+    /// when the two arrive out of order, or with older history.
+    #[test]
+    fn a_pin_that_came_first_gets_its_words_when_the_message_arrives() {
+        for from_history in [false, true] {
+            let (mut worker, events, _, _) = worker();
+            let now = crate::util::now();
+            let mut pin = wa::Message::default();
+            pin.pin_in_chat_message = MessageField::some(target_pin());
+            worker.ingest(&Arc::new(pin), &live_info("pin", now - 5));
+            assert_eq!(
+                last_pins(&events),
+                Some(vec![("target".to_owned(), false)]),
+                "the pin shows before its message is here"
+            );
+
+            let mut body = wa::Message::default();
+            body.conversation = Some("The address".into());
+            if from_history {
+                let entry = history_entry(PEER, "target", false, None, body, vec![], None);
+                file_history_entries(&mut worker, vec![entry]);
+            } else {
+                worker.ingest(&Arc::new(body), &live_info("target", now - 10));
+            }
+            assert_eq!(
+                last_pins(&events),
+                Some(vec![("target".to_owned(), true)]),
+                "from history: {from_history}"
+            );
+            let pins = worker.archive.chat_pins(PEER, now).unwrap();
+            assert_eq!(pins[0].text, "The address");
+        }
+    }
+
+    #[test]
+    fn a_pin_gets_its_words_when_the_message_moves_from_a_privacy_id() {
+        let (mut worker, events, _, _) = worker();
+        for chat in [PEER, PEER_LID] {
+            worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        }
+        worker.archive.pin(PEER, "target", 200, i64::MAX).unwrap();
+        let original = Message {
+            chat: PEER_LID.into(),
+            ..own_message("target", 100)
+        };
+        worker.archive.insert_message(&original, None).unwrap();
+        worker.learn_lid("167650256810092", "4917663430455");
+        assert_eq!(last_pins(&events), Some(vec![("target".to_owned(), true)]));
+    }
+
+    #[test]
+    fn deleting_a_missing_message_for_everyone_ends_its_pin() {
+        let (mut worker, events, _, _) = worker();
+        let now = crate::util::now();
+        let mut pin = wa::Message::default();
+        pin.pin_in_chat_message = MessageField::some(target_pin());
+        let pin = Arc::new(pin);
+        worker.ingest(&pin, &live_info("pin", now - 60));
+        assert_eq!(last_pins(&events), Some(vec![("target".to_owned(), false)]));
+
+        let mut revoke = wa::message::ProtocolMessage::default();
+        revoke.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+        revoke.key = target_pin().key;
+        let mut message = wa::Message::default();
+        message.protocol_message = MessageField::some(revoke);
+        let revoke = Arc::new(message);
+        worker.ingest(&revoke, &live_info("revoke", now - 10));
+        assert_eq!(last_pins(&events), Some(Vec::new()), "the line empties");
+        // The same pin again, as a reconnect can send it.
+        worker.ingest(&pin, &live_info("pin", now - 60));
+        assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+
+        // The deletion can also overtake the pin.
+        let (mut worker, _, _, _) = self::worker();
+        worker.ingest(&revoke, &live_info("revoke", now - 10));
+        worker.ingest(&pin, &live_info("pin", now - 60));
+        assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+    }
+
+    /// The archive drops the pin with the message; the open chat has to hear.
+    #[test]
+    fn history_with_a_pinned_message_and_its_deletion_empties_the_line() {
+        let (mut worker, events, _, _) = worker();
+        let now = crate::util::now();
+        let mut pin = wa::Message::default();
+        pin.pin_in_chat_message = MessageField::some(target_pin());
+        worker.ingest(&Arc::new(pin), &live_info("pin", now - 60));
+        assert_eq!(last_pins(&events), Some(vec![("target".to_owned(), false)]));
+
+        let mut body = wa::Message::default();
+        body.conversation = Some("The address".into());
+        let target = history_entry(PEER, "target", false, None, body, vec![], None);
+        let mut revoke = wa::message::ProtocolMessage::default();
+        revoke.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+        revoke.key = target_pin().key;
+        let mut deletion = wa::Message::default();
+        deletion.protocol_message = MessageField::some(revoke);
+        let deletion = history_entry(PEER, "revoke", false, None, deletion, vec![], None);
+        file_history_entries(&mut worker, vec![target, deletion]);
+        assert_eq!(last_pins(&events), Some(Vec::new()));
+    }
+
+    /// The phone can file a deleted message as a bare notice, beside its pin
+    /// or in a later chunk.
+    #[test]
+    fn a_deletion_filed_as_a_notice_in_history_ends_the_pin() {
+        for together in [false, true] {
+            let (mut worker, events, _, _) = worker();
+            let now = crate::util::now();
+            let mut action = wa::Message::default();
+            action.pin_in_chat_message = MessageField::some(target_pin());
+            let mut pin = history_entry(PEER, "pin", false, None, action, vec![], None);
+            pin.message.get_or_insert_default().message_timestamp =
+                Some(u64::try_from(now - 60).unwrap());
+            let body = wa::Message::default();
+            let mut gone = history_entry(PEER, "target", false, None, body, vec![], None);
+            let info = gone.message.get_or_insert_default();
+            info.message = MessageField::none();
+            info.message_stub_type = Some(wa::web_message_info::StubType::REVOKE);
+            if together {
+                file_history_entries(&mut worker, vec![pin, gone]);
+            } else {
+                file_history_entries(&mut worker, vec![pin]);
+                assert_eq!(last_pins(&events), Some(vec![("target".to_owned(), false)]));
+                file_history_entries(&mut worker, vec![gone]);
+            }
+            assert!(worker.archive.chat_pins(PEER, now).unwrap().is_empty());
+            assert_eq!(last_pins(&events), Some(Vec::new()), "{together}");
         }
     }
 

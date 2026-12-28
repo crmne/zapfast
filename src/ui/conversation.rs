@@ -210,13 +210,23 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     let shown = shown_pin(&rows, cursor.as_deref());
     let row = &rows[shown];
     let palette = app.palette;
-    let (bar, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), PIN_ROW_HEIGHT), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // There is no message to open for a pin that is not stored here, so its
+    // line is a control only while it can step to another pin.
+    let clickable = row.stored || rows.len() > 1;
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (bar, mut response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), PIN_ROW_HEIGHT), sense);
+    if clickable {
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     ui.painter().rect_filled(
         bar,
         0.0,
-        if response.hovered() {
+        if clickable && response.hovered() {
             palette.surface_hover
         } else {
             palette.panel
@@ -246,31 +256,39 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     theme::paint_icon(ui, Icon::Pin, icon, 14.0, palette.accent);
     let text_left = icon_left + PIN_ICON + 8.0;
     let text_width = (bar.right() - PIN_ROW_INSET - text_left).max(1.0);
-    let label = widgets::line(
-        ui,
-        &crate::markup::plain(&app.resolve_mention_tokens(&row.text), &[]),
-        theme::regular(13.0),
-        palette.text,
-        text_width,
-        1,
-    );
+    // The chat can pin a message this computer never received. The line still
+    // says there is a pin, and why its words are missing.
+    let (words, colour) = if row.stored {
+        let words = crate::markup::plain(&app.resolve_mention_tokens(&row.text), &[]);
+        (words, palette.text)
+    } else {
+        let words = crate::i18n::gettext(app.locale, "This message is not stored on this computer");
+        (words.into_owned(), palette.secondary)
+    };
+    let label = widgets::line(ui, &words, theme::regular(13.0), colour, text_width, 1);
     label.paint(
         ui,
         pos2(text_left, bar.center().y - label.size().y / 2.0),
-        palette.text,
+        colour,
     );
     theme::reveal_focus(&response);
     let described = crate::i18n::gettext(app.locale, "Pinned message {index} of {count}: {text}")
         .replace("{index}", &(shown + 1).to_string())
         .replace("{count}", &rows.len().to_string())
-        .replace("{text}", &row.text);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &described));
+        .replace("{text}", &words);
+    let role = if clickable {
+        egui::Role::Button
+    } else {
+        egui::Role::Label
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(role, ui.is_enabled(), &described));
     if response.clicked() {
-        app.actions.push(Action::OpenMessage {
-            chat: chat.id.clone(),
-            message: row.id.clone(),
-        });
+        if row.stored {
+            app.actions.push(Action::OpenMessage {
+                chat: chat.id.clone(),
+                message: row.id.clone(),
+            });
+        }
         let next = rows[next_pin(rows.len(), shown)].id.clone();
         ui.ctx().data_mut(|data| data.insert_temp(cursor_id, next));
     }
@@ -4007,6 +4025,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 });
                             }
                             ui.add_space(height);
+                            // The notices above this row are in its height.
+                            placed += here;
                             if known.is_none() {
                                 rows.insert(message.id.clone(), RowHeight { height, pass: None });
                             }
@@ -15615,6 +15635,7 @@ END:VCARD"
             id: id.to_owned(),
             pinned_at: 1,
             expires_at: i64::MAX,
+            stored: true,
             text: format!("message {id}"),
             from_me: false,
             sent_at: 1,
@@ -15752,18 +15773,23 @@ END:VCARD"
         }
     }
 
-    #[test]
-    fn a_click_on_the_pin_line_opens_the_pin_and_shows_the_next() {
+    /// Clicks the pin line of a chat with these pins, and returns what each
+    /// click opened.
+    fn pin_line_clicks(clicks: usize, pins: &[(&str, bool)]) -> Vec<Option<String>> {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _) = App::headless(
             crate::paths::AppDirs::under(directory.path()),
             crate::settings::Settings::default(),
         );
         let chat = Chat::new("1@s.whatsapp.net".into(), "Ada".into());
-        app.chat_pins.insert(
-            chat.id.clone(),
-            vec![pinned(&chat.id, "newest"), pinned(&chat.id, "older")],
-        );
+        let rows = pins
+            .iter()
+            .map(|&(id, stored)| crate::archive::Pinned {
+                stored,
+                ..pinned(&chat.id, id)
+            })
+            .collect();
+        app.chat_pins.insert(chat.id.clone(), rows);
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0));
@@ -15792,20 +15818,41 @@ END:VCARD"
         // The line has to be laid out once before it can take a click.
         frame(vec![egui::Event::PointerMoved(at)], &mut app, 1.0);
         let mut opened = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..clicks {
             frame(
                 vec![egui::Event::PointerMoved(at), press(true)],
                 &mut app,
                 1.0,
             );
             frame(vec![press(false)], &mut app, 0.05);
-            for action in app.actions.drain(..) {
-                if let Action::OpenMessage { message, .. } = action {
-                    opened.push(message);
-                }
-            }
+            opened.push(app.actions.drain(..).find_map(|action| match action {
+                Action::OpenMessage { message, .. } => Some(message),
+                _ => None,
+            }));
         }
-        assert_eq!(opened, ["newest", "older", "newest"]);
+        opened
+    }
+
+    #[test]
+    fn a_click_on_the_pin_line_opens_the_pin_and_shows_the_next() {
+        let opened = pin_line_clicks(3, &[("newest", true), ("older", true)]);
+        assert_eq!(
+            opened,
+            [
+                Some("newest".to_owned()),
+                Some("older".to_owned()),
+                Some("newest".to_owned())
+            ]
+        );
+    }
+
+    /// There is nothing to go to for a message that never got here, but the
+    /// click still has to reach the pins behind it.
+    #[test]
+    fn a_click_on_a_pin_that_is_not_stored_here_only_moves_on() {
+        let opened = pin_line_clicks(3, &[("missing", false), ("older", true)]);
+        assert_eq!(opened, [None, Some("older".to_owned()), None]);
+        assert_eq!(pin_line_clicks(2, &[("missing", false)]), [None, None]);
     }
 
     #[test]
