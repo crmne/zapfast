@@ -5005,34 +5005,33 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     .find(|id| *id != open)
                     .unwrap_or_default();
                 let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
-                if let Some(mut row) = app
+                let mut row = app
                     .conversations
                     .get(&open)
                     .and_then(|conversation| conversation.message("ada-voice"))
                     .cloned()
-                {
-                    row.id = "other-voice".into();
-                    row.chat = other.clone();
-                    row.sender = other.clone();
-                    row.sender_name = None;
-                    row.from_me = false;
-                    row.timestamp = crate::util::now() - 30;
-                    row.status = Delivery::None;
-                    row.delivered_at = None;
-                    row.read_at = None;
-                    row.quoted = None;
-                    row.reactions.clear();
-                    row.history_order = None;
-                    row.edited = false;
-                    row.mentions.clear();
-                    row.forwarded = false;
-                    row.thumbnail = None;
-                    app.conversations
-                        .entry(other.clone())
-                        .or_default()
-                        .messages
-                        .push(row);
-                }
+                    .expect("the synthetic voice fixture has ada-voice");
+                row.id = "other-voice".into();
+                row.chat = other.clone();
+                row.sender = other.clone();
+                row.sender_name = None;
+                row.from_me = false;
+                row.timestamp = crate::util::now() - 30;
+                row.status = Delivery::None;
+                row.delivered_at = None;
+                row.read_at = None;
+                row.quoted = None;
+                row.reactions.clear();
+                row.history_order = None;
+                row.edited = false;
+                row.mentions.clear();
+                row.forwarded = false;
+                row.thumbnail = None;
+                app.conversations
+                    .entry(other.clone())
+                    .or_default()
+                    .messages
+                    .push(row);
                 app.player.hold_paused_in(&open, "ada-voice");
                 app.player
                     .toggle_in(&other, "other-voice", &path, true)

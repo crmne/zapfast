@@ -2801,6 +2801,104 @@ mod tests {
         assert_eq!(kept.state, State::Paused);
         assert_eq!(kept.position, Duration::from_secs(1));
         assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(
+            player.paused_previous(),
+            Some(("", "first", false)),
+            "natural finish leaves the saved previous place visible"
+        );
+    }
+
+    #[test]
+    fn stopping_at_zero_keeps_the_existing_place_and_hides_it() {
+        let mut player = Player::new(Waker::default());
+        player.take_decoded("first".to_owned(), vec![0.0; 48_000 * 4], 0.25);
+        player
+            .toggle("second", Path::new("missing-second.ogg"))
+            .expect("switches from the first clip");
+        player.decoding = None;
+        player.take_decoded("second".to_owned(), vec![0.0; 48_000 * 4], 0.0);
+        player.stop_preserving_place();
+        let kept = player.status("first");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(player.paused_previous(), Some(("", "first", true)));
+        assert_eq!(player.status("second").state, State::Idle);
+    }
+
+    #[test]
+    fn ended_and_held_for_the_same_message_id_in_different_chats() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "shared");
+        player
+            .toggle_in("chat-two", "shared", Path::new("missing.ogg"), true)
+            .expect("switches to the other chat's clip");
+        player.stop_active();
+        player.take_decoded_in(
+            "chat-two".into(),
+            "shared".into(),
+            vec![0.0; 48_000 * 4],
+            0.25,
+            true,
+        );
+        player.finish();
+        let held = player.status_for("chat-one", "shared");
+        assert_eq!(held.state, State::Paused);
+        assert_eq!(held.position, Duration::from_secs(1));
+        assert_eq!(held.total, Duration::from_secs(4));
+        let ended = player.status_for("chat-two", "shared");
+        assert_eq!(ended.state, State::Idle);
+        assert_eq!(ended.total, Duration::from_secs(4));
+    }
+
+    #[test]
+    fn hiding_pending_previous_leaves_the_held_place_visible() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-two", "second");
+        player
+            .toggle_in("chat-one", "first", Path::new("missing-first.ogg"), true)
+            .expect("loads the first clip");
+        player.stop_active();
+        player.hold_paused_in("chat-one", "first");
+        player
+            .toggle_in("chat-two", "second", Path::new("missing-second.ogg"), true)
+            .expect("starts resuming the saved second clip");
+        assert_eq!(player.paused_previous(), Some(("chat-one", "first", false)));
+        player.hide_paused_previous("chat-one", "first");
+        assert_eq!(player.paused_previous(), Some(("chat-one", "first", true)));
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(3) {
+            match player.poll() {
+                Ok(()) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => break,
+            }
+        }
+        assert_eq!(
+            player.paused_previous(),
+            Some(("chat-two", "second", false)),
+            "hiding the pending previous does not hide the held target"
+        );
+    }
+
+    #[test]
+    fn a_zero_length_clip_does_not_keep_a_place() {
+        let mut player = Player::new(Waker::default());
+        let samples = Arc::new(Vec::new());
+        player.loaded = Some(Loaded {
+            chat: "chat".into(),
+            message: "empty".into(),
+            samples: Arc::clone(&samples),
+            buffer: samples,
+            factor: 1.0,
+            base: Duration::ZERO,
+            paused: true,
+            keep_place: true,
+        });
+        player
+            .toggle_in("chat", "next", Path::new("missing.ogg"), true)
+            .expect("starts the next clip");
+        assert_eq!(player.status_for("chat", "empty").state, State::Idle);
+        assert_eq!(player.paused_previous(), None);
     }
 
     #[test]

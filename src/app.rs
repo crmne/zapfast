@@ -27636,6 +27636,38 @@ mod tests {
     }
 
     #[test]
+    fn playing_a_saved_bubble_does_not_resend_the_played_receipt() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.open_chat = Some(ada.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the saved clip");
+        app.player.stop_active();
+        app.apply(
+            Action::PlayVoice {
+                message: "first".into(),
+                path: "missing-first.ogg".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Loading
+        );
+        assert_eq!(app.player.decoding_start(), Some(0.25));
+        while let Ok(command) = commands.try_recv() {
+            assert!(
+                !matches!(command, Command::MarkPlayed { ref message, .. } if message == "first"),
+                "a saved-place resume does not resend the played receipt"
+            );
+        }
+    }
+
+    #[test]
     fn stopping_a_sticker_sound_keeps_the_saved_voice_place() {
         let (mut app, ada, bob) = two_voice_chats();
         let ctx = egui::Context::default();
