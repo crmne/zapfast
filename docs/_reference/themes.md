@@ -25,6 +25,16 @@ picker) are there too, as ordinary files written the first time ZapFast
 starts: read them, change them, or start from one. They are yours after that:
 ZapFast never rewrites them, and one you delete stays deleted.
 
+## Onyx
+
+Onyx is a Discord-inspired dark palette with a black chat background,
+matching charcoal message bubbles, and blue read ticks.
+
+Save [Onyx.json](/assets/themes/Onyx.json) in the themes folder, then select
+**Onyx** in the Theme picker. On Windows and macOS, run
+`zapfast reload-themes` or restart ZapFast before selecting it. For a solid
+black chat background, set Wallpaper to **Theme** and turn off **Add doodles**.
+
 ## A first theme
 
 Save this as `themes/gruvbox.json`:
