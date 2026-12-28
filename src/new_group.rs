@@ -253,6 +253,8 @@ pub struct Created {
     /// The people picked whom WhatsApp did not add (their privacy settings
     /// allow only some to add them), by canonical chat id.
     pub unadded: Vec<ChatId>,
+    /// The community this group belongs to, when created as a subgroup.
+    pub community: Option<ChatId>,
 }
 
 /// The people picked who are not among the group's members. `members` are

@@ -126,6 +126,7 @@ impl Worker {
             .flatten()
             .collect();
         let lids = self.lid_to_pn.clone();
+        let session = self.account_session;
         let commands = self.commands.clone();
         let waker = self.waker.clone();
         tokio::spawn(async move {
@@ -195,6 +196,7 @@ impl Worker {
             };
             let _ = commands.send(Command::GroupCreated {
                 request,
+                session,
                 result,
                 picture,
             });
@@ -242,7 +244,8 @@ impl Worker {
         let _ = self.archive.set_group_settings(&chat, &group.settings);
         let _ = self.archive.set_group_description(&chat, "");
         let _ = self.archive.touch_activity(&chat, group.created_at);
-        if let Some(community) = group.community {
+        let community = group.community;
+        if let Some(community_id) = community.clone() {
             let subgroup = crate::model::CommunitySubgroup {
                 id: chat.clone(),
                 name: group.subject.clone(),
@@ -253,12 +256,12 @@ impl Worker {
             };
             if let Err(error) = self
                 .archive
-                .upsert_community_subgroup(&community, &subgroup)
+                .upsert_community_subgroup(&community_id, &subgroup)
             {
                 log::warn!("could not link new subgroup to its community: {error}");
             }
             self.recently_added_subgroups
-                .insert((community, chat.clone()), (subgroup, Instant::now()));
+                .insert((community_id, chat.clone()), (subgroup, Instant::now()));
             self.emit_communities();
             self.refresh_communities();
         }
@@ -274,6 +277,7 @@ impl Worker {
             result: Ok(crate::new_group::Created {
                 chat,
                 unadded: group.unadded,
+                community,
             }),
         });
     }
@@ -476,9 +480,11 @@ mod tests {
         let me = "15550000000@s.whatsapp.net";
         let ada = "15550000001@s.whatsapp.net";
         let grace = "15550000002@s.whatsapp.net";
+        let session = worker.account_session;
         worker
             .handle_command(Command::GroupCreated {
                 request: 3,
+                session,
                 result: Ok(CreatedGroup {
                     chat: chat.into(),
                     subject: "Book club".into(),
@@ -507,8 +513,14 @@ mod tests {
         let answer_at = filed.iter().position(|event| {
             matches!(
                 event,
-                Event::GroupCreated { request: 3, result: Ok(Created { chat: id, unadded }) }
-                    if id == chat && unadded == &[grace.to_owned()]
+                Event::GroupCreated {
+                    request: 3,
+                    result: Ok(Created {
+                        chat: id,
+                        unadded,
+                        community: None,
+                    }),
+                } if id == chat && unadded == &[grace.to_owned()]
             )
         });
         assert!(
@@ -523,9 +535,11 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_reaches_the_window_and_files_nothing() {
         let (mut worker, events) = worker();
+        let session = worker.account_session;
         worker
             .handle_command(Command::GroupCreated {
                 request: 4,
+                session,
                 result: Err(CreateFailure::RateLimited),
                 picture: None,
             })
@@ -664,9 +678,11 @@ mod tests {
             )])
             .unwrap();
 
+        let session = worker.account_session;
         worker
             .handle_command(Command::GroupCreated {
                 request: 15,
+                session,
                 result: Ok(CreatedGroup {
                     chat: sub.into(),
                     subject: "Design".into(),
@@ -701,8 +717,69 @@ mod tests {
             event,
             Event::GroupCreated {
                 request: 15,
-                result: Ok(Created { chat, unadded }),
-            } if chat == sub && unadded == &[grace.to_owned()]
+                result: Ok(Created { chat, unadded, community }),
+            } if chat == sub && unadded == &[grace.to_owned()] && community.as_deref() == Some(comm)
         )));
+
+        // A rename right after creation updates the retained subgroup entry so
+        // a lagging CommunitiesLoaded refresh cannot revert the new name.
+        worker
+            .handle_command(Command::GroupEdited {
+                chat: sub.into(),
+                edit: crate::backend::GroupEdit::Name("Design Ops".into()),
+                session,
+                result: Ok(()),
+            })
+            .await;
+        let generation = worker.communities_refresh_generation;
+        worker
+            .handle_command(Command::CommunitiesLoaded {
+                session,
+                generation,
+                communities: vec![(
+                    crate::model::CommunityInfo {
+                        id: comm.into(),
+                        name: "Builders".into(),
+                        description: None,
+                        participant_count: Some(3),
+                        subgroups: Vec::new(),
+                    },
+                    true,
+                )],
+            })
+            .await;
+        let communities = worker.archive.communities().unwrap();
+        let kept = communities[0]
+            .subgroups
+            .iter()
+            .find(|sg| sg.id == sub)
+            .expect("retained subgroup preserved across lagging refresh");
+        assert_eq!(kept.name, "Design Ops");
+
+        // A stale-session completion after logout writes nothing to archive.
+        let stale_sub = "120363000000000299@g.us";
+        worker.account_session = session.wrapping_add(1);
+        let _ = events.try_iter().count();
+        worker
+            .handle_command(Command::GroupCreated {
+                request: 16,
+                session,
+                result: Ok(CreatedGroup {
+                    chat: stale_sub.into(),
+                    subject: "Ghost".into(),
+                    participants: vec![me.into()],
+                    admin: true,
+                    info_locked: false,
+                    read_only: false,
+                    settings: Default::default(),
+                    created_at: 1_750_000_001,
+                    unadded: Vec::new(),
+                    community: Some(comm.into()),
+                }),
+                picture: None,
+            })
+            .await;
+        assert!(worker.archive.chat(stale_sub).unwrap().is_none());
+        assert!(events.try_iter().next().is_none());
     }
 }

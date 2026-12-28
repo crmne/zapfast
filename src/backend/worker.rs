@@ -9599,9 +9599,16 @@ impl Worker {
             } => self.create_group(request, subject, members, picture, community),
             Command::GroupCreated {
                 request,
+                session,
                 result,
                 picture,
-            } => self.group_created(request, result, picture),
+            } => {
+                // A completion from a departed session belongs to the account
+                // that left; it must not recreate cleared archive state.
+                if session == self.account_session {
+                    self.group_created(request, result, picture);
+                }
+            }
             Command::GroupEdited {
                 chat,
                 edit,
@@ -11502,6 +11509,11 @@ impl Worker {
                 // Metadata asked for before now may still name the old subject.
                 *self.subject_generation.entry(chat.clone()).or_default() += 1;
                 let renamed_in_community = self.archive.rename_chat(&chat, &name).unwrap_or(false);
+                for ((_, subgroup_id), (subgroup, _)) in &mut self.recently_added_subgroups {
+                    if subgroup_id == &chat {
+                        subgroup.name = name.clone();
+                    }
+                }
                 self.emit_chat(&chat);
                 if renamed_in_community {
                     self.emit_communities();

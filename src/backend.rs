@@ -889,6 +889,7 @@ pub enum Command {
     /// Internal: WhatsApp answered `CreateGroup`.
     GroupCreated {
         request: u64,
+        session: u64,
         result: Result<CreatedGroup, crate::new_group::CreateFailure>,
         picture: Option<std::path::PathBuf>,
     },

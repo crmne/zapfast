@@ -9724,6 +9724,10 @@ impl App {
                 if matches!(self.dialog, Some(Dialog::NewContact)) {
                     self.cancel_contact_dialog_request();
                 }
+                if matches!(self.dialog, Some(Dialog::NewCommunityGroup(_))) {
+                    self.new_group_request = None;
+                    self.new_group = None;
+                }
                 if self.page != page {
                     // A menu asked for on the page being left is not opened
                     // later.
@@ -11653,6 +11657,9 @@ impl App {
                 self.backend.send(Command::SetFavorite(chat, favorite));
             }
             Action::ShowDialog(dialog) => {
+                if matches!(self.dialog, Some(Dialog::NewCommunityGroup(_))) {
+                    self.new_group_request = None;
+                }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
                 if dialog == Dialog::BlockedContacts {
@@ -11665,6 +11672,7 @@ impl App {
                 if dialog == Dialog::NewChat {
                     self.new_chat_search.clear();
                     self.new_group = None;
+                    self.new_group_request = None;
                 }
                 if let Dialog::AddGroupMembers(chat) = &dialog {
                     let Some(existing) = self
@@ -11683,6 +11691,7 @@ impl App {
                     }
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::in_community(community.clone()));
+                    self.new_group_request = None;
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11725,6 +11734,9 @@ impl App {
                     && self.chat_export.is_some()
                 {
                     self.backend.send(Command::CancelChatExport);
+                }
+                if matches!(self.dialog, Some(Dialog::NewCommunityGroup(_))) {
+                    self.new_group_request = None;
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
@@ -12950,6 +12962,17 @@ impl App {
         result: Result<crate::new_group::Created, crate::new_group::CreateFailure>,
         live: bool,
     ) {
+        // A brand-new community subgroup has no earlier history on the phone.
+        // Mark it before checking dialog ownership or live status so inactive
+        // accounts and dismissed dialogs never ask the phone for older messages.
+        if let Ok(created) = &result
+            && created.community.is_some()
+        {
+            self.conversations
+                .entry(created.chat.clone())
+                .or_default()
+                .phone_exhausted = true;
+        }
         if self.new_group_request != Some(request) {
             return;
         }
@@ -26145,6 +26168,7 @@ mod tests {
                 result: Ok(Created {
                     chat: chat.into(),
                     unadded: Vec::new(),
+                    community: None,
                 }),
             },
             true,
@@ -26156,6 +26180,7 @@ mod tests {
                 result: Ok(Created {
                     chat: chat.into(),
                     unadded: vec![grace.into()],
+                    community: None,
                 }),
             },
             true,
