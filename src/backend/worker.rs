@@ -25443,12 +25443,25 @@ mod tests {
     #[tokio::test]
     async fn deletions_put_off_are_tried_again_when_whatsapp_connects() {
         let (_directory, mut worker, _events) = in_own_folder();
+        let (chat, me) = ("1@s.whatsapp.net", "3@s.whatsapp.net");
+        worker.me_pn = Some(me.to_owned());
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let row = crate::archive::tests::message(chat, "m1", 100, false);
+        worker.archive.insert_message(&row, None).unwrap();
+        // WhatsApp took the deletion, and the copy here could not be deleted.
+        worker
+            .archive
+            .confirm_message_removal(me, &[chat.to_owned()], "m1")
+            .unwrap();
         worker.removals_put_off = true;
+        worker.retry_message_removals();
+        assert!(worker.archive.message(chat, "m1").unwrap().is_some());
+
         let connected = wa_events::Connected::builder().build();
         worker
             .whatsapp_event(0, Arc::new(wa_events::Event::Connected(connected)))
             .await;
-        assert!(!worker.removals_put_off);
+        assert!(worker.archive.message(chat, "m1").unwrap().is_none());
     }
 
     #[tokio::test]
