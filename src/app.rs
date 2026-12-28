@@ -1005,6 +1005,8 @@ pub struct App {
     nav_history: History,
     /// Chat filter in the forwarding destination dialog.
     pub forward_search: String,
+    /// Chat filter in the share-link destination dialog.
+    pub share_search: String,
     /// Recipients chosen in the forwarding dialog, all chats of the account
     /// on screen, in the order they were picked.
     pub forward_recipients: Vec<ChatId>,
@@ -2164,6 +2166,7 @@ impl App {
             dialog: None,
             nav_history: History::default(),
             forward_search: String::new(),
+            share_search: String::new(),
             forward_recipients: Vec::new(),
             forward_reviewing: false,
             forward_limit: crate::model::FORWARD_LIMIT,
@@ -2581,6 +2584,7 @@ impl App {
         self.gif_error = None;
         self.forward_recipients.clear();
         self.forward_reviewing = false;
+        self.share_search.clear();
         // The locked folder and the picker show the previous account's chats
         // and stickers.
         if self.locked_folder {
@@ -3074,6 +3078,10 @@ impl App {
                     self.actions.push(Action::ShowWindow);
                     self.actions
                         .push(Action::OpenUrl(format!("https://chat.whatsapp.com/{code}")));
+                }
+                ControlCommand::ShareText(text) => {
+                    self.actions.push(Action::ShowWindow);
+                    self.actions.push(Action::ShareText(text));
                 }
                 ControlCommand::OpenChat(request) => {
                     // The chat is only visible in a window, so a run
@@ -9597,6 +9605,10 @@ impl App {
                     // chat has nowhere to go.
                     self.app_lock.defer_text(&chat, text);
                 }
+                Action::ShareText(text) => {
+                    self.app_lock
+                        .defer(crate::app_lock::Deferred::ShareText(text));
+                }
                 _ => {}
             }
             return;
@@ -9923,6 +9935,22 @@ impl App {
                     self.emoji_start = None;
                     self.mention_start = None;
                     self.focus_composer = true;
+                } else if !text.trim().is_empty()
+                    && (!self.composer.trim().is_empty() || self.drafts.contains_key(&chat))
+                    && self.composer != text
+                {
+                    self.toast(crate::i18n::gettext(self.locale, "Kept existing draft"));
+                }
+            }
+            Action::ShareText(text) => {
+                if !text.trim().is_empty() {
+                    self.cancel_contact_dialog_request();
+                    self.clear_chat_lock_entry();
+                    self.camera = None;
+                    self.camera_chat = None;
+                    self.share_search.clear();
+                    self.forward_titles.borrow_mut().clear();
+                    self.dialog = Some(Dialog::ShareText(text));
                 }
             }
             Action::MessageYourself => {
@@ -11735,6 +11763,7 @@ impl App {
                 self.invite = None;
                 self.send_contact_picked = None;
                 self.forward_search.clear();
+                self.share_search.clear();
                 self.forward_titles.borrow_mut().clear();
                 self.forward_recipients.clear();
                 self.forward_reviewing = false;
@@ -13657,7 +13686,7 @@ impl App {
         use crate::app_lock::Deferred;
         let account = match &request {
             Deferred::Message(target) => target.account.clone(),
-            Deferred::Chat(_) | Deferred::Invite(_) => here.clone(),
+            Deferred::Chat(_) | Deferred::Invite(_) | Deferred::ShareText(_) => here.clone(),
         };
         self.actions.push(Action::SwitchAccount(account));
         match request {
@@ -13692,6 +13721,10 @@ impl App {
             Deferred::Invite(code) => {
                 self.actions
                     .push(Action::OpenUrl(format!("https://chat.whatsapp.com/{code}")));
+            }
+            Deferred::ShareText(text) => {
+                self.actions.push(Action::ShowWindow);
+                self.actions.push(Action::ShareText(text));
             }
         }
     }
@@ -35831,6 +35864,208 @@ mod app_lock_tests {
             "the unlock shows the invite"
         );
         assert!(app.app_lock.deferred.is_empty(), "and forgets it");
+    }
+
+    /// A share link without a recipient waits for the unlock and opens its
+    /// chat picker once unlocked.
+    #[test]
+    fn a_share_link_waits_for_the_unlock() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(settings(Some(PASSWORD)));
+        assert!(app.app_lock.is_locked());
+
+        app.apply(Action::ShareText("Shared link".into()), &ctx);
+        assert!(app.dialog.is_none(), "the lock hides the share picker");
+        assert_eq!(
+            app.app_lock.deferred,
+            vec![crate::app_lock::Deferred::ShareText("Shared link".into())]
+        );
+
+        try_password(&mut app, &ctx, PASSWORD);
+
+        assert_eq!(app.dialog, Some(Dialog::ShareText("Shared link".into())));
+        assert!(app.app_lock.deferred.is_empty(), "and forgets it");
+    }
+
+    #[test]
+    fn a_share_link_opens_picker_renders_and_preserves_existing_draft() {
+        let ctx = egui::Context::default();
+        let mut app = unlocked_app();
+        let mut group = Chat::new("123@g.us".into(), "Family".into());
+        group.kind = crate::model::ChatKind::Group;
+        group.last_activity = 2;
+        let mut drafted = Chat::new(CHAT.into(), "Ada Lovelace".into());
+        drafted.last_activity = 1;
+        app.chats = vec![group, drafted];
+        app.share_search = "stale".into();
+
+        let shared = "Coffee Shop\nhttps://maps.example/place";
+        app.apply(Action::ShareText(shared.into()), &ctx);
+        assert_eq!(app.share_search, "");
+        assert_eq!(app.dialog, Some(Dialog::ShareText(shared.into())));
+
+        // Headless render of Dialog::ShareText must not panic.
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            crate::ui::dialogs::show(&mut app, ui.ctx())
+        });
+        output.textures_delta.clear();
+
+        // Picking the group opens it and prefills the composer unsent.
+        app.apply(Action::CloseDialog, &ctx);
+        app.apply(Action::OpenChat("123@g.us".into()), &ctx);
+        app.apply(
+            Action::PrefillComposer {
+                chat: "123@g.us".into(),
+                text: shared.into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.dialog, None);
+        assert_eq!(app.open_chat.as_deref(), Some("123@g.us"));
+        assert_eq!(app.composer, shared);
+        assert!(app.toasts.is_empty());
+
+        // An existing draft is preserved rather than replaced.
+        app.drafts.insert(CHAT.into(), "Existing draft".into());
+        app.apply(Action::OpenChat(CHAT.into()), &ctx);
+        app.apply(
+            Action::PrefillComposer {
+                chat: CHAT.into(),
+                text: "Coffee Shop".into(),
+            },
+            &ctx,
+        );
+        assert_eq!(app.composer, "Existing draft");
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].message, "Kept existing draft");
+    }
+
+    #[test]
+    fn a_share_link_cancels_an_in_flight_contact_lookup() {
+        let ctx = egui::Context::default();
+        let mut app = unlocked_app();
+        app.dialog = Some(Dialog::NewContact);
+        app.new_contact_dialog_request = Some(42);
+        app.new_contact_request = Some(42);
+        app.new_contact_pending = true;
+        let frame = crate::demo::camera_frame();
+        app.camera = Some(crate::camera::Viewfinder::showing(frame));
+        app.camera_chat = Some((app.account().id.clone(), CHAT.into()));
+
+        app.apply(Action::ShareText("Shared link".into()), &ctx);
+
+        assert_eq!(app.dialog, Some(Dialog::ShareText("Shared link".into())));
+        assert_eq!(app.new_contact_dialog_request, None);
+        assert_eq!(app.new_contact_request, None);
+        assert!(!app.new_contact_pending);
+        assert!(app.camera.is_none());
+        assert_eq!(app.camera_chat, None);
+    }
+
+    #[test]
+    fn a_share_picker_enter_repeat_does_not_send_and_leaves_calls() {
+        let ctx = egui::Context::default();
+        let mut app = unlocked_app();
+        app.page = Page::Calls;
+        let mut chat = Chat::new(CHAT.into(), "Ada Lovelace".into());
+        chat.last_activity = 1;
+        app.chats = vec![chat];
+        app.apply(Action::ShareText("Shared link".into()), &ctx);
+        app.share_search = "Ada".into();
+
+        // Frame 1 focuses the search field.
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            crate::ui::dialogs::show(&mut app, ui.ctx());
+        });
+        output.textures_delta.clear();
+
+        // Frame 2 presses plain Enter to select the first match.
+        let enter_press = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![enter_press.clone()],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::ui::dialogs::show(&mut app, ui.ctx());
+        });
+        output.textures_delta.clear();
+
+        let actions = std::mem::take(&mut app.actions);
+        assert!(actions.contains(&Action::Open(Page::Chats)));
+        assert!(actions.contains(&Action::OpenChat(CHAT.into())));
+        for action in actions {
+            app.apply(action, &ctx);
+        }
+        assert_eq!(app.page, Page::Chats);
+        assert_eq!(app.open_chat.as_deref(), Some(CHAT));
+        assert_eq!(app.composer, "Shared link");
+
+        // Frame 3 sends a held Enter repeat; keys::handle must swallow it.
+        let enter_repeat = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![enter_repeat],
+            ..Default::default()
+        };
+        let mut remaining_repeat = 0;
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::ui::keys::handle(&mut app, ui.ctx());
+            remaining_repeat = ui.input(|input| input.events.len());
+        });
+        output.textures_delta.clear();
+        assert_eq!(remaining_repeat, 0);
+
+        // Frame 4 releases Enter; Frame 5's fresh Enter is left alone.
+        let enter_release = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![enter_release],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::ui::keys::handle(&mut app, ui.ctx());
+        });
+        output.textures_delta.clear();
+
+        let input = egui::RawInput {
+            events: vec![enter_press],
+            ..Default::default()
+        };
+        let mut saw_fresh_enter = false;
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::ui::keys::handle(&mut app, ui.ctx());
+            saw_fresh_enter = ui.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            });
+        });
+        output.textures_delta.clear();
+        assert!(saw_fresh_enter);
     }
 
     /// An invite and a chat asked for while locked open in the order they

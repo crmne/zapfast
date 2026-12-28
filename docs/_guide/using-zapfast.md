@@ -1256,6 +1256,13 @@ A `chat.whatsapp.com` group invite link given to `zapfast` shows the same
 invite as clicking it in a message: the group is looked up, and you choose
 whether to join.
 
+A share link carrying `text=` without a phone number (such as
+`whatsapp://send/?text=...`, `https://wa.me/?text=...`, or
+`https://api.whatsapp.com/send?text=...`) opens a chat picker showing your
+writable chats, groups, and contacts. Picking one opens that chat and places
+the text in the composer without sending it, keeping any draft you already
+wrote.
+
 When ZapFast is already running the link brings its window forward on that
 chat rather than starting a second copy, and when it is not it starts and
 opens the chat. A running copy of an older ZapFast that cannot open the link

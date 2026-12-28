@@ -71,6 +71,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         .clamp(420.0, 760.0)
                         .min((width - 48.0).max(1.0))
                 }
+                Dialog::ShareText(_) => {
+                    440.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
+                }
                 Dialog::CreatePoll(_) => 420.0,
                 Dialog::SendLocation(_) => 420.0,
                 Dialog::PollResults { .. }
@@ -140,6 +143,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     confirm_delete_messages(app, ui, &chat, &messages, for_everyone, true);
                 }
                 Dialog::Forward { messages, .. } => forward(app, ui, &messages),
+                Dialog::ShareText(text) => share_text(app, ui, &text),
                 Dialog::JoinGroup => join_group(app, ui),
                 Dialog::ConfirmStartOver => confirm_start_over(app, ui),
                 Dialog::StickerPack => sticker_pack(app, ui),
@@ -1243,6 +1247,203 @@ fn forward_footer(app: &mut App, ui: &mut egui::Ui) {
             egui::TextWrapMode::Wrap,
         ));
     }
+}
+
+/// Picks a writable chat, group, or contact to receive shared text unsent in
+/// its composer.
+fn share_text(app: &mut App, ui: &mut egui::Ui, text: &str) {
+    let palette = app.palette;
+    let height = ui.ctx().content_rect().height();
+    ui.set_height(
+        (height * 0.75)
+            .clamp(300.0, 640.0)
+            .min((height - 48.0).max(1.0)),
+    );
+    title(ui, app, &crate::i18n::gettext(app.locale, "Share to chat"));
+    Frame::new()
+        .fill(palette.surface)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            let max_width = ui.available_width().max(1.0);
+            let preview = super::widgets::line(
+                ui,
+                text,
+                theme::regular(13.0),
+                palette.secondary,
+                max_width,
+                3,
+            );
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(max_width, preview.size().y), Sense::hover());
+            preview.paint(ui, rect.min, palette.secondary);
+        });
+    ui.add_space(4.0);
+    let width = ui.available_width();
+    let field = egui::Id::unique("share-search");
+    let open_first = !app.share_search.trim().is_empty()
+        && ui.memory(|memory| memory.has_focus(field))
+        && ui.input_mut(|input| super::keys::take_plain_once(input, egui::Key::Enter));
+    let search = super::widgets::search_field(
+        ui,
+        app.locale,
+        &palette,
+        field,
+        &mut app.share_search,
+        crate::i18n::gettext(app.locale, "Search chats").as_ref(),
+        width,
+    );
+    if ui.memory(|memory| memory.focused().is_none()) {
+        search.request_focus();
+    }
+    ui.add_space(4.0);
+
+    let needle = crate::util::search_key(app.share_search.trim());
+    let mut chats: Vec<usize> = (0..app.chats.len())
+        .filter(|&index| {
+            let chat = &app.chats[index];
+            if !forwardable(chat) || app.blocklist.contains(&chat.id) {
+                return false;
+            }
+            needle.is_empty() || forward_matches(app, chat, &forward_title(app, chat), &needle)
+        })
+        .collect();
+    chats.sort_by_key(|&index| std::cmp::Reverse(app.chats[index].last_activity));
+
+    let listed_chats: std::collections::HashSet<&str> = chats
+        .iter()
+        .map(|&index| app.chats[index].id.as_str())
+        .collect();
+    let contacts: Vec<String> = contact_choices(app, &needle)
+        .into_iter()
+        .filter(|id| !listed_chats.contains(id.as_str()) && !app.blocklist.contains(id))
+        .collect();
+
+    if open_first {
+        if let Some(&index) = chats.first() {
+            let id = app.chats[index].id.clone();
+            super::keys::hold_enter_until_released(ui.ctx());
+            pick_share_chat(app, id, text);
+            return;
+        }
+        if let Some(id) = contacts.first() {
+            super::keys::hold_enter_until_released(ui.ctx());
+            pick_share_contact(app, id.clone(), text);
+            return;
+        }
+    }
+
+    let total = chats.len() + contacts.len();
+    let row_height = 52.0;
+    let max_height = (ui.available_height() - 4.0).max(1.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical()
+            .id_salt("share-chats")
+            .max_height(max_height)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_height, total, |ui, range| {
+                for pos in range {
+                    let (id, title, is_contact) = if pos < chats.len() {
+                        let chat = &app.chats[chats[pos]];
+                        let title = forward_title(app, chat);
+                        (chat.id.clone(), title, false)
+                    } else {
+                        let id = contacts[pos - chats.len()].clone();
+                        let title = app.display_name(&id);
+                        (id, title, true)
+                    };
+                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), row_height));
+                    let response =
+                        ui.interact(rect, ui.scope_id().with(("share-row", &id)), Sense::click());
+                    theme::reveal_focus(&response);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &title)
+                    });
+                    super::mirror::row(ui, |ui| {
+                        if !ui.is_rect_visible(rect) {
+                            return;
+                        }
+                        if response.hovered() {
+                            super::widgets::dialog_row_highlight(ui, rect, palette.surface_hover);
+                        }
+                        let avatar = egui::Rect::from_center_size(
+                            pos2(rect.left() + 23.0, rect.center().y),
+                            egui::Vec2::splat(38.0),
+                        );
+                        let picture = app.avatar(&id);
+                        super::widgets::paint_avatar(
+                            ui,
+                            &palette,
+                            avatar,
+                            &title,
+                            &id,
+                            picture.as_deref(),
+                        );
+                        let line = super::widgets::line(
+                            ui,
+                            &title,
+                            theme::medium(14.5),
+                            palette.text,
+                            (rect.width() - 62.0).max(1.0),
+                            1,
+                        );
+                        line.paint(
+                            ui,
+                            pos2(rect.left() + 50.0, rect.center().y - line.size().y / 2.0),
+                            palette.text,
+                        );
+                    });
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        if ui.input(|input| input.key_down(egui::Key::Enter)) {
+                            super::keys::hold_enter_until_released(ui.ctx());
+                        }
+                        if is_contact {
+                            pick_share_contact(app, id, text);
+                        } else {
+                            pick_share_chat(app, id, text);
+                        }
+                    }
+                }
+                if total == 0 {
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(app.locale, "No writable chats found"),
+                        theme::regular(13.5),
+                        palette.secondary,
+                    );
+                }
+            });
+    });
+}
+
+fn pick_share_chat(app: &mut App, chat: String, text: &str) {
+    app.actions.push(Action::CloseDialog);
+    app.actions.push(Action::Open(crate::model::Page::Chats));
+    app.actions.push(Action::OpenChat(chat.clone()));
+    app.actions.push(Action::PrefillComposer {
+        chat,
+        text: text.to_owned(),
+    });
+}
+
+fn pick_share_contact(app: &mut App, chat: String, text: &str) {
+    let name = app.display_name(&chat);
+    app.actions.push(Action::Open(crate::model::Page::Chats));
+    app.actions.push(Action::StartChat {
+        id: chat.clone(),
+        name,
+        dismiss_dialog: true,
+    });
+    app.actions.push(Action::PrefillComposer {
+        chat,
+        text: text.to_owned(),
+    });
 }
 
 fn forward_title(app: &App, chat: &crate::model::Chat) -> String {

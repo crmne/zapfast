@@ -1,9 +1,11 @@
 //! The chat a launch argument names, and the text it asks to start with.
 //!
 //! ZapFast is asked to open a chat by a number on its own, a `wa.me` link, or
-//! the `whatsapp://send?phone=` URI the desktop entry registers. All three
-//! name the same chat, filed under the number's JID, and any of them may
-//! carry a `text=` template to start the conversation with.
+//! the `whatsapp://send?phone=` (or `wa://send?phone=`) URI the desktop entry
+//! registers. All three name the same chat, filed under the number's JID, and
+//! any of them may carry a `text=` template to start the conversation with.
+//! A share link with `text=` and no `phone=` names no chat on its own, so
+//! [`parse_share`] returns the text for the user to pick a destination chat.
 
 /// Where a one-to-one chat is filed. A chat behind a privacy id keeps that id
 /// in the archive until the mapping is known, so a link opens the phone-number
@@ -85,16 +87,91 @@ pub fn parse(target: &str) -> Option<Request> {
     })
 }
 
+/// Reads what `target` asks for as shared text without a destination chat.
+///
+/// Accepts share links carrying a non-blank `text=` query parameter and no
+/// non-empty `phone=` parameter:
+/// - `whatsapp://send?text=...`, `whatsapp://send/?text=...`, `whatsapp:send?text=...`
+/// - `wa://send?text=...`, `wa://send/?text=...`, `wa:send?text=...`
+/// - `whatsapp-send://?text=...`, `whatsapp-send://send?text=...`, `whatsapp-send://send/?text=...`
+/// - `http(s)://api.whatsapp.com/send?text=...` (with optional trailing `/`)
+/// - `http(s)://web.whatsapp.com/send?text=...` (with optional trailing `/`)
+/// - `http(s)://wa.me/?text=...`, `http(s)://www.wa.me/?text=...`, `wa.me/?text=...`
+///
+/// Returns `None` if a non-empty `phone=` is present (so a malformed number is
+/// not silently turned into a share picker), if `text=` is missing or blank,
+/// or if the link shape/host is not recognized.
+pub fn parse_share(target: &str) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (head, query) = split_query(trimmed);
+    if !is_share_head(head) {
+        return None;
+    }
+    if has_nonempty_phone(query) {
+        return None;
+    }
+    parameter(query, "text")
+        .map(decode)
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// The single-instance verb another launch sends a share request as.
+///
+/// `share <encoded>`, one line, percent-encoded so whitespace and newlines
+/// stay intact on the wire.
+pub fn share_verb(text: &str) -> String {
+    format!("share {}", encode(text))
+}
+
+/// Reads back what [`share_verb`] wrote, the `share ` prefix already removed.
+///
+/// Blank text is refused, matching [`parse_share`].
+pub fn share_from_verb(encoded: &str) -> Option<String> {
+    let text = decode(encoded);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Whether `head` (the part of a URI before `?` and `#`) is a WhatsApp share
+/// endpoint that may carry `text=` without a recipient phone number.
+fn is_share_head(head: &str) -> bool {
+    let lower = head.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("whatsapp:")
+        .or_else(|| lower.strip_prefix("wa:"))
+    {
+        let rest = rest.strip_prefix("//").unwrap_or(rest);
+        return matches!(rest, "send" | "send/");
+    }
+    if let Some(rest) = lower.strip_prefix("whatsapp-send://") {
+        return matches!(rest, "" | "/" | "send" | "send/");
+    }
+    if let Some((host, path)) = http_host_path(head) {
+        return match host.to_ascii_lowercase().as_str() {
+            "wa.me" | "www.wa.me" => path.is_empty() || path == "/",
+            "api.whatsapp.com" | "web.whatsapp.com" => {
+                let path = path.trim_end_matches('/');
+                path.eq_ignore_ascii_case("send")
+            }
+            _ => false,
+        };
+    }
+    lower.strip_prefix("wa.me/").is_some_and(str::is_empty)
+}
+
 /// Reads `text` as a chat link pasted into a search field.
 ///
-/// Only a link counts: a `whatsapp:` URI, a web link [`parse`] accepts, or a
-/// `wa.me/` link without its scheme. A number on its own is left to the
-/// search, which is what someone typing digits is asking for.
+/// Only a link counts: a `whatsapp:` or `wa:` URI, a web link [`parse`]
+/// accepts, or a `wa.me/` link without its scheme. A number on its own is
+/// left to the search, which is what someone typing digits is asking for.
 pub fn parse_link(text: &str) -> Option<Request> {
     let lower = text.trim().to_ascii_lowercase();
     [
         "whatsapp:",
         "whatsapp-send:",
+        "wa:",
         "https://",
         "http://",
         "wa.me/",
@@ -108,13 +185,16 @@ pub fn parse_link(text: &str) -> Option<Request> {
 /// The number `target` names, read where its own shape keeps it.
 ///
 /// The shape decides where to look: a `wa.me` link keeps its number in the
-/// path, the web send link and the `whatsapp:` URI keep it in the query, and a
-/// number on its own is the whole argument. A link of any other shape names no
-/// chat, however its query is spelled.
+/// path, the web send link and the `whatsapp:` / `wa:` URI keep it in the
+/// query, and a number on its own is the whole argument. A link of any other
+/// shape names no chat, however its query is spelled.
 fn number_of(target: &str) -> Option<String> {
     let (head, query) = split_query(target);
     let lower = head.to_ascii_lowercase();
-    if lower.starts_with("whatsapp:") || lower.starts_with("whatsapp-send:") {
+    if lower.starts_with("whatsapp:")
+        || lower.starts_with("whatsapp-send:")
+        || lower.starts_with("wa:")
+    {
         return parameter(query, "phone").and_then(number_in);
     }
     if let Some((host, path)) = http_host_path(head) {
@@ -208,6 +288,17 @@ fn parameter<'a>(query: &'a str, key: &str) -> Option<&'a str> {
         let (name, value) = pair.split_once('=')?;
         (name == key).then_some(value)
     })
+}
+
+/// Whether any `phone=` query parameter has a non-blank decoded value.
+fn has_nonempty_phone(query: &str) -> bool {
+    !query.is_empty()
+        && query.split('&').any(|pair| {
+            let Some((name, value)) = pair.split_once('=') else {
+                return false;
+            };
+            name == "phone" && !decode(value).trim().is_empty()
+        })
 }
 
 /// Percent-decodes one query value.
@@ -571,5 +662,102 @@ mod tests {
             request.display_name().starts_with('+'),
             "a number reads as one"
         );
+    }
+
+    #[test]
+    fn wa_scheme_opens_a_chat() {
+        for target in [
+            "wa://send?phone=20123456789",
+            "wa://send/?phone=20123456789&text=Hi%20there",
+            "wa:send?phone=%2B20123456789",
+            "WA://send?phone=20123456789",
+        ] {
+            assert_eq!(chat_of_argument(target), CHAT, "{target}");
+            assert!(parse_link(target).is_some(), "{target}");
+        }
+    }
+
+    #[test]
+    fn share_links_without_a_phone_number_return_their_text() {
+        let maps = "whatsapp://send/?text=Coffee%20Shop%20Downtown%0Ahttps%3A%2F%2Fmaps.example%2Fplace&type=custom_url&app_absent=0";
+        assert_eq!(
+            parse_share(maps).as_deref(),
+            Some("Coffee Shop Downtown\nhttps://maps.example/place")
+        );
+        for target in [
+            "whatsapp://send?text=Hello%20there",
+            "whatsapp://send/?text=Hello%20there",
+            "whatsapp:send?text=Hello%20there",
+            "WHATSAPP://SEND/?text=Hello%20there",
+            "wa://send?text=Hello%20there",
+            "wa://send/?text=Hello%20there",
+            "wa:send?text=Hello%20there",
+            "whatsapp-send://?text=Hello%20there",
+            "whatsapp-send://send?text=Hello%20there",
+            "whatsapp-send://send/?text=Hello%20there",
+            "https://api.whatsapp.com/send?text=Hello%20there",
+            "https://api.whatsapp.com/send/?text=Hello%20there",
+            "http://web.whatsapp.com/send?text=Hello%20there",
+            "https://wa.me/?text=Hello%20there",
+            "https://wa.me?text=Hello%20there",
+            "https://www.wa.me/?text=Hello%20there",
+            "wa.me/?text=Hello%20there",
+            "whatsapp://send/?phone=&text=Hello%20there",
+            "whatsapp://send/?text=Hello%20there#fragment",
+        ] {
+            assert_eq!(
+                parse_share(target).as_deref(),
+                Some("Hello there"),
+                "{target}"
+            );
+        }
+        assert_eq!(
+            parse_share("whatsapp://send/?text=Caf%C3%A9%20%E2%9C%93%0Aline%202").as_deref(),
+            Some("Café ✓\nline 2")
+        );
+    }
+
+    #[test]
+    fn share_links_reject_phones_blanks_and_other_hosts() {
+        for target in [
+            "",
+            "   ",
+            "hello",
+            "20123456789",
+            "whatsapp://send?phone=20123456789&text=Hello",
+            "whatsapp://send?phone=&phone=20123456789&text=Hello",
+            "whatsapp://send?phone=abc&text=Hello",
+            "https://wa.me/20123456789?text=Hello",
+            "https://wa.me/notanumber?text=Hello",
+            "whatsapp://send?text=",
+            "whatsapp://send?text=%20%20",
+            "whatsapp://send",
+            "whatsapp://chat?text=Hello",
+            "whatsapp://evil?text=Hello",
+            "https://example.com/send?text=Hello",
+            "https://api.whatsapp.com/other?text=Hello",
+        ] {
+            assert_eq!(parse_share(target), None, "{target}");
+        }
+    }
+
+    #[test]
+    fn a_share_request_survives_the_wire() {
+        let long = "Share this link ".repeat(40);
+        for text in [
+            "Hello there",
+            "Café ✓ +20, 100% sure\ttabbed\nnewline",
+            long.as_str(),
+        ] {
+            let verb = share_verb(text);
+            assert_eq!(verb.lines().count(), 1, "{verb}");
+            assert!(verb.starts_with("share "), "{verb}");
+            assert_eq!(
+                share_from_verb(verb.strip_prefix("share ").unwrap()).as_deref(),
+                Some(text)
+            );
+        }
+        assert_eq!(share_from_verb(""), None);
+        assert_eq!(share_from_verb("%20%0A"), None);
     }
 }

@@ -4151,6 +4151,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.scroll_to_bottom = true;
                 app.timer_saving.insert(chat.to_owned());
             }
+            "share-text" => {
+                app.dialog = Some(Dialog::ShareText(
+                    "Coffee Shop\nhttps://maps.example/place".to_owned(),
+                ));
+            }
             "forward" | "forward-selected" | "forward-review" | "forward-full" | "forward-once" => {
                 app.dialog = app.open_chat.clone().map(|chat| Dialog::Forward {
                     chat,
