@@ -5017,6 +5017,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     row.sender_name = None;
                     row.from_me = false;
                     row.timestamp = crate::util::now() - 30;
+                    row.status = Delivery::None;
+                    row.delivered_at = None;
+                    row.read_at = None;
+                    row.quoted = None;
+                    row.reactions.clear();
+                    row.history_order = None;
+                    row.edited = false;
+                    row.mentions.clear();
+                    row.forwarded = false;
+                    row.thumbnail = None;
                     app.conversations
                         .entry(other.clone())
                         .or_default()

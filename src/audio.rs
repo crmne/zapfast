@@ -358,10 +358,15 @@ impl Player {
         path: &Path,
         keep_place: bool,
     ) -> Result<(), String> {
-        if let Some(loaded) = self.loaded.as_mut()
-            && loaded.chat == chat
-            && loaded.message == message
+        if self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.chat == chat && loaded.message == message)
         {
+            // The loaded clip is the active clip, so any duplicate saved
+            // place for it is stale.
+            self.drop_held(chat, message);
+            let loaded = self.loaded.as_mut().expect("just seen");
             if self.output.is_none() {
                 // Paused clips release their player so the shared device
                 // can sleep. Reopen it at the remembered position.
@@ -478,6 +483,7 @@ impl Player {
         self.output = None;
         self.stretches.clear();
         self.stretching = None;
+        self.drop_held(&loaded.chat, &loaded.message);
         self.finished = Some(loaded.message.clone());
         self.ended = Some(Ended {
             chat: loaded.chat.clone(),
@@ -564,8 +570,20 @@ impl Player {
         }
     }
 
-    /// Drops a chat's saved places, e.g. when the chat is removed.
+    /// Drops a chat's saved places and stops any clip that belongs to that
+    /// chat, e.g. when the chat is removed.
     pub fn forget_chat(&mut self, chat: &str) {
+        let active_in_chat = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.chat == chat)
+            || self
+                .decoding
+                .as_ref()
+                .is_some_and(|decoding| decoding.chat == chat);
+        if active_in_chat {
+            self.clear_active();
+        }
         if self.held.as_ref().is_some_and(|held| held.chat == chat) {
             self.held = None;
         }
@@ -580,6 +598,16 @@ impl Player {
         }
         if self.ended.as_ref().is_some_and(|ended| ended.chat == chat) {
             self.ended = None;
+        }
+    }
+
+    fn drop_held(&mut self, chat: &str, message: &str) {
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|held| held.chat == chat && held.message == message)
+        {
+            self.held = None;
         }
     }
 
@@ -2856,6 +2884,48 @@ mod tests {
         );
         assert!(player.current().is_none());
         assert!(!player.is_playing());
+    }
+
+    #[test]
+    fn finishing_a_clip_drops_a_stale_place_for_the_same_clip() {
+        let mut player = Player::new(Waker::default());
+        player.held = Some(Held {
+            chat: "chat-one".into(),
+            message: "first".into(),
+            position: Duration::from_secs(1),
+            total: Duration::from_secs(4),
+            bar_hidden: false,
+        });
+        player.take_decoded_in(
+            "chat-one".into(),
+            "first".into(),
+            vec![0.0; 48_000 * 4],
+            0.25,
+            true,
+        );
+        player.finish();
+        assert_eq!(player.status_for("chat-one", "first").state, State::Idle);
+        assert_eq!(
+            player.status_for("chat-one", "first").total,
+            Duration::from_secs(4)
+        );
+        assert_eq!(player.paused_previous(), None);
+    }
+
+    #[test]
+    fn forgetting_a_chat_stops_its_active_clip_and_clears_its_places() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "first");
+        player.forget_chat("chat-one");
+        assert!(player.current().is_none());
+        assert!(!player.is_playing());
+        assert_eq!(player.status_for("chat-one", "first").state, State::Idle);
+        assert_eq!(player.paused_previous(), None);
+
+        player.hold_paused_in("chat-two", "second");
+        player.forget_chat("chat-one");
+        assert_eq!(player.current(), Some("second"));
+        assert_eq!(player.status_for("chat-two", "second").state, State::Paused);
     }
 
     #[test]

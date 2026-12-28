@@ -11059,14 +11059,16 @@ impl App {
             } => {
                 // One sound at a time, and the clip the reader picked wins
                 // over one a run is still fetching.
+                let Some(chat) = self.open_chat.clone() else {
+                    return;
+                };
                 self.video.stop();
                 self.hold_recording_playback();
                 self.voice_wanted = None;
                 self.cancel_sticker_sound();
-                let chat = self.open_chat.clone().unwrap_or_default();
                 let keep_place = !self.is_sticker_sound(&chat, &message);
-                self.voice_chat = self.open_chat.clone();
-                self.voice_clip_chat = self.open_chat.clone();
+                self.voice_chat = Some(chat.clone());
+                self.voice_clip_chat = Some(chat.clone());
                 self.player
                     .set_speed(self.voice_speed_for(Some(message.as_str())));
                 if let Err(error) = self
@@ -11082,7 +11084,7 @@ impl App {
                     && self.player.is_paused_previous(&chat, &message)
                     && !self.player.is_active(&chat, &message)
                 {
-                    self.resume_saved_voice(&chat, &message, None);
+                    self.resume_saved_voice(&chat, &message);
                 } else if let Err(error) = self.player.toggle_current() {
                     self.toast_error(error);
                 } else if self.player.is_playing() {
@@ -11092,24 +11094,25 @@ impl App {
             }
             Action::StopVoice => {
                 let target = self.voice_elsewhere();
-                let active = target
-                    .as_ref()
-                    .is_some_and(|(chat, message)| self.player.is_active(chat, message));
-                let paused_previous = target
-                    .as_ref()
-                    .is_some_and(|(chat, message)| self.player.is_paused_previous(chat, message));
-                if let Some((chat, message)) = target
-                    && !active
-                    && paused_previous
-                {
-                    // The bar showed the paused previous clip: dismiss the bar
-                    // and keep its place, leaving an active clip on screen.
-                    self.player.hide_paused_previous(&chat, &message);
-                } else {
-                    self.player.stop_preserving_place();
-                    self.voice_chat = None;
-                    self.voice_wanted = None;
-                    self.voice_clip_chat = None;
+                match target {
+                    Some((chat, message)) if self.player.is_active(&chat, &message) => {
+                        self.player.stop_preserving_place();
+                        self.voice_chat = None;
+                        self.voice_wanted = None;
+                        self.voice_clip_chat = None;
+                    }
+                    Some((chat, message)) if self.player.is_paused_previous(&chat, &message) => {
+                        // The bar showed the paused previous clip: dismiss the
+                        // bar and keep its place, leaving the active clip on
+                        // screen untouched.
+                        self.player.hide_paused_previous(&chat, &message);
+                    }
+                    _ => {
+                        self.player.stop_preserving_place();
+                        self.voice_chat = None;
+                        self.voice_wanted = None;
+                        self.voice_clip_chat = None;
+                    }
                 }
             }
             Action::StopStickerSound { chat, message } => {
@@ -14117,8 +14120,8 @@ impl App {
         self.hold_recording_playback();
         self.voice_wanted = None;
         self.cancel_sticker_sound();
-        self.voice_chat = self.open_chat.clone();
-        self.voice_clip_chat = self.open_chat.clone();
+        self.voice_chat = Some(chat.clone());
+        self.voice_clip_chat = Some(chat.clone());
         let speed = self.voice_speed_for(Some(&message));
         self.player.set_speed(speed);
         let keep_place = !self.is_sticker_sound(&chat, &message);
@@ -14133,8 +14136,8 @@ impl App {
 
     /// Resumes a saved previous clip from its place, restoring its chat for
     /// the bar title, speed and sticker/file handling, without resending its
-    /// played receipt.
-    fn resume_saved_voice(&mut self, chat: &str, message: &str, fraction: Option<f32>) {
+    /// played receipt. Explicit seeks use the seek action instead.
+    fn resume_saved_voice(&mut self, chat: &str, message: &str) {
         let Some(path) = self
             .conversations
             .get(chat)
@@ -14153,16 +14156,8 @@ impl App {
         let speed = self.voice_speed_for(Some(message));
         self.player.set_speed(speed);
         let keep_place = !self.is_sticker_sound(chat, message);
-        let played = match fraction {
-            Some(fraction) => self
-                .player
-                .seek_in(chat, message, &path, fraction, keep_place),
-            None => self.player.toggle_in(chat, message, &path, keep_place),
-        };
-        if let Err(error) = played {
+        if let Err(error) = self.player.toggle_in(chat, message, &path, keep_place) {
             self.toast_error(error);
-        } else if self.player.is_playing() {
-            self.hold_recording_playback();
         }
     }
 
@@ -27502,6 +27497,7 @@ mod tests {
         assert_eq!(kept.position, Duration::from_secs(1));
         assert_eq!(kept.total, Duration::from_secs(4));
         assert_eq!(app.voice_elsewhere(), None);
+        assert!(app.player.current().is_none() && !app.player.is_playing());
     }
 
     #[test]
@@ -27524,6 +27520,7 @@ mod tests {
         assert_eq!(kept.position, Duration::from_secs(1));
         assert_eq!(kept.total, Duration::from_secs(4));
         assert_eq!(app.voice_elsewhere(), None);
+        assert!(app.player.current().is_none() && !app.player.is_playing());
     }
 
     #[test]
@@ -27587,6 +27584,7 @@ mod tests {
         assert!(app.player.is_active(bob, "second"));
         assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
 
+        app.voice_wanted = Some((bob.into(), "next".into(), Instant::now()));
         app.apply(Action::StopVoice, &ctx);
         assert_eq!(
             app.player.status_for(bob, "second").state,
@@ -27596,7 +27594,96 @@ mod tests {
             app.player.status_for(ada, "first").state,
             crate::audio::State::Paused
         );
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
         assert_eq!(app.voice_elsewhere(), None);
+        assert_eq!(app.voice_clip_chat.as_deref(), Some(bob));
+        assert_eq!(app.voice_chat.as_deref(), Some(bob));
+        assert!(app.voice_wanted.is_some(), "the active run is untouched");
+    }
+
+    #[test]
+    fn the_active_offscreen_clip_wins_the_bar_over_a_paused_previous() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let grace = "3@s.whatsapp.net";
+        app.chats.push(Chat::new(grace.into(), "Grace".into()));
+        app.player.hold_paused_in(bob, "second");
+        app.player
+            .toggle_in(ada, "first", Path::new("missing-first.ogg"), true)
+            .expect("switches from the paused previous chat");
+        app.player.stop_active();
+        app.player.hold_paused_in(ada, "first");
+        app.play_clip_from(ada);
+        app.open_chat = Some(grace.into());
+        assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
+        app.open_chat = None;
+        assert_eq!(
+            app.voice_elsewhere(),
+            Some((ada.into(), "first".into())),
+            "active playback keeps its no-chat bar"
+        );
+        app.player.stop_active();
+        assert_eq!(
+            app.voice_elsewhere(),
+            None,
+            "with no chat open a paused previous has no bar"
+        );
+        assert_eq!(
+            app.player.status_for(bob, "second").state,
+            crate::audio::State::Paused
+        );
+    }
+
+    #[test]
+    fn stopping_a_sticker_sound_keeps_the_saved_voice_place() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.conversations
+            .get_mut(ada)
+            .unwrap()
+            .messages
+            .push(audio_sticker(ada, "sticker", Some("missing-sticker.ogg")));
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(ada, "sticker", Path::new("missing-sticker.ogg"), false)
+            .expect("switches from the paused voice clip");
+        app.player.stop_active();
+        app.player.hold_playing_in(ada, "sticker");
+        app.voice_chat = Some(ada.into());
+        app.voice_clip_chat = Some(ada.into());
+        assert!(app.player.is_active(ada, "sticker"));
+        app.apply(
+            Action::StopStickerSound {
+                chat: ada.into(),
+                message: "sticker".into(),
+            },
+            &ctx,
+        );
+        assert!(!app.player.is_active(ada, "sticker"));
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
+        assert!(app.voice_chat.is_none() && app.voice_clip_chat.is_none());
+    }
+
+    #[test]
+    fn seeking_a_voice_without_an_open_chat_does_nothing() {
+        let (mut app, _, _) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = None;
+        app.apply(
+            Action::SeekVoice {
+                message: "first".into(),
+                path: "missing-first.ogg".into(),
+                fraction: 0.5,
+            },
+            &ctx,
+        );
+        assert_eq!(app.player.decoding_start(), None);
     }
 
     #[test]
@@ -27648,6 +27735,7 @@ mod tests {
             crate::audio::State::Idle
         );
         assert_eq!(app.voice_elsewhere(), None);
+        assert_eq!(app.player.paused_previous(), None);
         assert!(app.voice_chat.is_none() && app.voice_clip_chat.is_none());
     }
 
@@ -27673,6 +27761,7 @@ mod tests {
             crate::audio::State::Idle
         );
         assert_eq!(app.voice_elsewhere(), None);
+        assert_eq!(app.player.paused_previous(), None);
     }
 
     #[test]

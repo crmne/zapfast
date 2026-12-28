@@ -706,7 +706,8 @@ with its chat title, time, filled progress and play button, even while the chat 
 another clip. Playing it again resumes from the saved position and pauses the clip that was
 active. With no chat open, a paused previous clip has no bar; active playback keeps its bar at
 the top of the window, below the window buttons. Stop, starting a recording and playing a video
-still stop playback, keeping the interrupted clip's partial position. Audio stickers always
+still stop playback, keeping the interrupted clip's partial position when it had advanced, and
+hide that bar. Audio stickers always
 restart their sound from the beginning, and the recording preview uses its own player. Saved
 places are session-only metadata: they are cleared when you switch accounts or lock the app, and
 a clip that plays to its end resets to the start. The chip beside the waveform or seek bar
