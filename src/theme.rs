@@ -3,6 +3,7 @@
 //! The UI uses Inter's font weights and Lucide icons. [`Palette`] holds all
 //! light and dark theme colors.
 
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use egui::{Color32, CornerRadius, Response, Sense, Stroke, Vec2};
 
 /// A local JSON palette, known by its filename in the themes directory.
@@ -58,6 +59,10 @@ pub struct Palette {
     pub link: Color32,
     /// Read-receipt blue.
     pub read: Color32,
+    /// The outline around focused controls and the field being typed in.
+    /// Unset, it follows `accent`; read it through [`Palette::focus`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Color32>,
     /// How message bubbles are shaped. Neither palette files nor the copy
     /// of a palette cached in settings can set it, so custom themes keep
     /// WhatsApp's: only the built-in Messages palettes choose another.
@@ -104,6 +109,7 @@ impl Palette {
             bubble_out: Color32::from_rgb(0x00, 0x5c, 0x4b),
             link: Color32::from_rgb(0x53, 0xbd, 0xeb),
             read: Color32::from_rgb(0x53, 0xbd, 0xeb),
+            focus: None,
             bubbles: BubbleStyle::WhatsApp,
         }
     }
@@ -138,6 +144,7 @@ impl Palette {
             bubble_out: MESSAGES_BLUE_DARK[0],
             link: Color32::from_rgb(0x64, 0xd2, 0xff),
             read: Color32::from_rgb(0x64, 0xd2, 0xff),
+            focus: None,
             bubbles: BubbleStyle::Messages,
         }
     }
@@ -170,6 +177,7 @@ impl Palette {
             bubble_out: MESSAGES_BLUE_LIGHT[0],
             link: Color32::from_rgb(0x00, 0x66, 0xcc),
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
+            focus: None,
             bubbles: BubbleStyle::Messages,
         }
     }
@@ -203,6 +211,7 @@ impl Palette {
             link: Color32::from_rgb(0x02, 0x7e, 0xb5),
             // The lighter blue vanished on the green outgoing bubble.
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
+            focus: None,
             bubbles: BubbleStyle::WhatsApp,
         }
     }
@@ -307,6 +316,22 @@ impl Palette {
     /// The faint edge around glass.
     pub fn glass_edge(&self) -> Stroke {
         Stroke::new(1.0, self.text.gamma_multiply(0.08))
+    }
+
+    /// The colour of focus outlines: the theme's `focus`, or its accent.
+    pub fn focus(&self) -> Color32 {
+        self.focus.unwrap_or(self.accent)
+    }
+
+    /// The ring around a focused control filled with `fill`. On an accent
+    /// fill, such as a primary button, any focus colour could vanish into
+    /// it, so the ring takes the colour drawn on the accent instead.
+    pub fn focus_ring(&self, fill: Color32) -> Color32 {
+        if fill == self.accent {
+            self.on_accent
+        } else {
+            self.focus()
+        }
     }
 
     /// The palette for a message bubble's contents. Secondary and dim text,
@@ -473,6 +498,7 @@ impl fastframe_theme::Palette for Palette {
             "bubble_out" => self.bubble_out = color,
             "link" => self.link = color,
             "read" => self.read = color,
+            "focus" => self.focus = Some(color),
             _ => return false,
         }
         true
@@ -675,7 +701,7 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.weak_text_color = Some(palette.secondary);
     visuals.hyperlink_color = palette.link;
     visuals.selection.bg_fill = palette.accent.gamma_multiply(0.35);
-    visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, palette.accent);
+    visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, palette.focus());
     visuals.window_stroke = Stroke::new(1.0, palette.outline);
     visuals.window_corner_radius = CornerRadius::same(RADIUS + 2);
     visuals.menu_corner_radius = CornerRadius::same(RADIUS);
@@ -746,6 +772,9 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     style.animation_time = 0.12;
     style.url_in_tooltip = false;
     ctx.set_global_style(style);
+    // Blink at the system's rate, or not at all where it says so, after the
+    // style is in place so its answer cannot be overwritten by it.
+    crate::caret::follow_system(ctx);
     crate::ui::look::install(ctx, palette);
 }
 
@@ -875,6 +904,8 @@ fastframe_icons::icons! {
         Archive => "archive",
         ArrowDown => "arrow-down",
         ArrowLeft => lucide "arrow-left",
+        ArrowRight => "arrow-right",
+        ArrowUpRight => "arrow-up-right",
         Ban => "ban",
         Bell => "bell",
         BellOff => "bell-off",
@@ -894,6 +925,7 @@ fastframe_icons::icons! {
         Clock => lucide "clock",
         Contact => "contact",
         Copy => lucide "copy",
+        Crop => "crop",
         Download => "download",
         Timer => "timer",
         Ellipsis => lucide "ellipsis",
@@ -903,8 +935,12 @@ fastframe_icons::icons! {
         EyeOff => lucide "eye-off",
         FileText => "file-text",
         Forward => "forward",
+        /// Lucide's `reply-all`, mirrored: the action, told apart from Reply.
+        ForwardAll => "forward-all",
         Gif => "gif",
+        Grid => "grid-3x3",
         Heart => "heart",
+        Highlighter => "highlighter",
         Image => "image",
         Inbox => "inbox",
         Info => lucide "info",
@@ -938,6 +974,7 @@ fastframe_icons::icons! {
         Play => lucide "play",
         Plus => lucide "plus",
         QrCode => "qr-code",
+        Redo => "redo-2",
         Refresh => lucide "refresh-cw",
         RotateLeft => "rotate-ccw",
         RotateRight => "rotate-cw",
@@ -949,6 +986,7 @@ fastframe_icons::icons! {
         ShieldOff => "shield-off",
         Smartphone => lucide "smartphone",
         Smile => "smile",
+        Square => lucide "square",
         SquarePen => lucide "square-pen",
         Star => "star",
         StarFill => "star-fill",
@@ -957,6 +995,7 @@ fastframe_icons::icons! {
         Sun => lucide "sun",
         Tag => "tag",
         Trash => lucide "trash-2",
+        Undo => "undo-2",
         User => lucide "user",
         UserMinus => "user-minus",
         UserPlus => "user-plus",
@@ -1012,7 +1051,7 @@ pub fn icon_button(
     if tooltip.is_empty() {
         response
     } else {
-        response.on_hover_text(tooltip)
+        response.bidi_hover_text(tooltip)
     }
 }
 
@@ -1047,7 +1086,7 @@ pub fn circle_button(
     if tooltip.is_empty() {
         response
     } else {
-        response.on_hover_text(tooltip)
+        response.bidi_hover_text(tooltip)
     }
 }
 
@@ -1095,16 +1134,22 @@ pub fn logo(ui: &egui::Ui, center: egui::Pos2, diameter: f32, disc: Color32, gly
 /// A pill-shaped text button: filled for the primary action, outlined
 /// otherwise. fastframe-ui's button, which the look draws as a pill.
 pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: bool) -> Response {
+    pill_button_with_size(ui, palette, label, primary, fastframe_ui::Size::Large)
+}
+
+pub(crate) fn pill_button_with_size(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    label: &str,
+    primary: bool,
+    size: fastframe_ui::Size,
+) -> Response {
     let role = if primary {
         fastframe_ui::ButtonRole::Primary
     } else {
         fastframe_ui::ButtonRole::Normal
     };
-    let response = ui.add(
-        fastframe_ui::Button::new(label)
-            .role(role)
-            .size(fastframe_ui::Size::Large),
-    );
+    let response = ui.add(fastframe_ui::Button::new(label).role(role).size(size));
     reveal_focus(&response);
     focus_outline_on_fill(
         ui,
@@ -1155,7 +1200,7 @@ const SOFT_ICON: f32 = 15.0;
 pub fn soft_button_width(ui: &egui::Ui, label: &str, icon: bool) -> f32 {
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), medium(13.0), Color32::WHITE);
+        .bidi_layout_no_wrap(label.to_owned(), medium(13.0), Color32::WHITE);
     let icon_width = if icon { SOFT_ICON + 6.0 } else { 0.0 };
     (galley.size().x + icon_width + 24.0).ceil()
 }
@@ -1302,9 +1347,12 @@ pub fn text(
     color: Color32,
 ) -> Response {
     ui.add(
-        egui::Label::new(egui::RichText::new(text).font(font).color(color))
-            .truncate()
-            .selectable(false),
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            egui::TextWrapMode::Truncate,
+        )
+        .selectable(false),
     )
 }
 
@@ -1315,7 +1363,14 @@ pub fn selectable_text(
     font: egui::FontId,
     color: Color32,
 ) -> Response {
-    ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).selectable(true))
+    ui.add(
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            ui.wrap_mode(),
+        )
+        .selectable(true),
+    )
 }
 
 /// Wrapping text label.
@@ -1326,9 +1381,12 @@ pub fn paragraph(
     color: Color32,
 ) -> Response {
     ui.add(
-        egui::Label::new(egui::RichText::new(text).font(font).color(color))
-            .wrap()
-            .selectable(false),
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            egui::TextWrapMode::Wrap,
+        )
+        .selectable(false),
     )
 }
 
@@ -1340,10 +1398,13 @@ pub fn link(
     color: Color32,
 ) -> Response {
     let response = ui.add(
-        egui::Label::new(egui::RichText::new(text).font(font).color(color))
-            .truncate()
-            .selectable(false)
-            .sense(Sense::click()),
+        crate::bidi::label_widget(
+            ui,
+            egui::RichText::new(text).font(font).color(color),
+            egui::TextWrapMode::Truncate,
+        )
+        .selectable(false)
+        .sense(Sense::click()),
     );
     if response.hovered() {
         let rect = response.rect;
@@ -1460,7 +1521,9 @@ pub fn chrome_in_headers(ctx: &egui::Context) -> bool {
 /// The room the caption buttons ZapFast draws take at each end of the top
 /// edge, beside a header [`TOP_BAR_HEIGHT`] tall. Zero on macOS (the traffic
 /// lights are [`traffic_light_inset`]), under the desktop's own title bar,
-/// and in full screen.
+/// and in full screen. On macOS in a mirrored interface, the traffic lights':
+/// the chat list moves to the right, so the open chat or page reaches the
+/// lights' corner and makes room for them as for caption buttons.
 pub fn caption_footprint(ctx: &egui::Context) -> fastframe_titlebar::Footprint {
     #[cfg(any(test, feature = "demo"))]
     if let Some(preview) =
@@ -1474,6 +1537,9 @@ pub fn caption_footprint(ctx: &egui::Context) -> fastframe_titlebar::Footprint {
         };
     }
     if cfg!(target_os = "macos") {
+        if crate::ui::mirror::rtl(ctx) {
+            return fastframe_titlebar::footprint(ctx, TOP_BAR_HEIGHT);
+        }
         return fastframe_titlebar::Footprint::default();
     }
     fastframe_titlebar::footprint(ctx, TOP_BAR_HEIGHT)
@@ -1879,6 +1945,7 @@ mod tests {
             "bubble_out",
             "link",
             "read",
+            "focus",
         ] {
             let mut palette = Palette::dark();
             assert!(
@@ -1890,6 +1957,31 @@ mod tests {
             fastframe_theme::parse_palette::<Palette>(r##"{"colors":{"typo":"#ffffff"}}"##)
                 .is_err()
         );
+    }
+
+    /// Focus outlines follow the accent unless a theme gives them their own
+    /// colour, and palettes cached before `focus` existed still load.
+    #[test]
+    fn focus_follows_the_accent_unless_a_theme_sets_it() {
+        let accent_only: Palette =
+            fastframe_theme::parse_palette(r##"{"colors":{"accent":"#203040"}}"##).unwrap();
+        assert_eq!(accent_only.focus(), Color32::from_rgb(0x20, 0x30, 0x40));
+        let own: Palette = fastframe_theme::parse_palette(
+            r##"{"colors":{"accent":"#203040","focus":"#3c3c3c"}}"##,
+        )
+        .unwrap();
+        assert_eq!(own.focus(), Color32::from_rgb(0x3c, 0x3c, 0x3c));
+        assert_eq!(own.accent, Color32::from_rgb(0x20, 0x30, 0x40));
+        let stored = serde_json::to_value(Palette::dark()).unwrap();
+        assert!(stored.get("focus").is_none());
+        let cached: Palette = serde_json::from_value(stored).unwrap();
+        assert_eq!(cached.focus(), Palette::dark().accent);
+        // A primary button keeps a ring that contrasts with its accent fill.
+        assert_eq!(own.focus_ring(own.accent), own.on_accent);
+        assert_eq!(own.focus_ring(Color32::TRANSPARENT), own.focus());
+        let round_trip: Palette =
+            serde_json::from_value(serde_json::to_value(own).unwrap()).unwrap();
+        assert_eq!(round_trip.focus(), own.focus());
     }
 
     /// ZapFast's Omarchy template adds the chat colours to the base ones and

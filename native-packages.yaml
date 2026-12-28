@@ -169,6 +169,11 @@ targets:
     - rpm
     - archlinux
     - appimage
+    # Points AppImageUpdate and the updaters built on it at the newest stable
+    # release's .zsync file for this architecture, which native-packages
+    # writes beside the AppImage and attaches to the release with it.
+    appimage:
+      update_information: gh-releases-zsync|crmne|zapfast|latest|zapfast-*-x86_64.AppImage.zsync
     input:
       local: dist/zapfast-v@VERSION@-x86_64-unknown-linux-gnu.tar.gz
       release_asset: zapfast-v@VERSION@-x86_64-unknown-linux-gnu.tar.gz
@@ -182,6 +187,8 @@ targets:
     - rpm
     - archlinux
     - appimage
+    appimage:
+      update_information: gh-releases-zsync|crmne|zapfast|latest|zapfast-*-aarch64.AppImage.zsync
     input:
       local: dist/zapfast-v@VERSION@-aarch64-unknown-linux-gnu.tar.gz
       release_asset: zapfast-v@VERSION@-aarch64-unknown-linux-gnu.tar.gz

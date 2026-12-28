@@ -1,4 +1,4 @@
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
+use egui::{Align, CornerRadius, Frame, Margin, RichText, Stroke};
 
 use crate::app::App;
 use crate::model::Action;
@@ -32,14 +32,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(420.0_f32.min((ctx.content_rect().width() - 64.0).max(240.0)));
-            ui.horizontal(|ui| {
+            super::mirror::horizontal(ui, locale.rtl(), |ui| {
                 theme::text(
                     ui,
                     crate::i18n::gettext(locale, "Update ZapFast"),
                     theme::bold(20.0),
                     palette.text,
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     close |= theme::icon_button(
                         ui,
                         Icon::X,
@@ -107,15 +107,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     );
                     ui.add_space(6.0);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(crate::i18n::gettext(
+                        crate::bidi::label_widget(ui, RichText::new(crate::i18n::gettext(
                                 locale,
                                 "Finish any unsent messages or recordings before restarting. ZapFast will briefly disconnect, then reconnect automatically.",
                             ))
                             .font(theme::regular(14.0))
-                            .color(palette.secondary),
-                        )
-                        .wrap(),
+                            .color(palette.secondary), egui::TextWrapMode::Wrap),
                     );
                     action = Some((
                         crate::i18n::gettext(locale, "Restart to update"),
@@ -136,7 +133,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 // Idle, failed, or a state this build does not know.
                 _ => {
                     if let DownloadState::Failed(error) = &app.update_download {
-                        message(ui, error, palette.danger);
+                        message(ui, locale, error, palette.danger);
                         ui.add_space(8.0);
                     }
                     match &app.update_support {
@@ -144,7 +141,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             theme::spinner(ui, 16.0, palette.accent);
                         }
                         Some(Err(reason)) => {
-                            message(ui, reason, palette.secondary);
+                            message(ui, locale, reason, palette.secondary);
                             release_link = crate::i18n::gettext(locale, "Download from GitHub");
                         }
                         Some(Ok(_)) => {
@@ -161,8 +158,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             }
             ui.add_space(16.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            super::mirror::horizontal(ui, locale.rtl(), |ui| {
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                     if let Some((label, action)) = action
                         && theme::soft_button(ui, &palette, None, &label, true).clicked()
                     {
@@ -183,15 +180,50 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn message(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+fn message(ui: &mut egui::Ui, locale: crate::i18n::Locale, text: &str, color: egui::Color32) {
+    let text = readable(locale, text);
     let line = super::widgets::line(
         ui,
-        text,
+        &text,
         theme::regular(14.0),
         color,
         ui.available_width(),
-        usize::MAX,
+        MESSAGE_LINES,
     );
     let (rect, _) = ui.allocate_exact_size(line.size(), egui::Sense::hover());
     line.paint(ui, rect.min, color);
+}
+
+/// The most lines an update error takes in the dialog.
+const MESSAGE_LINES: usize = 4;
+
+/// An update error as the dialog shows it. A server that answers with an
+/// error page hands back its whole HTML, which filled the window with code
+/// and covered the composer; that becomes a plain sentence.
+fn readable(locale: crate::i18n::Locale, text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<html") || lower.contains("<!doctype") || lower.contains("<script") {
+        return crate::i18n::gettext(
+            locale,
+            "The update server answered with an error page. Try again later.",
+        )
+        .into_owned();
+    }
+    text.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_page_becomes_a_sentence() {
+        let locale = crate::i18n::Locale::English;
+        let page = "error 502: <!DOCTYPE html><html><body><script>x()</script></body></html>";
+        assert_eq!(
+            readable(locale, page),
+            "The update server answered with an error page. Try again later."
+        );
+        assert_eq!(readable(locale, " timed out \n"), "timed out");
+    }
 }

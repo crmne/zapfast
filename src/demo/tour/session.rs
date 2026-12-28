@@ -105,57 +105,27 @@ pub fn respond(app: &mut App) {
                 append(app, row);
             }
             Command::InspectPicture { target, path } => {
-                let size = std::fs::read(&path)
+                let read = std::fs::read(&path)
                     .map_err(|error| error.to_string())
-                    .and_then(|bytes| crate::backend::picture_edit::inspect(&bytes));
-                match size {
-                    Ok((width, height)) => {
-                        app.picture_edit = Some(crate::model::PictureEdit::new(
-                            target,
-                            crate::model::PictureSource::File(path),
-                            width,
-                            height,
-                        ));
+                    .and_then(crate::backend::picture_edit::inspect);
+                match read {
+                    Ok(read) => {
+                        app.picture_edit =
+                            Some(crate::model::PictureEdit::of_file(target, path, read));
                     }
                     Err(error) => app.toast_error(error),
                 }
             }
-            Command::ApplyPictureEdit {
-                target,
-                source,
-                width,
-                height,
-                crop,
-                turns,
-            } => {
+            Command::ApplyPictureEdit { target, origin } => {
                 // The same work the worker would do, on this thread instead.
-                let written = crate::backend::picture_edit::write(
-                    &source,
-                    width,
-                    height,
-                    crop,
-                    turns,
+                let result = crate::backend::picture_edit::write(
+                    &origin,
                     &app.dirs.media_cache_dir().join("edited"),
                 );
-                match written {
-                    // Applied the same way the app applies it: only while that
-                    // attachment is still staged.
-                    Ok(path) => {
-                        if let Some(at) = app.staged_at(target) {
-                            app.pending[at].item = crate::app::Pending::File(path);
-                            if let Some(origin) = app.picture_applying.remove(&target) {
-                                app.picture_origins.insert(target, origin);
-                            }
-                        } else {
-                            app.picture_applying.remove(&target);
-                        }
-                    }
-                    Err(error) => {
-                        app.picture_applying.remove(&target);
-                        app.toast_error(error);
-                    }
-                }
-                app.picture_edit = None;
+                app.apply_backend_event(
+                    crate::backend::Event::PictureEdited { target, result },
+                    true,
+                );
             }
             Command::SendSticker {
                 chat,
@@ -231,9 +201,11 @@ pub fn respond(app: &mut App) {
                 query,
                 from,
                 until,
+                limit,
+                request: _,
             } => {
                 // Newest first, as the archive answers.
-                let hits: Vec<_> = app
+                let mut hits: Vec<_> = app
                     .conversations
                     .get(&chat)
                     .map(|conversation| {
@@ -251,10 +223,17 @@ pub fn respond(app: &mut App) {
                 if app.open_chat.as_deref() == Some(chat.as_str())
                     && query == app.chat_search.trim()
                 {
+                    app.chat_search_truncated = hits.len() > limit;
+                    hits.truncate(limit);
+                    // Listing more keeps the row the arrows reached.
+                    let reached = app
+                        .chat_search_selected
+                        .and_then(|index| app.chat_search_hits.get(index))
+                        .map(|hit| hit.id.clone());
+                    app.chat_search_selected =
+                        reached.and_then(|id| hits.iter().position(|hit| hit.id == id));
                     app.chat_search_hits = hits;
-                    app.chat_search_truncated = false;
                     app.chat_search_pending = false;
-                    app.chat_search_selected = None;
                 }
             }
             Command::WatchReceipts(Some((chat, message))) => {
@@ -409,6 +388,7 @@ pub(super) fn append(app: &mut App, row: Message) {
         chat.last_activity = row.timestamp;
         chat.last = Some(LastMessage {
             labelled: row.content.labelled(),
+            missed_call: false,
             from_me: row.from_me,
             sender: row.sender.clone(),
             sender_name: row.sender_name.clone(),

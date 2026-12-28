@@ -158,10 +158,11 @@ impl Text {
                 image.height,
             )
         });
+        let attachment = document(base).map(super::document_attachment);
         let children = carousel_messages(base);
         let carousel = children.is_some();
         let needs_phone = self.omitted
-            || (!carousel && self.body.is_empty() && image.is_none())
+            || (!carousel && self.body.is_empty() && image.is_none() && attachment.is_none())
             || has_unrendered_content(base);
         let card = is_request.then(|| {
             let body = if let Some(parent) = envelope(base).filter(|_| carousel) {
@@ -177,6 +178,7 @@ impl Text {
                 body,
                 buttons: if carousel { Vec::new() } else { self.buttons },
                 image,
+                document: attachment,
                 needs_phone,
                 carousel: children
                     .unwrap_or_default()
@@ -209,6 +211,8 @@ impl Text {
                             thumbnail: picture.and_then(|m| m.jpeg_thumbnail.clone()),
                             needs_phone: text.omitted
                                 || has_unrendered_content(&base)
+                                // shortcut: carousel documents stay phone-only, revisit when cards support files.
+                                || document(&base).is_some()
                                 || carousel_messages(&base).is_some(),
                             ..Default::default()
                         }
@@ -219,7 +223,12 @@ impl Text {
         });
         Content::Interactive {
             text: if self.parts.is_empty() {
-                "Interactive message".into()
+                card.as_ref()
+                    .and_then(|card| card.document.as_ref())
+                    .map_or_else(
+                        || "Interactive message".into(),
+                        |document| format!("Document: {}", document.file_name),
+                    )
             } else {
                 self.parts.join("\n\n")
             },
@@ -398,6 +407,35 @@ pub(super) fn image(base: &wa::Message) -> Option<&wa::message::ImageMessage> {
     None
 }
 
+/// The message's own document header, not an arbitrary carousel card.
+pub(super) fn document(base: &wa::Message) -> Option<&wa::message::DocumentMessage> {
+    use wa::message::{
+        buttons_message::Header, interactive_message::header::Media,
+        template_message::hydrated_four_row_template::Title,
+    };
+    // Mixed templates must use the same attachment for display, download and export.
+    if image(base).is_some() || carousel_messages(base).is_some() {
+        return None;
+    }
+    if let Some(message) = envelope(base)
+        && let Some(header) = message.header.as_option()
+        && let Some(Media::DocumentMessage(document)) = &header.media
+    {
+        return Some(document);
+    }
+    if let Some(message) = base.buttons_message.as_option()
+        && let Some(Header::DocumentMessage(document)) = &message.header
+    {
+        return Some(document);
+    }
+    if let Some(template) = hydrated(base)
+        && let Some(Title::DocumentMessage(document)) = &template.title
+    {
+        return Some(document);
+    }
+    None
+}
+
 fn carousel_messages(base: &wa::Message) -> Option<&[wa::message::InteractiveMessage]> {
     if let Some(wa::message::interactive_message::InteractiveMessage::CarouselMessage(carousel)) =
         &envelope(base)?.interactive_message
@@ -427,12 +465,34 @@ pub(super) fn image_at(
     }
 }
 
+/// Gives the normal downloader a top-level attachment, without changing its keys.
+pub(super) fn download_base(base: &wa::Message, card: Option<usize>) -> Option<wa::Message> {
+    if let Some(image) = image_at(base, card) {
+        let mut proto = wa::Message::default();
+        proto.image_message = super::MessageField::some(image.clone());
+        Some(proto)
+    } else if card.is_some() {
+        None
+    } else if let Some(document) = document(base) {
+        let mut proto = wa::Message::default();
+        proto.document_message = super::MessageField::some(document.clone());
+        Some(proto)
+    } else {
+        Some(base.clone())
+    }
+}
+
 fn has_unrendered_content(base: &wa::Message) -> bool {
     use wa::message::interactive_message::InteractiveMessage as Payload;
-    let image = image(base).is_some();
+    let attachment = image(base).is_some() || document(base).is_some();
+    if !attachment && hydrated(base).and_then(|template| template.title.as_ref()).is_some_and(|title| {
+        !matches!(title, wa::message::template_message::hydrated_four_row_template::Title::HydratedTitleText(_))
+    }) {
+        return true;
+    }
     if let Some(message) = envelope(base) {
         return message.header.as_option().is_some_and(|h| {
-            ((h.media.is_some() || h.has_media_attachment == Some(true)) && !image)
+            ((h.media.is_some() || h.has_media_attachment == Some(true)) && !attachment)
                 || h.bloks_widget.is_set()
         }) || message
             .footer
@@ -444,21 +504,11 @@ fn has_unrendered_content(base: &wa::Message) -> bool {
                 Some(Payload::ShopStorefrontMessage(_) | Payload::CollectionMessage(_))
             );
     }
-    if let Some(template) = hydrated(base) {
-        return template.title.as_ref().is_some_and(|title| {
-            !matches!(
-                title,
-                wa::message::template_message::hydrated_four_row_template::Title::HydratedTitleText(
-                    _
-                )
-            )
-        }) && !image;
-    }
     base.buttons_message.as_option().is_some_and(|m| {
         m.header
             .as_ref()
             .is_some_and(|header| !matches!(header, wa::message::buttons_message::Header::Text(_)))
-            && !image
+            && !attachment
     })
 }
 
@@ -506,7 +556,8 @@ pub(super) fn context(base: &wa::Message) -> Option<&wa::ContextInfo> {
 impl Worker {
     pub(super) fn backfill_interactive(&mut self) {
         const KEY: &str = "interactive_text";
-        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("4") {
+        const VERSION: &str = "5";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some(VERSION) {
             return;
         }
         let result = (|| -> anyhow::Result<usize> {
@@ -527,12 +578,12 @@ impl Worker {
                     &id,
                     &content,
                     &self.mentions_of(&recorded_mention_ids(base)),
-                    image(base).and_then(|image| image.jpeg_thumbnail.as_deref()),
+                    super::thumbnail_of(base).as_deref(),
                     forwarded_of(base),
                 )?;
                 updated += 1;
             }
-            self.archive.set_meta(KEY, "4")?;
+            self.archive.set_meta(KEY, VERSION)?;
             Ok(updated)
         })();
         match result {
@@ -592,6 +643,376 @@ mod tests {
             });
             proto
         }
+    }
+
+    fn document_fixture() -> wa::message::DocumentMessage {
+        let mut document = wa::message::DocumentMessage::default();
+        document.file_name = Some("Invoice\u{202e}.pdf".into());
+        document.title = Some("Other title".into());
+        document.mimetype = Some("application/pdf".into());
+        document.file_length = Some(1234);
+        document.page_count = Some(3);
+        document.media_key = Some(vec![7; 32]);
+        document.direct_path = Some("/synthetic/document".into());
+        document.jpeg_thumbnail = Some(vec![1, 2, 3]);
+        document
+    }
+
+    fn document_headers(document: &wa::message::DocumentMessage) -> Vec<wa::Message> {
+        use wa::message::{
+            interactive_message::{
+                Body, Header, InteractiveMessage as Payload, NativeFlowMessage, header::Media,
+                native_flow_message::NativeFlowButton,
+            },
+            template_message::{
+                Format, HydratedFourRowTemplate, hydrated_four_row_template::Title,
+            },
+        };
+        let native = {
+            let mut proto = wa::message::InteractiveMessage::default();
+            proto.header = MessageField::some({
+                let mut proto = Header::default();
+                proto.media = Some(Media::DocumentMessage(Box::new(document.clone())));
+                proto
+            });
+            proto.body = MessageField::some({
+                let mut proto = Body::default();
+                proto.text = Some("Body".into());
+                proto
+            });
+            proto.interactive_message = Some(Payload::NativeFlowMessage(Box::new({
+                let mut proto = NativeFlowMessage::default();
+                proto.buttons = vec![{
+                    let mut proto = NativeFlowButton::default();
+                    proto.name = Some("quick_reply".into());
+                    proto.button_params_json =
+                        Some(r#"{"display_text":"Reply","id":"hidden"}"#.into());
+                    proto
+                }];
+                proto
+            })));
+            proto
+        };
+        let mut interactive = wa::Message::default();
+        interactive.interactive_message = MessageField::some(native.clone());
+        let mut interactive_template = wa::Message::default();
+        interactive_template.template_message = MessageField::some({
+            let mut proto = wa::message::TemplateMessage::default();
+            proto.format = Some(Format::InteractiveMessageTemplate(Box::new(native)));
+            proto
+        });
+        let mut legacy = buttons();
+        legacy.buttons_message.as_option_mut().unwrap().header = Some(
+            wa::message::buttons_message::Header::DocumentMessage(Box::new(document.clone())),
+        );
+        let mut template = HydratedFourRowTemplate::default();
+        template.title = Some(Title::DocumentMessage(Box::new(document.clone())));
+        template.hydrated_content_text = Some("Body".into());
+        template.hydrated_buttons = vec![{
+            let mut proto = wa::HydratedTemplateButton::default();
+            proto.index = Some(7);
+            proto.hydrated_button = Some(
+                wa::hydrated_template_button::HydratedButton::QuickReplyButton(Box::new({
+                    let mut proto =
+                        wa::hydrated_template_button::HydratedQuickReplyButton::default();
+                    proto.id = Some("hidden".into());
+                    proto.display_text = Some("Reply".into());
+                    proto
+                })),
+            );
+            proto
+        }];
+        let mut hydrated = Vec::new();
+        for field in [false, true] {
+            let mut proto = wa::Message::default();
+            proto.template_message = MessageField::some({
+                let mut proto = wa::message::TemplateMessage::default();
+                if field {
+                    proto.hydrated_template = MessageField::some(template.clone());
+                } else {
+                    proto.format =
+                        Some(Format::HydratedFourRowTemplate(Box::new(template.clone())));
+                }
+                proto
+            });
+            hydrated.push(proto);
+        }
+        vec![
+            interactive,
+            interactive_template,
+            legacy,
+            hydrated.remove(0),
+            hydrated.remove(0),
+        ]
+    }
+
+    #[test]
+    fn interactive_document_headers_reuse_the_standalone_filename_and_download_keys() {
+        let mut document = document_fixture();
+        for raw in document_headers(&document) {
+            let wire = raw.encode_to_vec();
+            let decoded = wa::Message::decode_from_slice(&wire).unwrap();
+            let base = decoded.base_message();
+            assert_eq!(super::document(base), Some(&document));
+            assert_eq!(
+                download_base(base, None)
+                    .unwrap()
+                    .document_message
+                    .as_option(),
+                Some(&document)
+            );
+            assert!(download_base(base, Some(0)).is_none());
+            assert_eq!(super::super::thumbnail_of(base), document.jpeg_thumbnail);
+            let Content::Interactive {
+                text,
+                card: Some(card),
+            } = classify(base).unwrap()
+            else {
+                panic!("card");
+            };
+            assert!(!text.contains("hidden"));
+            assert!(!card.needs_phone);
+            assert!(card.image.is_none());
+            assert!(!card.buttons.is_empty());
+            assert!(!card.body.is_empty());
+            let attachment = card.document.unwrap();
+            assert_eq!(attachment.file_name, "Invoice_.pdf");
+            assert_eq!(attachment.media.mime, "application/pdf");
+            assert_eq!(attachment.media.size, 1234);
+            assert_eq!(attachment.pages, Some(3));
+        }
+        let mut standalone = wa::Message::default();
+        standalone.document_message = MessageField::some(document.clone());
+        let Content::Document {
+            file_name, pages, ..
+        } = super::super::classify_base(&standalone).unwrap()
+        else {
+            panic!("document");
+        };
+        assert_eq!(file_name, "Invoice_.pdf");
+        assert_eq!(pages, Some(3));
+        document.file_name = Some("Archive.zip".into());
+        document.mimetype = Some("application/zip".into());
+        let raw = document_headers(&document).remove(0);
+        let Content::Interactive {
+            card: Some(card), ..
+        } = classify(&raw).unwrap()
+        else {
+            panic!("card");
+        };
+        let attachment = card.document.unwrap();
+        assert_eq!(attachment.file_name, "Archive.zip");
+        assert_eq!(attachment.media.mime, "application/zip");
+        document.file_name = None;
+        document.title = Some("Agenda.pdf".into());
+        document.page_count = Some(0);
+        assert_eq!(
+            super::super::document_attachment(&document).file_name,
+            "Agenda.pdf"
+        );
+        assert_eq!(super::super::document_attachment(&document).pages, None);
+        document.title = None;
+        assert_eq!(
+            super::super::document_attachment(&document).file_name,
+            "Document"
+        );
+    }
+
+    #[test]
+    fn mixed_template_uses_only_the_image() {
+        use wa::message::{interactive_message::header::Media, template_message::Format};
+        let mut headers = document_headers(&document_fixture());
+        let mut raw = headers.remove(1);
+        let template = raw.template_message.as_option_mut().unwrap();
+        template.hydrated_template = headers
+            .pop()
+            .unwrap()
+            .template_message
+            .unwrap()
+            .hydrated_template;
+        let Some(Format::InteractiveMessageTemplate(message)) = &mut template.format else {
+            panic!("interactive template");
+        };
+        message.header.as_option_mut().unwrap().media = Some(Media::ImageMessage(Box::default()));
+        let content = classify(&raw).unwrap();
+        assert!(content.document_name().is_none());
+        assert!(content.media().is_some());
+        assert!(download_base(&raw, None).unwrap().image_message.is_set());
+    }
+
+    #[test]
+    fn interactive_document_translates_only_generated_labels() {
+        use crate::i18n::Locale;
+        let mut raw = document_headers(&document_fixture()).remove(2);
+        let buttons = raw.buttons_message.as_option_mut().unwrap();
+        buttons.buttons.clear();
+        buttons.footer_text = None;
+        buttons.content_text = None;
+        let summary = |raw: &wa::Message| classify(raw).unwrap().summary_in(Locale::German);
+        assert_eq!(summary(&raw), "Dokument: Invoice_.pdf");
+        raw.buttons_message.as_option_mut().unwrap().content_text =
+            Some("Document: Invoice_.pdf".into());
+        assert_eq!(summary(&raw), "Document: Invoice_.pdf");
+    }
+
+    #[test]
+    fn interactive_document_backfill_preserves_paths_edits_and_archive_cleanup() {
+        let (mut worker, _, _, _) = worker();
+        worker.archive.ensure_chat(PEER, "Demo").unwrap();
+        let raw = document_headers(&document_fixture()).remove(0);
+        let mut message = own_message("document", 123);
+        message.content = Content::Unsupported {
+            what: "interactive message".into(),
+        };
+        message.read_at = Some(456);
+        message.thumbnail = Some(vec![9]);
+        worker
+            .archive
+            .insert_message(&message, Some(&raw.encode_to_vec()))
+            .unwrap();
+        worker
+            .archive
+            .set_reaction(PEER, &message.id, PEER, false, "👍")
+            .unwrap();
+        worker.archive.set_meta("interactive_text", "4").unwrap();
+        worker.backfill_interactive();
+        let mut stored = worker.archive.message(PEER, &message.id).unwrap().unwrap();
+        let Content::Interactive {
+            card: Some(card), ..
+        } = &stored.content
+        else {
+            panic!("card");
+        };
+        assert_eq!(card.document.as_ref().unwrap().file_name, "Invoice_.pdf");
+        assert_eq!(stored.read_at, Some(456));
+        assert_eq!(stored.thumbnail, Some(vec![1, 2, 3]));
+        assert_eq!(stored.reactions[0].emoji, "👍");
+        assert!(stored.content.text_matching("Invoice").is_some());
+        assert_eq!(
+            worker.archive.search_messages("Invoice", 10).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            worker.archive.meta("interactive_text").unwrap().as_deref(),
+            Some("5")
+        );
+        let path = std::path::Path::new("/cache/synthetic/invoice.pdf");
+        worker
+            .downloads
+            .insert((PEER.into(), message.id.clone(), None));
+        worker.downloaded(PEER.into(), message.id.clone(), None, Ok(path.to_owned()));
+        assert_eq!(
+            worker.archive.media_paths().unwrap(),
+            [(PEER.into(), message.id.clone(), path.to_owned())]
+        );
+        assert_eq!(
+            worker
+                .archive
+                .files_only_in(&[PEER.into()], &message.id)
+                .unwrap(),
+            [path.to_owned()]
+        );
+        assert!(worker.archive.file_in_use(path).unwrap());
+        worker.archive.set_meta("interactive_text", "4").unwrap();
+        worker.backfill_interactive();
+        stored = worker.archive.message(PEER, &message.id).unwrap().unwrap();
+        assert_eq!(stored.content.media().unwrap().path.as_deref(), Some(path));
+        assert_eq!(stored.content.place_of_file(path), Some(None));
+        assert!(stored.content.media_at_mut(Some(0)).is_none());
+        stored.edited = true;
+        stored.content = Content::text("Edited");
+        worker.archive.insert_message(&stored, None).unwrap();
+        worker.archive.set_meta("interactive_text", "4").unwrap();
+        worker.backfill_interactive();
+        assert_eq!(
+            worker
+                .archive
+                .message(PEER, &message.id)
+                .unwrap()
+                .unwrap()
+                .content,
+            Content::text("Edited")
+        );
+    }
+
+    #[test]
+    fn interactive_document_fallback_keeps_unsupported_media_and_carousel_documents() {
+        use wa::message::interactive_message::{
+            CarouselMessage, Header, InteractiveMessage as Payload, header::Media,
+        };
+        let fixture = document_fixture();
+        let mut header = Header::default();
+        header.media = Some(Media::VideoMessage(Box::default()));
+        let mut request = wa::message::InteractiveMessage::default();
+        request.header = MessageField::some(header);
+        let mut raw = wa::Message::default();
+        raw.interactive_message = MessageField::some(request.clone());
+        let Content::Interactive {
+            card: Some(card), ..
+        } = classify(&raw).unwrap()
+        else {
+            panic!("card");
+        };
+        assert!(card.needs_phone);
+        assert!(card.document.is_none());
+        assert_eq!(image(&raw), None);
+        assert_eq!(document(&raw), None);
+        request.header.as_option_mut().unwrap().media =
+            Some(Media::DocumentMessage(Box::new(fixture.clone())));
+        raw.interactive_message = MessageField::some(request.clone());
+        let Content::Interactive {
+            card: Some(card), ..
+        } = classify(&raw).unwrap()
+        else {
+            panic!("card");
+        };
+        assert!(!card.needs_phone);
+        assert_eq!(card.document.as_ref().unwrap().file_name, "Invoice_.pdf");
+        let Content::Interactive { text, .. } = classify(&raw).unwrap() else {
+            panic!("card");
+        };
+        assert_eq!(text, "Document: Invoice_.pdf");
+        let mut carousel = wa::message::InteractiveMessage::default();
+        carousel.header = request.header.clone();
+        carousel.interactive_message = Some(Payload::CarouselMessage(Box::new({
+            let mut proto = CarouselMessage::default();
+            proto.cards = vec![request];
+            proto
+        })));
+        raw.interactive_message = MessageField::some(carousel);
+        let Content::Interactive {
+            card: Some(card), ..
+        } = classify(&raw).unwrap()
+        else {
+            panic!("card");
+        };
+        assert!(card.needs_phone);
+        assert!(card.document.is_none());
+        assert!(card.carousel[0].needs_phone);
+        assert!(card.carousel[0].document.is_none());
+        assert!(download_base(&raw, Some(0)).is_none());
+
+        // A hydrated fallback caption belongs to the sender, even on a carousel.
+        raw.interactive_message.as_option_mut().unwrap().header = MessageField::none();
+        let mut mixed = document_headers(&fixture).pop().unwrap();
+        let template = mixed.template_message.as_option_mut().unwrap();
+        let hydrated = template.hydrated_template.as_option_mut().unwrap();
+        hydrated.hydrated_buttons.clear();
+        hydrated.hydrated_content_text = Some("Document: Invoice_.pdf".into());
+        template.format = Some(
+            wa::message::template_message::Format::InteractiveMessageTemplate(Box::new(
+                raw.interactive_message.unwrap(),
+            )),
+        );
+        let content = classify(&mixed).unwrap();
+        assert!(content.document_name().is_none());
+        assert!(
+            matches!(&content, Content::Interactive { card: Some(card), .. } if card.needs_phone)
+        );
+        assert_eq!(
+            content.summary_in(crate::i18n::Locale::German),
+            "Document: Invoice_.pdf"
+        );
     }
 
     #[test]

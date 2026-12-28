@@ -12,6 +12,7 @@ use std::time::Instant;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, TextureOptions, Vec2, vec2};
 
 use crate::app::{App, CallPerson};
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::calls::{CallOutcome, CallPhase, CallUpdate, DeviceKind, PeerAudio, SilenceReason};
 use crate::i18n::{Locale, gettext};
 use crate::model::Action;
@@ -47,28 +48,33 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let people = app.call_people();
     let me = app.call_self();
     let caller = app.call_caller_name();
-    // The whole window, minus the strip macOS keeps for the traffic lights.
-    let screen = ctx.content_rect();
-    let screen = screen.with_min_y(screen.top() + theme::titlebar_inset(ctx));
-    egui::Area::new(egui::Id::unique(SURFACE))
+    // The whole window, with everything on it below macOS's traffic lights.
+    let window = ctx.content_rect();
+    let screen = window.with_min_y(window.top() + theme::titlebar_inset(ctx));
+    let response = egui::Area::new(egui::Id::unique(SURFACE))
         .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
+        .fixed_pos(window.min)
         .show(ctx, |ui| {
-            ui.set_min_size(screen.size());
+            ui.set_min_size(window.size());
             // A peer's picture is letterboxed in black, as any video is.
             let backdrop = if call.video && call.remote_video && app.call_remote_frame.is_some() {
                 Color32::BLACK
             } else {
                 palette.window
             };
-            ui.painter().rect_filled(screen, 0.0, backdrop);
+            ui.painter().rect_filled(window, 0.0, backdrop);
             // Clicks and scrolling stop here rather than reaching the chat
             // drawn underneath.
             ui.interact(
-                screen,
+                window,
                 egui::Id::unique(SURFACE).with("backdrop"),
                 egui::Sense::click_and_drag(),
             );
+            // Beside the traffic lights, it drags the window as a header does.
+            let lights = window.with_max_y(screen.top());
+            if lights.is_positive() {
+                super::titlebar_drag(ui, lights);
+            }
             // Where ZapFast draws the title bar, the screen's top drags the
             // window, beneath the corner's buttons.
             super::caption_drag(
@@ -94,6 +100,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    if app.call_surface_raise {
+        app.call_surface_raise = false;
+        ctx.move_to_top(response.response.layer_id);
+    }
 }
 
 /// The strip a call keeps at the bottom of the window while the reader is
@@ -108,54 +118,133 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let peer = app.call_name();
     let status = status(app.locale, &call);
+    let locale = app.locale;
     egui::Panel::bottom("call-strip")
         .show_separator_line(false)
         .frame(
             Frame::new()
                 .fill(palette.accent)
-                .inner_margin(Margin::symmetric(14, 6)),
+                .inner_margin(Margin::symmetric(14, 8)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let icon = if call.video { Icon::Video } else { Icon::Phone };
-                theme::icon(ui, icon, 15.0, palette.on_accent);
-                theme::text(ui, peer, theme::semibold(13.0), palette.on_accent);
-                theme::text(ui, status, theme::medium(13.0), palette.on_accent);
-                if !call.phase.is_live() {
-                    return;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let locale = app.locale;
-                    let hang_up = gettext(locale, "Hang up").into_owned();
-                    if theme::icon_button(
-                        ui,
-                        Icon::PhoneOff,
-                        16.0,
-                        palette.on_accent,
-                        palette.on_accent,
-                        &hang_up,
+            let (strip_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::hover());
+            let mut hangup_clicked = false;
+            // The strip itself is a way back too. It is registered before its
+            // buttons, so they keep their own hover and clicks, and takes no
+            // keyboard focus, which the button beside it offers.
+            let mut return_clicked = call.phase.is_live()
+                && ui
+                    .interact(
+                        strip_rect,
+                        ui.scope_id().with("call-strip-banner"),
+                        egui::Sense::CLICK,
                     )
-                    .clicked()
-                    {
-                        app.actions.push(Action::HangupCall);
-                    }
-                    let back = gettext(locale, "Return to the call").into_owned();
-                    let response = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(&back)
-                                .font(theme::semibold(13.0))
-                                .color(palette.on_accent),
-                        )
-                        .frame(false),
-                    );
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        app.actions.push(Action::ReturnToCall);
-                    }
-                });
-            });
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+            // The buttons sit at the end of the reading direction, and the
+            // name and status take what is left from its start.
+            let rtl = super::mirror::rtl(ui.ctx());
+            let mut lead = strip_rect;
+            if call.phase.is_live() {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(strip_rect)
+                        .layout(super::mirror::end_to_start(rtl, Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let hang_up = gettext(locale, "Hang up").into_owned();
+                        let hangup_response = theme::icon_button(
+                            ui,
+                            Icon::PhoneOff,
+                            16.0,
+                            palette.on_accent,
+                            palette.on_accent,
+                            &hang_up,
+                        );
+                        if hangup_response.clicked() {
+                            hangup_clicked = true;
+                        }
+                        let back = gettext(locale, "Return to the call").into_owned();
+                        let pill_id = ui.scope_id().with("return-to-call-pill");
+                        let hovered = ui
+                            .ctx()
+                            .data(|data| data.get_temp::<bool>(pill_id))
+                            .unwrap_or(false);
+                        let pill_fill = if hovered {
+                            palette.on_accent.gamma_multiply(0.24)
+                        } else {
+                            palette.on_accent.gamma_multiply(0.16)
+                        };
+                        let response = ui.add(
+                            egui::Button::new(crate::bidi::atom(
+                                egui::RichText::new(&back)
+                                    .font(theme::semibold(13.0))
+                                    .color(palette.on_accent),
+                            ))
+                            .fill(pill_fill)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(CornerRadius::same(12))
+                            .min_size(vec2(0.0, 24.0)),
+                        );
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(pill_id, response.hovered()));
+                        if rtl {
+                            lead.min.x = (response.rect.right() + 12.0).min(strip_rect.right());
+                        } else {
+                            lead.max.x = (response.rect.left() - 12.0).max(strip_rect.left());
+                        }
+                        if response
+                            .bidi_name(&back)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            return_clicked = true;
+                        }
+                    },
+                );
+            }
+            if lead.width() > 20.0 {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(lead)
+                        .layout(super::mirror::start_to_end(rtl, Align::Center)),
+                    |ui| {
+                        ui.set_clip_rect(lead);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let icon = if call.video { Icon::Video } else { Icon::Phone };
+                        theme::icon(ui, icon, 15.0, palette.on_accent);
+                        let status_galley = ui.painter().bidi_layout_no_wrap(
+                            status.clone(),
+                            theme::medium(13.0),
+                            palette.on_accent,
+                        );
+                        let status_w = status_galley.size().x + 8.0;
+                        let peer_max = (ui.available_width() - status_w).max(0.0);
+                        if peer_max > 12.0 {
+                            ui.allocate_ui(vec2(peer_max, lead.height()), |ui| {
+                                ui.with_layout(
+                                    super::mirror::start_to_end(rtl, Align::Center),
+                                    |ui| {
+                                        theme::text(
+                                            ui,
+                                            peer,
+                                            theme::semibold(13.0),
+                                            palette.on_accent,
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                        theme::text(ui, status, theme::medium(13.0), palette.on_accent);
+                    },
+                );
+            }
+            if hangup_clicked {
+                app.actions.push(Action::HangupCall);
+            } else if return_clicked {
+                app.actions.push(Action::ReturnToCall);
+            }
         });
 }
 
@@ -235,12 +324,16 @@ fn live(
     } else {
         // Over a picture, the name and the length sit on a plate of their own,
         // as wide as they are.
-        let name =
-            ui.painter()
-                .layout_no_wrap(peer.to_owned(), theme::semibold(15.0), Color32::WHITE);
-        let line =
-            ui.painter()
-                .layout_no_wrap(status(locale, call), theme::medium(13.0), Color32::WHITE);
+        let name = ui.painter().bidi_layout_no_wrap(
+            peer.to_owned(),
+            theme::semibold(15.0),
+            Color32::WHITE,
+        );
+        let line = ui.painter().bidi_layout_no_wrap(
+            status(locale, call),
+            theme::medium(13.0),
+            Color32::WHITE,
+        );
         let inner = vec2(
             name.size().x.max(line.size().x),
             name.size().y + line.size().y,
@@ -300,16 +393,23 @@ fn corner_buttons(
         egui::pos2(corner.right() - room.right, corner.bottom() + room.top),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-        ui.horizontal(|ui| {
+        super::mirror::horizontal(ui, super::mirror::rtl(ui.ctx()), |ui| {
             if call.phase.is_live() {
                 let back = gettext(locale, "Hide the call screen").into_owned();
-                if theme::icon_button(ui, Icon::ArrowLeft, 20.0, corner_tint, corner_hover, &back)
-                    .clicked()
+                if theme::icon_button(
+                    ui,
+                    super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
+                    20.0,
+                    corner_tint,
+                    corner_hover,
+                    &back,
+                )
+                .clicked()
                 {
                     app.actions.push(Action::LeaveCallSurface);
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 let (icon, tip) = if app.call_fullscreen {
                     (Icon::Minimize, gettext(locale, "Exit full screen"))
                 } else {
@@ -694,7 +794,10 @@ fn device_menu(
         .width(260.0)
         .frame(widgets::menu_frame(palette))
         .show(|ui| {
-            theme::text(ui, title.as_ref(), theme::medium(12.0), palette.secondary);
+            // Over the names, on the side they start from.
+            super::mirror::column(ui, |ui| {
+                theme::text(ui, title.as_ref(), theme::medium(12.0), palette.secondary)
+            });
             let check = |selected: bool| selected.then_some(Icon::Check);
             if widgets::menu_item(ui, palette, check(current.is_none()), &default_label) {
                 actions.push(None);
@@ -755,25 +858,79 @@ fn ringing(
     area: Rect,
 ) {
     let locale = app.locale;
-    ui.vertical_centered(|ui| {
-        ui.add_space(area.height() * 0.18);
-        let size = (area.height() * 0.24).clamp(96.0, 160.0);
-        widgets::avatar(ui, palette, who.peer, &call.chat, size, who.picture);
-        ui.add_space(18.0);
-        theme::text(ui, who.peer, theme::bold(26.0), palette.text);
-        ui.add_space(6.0);
-        theme::text(
-            ui,
-            incoming_text(locale, call, who.caller),
-            theme::medium(15.0),
-            palette.secondary,
-        );
-        // Who is on the group call already, by their pictures.
-        let joined: Vec<&CallPerson> = who.people.iter().filter(|person| person.joined).collect();
-        if !joined.is_empty() {
-            ui.add_space(16.0);
-            faces(ui, palette, &joined);
-        }
+    if let Some(proxy) = app.call_proxy_confirmation() {
+        confirm_answer_without_proxy(ui, app, call.generation, proxy, palette, area);
+        return;
+    }
+    let proxy_note = app
+        .call_proxy_to_confirm()
+        .map(|_| super::dialogs::proxy_skipped_by_calls(locale));
+    // Everything above the answers stays above them: in a short window it
+    // scrolls rather than running into Accept and Decline.
+    let above = Rect::from_min_max(
+        area.min,
+        egui::pos2(area.right(), area.bottom() - CONTROL - 26.0 - CONTROL_GAP),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("ringing")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    // In a short window the picture and the space above it
+                    // give way first, so the name and the note stay in view.
+                    let note = proxy_note.as_ref().map_or(0.0, |note| {
+                        let width = ui.available_width();
+                        10.0 + ui.fonts_mut(|fonts| {
+                            fonts
+                                .layout(
+                                    note.clone(),
+                                    theme::regular(13.5),
+                                    palette.secondary,
+                                    width,
+                                )
+                                .size()
+                                .y
+                        })
+                    });
+                    let pictures = if who.people.iter().any(|person| person.joined) {
+                        16.0 + FACE
+                    } else {
+                        0.0
+                    };
+                    // The name, the call line, and the gaps egui keeps between them.
+                    let words = 120.0 + note + pictures;
+                    let room = (above.height() - words).max(0.0);
+                    let size = (area.height() * 0.24).clamp(96.0, 160.0).min(room);
+                    ui.add_space((area.height() * 0.18).min(room - size));
+                    // Too short even for a small picture: the words matter more.
+                    if size >= 40.0 {
+                        widgets::avatar(ui, palette, who.peer, &call.chat, size, who.picture);
+                        ui.add_space(18.0);
+                    }
+                    theme::text(ui, who.peer, theme::bold(26.0), palette.text);
+                    ui.add_space(6.0);
+                    theme::text(
+                        ui,
+                        incoming_text(locale, call, who.caller),
+                        theme::medium(15.0),
+                        palette.secondary,
+                    );
+                    // Answering would go around the proxy, so the prompt
+                    // says so first.
+                    if let Some(note) = proxy_note {
+                        ui.add_space(10.0);
+                        theme::paragraph(ui, note, theme::regular(13.5), palette.secondary);
+                    }
+                    // Who is on the group call already, by their pictures.
+                    let joined: Vec<&CallPerson> =
+                        who.people.iter().filter(|person| person.joined).collect();
+                    if !joined.is_empty() {
+                        ui.add_space(16.0);
+                        faces(ui, palette, &joined);
+                    }
+                });
+            });
     });
     bottom_row(ui, area, CONTROL + 26.0, |ui| {
         let gap = 72.0;
@@ -802,13 +959,66 @@ fn ringing(
             palette.on_accent,
             &accept,
             palette,
-            // Answering takes a few seconds; a second click would only ask again.
+            // Keep Accept disabled while the answer is pending.
             !app.call_being_answered(),
         )
         .clicked()
         {
             app.actions.push(Action::AnswerCall);
         }
+    });
+}
+
+/// The warning comes before the explicit answer in the same scroll area.
+fn confirm_answer_without_proxy(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    generation: u64,
+    proxy: crate::proxy::CallProxyKey,
+    palette: &Palette,
+    area: Rect,
+) {
+    let locale = app.locale;
+    let width = area.width().min(380.0);
+    let content = Rect::from_center_size(area.center(), vec2(width, area.height()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(("answer-without-proxy", generation))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                theme::paragraph(
+                    ui,
+                    gettext(locale, "Answer without the proxy?"),
+                    theme::semibold(16.0),
+                    palette.text,
+                );
+                ui.add_space(6.0);
+                theme::paragraph(
+                    ui,
+                    super::dialogs::proxy_skipped_by_calls(locale),
+                    theme::regular(13.5),
+                    palette.text,
+                );
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    let size = fastframe_ui::Size::Medium;
+                    let decline = gettext(locale, "Decline");
+                    if theme::pill_button_with_size(ui, palette, &decline, false, size).clicked() {
+                        app.actions.push(Action::DeclineCall);
+                    }
+                    let answer = gettext(locale, "Answer anyway");
+                    let enabled = !app.call_being_answered();
+                    let response = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            theme::pill_button_with_size(ui, palette, &answer, true, size)
+                        })
+                        .inner;
+                    if response.clicked() {
+                        app.actions
+                            .push(Action::AnswerCallWithoutProxy(generation, proxy));
+                    }
+                });
+            });
     });
 }
 
@@ -852,7 +1062,7 @@ fn faces(ui: &mut egui::Ui, palette: &Palette, people: &[&CallPerson]) {
             .circle_filled(at.center(), FACE / 2.0 + 2.0, palette.window);
         ui.painter()
             .circle_filled(at.center(), FACE / 2.0, palette.surface_active);
-        ui.painter().text(
+        ui.painter().bidi_text(
             at.center(),
             egui::Align2::CENTER_CENTER,
             format!("+{extra}"),
@@ -1054,7 +1264,7 @@ fn group_live(
             Tile::More(rest) => {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(14), tile_fill(palette));
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     format!("+{rest}"),
@@ -1122,23 +1332,33 @@ fn video_tile(ui: &mut egui::Ui, name: &str, texture: egui::TextureId, uv: Rect,
         .uv(uv)
         .corner_radius(CornerRadius::same(14))
         .paint_at(ui, rect);
-    let label = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);
-    let width = label.size().x.min(rect.width() - 36.0).max(0.0);
+    // Cut to the plate's width by its end, so a long name keeps its start.
+    let width = rect.width() - 36.0;
+    let label = super::widgets::line(
+        ui,
+        name,
+        theme::semibold(13.0),
+        Color32::WHITE,
+        width.max(0.0),
+        1,
+    );
+    // A tile too narrow for even the ellipsis shows no plate, rather than
+    // one that runs off its edge.
+    if label.size().x > width + 0.5 {
+        return;
+    }
     let plate = Rect::from_min_size(
         egui::pos2(
             rect.left() + 10.0,
             rect.bottom() - 10.0 - label.size().y - 8.0,
         ),
-        vec2(width + 16.0, label.size().y + 8.0),
+        label.size() + vec2(16.0, 8.0),
     );
     ui.painter()
         .rect_filled(plate, CornerRadius::same(8), VIDEO_SCRIM);
-    let clip = ui.painter().with_clip_rect(plate.shrink2(vec2(8.0, 0.0)));
-    clip.galley(
+    label.paint(
+        ui,
         egui::pos2(plate.left() + 8.0, plate.top() + 4.0),
-        label,
         Color32::WHITE,
     );
 }
@@ -1365,5 +1585,38 @@ mod tests {
         assert!((tall.width() - 1.0).abs() < 1e-6);
         assert!((tall.center().y - 0.5).abs() < 1e-6);
         assert!(tall.height() < 1.0);
+    }
+
+    /// A name plate stays on its tile: a tile too narrow for even the
+    /// ellipsis of an Arabic name shows none, and a wide one shows it.
+    #[test]
+    fn a_name_plate_never_leaves_its_tile() {
+        for (width, plate) in [(30.0, false), (300.0, true)] {
+            let ctx = egui::Context::default();
+            let tile = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(width, 200.0));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                video_tile(
+                    ui,
+                    "سارة عبد الله",
+                    egui::TextureId::default(),
+                    WHOLE_PICTURE,
+                    tile,
+                );
+            });
+            output.textures_delta.clear();
+            let shapes: Vec<_> = output
+                .shapes
+                .iter()
+                .map(|clipped| clipped.shape.visual_bounding_rect())
+                .filter(|bounds| bounds.is_positive())
+                .collect();
+            assert_eq!(shapes.len() > 1, plate, "{width}: {shapes:?}");
+            for bounds in shapes {
+                assert!(
+                    tile.expand(0.5).contains_rect(bounds),
+                    "{width}: {bounds:?}"
+                );
+            }
+        }
     }
 }
