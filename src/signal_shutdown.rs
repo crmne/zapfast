@@ -21,6 +21,16 @@ use crate::backend::Waker;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 static INSTALLED: std::sync::Once = std::sync::Once::new();
+/// Set inside the signal task once both handlers are registered, so
+/// callers (and the child-process test) can wait for real readiness
+/// instead of racing the thread spawn.
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// Whether both signal handlers have been registered. False if
+/// installation has not run or setup failed.
+pub fn registered() -> bool {
+    REGISTERED.load(Ordering::SeqCst)
+}
 
 /// Whether SIGTERM or SIGINT has been received since install.
 pub fn requested() -> bool {
@@ -83,6 +93,7 @@ pub fn install(waker: Waker) {
                             return;
                         }
                     };
+                    REGISTERED.store(true, Ordering::SeqCst);
                     // First signal: record the request and wake the
                     // shell so the ordinary quit path runs.
                     next_signal(&mut terminate, &mut interrupt).await;
@@ -119,6 +130,16 @@ mod tests {
         const CHILD_ENV: &str = "ZAPFAST_TEST_SIGTERM_CHILD";
         if std::env::var_os(CHILD_ENV).is_some() {
             install(Waker::default());
+            // `install` returns after spawning the thread; the
+            // handlers register inside its runtime. Announce
+            // readiness only once they are actually in place, or
+            // the parent's SIGTERM could arrive before registration
+            // and kill this process by default disposition.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !registered() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(registered(), "signal handlers never registered");
             println!("ready");
             use std::io::Write;
             let _ = std::io::stdout().flush();
