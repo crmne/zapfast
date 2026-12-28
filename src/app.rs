@@ -11182,10 +11182,7 @@ impl App {
                     }
                     self.picker_focus = tab == PickerTab::Emoji;
                     if tab == PickerTab::Emoji {
-                        crate::emoji::prewarm(
-                            ctx,
-                            crate::ui::picker::first_page(&self.settings.recent_emoji),
-                        );
+                        crate::ui::picker::prewarm(ctx, &self.settings.recent_emoji);
                     }
                     self.emoji_selected = 0;
                     self.emoji_jump = None;
@@ -11252,7 +11249,7 @@ impl App {
                     .iter()
                     .map(|(emoji, _)| emoji.clone())
                     .collect();
-                crate::emoji::prewarm(ctx, crate::ui::picker::first_page(&frequent));
+                crate::ui::picker::prewarm(ctx, &frequent);
                 self.picker_search.clear();
                 self.picker_focus = true;
                 self.emoji_selected = 0;

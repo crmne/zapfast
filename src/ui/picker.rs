@@ -249,19 +249,28 @@ fn usable_recent(recent: &[String]) -> Vec<&'static str> {
 /// rows, with a row to spare.
 const FIRST_PAGE: usize = 90;
 
-/// What an emoji picker shows as it opens: its category tabs, the recent
-/// emoji, then the first group, up to a page. Their pictures are queued
-/// before the first frame asks for them.
-pub fn first_page(recent: &[String]) -> Vec<&'static str> {
-    CATEGORIES
-        .iter()
-        .map(|(_, icon, _)| *icon)
-        .chain(
-            usable_recent(recent)
-                .into_iter()
-                .chain(emoji::catalogue().map(|emoji| emoji.as_str()))
-                .take(FIRST_PAGE),
-        )
+/// The text size of a category tab's emoji.
+const TAB_EMOJI: f32 = 16.0;
+
+/// The text size of an emoji in the grid.
+const GRID_EMOJI: f32 = 24.0;
+
+/// Queues the pictures an emoji picker shows as it opens, before its first
+/// frame asks for them: its category tabs and the first page of its grid,
+/// each at the size it is shown.
+pub fn prewarm(ctx: &egui::Context, recent: &[String]) {
+    let tabs = CATEGORIES.iter().map(|(_, icon, _)| *icon);
+    emoji::prewarm(ctx, tabs, &theme::regular(TAB_EMOJI));
+    emoji::prewarm(ctx, first_page(recent), &theme::regular(GRID_EMOJI));
+}
+
+/// What an emoji picker's grid shows as it opens: the recent emoji, then the
+/// first group, up to a page.
+fn first_page(recent: &[String]) -> Vec<&'static str> {
+    usable_recent(recent)
+        .into_iter()
+        .chain(emoji::catalogue().map(|emoji| emoji.as_str()))
+        .take(FIRST_PAGE)
         .collect()
 }
 
@@ -688,7 +697,7 @@ fn category_tabs(
                             .rect_filled(rect.shrink(2.0), 6.0, palette.surface_hover);
                     }
                     let line =
-                        widgets::line(ui, glyph, theme::regular(16.0), palette.text, cell, 1);
+                        widgets::line(ui, glyph, theme::regular(TAB_EMOJI), palette.text, cell, 1);
                     line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
                     if selected {
                         ui.painter().hline(
@@ -914,7 +923,7 @@ fn emoji_grid(
                                 let line = widgets::line(
                                     ui,
                                     emoji,
-                                    theme::regular(24.0),
+                                    theme::regular(GRID_EMOJI),
                                     palette.text,
                                     cell,
                                     1,
@@ -941,18 +950,15 @@ fn emoji_grid(
 mod emoji_tests {
     use super::*;
 
-    /// The pictures queued as a picker opens are what its first frame shows:
-    /// the category tabs, then the recent emoji, then the first group.
+    /// The grid's pictures queued as a picker opens are what its first frame
+    /// shows: the recent emoji, then the first group.
     #[test]
-    fn the_first_page_is_the_tabs_the_recent_emoji_then_the_first_group() {
+    fn the_first_page_is_the_recent_emoji_then_the_first_group() {
         let recent = vec!["🎉".to_owned(), "not an emoji".to_owned()];
         let page = first_page(&recent);
-        let tabs = CATEGORIES.len();
-        let icons: Vec<&str> = CATEGORIES.iter().map(|(_, icon, _)| *icon).collect();
-        assert_eq!(page[..tabs], icons[..]);
-        assert_eq!(page[tabs], "🎉");
-        assert_eq!(page[tabs + 1], "😀");
-        assert_eq!(page.len(), tabs + FIRST_PAGE);
+        assert_eq!(page[0], "🎉");
+        assert_eq!(page[1], "😀");
+        assert_eq!(page.len(), FIRST_PAGE);
     }
 
     #[test]
