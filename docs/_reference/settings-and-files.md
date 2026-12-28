@@ -35,6 +35,14 @@ by hand cannot be opened, because its key in the keyring belongs to the folder
 it was made in. For a second set of numbers, change all three. Only one ZapFast
 runs at a time, whatever its folders.
 
+On Windows, launching ZapFast from a packaged app can put its files in the
+launcher's private LocalCache folder. When Windows exposes that copy of the
+archive through a merged folder, ZapFast checks the credential for the actual
+file location. Launching from outside the package can show a separate profile.
+To use the original profile, set the three variables above to its existing
+folders. Do not move the archive or reset the link. Removing the launcher can
+also remove its private files.
+
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.

@@ -28,11 +28,107 @@ pub(super) fn key_for(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
     let parent = path.parent().context("Archive has no parent directory")?;
     fs::create_dir_all(parent)?;
     let store = platform_store()?;
+    #[cfg(windows)]
+    if let Some(folder) = redirected_folder(path)?
+        && !plaintext(path)?
+    {
+        let entry = store
+            .build("rocks.zapfast.ZapFast", &identity_for(&folder)?, None)
+            .map_err(keyring_error)
+            .context("The OS keyring could not open ZapFast's archive key")?;
+        if let Some(key) = existing_redirected_key(path, &entry)? {
+            return Ok(key);
+        }
+    }
     let entry = store
         .build("rocks.zapfast.ZapFast", &identity_for(parent)?, None)
         .map_err(keyring_error)
         .context("The OS keyring could not open ZapFast's archive key")?;
     key_from_entry(path, &entry)
+}
+
+/// A packaged Windows launcher can see a merged directory but open the
+/// private copy of a file inside it. Only accept the exact LocalCache mirror
+/// of this account. Never search the packages folder or follow file links.
+#[cfg(windows)]
+fn redirected_folder(path: &Path) -> Result<Option<std::path::PathBuf>> {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 {
+        return Ok(None);
+    }
+    let parent = path
+        .parent()
+        .context("Archive has no parent directory")?
+        .canonicalize()?;
+    let file = path.canonicalize()?;
+    if file.parent() == Some(&parent) {
+        return Ok(None);
+    }
+    let Some(base) = directories::BaseDirs::new() else {
+        return Ok(None);
+    };
+    let local = base.data_local_dir().canonicalize()?;
+    Ok(package_mirror(&local, &parent, &file).map(Path::to_owned))
+}
+
+#[cfg(any(windows, test))]
+fn package_mirror<'a>(local: &Path, parent: &Path, file: &'a Path) -> Option<&'a Path> {
+    let relative = parent.strip_prefix(local).ok()?;
+    if relative.starts_with("Packages") || file.file_name()? != "archive.db" {
+        return None;
+    }
+    let folder = file.parent()?;
+    let mut parts = folder
+        .strip_prefix(local.join("Packages"))
+        .ok()?
+        .components();
+    let std::path::Component::Normal(_) = parts.next()? else {
+        return None;
+    };
+    let mirrored = parts.as_path().strip_prefix("LocalCache/Local").ok()?;
+    (mirrored == relative).then_some(folder)
+}
+
+/// A legacy archive may still belong to the merged directory's credential.
+/// Check the physical file's own entry read-only before preferring it. A
+/// missing entry must never create or replace a credential in either profile.
+#[cfg(any(windows, test))]
+fn existing_redirected_key(
+    path: &Path,
+    entry: &keyring_core::Entry,
+) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    let secret = match entry.get_secret() {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(keyring_core::Error::NoEntry) => return Ok(None),
+        Err(error) => {
+            return Err(keyring_error(error)).context("Unlock your OS keyring and restart ZapFast");
+        }
+    };
+    let mut key = Zeroizing::new([0; 32]);
+    if secret.len() != key.len() {
+        return Ok(None);
+    }
+    key.copy_from_slice(&secret);
+    match read_only(path, &key) {
+        Ok(_) => Ok(Some(key)),
+        Err(error)
+            if matches!(
+                error
+                    .downcast_ref::<rusqlite::Error>()
+                    .and_then(rusqlite::Error::sqlite_error_code),
+                Some(rusqlite::ErrorCode::NotADatabase)
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Copies the keyring entry when an archive moves to another folder.
@@ -122,6 +218,12 @@ pub fn forget_archive_key(identity: &str) -> Result<()> {
 
 /// The keyring identity of the archive at `path`, while its folder exists.
 pub fn archive_key_identity(path: &Path) -> Result<String> {
+    // The merged directory can still belong to another installation.
+    // Never delete its credential when removing a private copy.
+    #[cfg(windows)]
+    if let Some(folder) = redirected_folder(path)? {
+        return identity_for(&folder);
+    }
     identity_for(path.parent().context("Archive has no parent directory")?)
 }
 
@@ -360,6 +462,70 @@ mod tests {
         connection
             .query_row("SELECT value FROM secrets", [], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn windows_package_mirror_must_match_the_whole_account_path() {
+        let root = Path::new("Local");
+        let parent = root.join("app/data/accounts/1");
+        let mirror = root.join("Packages/Example/LocalCache/Local/app/data/accounts/1");
+        let file = mirror.join("archive.db");
+        assert_eq!(package_mirror(root, &parent, &file), Some(mirror.as_path()));
+        for other in [
+            parent.join("archive.db"),
+            mirror.join("session.db"),
+            root.join("Packages/Example/LocalCache/Local/app/data/accounts/2/archive.db"),
+            root.join("Packages/Example/LocalCache/Roaming/app/data/accounts/1/archive.db"),
+            root.join("Packages/Example/LocalCache/Local/other/data/accounts/1/archive.db"),
+        ] {
+            assert_eq!(package_mirror(root, &parent, &other), None);
+        }
+        assert_eq!(package_mirror(root, &mirror, &file), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_windows_files_and_missing_archives_keep_their_folder_identity() {
+        let directory = directory();
+        let path = directory.path().join("archive.db");
+        let expected = identity_for(directory.path()).unwrap();
+        assert!(redirected_folder(&path).unwrap().is_none());
+        assert_eq!(archive_key_identity(&path).unwrap(), expected);
+        fs::write(&path, b"fixture").unwrap();
+        assert!(redirected_folder(&path).unwrap().is_none());
+        assert_eq!(archive_key_identity(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn existing_mirror_uses_its_own_credential_without_mutating_either_profile() {
+        let directory = directory();
+        let path = directory.path().join("archive.db");
+        let store = keyring_core::mock::Store::new().unwrap();
+        let merged = store.build("test", "merged", None).unwrap();
+        let private = store.build("test", "private", None).unwrap();
+        let original = key_from_entry(&path, &private).unwrap();
+        let other = key_from_entry(&path, &merged).unwrap();
+        open(&path, &original)
+            .unwrap()
+            .execute_batch("CREATE TABLE fixture(id INTEGER);")
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(read_only(&path, &other).is_err());
+        let selected = existing_redirected_key(&path, &private).unwrap().unwrap();
+        assert!(read_only(&path, &selected).is_ok());
+        assert!(existing_redirected_key(&path, &merged).unwrap().is_none());
+        assert!(merged.get_secret().unwrap().as_slice() == other.as_ref());
+        assert!(private.get_secret().unwrap().as_slice() == original.as_ref());
+        private.set_secret(&[1; 12]).unwrap();
+        assert!(existing_redirected_key(&path, &private).unwrap().is_none());
+        assert_eq!(private.get_secret().unwrap().len(), 12);
+        private.delete_credential().unwrap();
+        assert!(existing_redirected_key(&path, &private).unwrap().is_none());
+        assert!(matches!(
+            private.get_secret(),
+            Err(keyring_core::Error::NoEntry)
+        ));
+        assert_eq!(before, fs::read(&path).unwrap());
     }
 
     #[test]
