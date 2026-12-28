@@ -2445,6 +2445,8 @@ struct AlbumCleanup {
     mark_failed: bool,
     #[serde(default)]
     dispatched: bool,
+    #[serde(default)]
+    recover: bool,
 }
 
 enum AlbumRowDiscard {
@@ -11158,7 +11160,6 @@ impl Worker {
                 // A row filed before its upload may have moved to the chat's
                 // phone number since.
                 let chat = self.canonical_str(&chat);
-                self.settle_album_journal_entry(&id);
                 let status = match &error {
                     Some(_) => Delivery::Failed,
                     None => Delivery::Sent,
@@ -11170,9 +11171,18 @@ impl Worker {
                     // children with it instead of sending a partial album.
                     self.fail_queued_album_children(&id);
                 }
-                let _ = self
+                let persisted = self
                     .archive
-                    .set_status(&chat, &id, status, crate::util::now());
+                    .set_status(&chat, &id, status, crate::util::now())
+                    .is_ok();
+                if error.is_some() {
+                    if !persisted {
+                        self.persist_forward_failure(&chat, &id);
+                    }
+                    self.settle_album_journal_entry(&id);
+                } else if persisted {
+                    self.settle_album_journal_entry(&id);
+                }
                 self.emit_message(&chat, &id);
                 self.emit_chat(&chat);
                 self.advance_serial_forward(&id);
@@ -12244,15 +12254,14 @@ impl Worker {
         let anchor = self.archive.message(chat, id).ok().flatten()?;
         let album = crate::model::album_id(&anchor)?;
         let day = crate::util::day_key(anchor.timestamp);
+        let (from, until) = day
+            .and_then(crate::util::day_bounds)
+            .unwrap_or((anchor.timestamp, anchor.timestamp.saturating_add(1)));
         let rows = self
             .archive
-            .album_messages(chat, album, &anchor.sender, anchor.from_me)
+            .album_messages(chat, album, &anchor.sender, anchor.from_me, from, until)
             .ok()?;
-        Some(
-            rows.into_iter()
-                .filter(|row| crate::util::day_key(row.timestamp) == day)
-                .collect(),
-        )
+        Some(rows)
     }
 
     /// The complete protocol album row containing `id`, in source order.
@@ -12375,6 +12384,7 @@ impl Worker {
                             activity: Some(activity),
                             mark_failed: false,
                             dispatched: false,
+                            recover: false,
                         })
                         .collect();
                     let staging_ids: Vec<String> =
@@ -12502,6 +12512,7 @@ impl Worker {
                             activity,
                             mark_failed: false,
                             dispatched: false,
+                            recover: false,
                         });
                     }
                 }
@@ -12647,6 +12658,8 @@ impl Worker {
                         false
                     }
                 }
+            } else if entry.recover {
+                self.reconcile_interrupted_album_entry(&mut entry)
             } else if entry.dispatched {
                 remaining.push(entry);
                 continue;
@@ -12690,10 +12703,41 @@ impl Worker {
         }
     }
 
-    /// On startup, reconciles album children whose jobs left with the previous
-    /// process running. Never-dispatched staging is still cleaned by the retry
-    /// pass; dispatched Pending rows are marked Failed rather than resent or
-    /// deleted blindly.
+    /// Reconciles an album child left Pending by an interrupted process: it
+    /// may have reached WhatsApp, so mark it Sent to keep receipt progress and
+    /// never delete it. Returns whether the journal entry is finished.
+    fn reconcile_interrupted_album_entry(&mut self, entry: &mut AlbumCleanup) -> bool {
+        let canonical = self.canonical_str(&entry.chat);
+        entry.chat = canonical.clone();
+        match self.archive.message(&canonical, &entry.id) {
+            Ok(Some(row)) if row.status == Delivery::Pending => match self.archive.set_status(
+                &canonical,
+                &entry.id,
+                Delivery::Sent,
+                crate::util::now(),
+            ) {
+                Ok(_) => {
+                    self.emit_message(&canonical, &entry.id);
+                    self.emit_chat(&canonical);
+                    true
+                }
+                Err(error) => {
+                    log::warn!("could not reconcile an interrupted album child: {error}");
+                    false
+                }
+            },
+            Ok(_) => true,
+            Err(error) => {
+                log::warn!("could not read an interrupted album child: {error}");
+                false
+            }
+        }
+    }
+
+    /// On startup, moves live dispatch ownership from the previous process
+    /// into retryable reconciliation. Never-dispatched staging is still cleaned
+    /// by the retry pass; interrupted dispatched children are reconciled
+    /// without resending or deleting them.
     fn recover_dispatched_album_jobs(&mut self) {
         if !self.pending_album_cleanup_loaded || self.pending_album_cleanup.is_empty() {
             return;
@@ -12702,34 +12746,23 @@ impl Worker {
         let mut remaining = Vec::new();
         let mut changed = false;
         for mut entry in pending {
-            if entry.mark_failed || !entry.dispatched {
+            if entry.mark_failed {
                 remaining.push(entry);
                 continue;
             }
-            let canonical = self.canonical_str(&entry.chat);
-            match self.archive.message(&canonical, &entry.id) {
-                Ok(Some(row)) if row.status == Delivery::Pending => match self.archive.set_status(
-                    &canonical,
-                    &entry.id,
-                    Delivery::Failed,
-                    crate::util::now(),
-                ) {
-                    Ok(_) => {
-                        self.emit_message(&canonical, &entry.id);
-                        changed = true;
-                    }
-                    Err(_) => {
-                        entry.chat = canonical;
-                        entry.dispatched = false;
-                        entry.mark_failed = true;
-                        remaining.push(entry);
-                        changed = true;
-                    }
-                },
-                Ok(_) => {
+            if entry.dispatched {
+                entry.dispatched = false;
+                entry.recover = true;
+                changed = true;
+            }
+            if entry.recover {
+                if self.reconcile_interrupted_album_entry(&mut entry) {
                     changed = true;
+                } else {
+                    remaining.push(entry);
                 }
-                Err(_) => remaining.push(entry),
+            } else {
+                remaining.push(entry);
             }
         }
         self.pending_album_cleanup = remaining;
@@ -12762,6 +12795,7 @@ impl Worker {
             activity: None,
             mark_failed: true,
             dispatched: false,
+            recover: false,
         });
         self.write_pending_album_cleanup();
     }
@@ -12792,8 +12826,8 @@ impl Worker {
         for (id, job) in dropped {
             self.awaiting_ack.remove(&id);
             let chat = self.canonical_str(&job.chat);
-            self.settle_album_journal_entry(&id);
             self.persist_forward_failure(&chat, &id);
+            self.settle_album_journal_entry(&id);
             self.emit_message(&chat, &id);
             chats.insert(chat);
         }
@@ -12874,8 +12908,8 @@ impl Worker {
             }
             // Never sent, so never acked.
             self.awaiting_ack.remove(&id);
-            self.settle_album_journal_entry(&id);
             self.persist_forward_failure(&chat, &id);
+            self.settle_album_journal_entry(&id);
             self.emit_message(&chat, &id);
             self.emit_chat(&chat);
             if !reported_read_only {
@@ -12920,8 +12954,8 @@ impl Worker {
         let mut chats = HashSet::new();
         for (chat, id) in &messages {
             let chat = self.canonical_str(chat);
-            self.settle_album_journal_entry(id);
             self.persist_forward_failure(&chat, id);
+            self.settle_album_journal_entry(id);
             self.emit_message(&chat, id);
             chats.insert(chat);
         }
@@ -14488,16 +14522,15 @@ impl Worker {
                     continue;
                 };
                 let day = key.3;
-                let members: Vec<String> = self
+                let (from, until) = day
+                    .and_then(crate::util::day_bounds)
+                    .unwrap_or((anchor.timestamp, anchor.timestamp.saturating_add(1)));
+                let (first, last) = self
                     .archive
-                    .album_messages(chat, album, &anchor.sender, anchor.from_me)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|row| crate::util::day_key(row.timestamp) == day)
-                    .map(|row| row.id)
-                    .collect();
-                let first = members.first().cloned().unwrap_or(anchor_id.clone());
-                let last = members.last().cloned().unwrap_or(anchor_id);
+                    .album_edges(chat, album, &anchor.sender, anchor.from_me, from, until)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| (anchor_id.clone(), anchor_id));
                 edges.insert(key, (first, last));
             }
             let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
@@ -27480,6 +27513,7 @@ mod tests {
             activity: Some(50),
             mark_failed: false,
             dispatched: false,
+            recover: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27523,6 +27557,7 @@ mod tests {
             activity: Some(50),
             mark_failed: false,
             dispatched: true,
+            recover: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27533,9 +27568,46 @@ mod tests {
         let row = worker.archive.message(chat, "sent-child").unwrap().unwrap();
         assert_eq!(
             row.status,
-            Delivery::Failed,
-            "a dispatched child left Pending is marked failed, not deleted or resent"
+            Delivery::Sent,
+            "a dispatched child left Pending is reconciled as Sent, not deleted or resent"
         );
+        assert!(worker.pending_album_cleanup.is_empty());
+    }
+
+    #[test]
+    fn interrupted_album_reconciliation_retries_after_a_read_failure() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "15550009983@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Destination").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(chat, "sent-child", 300, true),
+                None,
+            )
+            .unwrap();
+        worker.pending_album_cleanup.push(AlbumCleanup {
+            chat: chat.into(),
+            id: "sent-child".into(),
+            activity: Some(50),
+            mark_failed: false,
+            dispatched: true,
+            recover: false,
+        });
+        assert!(worker.write_pending_album_cleanup());
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
+        worker.recover_dispatched_album_jobs();
+        assert_eq!(worker.pending_album_cleanup.len(), 1);
+        assert!(worker.pending_album_cleanup[0].recover);
+        assert!(!worker.pending_album_cleanup[0].dispatched);
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages_gone RENAME TO messages");
+        worker.retry_pending_album_cleanup();
+        let row = worker.archive.message(chat, "sent-child").unwrap().unwrap();
+        assert_eq!(row.status, Delivery::Sent);
         assert!(worker.pending_album_cleanup.is_empty());
     }
 
@@ -27620,6 +27692,7 @@ mod tests {
             activity: Some(50),
             mark_failed: false,
             dispatched: false,
+            recover: false,
         });
         for trigger in ["insert", "update"] {
             worker.archive.execute_for_tests(&format!(
@@ -27692,6 +27765,7 @@ mod tests {
             activity: Some(50),
             mark_failed: false,
             dispatched: false,
+            recover: false,
         });
         assert!(worker.write_pending_album_cleanup());
 

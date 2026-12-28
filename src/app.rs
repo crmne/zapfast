@@ -6028,6 +6028,9 @@ impl App {
                     conversation.messages.retain(|message| message.id != id);
                     conversation.sort();
                 }
+                if live {
+                    self.order_selection(&chat);
+                }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
                     self.end_edit();
                 }
@@ -7275,6 +7278,9 @@ impl App {
                 self.reaction_anchor = None;
                 self.picker = None;
             }
+        }
+        if live {
+            self.order_selection(id);
         }
         // The album the viewer is browsing was built from the rows that just
         // went: ask for it again, so it offers what the chat still has.
@@ -10885,7 +10891,7 @@ impl App {
                 }
             }
             Action::DeleteForEveryone { chat, id } => {
-                if let Some(conversation) = self.conversations.get_mut(&chat) {
+                let regrouped = if let Some(conversation) = self.conversations.get_mut(&chat) {
                     let regrouped = if let Some(message) = conversation.message_mut(&id) {
                         let had_album = crate::model::album_id(message).is_some();
                         message.content = Content::Revoked;
@@ -10896,6 +10902,12 @@ impl App {
                     if regrouped {
                         conversation.sort();
                     }
+                    regrouped
+                } else {
+                    false
+                };
+                if regrouped {
+                    self.order_selection(&chat);
                 }
                 self.prune_selection();
                 self.forget_star(&chat, &id);

@@ -3558,19 +3558,76 @@ impl Archive {
         album: &str,
         sender: &str,
         from_me: bool,
+        from_timestamp: i64,
+        until_timestamp: i64,
     ) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(&format!(
             "SELECT {SEARCH_COLUMNS}
              FROM messages
              WHERE chat = ?1 AND sender = ?2 AND from_me = ?3
+               AND timestamp >= ?5 AND timestamp < ?6
                AND json_valid(content)
                AND json_extract(content, '$.kind') IN ('image', 'video')
                AND COALESCE(json_extract(content, '$.note'), 0) != 1
                AND json_extract(content, '$.media.album') = ?4
              ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC"
         ))?;
-        let rows = statement.query_map(params![chat, sender, from_me, album], searched_message)?;
+        let rows = statement.query_map(
+            params![
+                chat,
+                sender,
+                from_me,
+                album,
+                from_timestamp,
+                until_timestamp
+            ],
+            searched_message,
+        )?;
         rows.collect()
+    }
+
+    /// Returns the first and last message ids of one protocol album within a
+    /// timestamp range, without materializing every member row.
+    pub fn album_edges(
+        &self,
+        chat: &str,
+        album: &str,
+        sender: &str,
+        from_me: bool,
+        from_timestamp: i64,
+        until_timestamp: i64,
+    ) -> Result<Option<(String, String)>> {
+        let filter = "WHERE chat = ?1 AND sender = ?2 AND from_me = ?3
+               AND timestamp >= ?5 AND timestamp < ?6
+               AND json_valid(content)
+               AND json_extract(content, '$.kind') IN ('image', 'video')
+               AND COALESCE(json_extract(content, '$.note'), 0) != 1
+               AND json_extract(content, '$.media.album') = ?4";
+        let first: Option<String> = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT id FROM messages {filter}
+                     ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+                     LIMIT 1"
+                ),
+                params![chat, sender, from_me, album, from_timestamp, until_timestamp],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let last: String = self.connection.query_row(
+            &format!(
+                "SELECT id FROM messages {filter}
+                 ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+                 LIMIT 1"
+            ),
+            params![chat, sender, from_me, album, from_timestamp, until_timestamp],
+            |row| row.get(0),
+        )?;
+        Ok(Some((first, last)))
     }
 
     /// Returns the archive ordering tuple `(timestamp, history_order, rowid)`
@@ -7408,6 +7465,8 @@ pub(crate) mod tests {
                 "album-parent",
                 &message(chat, "", 0, true).sender,
                 true,
+                0,
+                i64::MAX,
             )
             .unwrap();
         assert_eq!(
