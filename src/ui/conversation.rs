@@ -17682,7 +17682,7 @@ mod reaction_tests {
             .collect();
         assert_eq!(
             undrawn,
-            ["Reply privately", "Copy link", "Forward message"],
+            ["Reply privately", "Forward message", "Copy link"],
             "list rows have no album context for the fallback label"
         );
         // Hover texts are not in the accessibility tree (React with any
