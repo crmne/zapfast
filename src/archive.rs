@@ -37,6 +37,7 @@ mod reconcile_tests;
 mod shared_tests;
 mod stars;
 mod stickers;
+mod translations;
 pub use polls::PollVote;
 pub use stars::Starred;
 pub use stickers::FavoriteSticker;
@@ -288,7 +289,7 @@ const CHAT_COLUMNS: &str =
                     c.info_locked, c.group_admin, c.group_description, c.voice_speed,
                     c.group_settings, c.parent_group_jid,
                     (c.is_parent_group != 0 OR EXISTS(SELECT 1 FROM communities cm WHERE cm.id = c.id)),
-                    c.is_default_sub_group";
+                    c.is_default_sub_group, c.auto_translate";
 
 /// The indexes `Archive::unread_mention` reads. They name columns that
 /// `MIGRATIONS` adds, so they are created after it.
@@ -395,6 +396,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("chats", "history_start", "INTEGER NOT NULL DEFAULT 0"),
     // NULL plays voice messages at the speed in Settings.
     ("chats", "voice_speed", "REAL"),
+    // The local language choice as JSON. NULL leaves auto-translation off.
+    ("chats", "auto_translate", "TEXT"),
     // A group's permissions and admins as JSON; NULL until its metadata says.
     ("chats", "group_settings", "TEXT"),
     ("contacts", "first_name", "TEXT"),
@@ -533,6 +536,9 @@ fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         parent_group_jid: row.get(28)?,
         is_parent_group: row.get(29)?,
         is_default_sub_group: row.get(30)?,
+        auto_translate: row
+            .get::<_, Option<String>>(31)?
+            .and_then(|choice| serde_json::from_str(&choice).ok()),
     })
 }
 
@@ -783,6 +789,7 @@ impl Archive {
         }
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
+        connection.execute_batch(translations::SCHEMA)?;
         create_shared_index(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
@@ -1960,6 +1967,7 @@ impl Archive {
                     ELSE MAX(CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END, (SELECT CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END FROM chats WHERE id = ?1)) END,
                 notification_sound = COALESCE(notification_sound, (SELECT notification_sound FROM chats WHERE id = ?1)),
                 voice_speed = COALESCE(voice_speed, (SELECT voice_speed FROM chats WHERE id = ?1)),
+                auto_translate = COALESCE(auto_translate, (SELECT auto_translate FROM chats WHERE id = ?1)),
                 history_start = MAX(history_start, COALESCE((SELECT history_start FROM chats WHERE id = ?1), 0))
              WHERE id = ?4 AND EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
             params![lid_chat, pn, phone_chat, phone_chat, unread],

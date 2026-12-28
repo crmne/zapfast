@@ -824,6 +824,20 @@ pub enum Command {
         chat: ChatId,
         speed: Option<f32>,
     },
+    /// Stores the chat's auto-translate choice locally.
+    SetChatTranslation {
+        chat: ChatId,
+        choice: Option<crate::model::ChatTranslation>,
+    },
+    LoadTranslations {
+        chat: ChatId,
+        request: u64,
+        keys: Vec<(String, [u8; 32])>,
+    },
+    CacheTranslations {
+        chat: ChatId,
+        rows: Vec<crate::model::CachedTranslation>,
+    },
     /// Changes a chat's disappearing-message timer; `0` turns it off.
     SetDisappearingTimer {
         chat: ChatId,
@@ -1618,6 +1632,11 @@ pub enum Event {
         items: Vec<crate::model::MediaItem>,
     },
     ChatUpdated(Box<Chat>),
+    TranslationCache {
+        chat: ChatId,
+        request: u64,
+        hits: Vec<(String, Option<String>)>,
+    },
     /// Active pins of one chat, for the line under its header.
     Pins {
         chat: ChatId,

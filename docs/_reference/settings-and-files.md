@@ -43,6 +43,11 @@ To use the original profile, set the three variables above to its existing
 folders. Do not move the archive or reset the link. Removing the launcher can
 also remove its private files.
 
+The encrypted archive also holds each chat's auto-translate choice and up
+to 8,192 recent translation results per account. Older results can be
+translated again when you scroll back. Turning off auto-translate in a
+chat clears its saved choice and cached results.
+
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
 the phone. Clearing the media cache makes ZapFast download attachments again.

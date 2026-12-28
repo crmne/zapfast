@@ -207,13 +207,17 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
         gettext(locale, "Auto-translate chat")
     };
     title(ui, app, &heading);
+    let saved = !single
+        && app
+            .chat(chat)
+            .is_some_and(|row| row.auto_translate.is_some());
     let account = app.account_mut();
     let languages = &account.translation_languages;
     let current = account
         .conversations
         .get(chat)
         .and_then(|c| c.translations.automatic.as_ref());
-    let can_stop = !single && current.is_some();
+    let can_stop = !single && (current.is_some() || saved);
     let mut choice = None;
     let mut picked = false;
     let picker = &mut account.translation_picker;
@@ -285,12 +289,17 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
         }
         let detail = if same {
             gettext(locale, "Choose two different languages to translate.")
+        } else if saved && current.is_none() {
+            gettext(
+                locale,
+                "Saved languages unavailable. Choose new languages or turn off auto-translate.",
+            )
         } else if pair {
             gettext(locale, "TranslateLocally lists the source language first.")
         } else if single {
             gettext(locale, "Translation stays on this Mac.")
         } else {
-            gettext(locale, "Auto-translation stops when you quit ZapFast.")
+            gettext(locale, "ZapFast remembers this choice for this chat.")
         };
         crate::bidi::label(
             ui,

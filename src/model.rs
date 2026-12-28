@@ -291,6 +291,25 @@ impl CallFilter {
     }
 }
 
+/// The explicit auto-translate choice for one chat on this computer.
+/// A missing source keeps automatic detection for each message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChatTranslation {
+    Apple { from: Option<String>, to: String },
+    TranslateLocally { model: String },
+}
+
+/// A completed translation for the local archive. The original body is
+/// checked at write time and never stored in the cache. None means that
+/// the original already reads in the target language.
+#[derive(Debug)]
+pub struct CachedTranslation {
+    pub id: String,
+    pub body: String,
+    pub key: [u8; 32],
+    pub text: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
     pub id: ChatId,
@@ -352,6 +371,8 @@ pub struct Chat {
     pub unread_mention: Option<String>,
     /// This chat's own voice message speed; `None` follows Settings.
     pub voice_speed: Option<f32>,
+    /// Only language or model identifiers, never the translated messages.
+    pub auto_translate: Option<ChatTranslation>,
     /// Parent WhatsApp Community JID when this group belongs to a community.
     pub parent_group_jid: Option<ChatId>,
     /// Whether this JID is a WhatsApp Community parent shell itself.
@@ -531,6 +552,7 @@ impl Chat {
             notification_sound: None,
             unread_mention: None,
             voice_speed: None,
+            auto_translate: None,
             parent_group_jid: None,
             is_parent_group: false,
             is_default_sub_group: false,

@@ -384,6 +384,12 @@ impl Conversation {
             match positions.get(&message.id) {
                 Some(&index) => {
                     let existing = &mut self.messages[index];
+                    if matches!(existing.content, Content::Text { .. })
+                        && (existing.content != message.content
+                            || existing.mentions != message.mentions)
+                    {
+                        self.translations.forget(&message.id);
+                    }
                     let media = existing
                         .content
                         .media()
@@ -5407,6 +5413,15 @@ impl App {
                     self.viewer_media = items;
                 }
             }
+            Event::TranslationCache {
+                chat,
+                request,
+                hits,
+            } => {
+                if let Some(conversation) = self.conversations.get_mut(&chat) {
+                    conversation.translations.cached(request, hits);
+                }
+            }
             Event::ChatUpdated(chat) => {
                 self.handle_chat_updated(*chat, live);
                 if live {
@@ -5726,6 +5741,9 @@ impl App {
                     .and_then(|conversation| conversation.message(&message.id))
                     .is_some_and(|known| known.content != message.content)
                 {
+                    if let Some(conversation) = self.conversations.get_mut(&message.chat) {
+                        conversation.translations.forget(&message.id);
+                    }
                     self.unsent_edits
                         .remove(&(message.chat.clone(), message.id.clone()));
                 }
@@ -11666,10 +11684,8 @@ impl App {
                     if !self.start_translation(&chat, message.as_deref(), from, index) {
                         return;
                     }
-                } else if message.is_none()
-                    && let Some(conversation) = self.translation_chat(&chat)
-                {
-                    conversation.translations.set_target(None);
+                } else if message.is_none() && self.translation_chat(&chat).is_some() {
+                    self.set_chat_translation(&chat, None);
                 }
                 self.dialog = None;
                 ctx.request_repaint();
@@ -13407,10 +13423,24 @@ impl App {
         }
         if let Some(id) = message {
             self.translate_messages(chat, &[id.to_owned()], Some(target));
-        } else if let Some(conversation) = self.conversations.get_mut(chat) {
-            conversation.translations.set_target(Some(target));
+        } else {
+            self.set_chat_translation(chat, Some(target));
         }
         true
+    }
+
+    fn set_chat_translation(&mut self, chat: &str, target: Option<crate::translation::Target>) {
+        let choice = target.as_ref().map(|t| t.choice());
+        if let Some(conversation) = self.conversations.get_mut(chat) {
+            conversation.translations.set_target(target);
+        }
+        if let Some(row) = self.chat_mut(chat) {
+            row.auto_translate = choice.clone();
+        }
+        self.backend.send(Command::SetChatTranslation {
+            chat: chat.to_owned(),
+            choice,
+        });
     }
 
     fn poll_translations(&mut self) {
@@ -13418,10 +13448,46 @@ impl App {
         let Some(chat) = self.open_chat.clone() else {
             return;
         };
+        let waker = self.waker.clone();
         let Some(conversation) = self.translation_chat(&chat) else {
             return;
         };
-        conversation.translations.poll(&conversation.messages);
+        let restore = !conversation.translations.initialized;
+        let rows = conversation
+            .translations
+            .poll(&conversation.messages, &waker);
+        if !rows.is_empty() {
+            self.backend.send(Command::CacheTranslations {
+                chat: chat.clone(),
+                rows,
+            });
+        }
+
+        // Defer discovery until a saved chat is visible and unlocked.
+        // Restoring it must not change the account's last language.
+        if restore {
+            let choice = self.chat(&chat).and_then(|row| row.auto_translate.clone());
+            let languages = &mut self.translation_languages;
+            let target = choice.as_ref().and_then(|c| languages.restore(c, &waker));
+            if !languages.loading() {
+                if let Some(target) = &target
+                    && let Some(Dialog::Translate {
+                        chat: id,
+                        message: None,
+                    }) = &self.dialog
+                    && *id == chat
+                {
+                    self.translation_picker.from = target
+                        .from
+                        .as_deref()
+                        .and_then(|code| self.translation_languages.index(code));
+                }
+                if let Some(conversation) = self.conversations.get_mut(&chat) {
+                    conversation.translations.initialized = true;
+                    conversation.translations.automatic = target;
+                }
+            }
+        }
 
         // Only sample text for the language picker the reader opened.
         let Some(Dialog::Translate { chat: id, message }) = &self.dialog else {
@@ -13431,7 +13497,6 @@ impl App {
             return;
         }
         let message = message.clone();
-        let waker = self.waker.clone();
         let account = self.account_mut();
         if account
             .translation_languages
@@ -13459,17 +13524,18 @@ impl App {
         let conversation = &self.conversations[chat];
         let inputs = ids
             .iter()
-            .take(crate::translation::BATCH)
+            .take(crate::translation::LOOKUP_LIMIT)
             .filter_map(|id| {
                 let message = conversation.message(id)?;
                 conversation
                     .translations
-                    .input(message, once.is_some(), || self.message_text(message))
+                    .input(message, once.as_ref(), || self.message_text(message))
             })
             .collect();
-        let waker = self.waker.clone();
-        if let Some(conversation) = self.conversations.get_mut(chat) {
-            conversation.translations.start(inputs, once, &waker);
+        if let Some(conversation) = self.conversations.get_mut(chat)
+            && let Some(lookup) = conversation.translations.start(chat, inputs, once)
+        {
+            self.backend.send(lookup);
         }
     }
 
@@ -24992,6 +25058,163 @@ mod tests {
         app.apply(Action::SetChatFilter(ChatFilter::Groups), &ctx);
         assert!(app.label_filter.is_none());
         assert_eq!(app.chat_filter, ChatFilter::Groups);
+    }
+
+    #[test]
+    fn chat_translation_and_its_cache_survive_an_encrypted_restart() {
+        use crate::archive::Archive;
+        use crate::model::{CachedTranslation, ChatTranslation};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.db");
+        let ctx = egui::Context::default();
+        let open = || Archive::open_encrypted_for_test(&path, &[47; 32]).unwrap();
+        let chat = "1@s.whatsapp.net";
+        let reader = |archive: &Archive| {
+            let mut reader = app();
+            reader.chats = archive.chats().unwrap();
+            reader.open_chat = Some(chat.into());
+            reader
+                .conversations
+                .entry(chat.into())
+                .or_default()
+                .messages = archive.messages(chat, None, 10).unwrap();
+            reader.translation_languages.choices = crate::translation::sample_targets();
+            reader.backend.record_demo_commands();
+            reader
+        };
+        let choice = ChatTranslation::Apple {
+            from: Some("en".into()),
+            to: "pt-PT".into(),
+        };
+        {
+            let archive = open();
+            archive.ensure_chat(chat, "Fixture").unwrap();
+            archive
+                .insert_message(&crate::archive::tests::message(chat, "m", 1, false), None)
+                .unwrap();
+            let mut first = reader(&archive);
+            first.dialog = Some(Dialog::Translate {
+                chat: chat.into(),
+                message: None,
+            });
+            first.apply(
+                Action::ChooseTranslation {
+                    from: first.translation_languages.index("en"),
+                    to: first.translation_languages.index("pt-PT"),
+                },
+                &ctx,
+            );
+            let Command::SetChatTranslation {
+                chat: id,
+                choice: saved,
+            } = first.backend.take_demo_commands().pop().unwrap()
+            else {
+                panic!("no chat preference")
+            };
+            assert_eq!(id, chat);
+            assert_eq!(saved.as_ref(), Some(&choice));
+            archive.set_chat_translation(chat, saved.as_ref()).unwrap();
+
+            first.translate_messages(chat, &["m".into()], None);
+            let Command::LoadTranslations { keys, .. } =
+                first.backend.take_demo_commands().pop().unwrap()
+            else {
+                panic!("no cache lookup")
+            };
+            archive
+                .cache_translations(
+                    chat,
+                    &[CachedTranslation {
+                        id: "m".into(),
+                        body: "message m".into(),
+                        key: keys[0].1,
+                        text: Some("mensagem".into()),
+                    }],
+                )
+                .unwrap();
+        }
+        {
+            let archive = open();
+            let mut next = reader(&archive);
+            next.translation_languages.choices.reverse();
+            next.chat_mut(chat).unwrap().locked = true;
+            next.poll_translations();
+            assert!(next.conversations[chat].translations.automatic.is_none());
+            next.chat_mut(chat).unwrap().locked = false;
+            next.poll_translations();
+            assert_eq!(
+                next.conversations[chat]
+                    .translations
+                    .automatic
+                    .as_ref()
+                    .unwrap()
+                    .choice(),
+                choice
+            );
+            assert!(next.account().settings.last_translation_language.is_none());
+            next.translate_messages(chat, &["m".into()], None);
+            let Command::LoadTranslations { keys, request, .. } =
+                next.backend.take_demo_commands().pop().unwrap()
+            else {
+                panic!("no cache lookup")
+            };
+            let hits = archive.cached_translations(chat, &keys).unwrap();
+            assert_eq!(hits.len(), 1);
+            next.apply_backend_event(
+                Event::TranslationCache {
+                    chat: chat.into(),
+                    request,
+                    hits,
+                },
+                true,
+            );
+            next.poll_translations();
+            let conversation = &next.conversations[chat];
+            let message = &conversation.messages[0];
+            assert_eq!(
+                conversation.translations.row(message).unwrap().shown(),
+                Some("mensagem")
+            );
+            assert!(!conversation.translations.needs(message));
+            assert!(next.backend.take_demo_commands().is_empty());
+
+            next.dialog = Some(Dialog::Translate {
+                chat: chat.into(),
+                message: None,
+            });
+            next.apply(
+                Action::ChooseTranslation {
+                    from: None,
+                    to: None,
+                },
+                &ctx,
+            );
+            assert!(matches!(
+                next.backend.take_demo_commands().as_slice(),
+                [Command::SetChatTranslation { choice: None, .. }]
+            ));
+            archive.set_chat_translation(chat, None).unwrap();
+            assert!(archive.cached_translations(chat, &keys).unwrap().is_empty());
+        }
+        let mut off = reader(&open());
+        off.poll_translations();
+        assert!(off.conversations[chat].translations.automatic.is_none());
+        off.dialog = Some(Dialog::Translate {
+            chat: chat.into(),
+            message: Some("m".into()),
+        });
+        off.apply(
+            Action::ChooseTranslation {
+                from: None,
+                to: Some(0),
+            },
+            &ctx,
+        );
+        assert!(matches!(
+            off.backend.take_demo_commands().as_slice(),
+            [Command::LoadTranslations { .. }]
+        ));
+        assert!(off.chat(chat).unwrap().auto_translate.is_none());
     }
 
     /// The chip or label the list showed comes back at the next start, with

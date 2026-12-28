@@ -4620,7 +4620,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         });
                         let visible = before + measured > viewport.top() && before < viewport.bottom();
                         if visible && ui.is_visible()
-                            && translate.len() < crate::translation::BATCH
+                            && translate.len() < crate::translation::LOOKUP_LIMIT
                             && conversation.translations.needs(message)
                         {
                             translate.push(message.id.clone());

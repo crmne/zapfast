@@ -224,20 +224,24 @@ links and formatting. Click **Show translation** to switch that message
 back. Check important names and times.
 
 Auto-translate covers new messages and older ones as you scroll to them.
-To stop, open **More > Auto-translate…** and click **Turn off**. Quitting
-clears translations and per-chat choices. Only the last reading language
-carries over to the next session.
+ZapFast remembers your language choices for each chat on this computer,
+even after you quit. Translating one message leaves the chat's setting
+unchanged. To stop, open **More > Auto-translate…** and click **Turn off**.
+This also clears the chat's cached translations.
 
-Translations stay on this computer. The archive, search, notifications,
-**Copy text**, forwards and the messages other people see all keep the
-originals. Only text messages up to 16 KiB with at least one letter are
-eligible. Captions, quoted previews and voice messages stay as they are.
+ZapFast keeps recent results in the account's encrypted local archive.
+When you scroll back or reopen a chat, it reuses results for unchanged
+messages in the same languages. Edits and deletions remove the old results.
+Search, notifications, **Copy text**, forwards, exports and the messages
+other people see all keep the originals. Only text messages up to 16 KiB
+with at least one letter are eligible. Captions, quoted previews and voice
+messages stay as they are.
 
 On macOS 26 or later, ZapFast uses Apple's Translation framework. When
 you open the language picker, your Mac checks the selected message or
 up to six recent incoming texts in the chat to identify the original
-language. Short messages can be
-ambiguous. If a pair is unavailable, check **System Settings > General >
+language. Short messages can be ambiguous. If a pair is unavailable,
+check **System Settings > General >
 Language & Region > Translation Languages** and download both languages
 if available. On macOS 26.4 or later ZapFast prefers Apple Intelligence
 when available.
