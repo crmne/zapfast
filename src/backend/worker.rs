@@ -3839,7 +3839,7 @@ impl Worker {
             ) {
                 Ok(()) => updated += 1,
                 Err(error) => {
-                    log::warn!("could not repair album child {chat}/{id}: {error}");
+                    log::warn!("could not repair album child: {error}");
                 }
             }
         }
