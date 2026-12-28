@@ -6416,6 +6416,14 @@ impl App {
                 if !live {
                     return;
                 }
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
                 self.picked_from_disk(&path);
                 self.sticker_draft = Some(crate::model::StickerDraft {
                     source: path.clone(),
@@ -6447,6 +6455,14 @@ impl App {
                 if !(live && self.dialog == Some(Dialog::StickerMaker)) {
                     return;
                 }
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
                 self.picked_from_disk(&inspection.source);
                 let mut trim_duration = inspection.duration_secs.unwrap_or(6.0).min(6.0);
                 if trim_duration < 0.5 {
@@ -6466,7 +6482,7 @@ impl App {
                     use_full_video: false,
                     no_loop: false,
                     has_audio: inspection.has_audio,
-                    include_audio: inspection.has_audio,
+                    include_audio: false,
                     transparent: inspection.transparent,
                     crop: crate::model::StickerCrop::centered(inspection.width, inspection.height),
                     keep_transparent: inspection.transparent,
@@ -9727,6 +9743,7 @@ impl App {
             }
             Action::SendGif(_)
             | Action::SendSticker(_)
+            | Action::SendCreatedSticker(_)
             | Action::StartRecording
             | Action::MakeSticker { send: true } => self.open_chat.as_deref(),
             _ => None,
