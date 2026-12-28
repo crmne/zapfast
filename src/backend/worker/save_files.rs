@@ -1,11 +1,11 @@
 //! Saves the files of selected messages into one folder the reader picks.
 //!
 //! A file already on this computer is copied at once. A missing one is
-//! downloaded first, patiently ([`fetch_patiently`]): a dropped connection is
-//! waited for, a failed transfer is tried again, and a file WhatsApp's servers
-//! no longer have is asked for from the phone, more than once. One that still
-//! cannot be had never holds up the others: it stays in the run, named with
-//! its reason, until it is tried again or given up.
+//! downloaded into the cache first, patiently ([`fetch_patiently`]): a dropped
+//! connection is waited for, a failed transfer is tried again, and a file
+//! WhatsApp's servers no longer have is asked for from the phone, more than
+//! once. One that still cannot be had never holds up the others: it stays in
+//! the run, named with its reason, until it is tried again or given up.
 
 use super::*;
 use crate::model::{SavingFile, SavingFiles, SavingState};
@@ -184,7 +184,6 @@ const WAITS: Waits = Waits {
 /// what the download is waiting for.
 pub(super) struct Patience {
     run: watch::Receiver<()>,
-    folder: PathBuf,
     /// The run's [`TRANSFERS`] places, one held during each transfer.
     places: Arc<Semaphore>,
     waits: Waits,
@@ -192,11 +191,6 @@ pub(super) struct Patience {
 }
 
 impl Patience {
-    /// Where the run saves its files.
-    pub(super) fn folder(&self) -> &Path {
-        &self.folder
-    }
-
     /// Whether the run was stopped, which drops its sender.
     fn stopped(&self) -> bool {
         self.run.has_changed().is_err()
@@ -663,7 +657,6 @@ impl Worker {
         }
         let patience = Patience {
             run: run.going.subscribe(),
-            folder: run.folder.clone().unwrap_or_default(),
             places: run.places.clone(),
             waits: WAITS,
             stage: Box::new(move |state| {
@@ -968,7 +961,6 @@ mod tests {
         let heard = stages.clone();
         let patience = Patience {
             run: run.subscribe(),
-            folder: PathBuf::new(),
             places: Arc::new(Semaphore::new(1)),
             waits: QUICK,
             stage: Box::new(move |state| heard.lock().unwrap().push(state)),

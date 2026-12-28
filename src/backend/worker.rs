@@ -12839,11 +12839,12 @@ impl Worker {
             None
         };
         let cache = self.dirs.media_cache_dir();
-        let dir = match (self.download_dir(&chat), &patience) {
-            // Saved into the chat's own download folder: the copy there gets
-            // the name kept for it, so the download stays out of its way.
-            (dir, Some(patience)) if dir == patience.folder() => cache.clone(),
-            (dir, _) => dir,
+        // A file on its way to a folder of its own needs no second place in the
+        // download folder, which may also be slow to answer.
+        let dir = if patience.is_some() {
+            cache.clone()
+        } else {
+            self.download_dir(&chat)
         };
         // In the reader's own folder a document keeps the name it was sent
         // with (#363); the cache keeps names unique by message.

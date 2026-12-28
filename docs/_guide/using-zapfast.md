@@ -229,14 +229,15 @@ already in the folder is replaced: a second file of the same name gets a
 number, in the chat's order.
 
 Files that are not on this computer yet are downloaded first, without the
-automatic size limit. A dialog shows how far each has got; **Continue in
-background** closes it while the files go on. ZapFast tries a failed download
-again by itself, and waits for a lost connection to come back. WhatsApp's
-servers keep files only for a while, so for an older one ZapFast asks your
-phone to upload it again: open WhatsApp on your phone and keep it online. A
-file that still cannot be had never holds up the others. The dialog then names
-it with the reason, and **Try again** fetches only the missing files, into the
-same folder.
+automatic size limit. They are saved only in the folder you picked, not also
+in the download folder set in Settings. A dialog shows how far each has got;
+**Continue in background** closes it while the files go on. ZapFast tries a
+failed download again by itself, and waits for a lost connection to come back.
+WhatsApp's servers keep files only for a while, so for an older one ZapFast
+asks your phone to upload it again: open WhatsApp on your phone and keep it
+online. A file that still cannot be had never holds up the others. The dialog
+then names it with the reason, and **Try again** fetches only the missing
+files, into the same folder.
 
 ## Starred messages
 

@@ -23729,7 +23729,7 @@ mod tests {
                 let bounds = tree
                     .nodes
                     .iter()
-                    .find(|(_, node)| node.label() == Some(label))
+                    .find(|(_, node)| node.label().or_else(|| node.value()) == Some(label))
                     .and_then(|(_, node)| node.bounds())
                     .unwrap_or_else(|| panic!("{label} at {width}"));
                 let point = |x: f64, y: f64| egui::pos2((x / scale) as f32, (y / scale) as f32);
@@ -23738,6 +23738,9 @@ mod tests {
             let (stop, go_on) = (at("Stop"), at("Continue in background"));
             for button in [stop, go_on] {
                 assert!(screen.contains_rect(button), "{button:?} at {width}");
+                // The title and its close button span the dialog's contents.
+                assert!(button.left() >= at("Saving files").left() - 1.0);
+                assert!(button.right() <= at("Close").right() + 1.0);
             }
             if width > 400.0 {
                 assert!(stop.right() < go_on.left() && stop.top() == go_on.top());
