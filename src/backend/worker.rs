@@ -4769,25 +4769,46 @@ impl Worker {
     /// profile, else their formatted number. Our own mention is our profile
     /// name, never "You", which would read as the forwarder. A privacy id
     /// with none of these keeps its token.
-    fn forward_mention_names(&self, base: &wa::Message) -> Vec<(String, String)> {
+    fn forward_mention_names(
+        &self,
+        base: &wa::Message,
+        edited_mentions: Option<&[MentionRef]>,
+    ) -> Vec<(String, String)> {
         let nonempty = |name: &Option<String>| name.clone().filter(|name| !name.is_empty());
+        let resolve = |user: &str, jid: &str| {
+            let id = self.canonical_str(jid);
+            let phone = || crate::model::phone_of(&id).map(crate::util::phone);
+            let name = if id == self.me() || self.is_me(&id) {
+                nonempty(&self.me_name).or_else(phone)
+            } else {
+                let contact = self.contacts.get(&id).or_else(|| self.contacts.get(jid));
+                contact
+                    .and_then(|contact| {
+                        nonempty(&contact.full_name).or_else(|| nonempty(&contact.push_name))
+                    })
+                    .or_else(phone)
+            }?;
+            Some((user.to_owned(), name))
+        };
+        if let Some(mentions) = edited_mentions {
+            return mentions
+                .iter()
+                .filter(|mention| !crate::mentions::is_everyone(mention))
+                .filter_map(|mention| {
+                    let alias = self
+                        .lid_to_pn
+                        .get(&mention.user)
+                        .filter(|pn| crate::model::phone_of(&mention.id) == Some(pn.as_str()))
+                        .map(|_| format!("{}@lid", mention.user));
+                    resolve(&mention.user, alias.as_deref().unwrap_or(&mention.id))
+                })
+                .collect();
+        }
         mentioned_of(base)
-            .into_iter()
+            .iter()
             .filter_map(|jid| {
                 let user = jid.split('@').next().filter(|user| !user.is_empty())?;
-                let id = self.canonical_str(&jid);
-                let phone = || crate::model::phone_of(&id).map(crate::util::phone);
-                let name = if id == self.me() || self.is_me(&id) {
-                    nonempty(&self.me_name).or_else(phone)
-                } else {
-                    let contact = self.contacts.get(&id).or_else(|| self.contacts.get(&jid));
-                    contact
-                        .and_then(|contact| {
-                            nonempty(&contact.full_name).or_else(|| nonempty(&contact.push_name))
-                        })
-                        .or_else(phone)
-                }?;
-                Some((user.to_owned(), name))
+                resolve(user, jid)
             })
             .collect()
     }
@@ -11658,7 +11679,7 @@ impl Worker {
             return Err(unavailable);
         }
         let raw = self.archive.raw(source, id).map_err(|_| unavailable)?;
-        let original = match (raw, &row.content) {
+        let mut original = match (raw, &row.content) {
             (Some(raw), _) => wa::Message::decode_from_slice(&raw).map_err(|_| unavailable)?,
             (
                 None,
@@ -11679,6 +11700,7 @@ impl Worker {
         {
             return Err(unavailable);
         }
+        apply_archived_edit(&mut original, &row);
         let mut context = whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info(
             row.id.clone(),
             &sender,
@@ -12245,13 +12267,14 @@ impl Worker {
             ));
             return None;
         };
-        let Ok(original) = wa::Message::decode_from_slice(&raw) else {
+        let Ok(mut original) = wa::Message::decode_from_slice(&raw) else {
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "The original message data could not be read")
                     .into_owned(),
             ));
             return None;
         };
+        apply_archived_edit(&mut original, &source);
         // whatsapp-rust owns the forwarding rules: unwrap transient wrappers,
         // strip quote chains and secrets, and retain reusable media metadata.
         // Our own words are not marked forwarded, as on the phone, unless
@@ -12262,14 +12285,20 @@ impl Worker {
         // The forward goes without the people it mentions, so nobody is
         // tagged again; their tokens become names, in it and in our copy, or
         // both would show a bare number or privacy id (#1048).
-        let names = self.forward_mention_names(original.base_message());
+        let names = self.forward_mention_names(
+            original.base_message(),
+            source.edited.then_some(source.mentions.as_slice()),
+        );
         spell_out_body(&mut message, &names);
         let mut source = source;
         spell_out_content(&mut source.content, &names);
         let client = self.client.clone()?;
         let id = client.generate_message_id().into_string();
         let mentions = self.mentions_of(&recorded_mention_ids(&message));
-        let thumbnail = thumbnail_of(&message).or_else(|| source.thumbnail.clone());
+        let thumbnail = thumbnail_of(&message).or_else(|| match &source.content {
+            Content::Text { .. } if source.edited => None,
+            _ => source.thumbnail.take(),
+        });
         let mut row = forwarded_row(
             source,
             to_chat.clone(),
@@ -15120,6 +15149,55 @@ impl Worker {
 
 // --- free helpers ----------------------------------------------------------
 
+/// Applies an edit to the outgoing copy while keeping the original attachment metadata.
+fn apply_archived_edit(original: &mut wa::Message, row: &Message) {
+    if !row.edited {
+        return;
+    }
+    let base = original.base_message_mut();
+    match &row.content {
+        Content::Text { text, preview } if base.text_content().is_some() => {
+            // A full history snapshot can already have the edited preview and its thumbnail.
+            if classify_base(base).as_ref() == Some(&row.content) {
+                return;
+            }
+            let mut updated = outgoing_text(text.clone(), context_of(base).cloned(), &[]);
+            if let Some(preview) = preview {
+                attach_preview(
+                    &mut updated,
+                    &preview.url,
+                    &crate::model::ComposedPreview {
+                        preview: preview.clone(),
+                        thumbnail: None,
+                    },
+                );
+            }
+            base.conversation = updated.conversation;
+            base.extended_text_message = updated.extended_text_message;
+        }
+        Content::Image { caption, .. } => {
+            if let Some(image) = base.image_message.as_option_mut() {
+                image.caption.clone_from(caption);
+            }
+        }
+        Content::Video {
+            caption,
+            note: false,
+            ..
+        } => {
+            if let Some(video) = base.video_message.as_option_mut() {
+                video.caption.clone_from(caption);
+            }
+        }
+        Content::Document { caption, .. } => {
+            if let Some(document) = base.document_message.as_option_mut() {
+                document.caption.clone_from(caption);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Prepares `original` for another chat. Audio and Lottie stickers keep their
 /// body, with its reply and forwarding state, inside a wrapper whatsapp-rust
 /// does not look into, so the body is prepared in there: otherwise the message
@@ -16267,6 +16345,19 @@ fn sticker_audio_of(base: &wa::Message) -> Option<&wa::message::AudioMessage> {
 /// are read from the message holding the wrapper here.
 pub(crate) trait BaseMessage {
     fn base_message(&self) -> &wa::Message;
+    fn base_message_mut(&mut self) -> &mut wa::Message;
+}
+
+macro_rules! peel_base_wrappers {
+    ($peel:ident) => {
+        $peel!(device_sent_message);
+        $peel!(ephemeral_message);
+        $peel!(view_once_message);
+        $peel!(view_once_message_v2);
+        $peel!(view_once_message_v2_extension);
+        $peel!(document_with_caption_message);
+        $peel!(edited_message);
+    };
 }
 
 impl BaseMessage for wa::Message {
@@ -16283,13 +16374,30 @@ impl BaseMessage for wa::Message {
                 }
             };
         }
-        peel!(device_sent_message);
-        peel!(ephemeral_message);
-        peel!(view_once_message);
-        peel!(view_once_message_v2);
-        peel!(view_once_message_v2_extension);
-        peel!(document_with_caption_message);
-        peel!(edited_message);
+        peel_base_wrappers!(peel);
+        current
+    }
+
+    fn base_message_mut(&mut self) -> &mut wa::Message {
+        let mut current = self;
+        macro_rules! peel {
+            ($field:ident) => {
+                if current
+                    .$field
+                    .as_option()
+                    .is_some_and(|wrapper| wrapper.message.is_set())
+                {
+                    current = current
+                        .$field
+                        .as_option_mut()
+                        .unwrap()
+                        .message
+                        .as_option_mut()
+                        .unwrap();
+                }
+            };
+        }
+        peel_base_wrappers!(peel);
         current
     }
 }
@@ -24167,7 +24275,7 @@ mod tests {
         source.non_jid_mentions = Some(1);
         let original = wa::Message::text_with_context(text.clone(), source);
 
-        let names = worker.forward_mention_names(original.base_message());
+        let names = worker.forward_mention_names(original.base_message(), None);
         let spelled = format!(
             "@Ada Lovelace @Grace @{} @100000000009 @Carmine, see @all",
             crate::util::phone("4915700000003")
@@ -31270,6 +31378,127 @@ mod receipt_tests {
             worker.quote(PEER, Some("original")).map(|_| ()),
             unavailable
         );
+    }
+
+    #[tokio::test]
+    async fn edited_copies_use_current_text_and_mentions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut worker, _, _, _) = worker();
+        worker.client = Some(tests::offline_client(&dir).await);
+        let destination = "12025550123@s.whatsapp.net".to_owned();
+        worker
+            .archive
+            .ensure_chat(&destination, "Destination")
+            .unwrap();
+        worker.archive.ensure_chat(PEER, "Source").unwrap();
+        let lid = "100000000001@lid";
+        worker
+            .lid_to_pn
+            .insert("100000000001".into(), "12025550123".into());
+        worker.contacts.insert(
+            lid.into(),
+            Contact {
+                id: lid.into(),
+                full_name: Some("Fixture Contact".into()),
+                first_name: None,
+                push_name: None,
+                saved: false,
+            },
+        );
+        let mut original =
+            wa::Message::text_with_context("Old https://example.com @12025550101", {
+                let mut context = wa::ContextInfo::default();
+                context.mentioned_jid = vec!["12025550101@s.whatsapp.net".into()];
+                context
+            });
+        let preview = original.extended_text_message.as_option_mut().unwrap();
+        preview.matched_text = Some("https://example.com".into());
+        preview.title = Some("Old link".into());
+        let raw = original.encode_to_vec();
+        let mut row = own_message("original", 100);
+        row.content = classify(&original).unwrap();
+        row.thumbnail = Some(vec![1]);
+        worker.archive.insert_message(&row, Some(&raw)).unwrap();
+        let edited = "New @100000000001, literal @12025550101";
+        let mentions = worker.mentions_of(&[lid.into()]);
+        assert!(
+            worker
+                .archive
+                .set_edited_content(PEER, &row.id, &Content::text(edited), &mentions)
+                .unwrap()
+        );
+
+        let (context, shown) = worker.quote(PEER, Some(&row.id)).unwrap().unwrap();
+        let quoted = context.quoted_message.as_option().unwrap();
+        assert_eq!(classify(quoted), Some(Content::text(edited)));
+        assert_eq!(shown.mentions, mentions);
+
+        let (id, forwarded, _) = worker
+            .forward_job(&PEER.into(), &row.id, &destination)
+            .unwrap();
+        let spelled = "New @Fixture Contact, literal @12025550101";
+        assert_eq!(classify(&forwarded), Some(Content::text(spelled)));
+        assert!(recorded_mention_ids(&forwarded).is_empty());
+        let copy = worker.archive.message(&destination, &id).unwrap().unwrap();
+        assert_eq!(copy.content, Content::text(spelled));
+        assert_eq!(copy.thumbnail, None);
+        assert_eq!(worker.archive.raw(PEER, &row.id).unwrap(), Some(raw));
+    }
+
+    #[tokio::test]
+    async fn edited_copies_keep_wrapped_documents_when_the_caption_is_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut worker, _, _, _) = worker();
+        worker.client = Some(tests::offline_client(&dir).await);
+        let destination = "12025550123@s.whatsapp.net".to_owned();
+        worker
+            .archive
+            .ensure_chat(&destination, "Destination")
+            .unwrap();
+        worker.archive.ensure_chat(PEER, "Source").unwrap();
+        let mut body = wa::Message::default();
+        body.document_message = MessageField::some({
+            let mut document = wa::message::DocumentMessage::default();
+            document.caption = Some("Old caption".into());
+            document.file_name = Some("notes.pdf".into());
+            document.direct_path = Some("/fixture".into());
+            document
+        });
+        let mut original = wa::Message::default();
+        original.document_with_caption_message = MessageField::some({
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(body);
+            wrapper
+        });
+        let mut row = own_message("original", 100);
+        row.content = classify(&original).unwrap();
+        worker
+            .archive
+            .insert_message(&row, Some(&original.encode_to_vec()))
+            .unwrap();
+        let Content::Document { caption, .. } = &mut row.content else {
+            panic!("expected a document");
+        };
+        *caption = None;
+        assert!(
+            worker
+                .archive
+                .set_edited_content(PEER, &row.id, &row.content, &[])
+                .unwrap()
+        );
+
+        let (context, _) = worker.quote(PEER, Some(&row.id)).unwrap().unwrap();
+        let quoted = context.quoted_message.as_option().unwrap();
+        assert!(quoted.document_with_caption_message.is_set());
+        assert_eq!(classify(quoted), Some(row.content));
+
+        let (_, forwarded, _) = worker
+            .forward_job(&PEER.into(), &row.id, &destination)
+            .unwrap();
+        let document = forwarded.document_message.as_option().unwrap();
+        assert_eq!(document.caption, None);
+        assert_eq!(document.file_name.as_deref(), Some("notes.pdf"));
+        assert_eq!(document.direct_path.as_deref(), Some("/fixture"));
     }
 
     /// Every command that can send a reply, quoting `quoting` in `PEER`.

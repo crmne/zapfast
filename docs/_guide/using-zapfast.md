@@ -134,6 +134,8 @@ before, and the message it replies to, come back when the edit ends. If an edit
 can't be sent, the message keeps its earlier text and the edit opens again with
 your new one. If you are in another chat or have started writing something else
 by then, choose **Edit** on that message again to find it.
+When you forward or reply to an edited message, the forward or quote uses its
+latest saved text or caption.
 
 Click your message's time or ticks to see when it was delivered and read, as on
 WhatsApp.
