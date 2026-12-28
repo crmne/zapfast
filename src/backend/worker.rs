@@ -10075,6 +10075,7 @@ impl Worker {
                 audio_duration,
                 include_audio,
                 emojis,
+                generation,
             } => {
                 let commands = self.commands.clone();
                 let dir = self.dirs.sticker_cache_dir().join("made");
@@ -10107,16 +10108,19 @@ impl Worker {
                         };
                         Ok::<_, String>((path, animated, webp.len(), audio_path))
                     })();
-                    let _ = commands.send(Command::StickerCreated(result));
+                    let _ = commands.send(Command::StickerCreated { generation, result });
                 });
             }
-            Command::StickerCreated(result) => match result {
-                Ok(ok) => self.emit(Event::StickerCreated(Ok(ok))),
+            Command::StickerCreated { generation, result } => match result {
+                Ok(ok) => self.emit(Event::StickerCreated {
+                    generation,
+                    result: Ok(ok),
+                }),
                 Err(error) => {
-                    self.emit(Event::StickerCreated(Err(sticker_failure(
-                        self.locale,
-                        &error,
-                    ))));
+                    self.emit(Event::StickerCreated {
+                        generation,
+                        result: Err(sticker_failure(self.locale, &error)),
+                    });
                 }
             },
             Command::MakeSticker {

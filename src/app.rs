@@ -6436,6 +6436,7 @@ impl App {
                     keep_transparent: transparent,
                     emojis: String::new(),
                     converting: false,
+                    create_generation: 0,
                     error: None,
                     created: None,
                 });
@@ -6471,14 +6472,15 @@ impl App {
                     keep_transparent: inspection.transparent,
                     emojis: String::new(),
                     converting: false,
+                    create_generation: 0,
                     error: None,
                     created: None,
                 });
                 self.picker = None;
             }
-            Event::StickerCreated(result) => {
+            Event::StickerCreated { generation, result } => {
                 if let Some(draft) = self.sticker_draft.as_mut() {
-                    if !draft.converting {
+                    if !draft.converting || draft.create_generation != generation {
                         return;
                     }
                     draft.converting = false;
@@ -11468,6 +11470,8 @@ impl App {
                     draft.converting = true;
                     draft.error = None;
                     draft.created = None;
+                    draft.create_generation = draft.create_generation.wrapping_add(1);
+                    let generation = draft.create_generation;
                     Some(Command::CreateSticker {
                         source: draft.source.clone(),
                         kind: draft.kind,
@@ -11478,6 +11482,7 @@ impl App {
                         audio_duration: draft.audio_duration,
                         include_audio: draft.include_audio && draft.has_audio,
                         emojis: crate::sticker_meta::clean_emojis(&draft.emojis),
+                        generation,
                     })
                 });
                 if let Some(cmd) = cmd {
@@ -31010,6 +31015,7 @@ mod tests {
                             keep_transparent: false,
                             emojis: String::new(),
                             converting: false,
+                            create_generation: 0,
                             error: None,
                             created: None,
                         });

@@ -5390,6 +5390,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     keep_transparent: false,
                     emojis: "🌅 🌊".into(),
                     converting: false,
+                    create_generation: 0,
                     error: None,
                     created: None,
                 });

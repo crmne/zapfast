@@ -1029,9 +1029,13 @@ pub enum Command {
         audio_duration: f32,
         include_audio: bool,
         emojis: Vec<String>,
+        generation: u64,
     },
     /// Internal result of `CreateSticker`.
-    StickerCreated(Result<(PathBuf, bool, usize, Option<PathBuf>), String>),
+    StickerCreated {
+        generation: u64,
+        result: Result<(PathBuf, bool, usize, Option<PathBuf>), String>,
+    },
     /// Makes a sticker from a picture, then adds it to favorites or, with a
     /// chat, sends it there.
     MakeSticker {
@@ -1771,7 +1775,10 @@ pub enum Event {
     /// Inspected static/animated/video source ready in the sticker creator.
     StickerSourceReady(crate::model::StickerSourceInspection),
     /// Created 512x512 WebP sticker ready to preview and add/send.
-    StickerCreated(Result<(PathBuf, bool, usize, Option<PathBuf>), String>),
+    StickerCreated {
+        generation: u64,
+        result: Result<(PathBuf, bool, usize, Option<PathBuf>), String>,
+    },
     /// Bounded preview pixels; only the UI uploads the texture.
     PicturePreviewReady {
         target: crate::app::AttachmentId,

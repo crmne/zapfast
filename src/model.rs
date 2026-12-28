@@ -3566,6 +3566,8 @@ pub struct StickerDraft {
     pub emojis: String,
     /// True while background conversion is in progress.
     pub converting: bool,
+    /// Identifies the active conversion request.
+    pub create_generation: u64,
     /// Inline error message if conversion failed.
     pub error: Option<String>,
     /// Finished 512x512 WebP ready for preview and send/add.
