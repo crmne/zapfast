@@ -288,6 +288,9 @@ pub struct Conversation {
     pub phone_explicit: bool,
     /// Whether phone history is exhausted or unavailable.
     pub phone_exhausted: bool,
+    /// Whether this empty local chat has no activity yet, so asking the phone
+    /// is skipped until messages or synced activity arrive.
+    pub local_empty: bool,
     /// Last phone response time for request throttling.
     pub phone_answered: Option<Instant>,
     /// Consecutive empty phone responses used for backoff.
@@ -5327,6 +5330,11 @@ impl App {
                     if chat.unread == 0 {
                         self.clear_chat_notifications(&chat.id);
                     }
+                    if chat.last_activity > 0
+                        && let Some(conversation) = self.conversations.get_mut(&chat.id)
+                    {
+                        conversation.local_empty = false;
+                    }
                 }
                 // Only a chat known unlocked: at startup nothing it left
                 // behind is here yet, its stored draft included.
@@ -5429,6 +5437,9 @@ impl App {
                 let conversation = self.conversations.entry(chat.clone()).or_default();
                 let was_empty = conversation.messages.is_empty();
                 let messages_empty = messages.is_empty();
+                if !messages_empty {
+                    conversation.local_empty = false;
+                }
                 if older && !messages.is_empty() {
                     conversation.phone_delivered = true;
                 }
@@ -5799,6 +5810,7 @@ impl App {
                         restamped = Some(existing.chat.clone());
                         conversation.sort();
                     }
+                    conversation.local_empty = false;
                 }
                 // A hidden account's events never touch the window's selection.
                 if let Some(chat) = restamped.filter(|_| !self.events_hidden) {
@@ -6162,6 +6174,7 @@ impl App {
                 conversation.fetching_phone = false;
                 conversation.phone_explicit = false;
                 conversation.phone_exhausted = !more;
+                conversation.local_empty = false;
                 conversation.phone_answered = Some(Instant::now());
                 conversation.phone_quiet = !conversation.phone_delivered;
                 if conversation.phone_delivered {
@@ -6179,6 +6192,13 @@ impl App {
                 if conversation.complete && conversation.requested && more {
                     self.backend.send(Command::LoadChat { chat, before: None });
                 }
+            }
+            Event::OlderSkippedEmpty(chat) => {
+                let conversation = self.conversations.entry(chat).or_default();
+                conversation.fetching_phone = false;
+                conversation.phone_explicit = false;
+                conversation.local_empty = true;
+                conversation.complete = conversation.messages.is_empty();
             }
             Event::ReceiptsPrivacy { disabled } => self.account_receipts_off = disabled,
             Event::AccountPrivacy { values, failed } => {
@@ -6975,6 +6995,11 @@ impl App {
     }
 
     fn handle_chat_updated(&mut self, chat: Chat, live: bool) {
+        if chat.last_activity > 0
+            && let Some(conversation) = self.conversations.get_mut(&chat.id)
+        {
+            conversation.local_empty = false;
+        }
         // A hidden account's remembered chat is not being read: marking it
         // read would send receipts for messages nobody has seen.
         let remembered = self.open_chat.as_deref() == Some(chat.id.as_str());
@@ -8098,7 +8123,10 @@ impl App {
         let Some(conversation) = account.conversations.get_mut(chat) else {
             return false;
         };
-        if conversation.phone_exhausted || (!explicit && conversation.phone_quiet) {
+        if conversation.phone_exhausted
+            || conversation.local_empty
+            || (!explicit && conversation.phone_quiet)
+        {
             return false;
         }
         if conversation.fetching_phone {
@@ -20800,6 +20828,58 @@ mod tests {
             conversation.phone_waiting(),
             "the retry waits out the phone's cooldown"
         );
+    }
+
+    #[test]
+    fn an_empty_local_chat_becomes_fetchable_once_synced_activity_arrives() {
+        let mut app = app();
+        let (backend, _commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        app.link = LinkStatus::Connected;
+        let chat = "empty@s.whatsapp.net";
+        {
+            let conversation = app.conversations.entry(chat.into()).or_default();
+            conversation.complete = true;
+            conversation.fetching_phone = true;
+            conversation.phone_explicit = true;
+        }
+
+        events.send(Event::OlderSkippedEmpty(chat.into())).unwrap();
+        app.handle_events();
+
+        let conversation = app.conversations.get(chat).expect("the chat");
+        assert!(!conversation.fetching_phone);
+        assert!(conversation.local_empty);
+        assert!(!conversation.phone_exhausted);
+        assert!(!app.fetch_older(chat, true));
+
+        let mut synced = Chat::new(chat.into(), "+1 555 000 0000".into());
+        synced.last_activity = 1_700_000_000;
+        events.send(Event::ChatUpdated(Box::new(synced))).unwrap();
+        app.handle_events();
+
+        let conversation = app.conversations.get(chat).expect("the chat");
+        assert!(!conversation.local_empty);
+        assert!(!conversation.phone_exhausted);
+        assert!(app.fetch_older(chat, true));
+
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: false,
+                silent: false,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(app.conversations.get(chat).unwrap().phone_exhausted);
+
+        let mut later = Chat::new(chat.into(), "+1 555 000 0000".into());
+        later.last_activity = 1_700_000_100;
+        events.send(Event::ChatUpdated(Box::new(later))).unwrap();
+        app.handle_events();
+
+        assert!(app.conversations.get(chat).unwrap().phone_exhausted);
+        assert!(!app.fetch_older(chat, true));
     }
 
     /// The phone may answer an empty chat's link after the request timed out.

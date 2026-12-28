@@ -4832,7 +4832,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let loading = conversation.loading_older;
     let fetching = conversation.fetching_phone;
     let fetching_explicit = conversation.phone_explicit;
-    let exhausted = conversation.phone_exhausted;
+    let exhausted = conversation.phone_exhausted || conversation.local_empty;
     // Older history that landed above the transcript keeps the reader's
     // place: the page pushed the message they were reading down, so the
     // offset follows it by the same height. Its bubble is the reference, so
@@ -5199,6 +5199,7 @@ fn phone_history_link_wanted(
         && connected
         && !conversation.fetching_phone
         && !conversation.phone_exhausted
+        && !conversation.local_empty
 }
 
 /// Whether the link is drawn this frame: wanted, and not waiting out the

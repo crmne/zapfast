@@ -219,7 +219,9 @@ name or description, in the interface language or in English.
   A matched background reply resets that chat's timeout count, even if late.
   Requests that cannot be sent still back off the whole account. Pages fetched
   this way go into the archive without moving the view. A chat the phone says
-  has nothing older is not asked again. When off, ZapFast does not ask the
+  has nothing older is not asked again. A brand-new empty chat created locally
+  with no activity yet is not asked either, until messages or synced activity
+  arrive. When off, ZapFast does not ask the
   phone for older messages on its own: opening a chat stays quiet (an iPhone
   shows a "Finished syncing" notification for each request). It still asks
   when you scroll to the top of a chat, click **Load older messages from your

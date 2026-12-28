@@ -8506,6 +8506,22 @@ impl Worker {
             }
             return false;
         }
+        let empty_local_only = self
+            .archive
+            .chat(&chat)
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.last_activity == 0)
+            && self.archive.oldest(&chat).ok().flatten().is_none();
+        if empty_local_only {
+            // Empty chat created locally with no activity yet: skip asking the
+            // phone without marking history_start so a later sync can still
+            // fetch older messages.
+            if !background {
+                self.emit(Event::OlderSkippedEmpty(chat));
+            }
+            return false;
+        }
         // Chats without messages request history from the current time.
         let (id, from_me, timestamp) = match self.archive.oldest(&chat) {
             Ok(Some(oldest)) => (oldest.id, oldest.from_me, oldest.timestamp),
@@ -35570,6 +35586,12 @@ mod older_history_tests {
         })
     }
 
+    fn skipped_empty(events: &[Event]) -> bool {
+        events
+            .iter()
+            .any(|event| matches!(event, Event::OlderSkippedEmpty(chat) if chat == CHAT))
+    }
+
     /// Opening a short or empty chat asks the phone on its own; a phone with
     /// nothing to add leaves that unanswered, which is no news (#325).
     #[test]
@@ -35809,6 +35831,63 @@ mod older_history_tests {
         history.chats[0].more_on_phone = Some(true);
         worker.apply_history(history, true);
         worker.apply_history(chat_removal_tests::history(CHAT, &[90]), true);
+        assert!(!worker.archive.history_start(CHAT).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_newly_ensured_chat_skips_phone_without_locking_history_start() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker
+            .handle_command(Command::EnsureChat {
+                chat: CHAT.to_owned(),
+                name: "+1 555 000 0000".to_owned(),
+            })
+            .await;
+        assert!(!worker.archive.history_start(CHAT).unwrap());
+        drain(&events);
+
+        worker.fetch_older(CHAT.to_owned(), true, false);
+        assert!(skipped_empty(&drain(&events)));
+        assert!(worker.pending_older.is_empty());
+        assert!(!worker.archive.history_start(CHAT).unwrap());
+    }
+
+    #[test]
+    fn a_locally_empty_chat_can_still_fetch_older_history_after_sync() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.archive.ensure_chat(CHAT, "+1 555 000 0000").unwrap();
+        drain(&events);
+
+        worker.fetch_older(CHAT.to_owned(), true, false);
+        assert!(skipped_empty(&drain(&events)));
+        assert!(worker.pending_older.is_empty());
+        assert!(!worker.archive.history_start(CHAT).unwrap());
+
+        worker.apply_history(chat_removal_tests::history(CHAT, &[90]), true);
+        drain(&events);
+
+        worker.fetch_older(CHAT.to_owned(), true, false);
+        assert_eq!(
+            fetched(&drain(&events)),
+            Some(true),
+            "offline, rather than refused at the chat start"
+        );
+        assert!(!worker.archive.history_start(CHAT).unwrap());
+    }
+
+    #[test]
+    fn a_synced_empty_chat_with_activity_still_asks_phone() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.archive.ensure_chat(CHAT, "+1 555 000 0000").unwrap();
+        worker.archive.touch_activity(CHAT, 1_700_000_000).unwrap();
+        drain(&events);
+
+        worker.fetch_older(CHAT.to_owned(), true, false);
+        assert_eq!(
+            fetched(&drain(&events)),
+            Some(true),
+            "offline, rather than refused at the chat start"
+        );
         assert!(!worker.archive.history_start(CHAT).unwrap());
     }
 }
