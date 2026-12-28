@@ -80,6 +80,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 let glass = ui.painter().add(egui::Shape::Noop);
                 let veil = ui.painter().add(egui::Shape::Noop);
                 header(app, ui, &chat);
+                translation_bar(app, ui, &chat);
                 super::banner(app, ui);
                 super::voice_bar::show(app, ui);
                 let bar = ui.min_rect();
@@ -107,6 +108,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let header = header(app, ui, &chat);
+    translation_bar(app, ui, &chat);
     super::banner(app, ui);
     super::voice_bar::show(app, ui);
     pin_banner(app, ui, &chat);
@@ -139,6 +141,152 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             rtl,
         );
     }
+}
+
+/// A suggestion acts in one click. The chevron always opens both language
+/// fields, including when a translation is already running.
+fn translation_bar(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
+    use super::mirror;
+    use crate::i18n::{fill, gettext};
+    let locale = app.locale;
+    let palette = app.palette;
+    let account = app.account();
+    let Some(conversation) = account.conversations.get(&chat.id) else {
+        return;
+    };
+    let state = &conversation.translations;
+    let languages = &account.translation_languages;
+    let active = state.automatic.is_some();
+    let originals = state.originals;
+    let arrow = if locale.rtl() { "←" } else { "→" };
+    let (label, compact) = if let Some(target) = &state.automatic {
+        if target.is_pair() {
+            (target.name.replace('-', " → "), target.code().to_owned())
+        } else {
+            let from = target
+                .from
+                .as_deref()
+                .or(state.detected.code.as_deref())
+                .and_then(|code| languages.language(code))
+                .map(|i| &languages.choices[i])
+                .filter(|t| !t.same_language(target));
+            let auto = gettext(locale, "Auto");
+            let name = from.map_or(auto.as_ref(), |t| t.name.as_str());
+            let code = from.map_or(auto.as_ref(), |t| t.code());
+            (
+                format!("{name} {arrow} {}", target.name),
+                format!("{code} {arrow} {}", target.code()).to_uppercase(),
+            )
+        }
+    } else if let Some((from, to)) =
+        languages.suggestion(state, account.settings.last_translation_language.as_deref())
+    {
+        let (from, to) = (&languages.choices[from], &languages.choices[to]);
+        let phrase = gettext(locale, "Translate {from} to {to}");
+        let format = |from: &str, to: &str| fill(&phrase, &[("from", from), ("to", to)]);
+        (
+            format(&from.name, &to.name),
+            format(&from.code().to_uppercase(), &to.code().to_uppercase()),
+        )
+    } else {
+        return;
+    };
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    ui.painter().rect_filled(bar, 0.0, palette.panel);
+    let options = || {
+        Action::ShowDialog(Dialog::Translate {
+            chat: chat.id.clone(),
+            message: None,
+        })
+    };
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(bar.shrink2(vec2(8.0, 0.0)))
+            .layout(mirror::end_to_start(locale.rtl(), Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let close = if active {
+                gettext(locale, "Turn off")
+            } else {
+                gettext(locale, "Dismiss")
+            };
+            if theme::icon_button(ui, Icon::X, 15.0, palette.secondary, palette.text, &close)
+                .clicked()
+            {
+                app.actions
+                    .push(Action::DismissTranslation(chat.id.clone()));
+            }
+            if active {
+                let action = if originals {
+                    gettext(locale, "Show translation")
+                } else {
+                    gettext(locale, "Show original")
+                };
+                if theme::link(ui, action, theme::medium(13.0), palette.link).clicked() {
+                    app.actions
+                        .push(Action::ToggleChatOriginals(chat.id.clone()));
+                }
+                ui.add_space(6.0);
+            }
+            if theme::icon_button(
+                ui,
+                Icon::ChevronDown,
+                16.0,
+                palette.secondary,
+                palette.text,
+                &gettext(locale, "Translation languages"),
+            )
+            .clicked()
+            {
+                app.actions.push(options());
+            }
+            ui.with_layout(mirror::start_to_end(locale.rtl(), Align::Center), |ui| {
+                // Keep both ends of the direction visible on narrow windows.
+                let font = theme::medium(13.5);
+                let short = ui
+                    .painter()
+                    .bidi_layout_no_wrap(label.clone(), font.clone(), palette.link)
+                    .size()
+                    .x
+                    + 50.0
+                    > ui.available_width();
+                let text = crate::bidi::atom(
+                    egui::RichText::new(if short { &compact } else { &label })
+                        .font(font)
+                        .color(palette.link),
+                );
+                let button = mirror::in_place(ui, |ui| {
+                    ui.add(
+                        egui::Button::new((
+                            Icon::Languages.image(palette.link, 17.0),
+                            text,
+                            egui::Atom::grow(),
+                        ))
+                        .gap(9.0)
+                        .min_size(vec2(ui.available_width(), 30.0))
+                        .frame_when_inactive(false)
+                        .truncate(),
+                    )
+                });
+                let button = if short {
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label)
+                    });
+                    button.bidi_hover_text(&label)
+                } else {
+                    button
+                };
+                theme::reveal_focus(&button);
+                if button.clicked() {
+                    app.actions.push(if active {
+                        options()
+                    } else {
+                        Action::TranslateSuggested(chat.id.clone())
+                    });
+                }
+            });
+        },
+    );
 }
 
 /// Height of the pinned-message line under the header. It is one line

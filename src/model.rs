@@ -3904,7 +3904,13 @@ impl PinDuration {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     /// An index in the open translation dialog. None disables auto-translation.
-    ChooseTranslation(Option<usize>),
+    ChooseTranslation {
+        from: Option<usize>,
+        to: Option<usize>,
+    },
+    TranslateSuggested(ChatId),
+    ToggleChatOriginals(ChatId),
+    DismissTranslation(ChatId),
     TranslateVisible {
         chat: ChatId,
         messages: Vec<String>,

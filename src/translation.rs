@@ -23,9 +23,32 @@ pub(crate) struct Target {
     native: String,
     #[serde(skip)]
     executable: Option<PathBuf>,
+    /// None keeps per-message detection, including in mixed-language groups.
+    #[serde(skip)]
+    pub from: Option<String>,
 }
 
 impl Target {
+    pub fn code(&self) -> &str {
+        &self.id
+    }
+
+    /// The local command names pairs as de-en-tiny. Only the destination
+    /// code belongs in reading history, never a model path or source.
+    pub fn destination(&self) -> Option<&str> {
+        if self.is_pair() {
+            self.id.split('-').nth(1).filter(|code| {
+                (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic())
+            })
+        } else {
+            Some(&self.id)
+        }
+    }
+
+    pub fn same_language(&self, other: &Self) -> bool {
+        self.id.split('-').next() == other.id.split('-').next()
+    }
+
     pub fn same_target(&self, other: &Self) -> bool {
         self.id == other.id && self.executable == other.executable
     }
@@ -47,7 +70,7 @@ impl Target {
             return local::translate(exe, &self.id, texts);
         }
         #[cfg(target_os = "macos")]
-        return apple::translate(&self.id, texts);
+        return apple::translate(self.from.as_deref(), &self.id, texts);
         #[cfg(not(target_os = "macos"))]
         None
     }
@@ -83,14 +106,95 @@ fn run<T: Send + 'static>(wake: &Waker, work: impl FnOnce() -> T + Send + 'stati
 pub(crate) struct Languages {
     pub choices: Vec<Target>,
     loading: Option<Receiver<Vec<Target>>>,
+    checked: bool,
+    pub single: Detection,
 }
 
 impl Languages {
+    /// Discover Apple's installed service once. Never launch an external
+    /// translator just because a chat was opened.
+    pub fn discover(&mut self, waker: &Waker) {
+        if !self.checked {
+            self.checked = true;
+            #[cfg(target_os = "macos")]
+            {
+                self.loading = Some(run(waker, || apple::targets().unwrap_or_default()));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = waker;
+        }
+    }
+
     pub fn refresh(&mut self, waker: &Waker) {
-        if self.loading.is_none() {
-            self.choices.clear();
+        self.checked = true;
+        if self.choices.first().is_none_or(Target::is_pair) {
             self.loading = Some(run(waker, targets));
         }
+    }
+
+    pub fn index(&self, code: &str) -> Option<usize> {
+        self.choices
+            .iter()
+            .position(|t| t.id.eq_ignore_ascii_case(code))
+    }
+
+    pub fn language(&self, code: &str) -> Option<usize> {
+        self.index(code).or_else(|| {
+            let base = code.split(['-', '_']).next()?;
+            self.index(base).or_else(|| {
+                self.choices.iter().position(|t| {
+                    t.id.split('-')
+                        .next()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(base))
+                })
+            })
+        })
+    }
+
+    /// Prefer an exact regional variant, then a supported form of that
+    /// language. Never silently substitute a different installed local pair.
+    fn reading_language(&self, last: Option<&str>) -> Option<usize> {
+        let find = |tag: &str| {
+            if self.choices.first()?.is_pair() {
+                let base = tag.split(['-', '_']).next()?;
+                let mut matches = self
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.destination() == Some(base));
+                let (i, _) = matches.next()?;
+                return matches.next().is_none().then_some(i);
+            }
+            self.language(&tag.replace('_', "-"))
+        };
+        last.and_then(find).or_else(|| {
+            if cfg!(test) {
+                find("en")
+            } else {
+                fastframe_i18n::system_languages()
+                    .iter()
+                    .find_map(|s| find(s))
+            }
+        })
+    }
+
+    pub fn default_to(&self, last: Option<&str>, detected: Option<usize>) -> Option<usize> {
+        let recent = self.reading_language(last)?;
+        if let Some(from) = detected
+            && self.choices[from].same_language(&self.choices[recent])
+        {
+            return self.reading_language(None).or(Some(recent));
+        }
+        Some(recent)
+    }
+
+    pub fn suggestion(&self, state: &Translations, last: Option<&str>) -> Option<(usize, usize)> {
+        if state.dismissed || state.automatic.is_some() {
+            return None;
+        }
+        let from = self.language(state.detected.code.as_ref()?)?;
+        let to = self.default_to(last, Some(from))?;
+        (!self.choices[from].same_language(&self.choices[to])).then_some((from, to))
     }
 
     pub fn loading(&self) -> bool {
@@ -105,6 +209,61 @@ impl Languages {
                 Err(TryRecvError::Disconnected) => self.choices.clear(),
             }
             self.loading = None;
+        }
+    }
+}
+
+/// Only the active conversation or selected message is sampled. A different
+/// sample drops the previous receiver, so stale results cannot change a bar.
+#[derive(Default)]
+pub(crate) struct Detection {
+    pub code: Option<String>,
+    key: Option<u64>,
+    pending: Option<Receiver<Option<String>>>,
+}
+
+impl Detection {
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn update(&mut self, messages: &[Message], single: Option<&str>, waker: &Waker) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let sample = || {
+            messages
+                .iter()
+                .rev()
+                .take(if single.is_some() { messages.len() } else { 24 })
+                .filter(|m| single.map_or(!m.from_me, |id| m.id == id))
+                .filter_map(body)
+                .take(if single.is_some() { 1 } else { 6 })
+                .map(|s| &s[..s.floor_char_boundary(512)])
+        };
+        let mut hash = DefaultHasher::new();
+        for text in sample() {
+            text.hash(&mut hash);
+        }
+        let key = hash.finish();
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.code = None;
+            let text = sample().collect::<Vec<_>>().join("\n");
+            self.pending = (!text.is_empty()).then(|| {
+                run(waker, move || {
+                    #[cfg(target_os = "macos")]
+                    return apple::detect(&text);
+                    #[cfg(not(target_os = "macos"))]
+                    None
+                })
+            });
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(language) => self.code = language,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.pending = None;
         }
     }
 }
@@ -176,6 +335,9 @@ struct Batch {
 #[derive(Default)]
 pub(crate) struct Translations {
     pub automatic: Option<Target>,
+    pub detected: Detection,
+    pub dismissed: bool,
+    pub originals: bool,
     rows: VecDeque<Row>,
     batch: Option<Batch>,
 }
@@ -185,7 +347,7 @@ impl Translations {
         self.rows
             .iter()
             .rev()
-            .find(|row| row.source.matches(message))
+            .find(|row| (!self.originals || row.manual) && row.source.matches(message))
     }
 
     pub fn pending(&self, message: &Message) -> bool {
@@ -195,9 +357,10 @@ impl Translations {
     }
 
     pub fn needs(&self, message: &Message) -> bool {
-        self.batch.is_none()
+        !self.originals
+            && self.batch.is_none()
             && self.automatic.as_ref().is_some_and(|target| {
-                (!target.is_pair() || !message.from_me)
+                ((!target.is_pair() && target.from.is_none()) || !message.from_me)
                     && body(message).is_some()
                     && self.row(message).is_none()
             })
@@ -215,6 +378,8 @@ impl Translations {
 
     pub fn set_target(&mut self, automatic: Option<Target>) {
         *self = Self {
+            dismissed: automatic.is_none(),
+            detected: std::mem::take(&mut self.detected),
             automatic,
             ..Self::default()
         };
@@ -322,6 +487,7 @@ pub(crate) fn sample_targets() -> Vec<Target> {
         }
         .into(),
         executable: None,
+        from: None,
     })
     .collect()
 }
@@ -334,9 +500,13 @@ impl Translations {
                 id: message.id.clone(),
                 body: body(message).unwrap().to_owned(),
             },
-            outcome: Outcome::Translated { text: text.into() },
+            outcome: if text.is_empty() {
+                Outcome::Same
+            } else {
+                Outcome::Translated { text: text.into() }
+            },
             original: false,
-            manual: true,
+            manual: self.automatic.is_none(),
         });
     }
 }
@@ -344,6 +514,44 @@ impl Translations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_suggestions_respect_region_history_and_chat_dismissal() {
+        let languages = Languages {
+            choices: sample_targets(),
+            ..Default::default()
+        };
+        let mut state = Translations::default();
+        let en = languages.index("en").unwrap();
+        let pt = languages.index("pt").unwrap();
+        let portugal = languages.index("pt-PT").unwrap();
+        assert_eq!(languages.default_to(Some("pt_PT"), None), Some(portugal));
+        assert_eq!(languages.default_to(Some("missing"), None), Some(en));
+        assert!(languages.suggestion(&state, None).is_none());
+        state.detected.code = Some("pt".into());
+        assert_eq!(languages.suggestion(&state, Some("pt-PT")), Some((pt, en)));
+        state.detected.code = Some("en".into());
+        assert!(languages.suggestion(&state, None).is_none());
+        assert_eq!(
+            languages.suggestion(&state, Some("pt-PT")),
+            Some((en, portugal))
+        );
+        state.dismissed = true;
+        assert!(languages.suggestion(&state, Some("pt-PT")).is_none());
+    }
+
+    #[test]
+    fn translation_history_stores_only_the_confirmed_language_code() {
+        let account = crate::settings::AccountSettings {
+            last_translation_language: Some("pt-PT".to_string()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&account).unwrap();
+        let after: crate::settings::AccountSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(after.last_translation_language.as_deref(), Some("pt-PT"));
+        let other: crate::settings::AccountSettings = serde_json::from_str("{}").unwrap();
+        assert!(other.last_translation_language.is_none());
+    }
 
     #[test]
     fn language_search_matches_display_names_native_names_and_codes() {

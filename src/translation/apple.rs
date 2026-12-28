@@ -23,11 +23,21 @@ fn call<T: serde::de::DeserializeOwned>(input: &[&str]) -> Option<T> {
 }
 
 pub(super) fn targets() -> Option<Vec<Target>> {
-    call(&[])
+    call(&["languages"])
 }
 
-pub(super) fn translate(id: &str, texts: &[String]) -> Option<Vec<Outcome>> {
-    let input: Vec<_> = std::iter::once(id)
+pub(super) fn detect(sample: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Detected {
+        language: String,
+    }
+    let results: Vec<Detected> = call(&["detect", sample])?;
+    results.into_iter().next().map(|d| d.language)
+}
+
+pub(super) fn translate(from: Option<&str>, id: &str, texts: &[String]) -> Option<Vec<Outcome>> {
+    let input: Vec<_> = ["translate", from.unwrap_or_default(), id]
+        .into_iter()
         .chain(texts.iter().map(String::as_str))
         .collect();
     call(&input)

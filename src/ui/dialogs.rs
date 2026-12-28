@@ -189,6 +189,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 #[derive(Default)]
 pub(crate) struct TranslationPicker {
     pub(crate) selected: Option<usize>,
+    pub(crate) from: Option<usize>,
     #[cfg(any(test, feature = "demo"))]
     pub(crate) sample_search: bool,
     query: String,
@@ -207,61 +208,100 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
     title(ui, app, &heading);
     let account = app.account_mut();
     let languages = &account.translation_languages;
-    let current = account
-        .conversations
-        .get(chat)
-        .and_then(|c| c.translations.automatic.as_ref());
+    let state = account.conversations.get(chat).map(|c| &c.translations);
+    let current = state.and_then(|s| s.automatic.as_ref());
     let can_stop = !single && current.is_some();
     let mut choice = None;
     let mut picked = false;
+    let picker = &mut account.translation_picker;
     if languages.loading() {
         theme::spinner(ui, 18.0, palette.accent);
     } else if let Some(first) = languages.choices.first() {
-        let picker = &mut account.translation_picker;
         let active = languages
             .choices
             .iter()
             .position(|t| current.is_some_and(|c| c.same_target(t)));
-        let selected = picker.selected.or(active);
-        let (source, label) = if first.is_pair() {
-            (
-                gettext(
-                    locale,
-                    "TranslateLocally lists the source language first and the target language second.",
-                ),
-                gettext(locale, "Language pair"),
-            )
+        let detection = if single {
+            Some(&languages.single)
         } else {
-            (
-                gettext(
-                    locale,
-                    "Your Mac detects the source language automatically.",
-                ),
-                gettext(locale, "Translate to"),
-            )
+            state.map(|s| &s.detected)
         };
-        let note = |ui: &mut egui::Ui, text: &str| {
-            crate::bidi::label(
-                ui,
-                egui::RichText::new(text)
-                    .color(palette.secondary)
-                    .font(theme::regular(13.5)),
+        let detected = detection
+            .and_then(|d| d.code.as_deref())
+            .and_then(|code| languages.language(code));
+        let waiting = picker.from.is_none() && detection.is_some_and(|d| d.pending());
+        let pair = first.is_pair();
+        if !pair {
+            let from = gettext(locale, "Translate from");
+            let automatic = detected.map_or_else(
+                || {
+                    if waiting {
+                        gettext(locale, "Detecting…")
+                    } else {
+                        gettext(locale, "Detect automatically")
+                    }
+                    .into_owned()
+                },
+                |i| gettext(locale, "{} (detected)").replace("{}", &languages.choices[i].name),
             );
+            picker.dropdown(
+                ui,
+                locale,
+                &palette,
+                &languages.choices,
+                picker.from,
+                (&from, Some(&automatic)),
+            );
+        }
+        let default = active.or_else(|| {
+            languages.default_to(
+                account.settings.last_translation_language.as_deref(),
+                detected,
+            )
+        });
+        let label = if pair {
+            gettext(locale, "Language pair")
+        } else {
+            gettext(locale, "Translate to")
         };
-        note(ui, &source);
-        ui.add_space(4.0);
-        theme::text(ui, label.as_ref(), theme::semibold(14.0), palette.text);
-        picked = picker.dropdown(ui, locale, &palette, &languages.choices, selected, &label);
-        choice = picker
-            .selected
-            .or(active)
-            .filter(|i| single || Some(*i) != active);
-        let detail = match (first.is_pair(), single) {
-            (_, false) => gettext(locale, "Auto-translation stops when you quit ZapFast."),
-            (false, true) => gettext(locale, "Translation stays on this Mac."),
-            (true, true) => gettext(locale, "Translation stays on this computer."),
+        picked = picker.dropdown(
+            ui,
+            locale,
+            &palette,
+            &languages.choices,
+            picker.selected.or(default),
+            (&label, None),
+        );
+        let target = picker.selected.or(default);
+        let same = picker
+            .from
+            .or(detected)
+            .zip(target)
+            .is_some_and(|(from, to)| {
+                languages.choices[from].same_language(&languages.choices[to])
+            });
+        if !same && !waiting {
+            choice = target;
+        }
+        let detail = if same {
+            gettext(locale, "Choose two different languages to translate.")
+        } else if pair {
+            gettext(locale, "TranslateLocally lists the source language first.")
+        } else if single {
+            gettext(locale, "Translation stays on this Mac.")
+        } else {
+            gettext(locale, "Auto-translation stops when you quit ZapFast.")
         };
-        note(ui, &detail);
+        crate::bidi::label(
+            ui,
+            egui::RichText::new(detail.as_ref())
+                .color(if same {
+                    palette.danger
+                } else {
+                    palette.secondary
+                })
+                .font(theme::regular(13.5)),
+        );
     } else {
         crate::bidi::label(
             ui,
@@ -271,11 +311,15 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
             ),
         );
     }
+    let from = picker.from;
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         if can_stop {
             if theme::pill_button(ui, &palette, &gettext(locale, "Turn off"), false).clicked() {
-                app.actions.push(Action::ChooseTranslation(None));
+                app.actions.push(Action::ChooseTranslation {
+                    from: None,
+                    to: None,
+                });
             }
         } else if theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false).clicked() {
             app.actions.push(Action::CloseDialog);
@@ -289,7 +333,8 @@ fn translation_picker(app: &mut App, ui: &mut egui::Ui, chat: &str, single: bool
             if picked && choice.is_some() {
                 button.request_focus();
             } else if button.clicked() && choice.is_some() {
-                app.actions.push(Action::ChooseTranslation(choice));
+                app.actions
+                    .push(Action::ChooseTranslation { from, to: choice });
             }
         });
     });
@@ -303,10 +348,11 @@ impl TranslationPicker {
         palette: &theme::Palette,
         targets: &[crate::translation::Target],
         selected: Option<usize>,
-        label: &str,
+        (label, automatic): (&str, Option<&str>),
     ) -> bool {
         use super::{mirror, widgets};
         use crate::i18n::gettext;
+        theme::text(ui, label, theme::semibold(14.0), palette.text);
         let hint = if targets[0].is_pair() {
             gettext(locale, "Search or choose a language pair")
         } else {
@@ -314,7 +360,7 @@ impl TranslationPicker {
         };
         let value = selected
             .and_then(|i| targets.get(i))
-            .map_or(hint.as_ref(), |t| t.name.as_str());
+            .map_or(automatic.unwrap_or(hint.as_ref()), |t| t.name.as_str());
         let field = mirror::in_place(ui, |ui| {
             ui.add(
                 egui::Button::new((
@@ -340,7 +386,7 @@ impl TranslationPicker {
         let rows = (space / (ROW + GAP)).floor().clamp(1.0, 5.0);
         let height = rows * (ROW + GAP) - GAP;
         #[cfg(any(test, feature = "demo"))]
-        if std::mem::take(&mut self.sample_search) {
+        if automatic.is_none() && std::mem::take(&mut self.sample_search) {
             self.query = "port".into();
             self.cursor = 1;
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&field));
@@ -352,10 +398,14 @@ impl TranslationPicker {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(field.rect.width() - 14.0);
-                let search = egui::Id::unique("translation-search");
+                let search = if automatic.is_some() {
+                    egui::Id::unique("translation-source-search")
+                } else {
+                    egui::Id::unique("translation-search")
+                };
                 if field.clicked() {
                     self.query.clear();
-                    self.cursor = selected.unwrap_or(0);
+                    self.cursor = selected.map_or(0, |i| i + usize::from(automatic.is_some()));
                 }
                 let key = |k| {
                     ui.memory(|m| m.has_focus(search))
@@ -377,10 +427,18 @@ impl TranslationPicker {
                     edit.request_focus();
                 }
                 let needle = crate::util::search_key(self.query.trim());
-                let matches: Vec<_> = targets
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.matches(&needle))
+                let auto = gettext(locale, "Detect automatically");
+                let matches: Vec<_> = automatic
+                    .filter(|_| crate::util::search_key(&auto).contains(&needle))
+                    .map(|_| (None, auto.as_ref()))
+                    .into_iter()
+                    .chain(
+                        targets
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| t.matches(&needle))
+                            .map(|(i, t)| (Some(i), t.name.as_str())),
+                    )
                     .collect();
                 if matches.is_empty() {
                     crate::bidi::label(ui, gettext(locale, "No languages found"));
@@ -403,9 +461,9 @@ impl TranslationPicker {
                             let response = mirror::in_place(ui, |ui| {
                                 let mut button = egui::Button::selectable(
                                     highlighted,
-                                    (crate::bidi::atom(&target.name), egui::Atom::grow()),
+                                    (crate::bidi::atom(target), egui::Atom::grow()),
                                 );
-                                if Some(i) == selected {
+                                if i == selected {
                                     button =
                                         button.right_text(Icon::Check.image(palette.accent, 16.0));
                                 }
@@ -415,7 +473,11 @@ impl TranslationPicker {
                                 response.scroll_to_me(None);
                             }
                             if response.clicked() || (enter && highlighted) {
-                                self.selected = Some(i);
+                                if automatic.is_some() {
+                                    self.from = i;
+                                } else {
+                                    self.selected = i;
+                                }
                                 picked = true;
                                 ui.close();
                             }
