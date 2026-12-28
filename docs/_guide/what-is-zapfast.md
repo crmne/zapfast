@@ -77,11 +77,6 @@ ZapFast does not currently support:
   videos, carousel documents, and templates without readable text
   also need another client.
 
-In **0.19.0**, **Delete for me** for individual messages affects only the local
-copy. Syncing these deletions with the phone and other linked devices is now
-implemented on main, but has not yet been released. See
-[deletion behavior](/using-zapfast/#writing).
-
 When reporting [an issue](https://github.com/crmne/zapfast/issues), include
 what happened, what you expected, and when it happened. This helps match the
 problem to the log in the state directory.
