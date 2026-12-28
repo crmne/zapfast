@@ -3051,6 +3051,8 @@ mod tests {
             speaker_muted: false,
             camera_on: false,
             remote_video: false,
+            peer_screen: false,
+            sharing_screen: false,
             video_requested: false,
             outcome: None,
             peer_audio: None,

@@ -334,12 +334,16 @@ fn live(
     } else {
         // Over a picture, the name and the length sit on a plate of their own,
         // as wide as they are.
-        let name =
-            ui.painter()
-                .layout_no_wrap(peer.to_owned(), theme::semibold(15.0), Color32::WHITE);
-        let line =
-            ui.painter()
-                .layout_no_wrap(status(locale, call), theme::medium(13.0), Color32::WHITE);
+        let name = ui.painter().bidi_layout_no_wrap(
+            peer.to_owned(),
+            theme::semibold(15.0),
+            Color32::WHITE,
+        );
+        let line = ui.painter().bidi_layout_no_wrap(
+            status(locale, call),
+            theme::medium(13.0),
+            Color32::WHITE,
+        );
         // A peer sharing their screen says so on the plate: what is shown is a screen, all of it.
         let sharing = if call.peer_screen {
             Some(gettext(locale, "Sharing their screen").into_owned())
@@ -350,7 +354,7 @@ fn live(
         }
         .map(|text| {
             ui.painter()
-                .layout_no_wrap(text, theme::medium(12.5), Color32::WHITE)
+                .bidi_layout_no_wrap(text, theme::medium(12.5), Color32::WHITE)
         });
         let sharing_height = sharing.as_ref().map_or(0.0, |line| line.size().y);
         let inner = vec2(
@@ -1445,10 +1449,9 @@ fn screen_sharing_text(locale: Locale, name: &str) -> String {
 
 /// The name on a plate in the corner of a tile.
 fn name_plate(ui: &mut egui::Ui, name: &str, rect: Rect) {
-    let label = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);
-    let width = label.size().x.min(rect.width() - 36.0).max(0.0);
+    let label =
+        ui.painter()
+            .bidi_layout_no_wrap(name.to_owned(), theme::semibold(13.0), Color32::WHITE);
     let plate = Rect::from_min_size(
         egui::pos2(
             rect.left() + 10.0,
@@ -1458,9 +1461,9 @@ fn name_plate(ui: &mut egui::Ui, name: &str, rect: Rect) {
     );
     ui.painter()
         .rect_filled(plate, CornerRadius::same(8), VIDEO_SCRIM);
-    label.paint(
-        ui,
+    ui.painter().galley(
         egui::pos2(plate.left() + 8.0, plate.top() + 4.0),
+        label,
         Color32::WHITE,
     );
 }
