@@ -305,6 +305,9 @@ pub enum Command {
         from_chat: ChatId,
         messages: Vec<String>,
         to_chats: Vec<ChatId>,
+        /// Deliberately selected items keep their standalone format even if
+        /// later album membership changes would make them a complete row.
+        standalone: bool,
     },
     /// Asks how many chats these messages may be forwarded to at once,
     /// answered with [`Event::ForwardLimit`].

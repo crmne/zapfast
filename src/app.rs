@@ -1050,6 +1050,9 @@ pub struct App {
     pub forward_reviewing: bool,
     /// How many recipients the forwarding dialog's messages may have.
     pub forward_limit: usize,
+    /// Whether the dialog's selection deliberately chose a partial album and
+    /// must keep forwarding its items independently.
+    pub forward_standalone: bool,
     /// The group name being typed in the group info dialog.
     pub group_name_edit: Option<String>,
     /// The group description being typed in the info panel.
@@ -2205,6 +2208,7 @@ impl App {
             forward_recipients: Vec::new(),
             forward_reviewing: false,
             forward_limit: crate::model::FORWARD_LIMIT,
+            forward_standalone: false,
             group_name_edit: None,
             group_description_edit: None,
             new_contact_to_phone: true,
@@ -8547,6 +8551,36 @@ impl App {
         }
     }
 
+    /// Whether `messages` deliberately selects only part of a protocol album
+    /// in the chat, preserving standalone forwarding even if album membership
+    /// later shrinks to match the confirmed ids.
+    fn forward_selection_is_partial_album(&self, chat: &str, messages: &[String]) -> bool {
+        let Some(conversation) = self.conversations.get(chat) else {
+            return false;
+        };
+        let selected: std::collections::HashSet<&str> =
+            messages.iter().map(String::as_str).collect();
+        for message in &conversation.messages {
+            let Some(album) = crate::model::album_id(message) else {
+                continue;
+            };
+            if !selected.contains(message.id.as_str()) {
+                continue;
+            }
+            let day = crate::util::day_key(message.timestamp);
+            if conversation.messages.iter().any(|other| {
+                !selected.contains(other.id.as_str())
+                    && crate::model::album_id(other) == Some(album)
+                    && other.sender == message.sender
+                    && other.from_me == message.from_me
+                    && crate::util::day_key(other.timestamp) == day
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The most recent own editable message in the open chat, for Arrow-Up
     /// editing. Messages without editable text or captions are skipped, and
     /// chronological order decides rather than the displayed album rows.
@@ -10725,10 +10759,13 @@ impl App {
                     return;
                 }
                 let to_chats = std::mem::take(&mut self.forward_recipients);
+                let standalone = self.forward_standalone;
+                self.forward_standalone = false;
                 self.backend.send(Command::Forward {
                     from_chat: chat,
                     messages,
                     to_chats,
+                    standalone,
                 });
                 self.follow_sent_chat();
                 self.dialog = None;
@@ -11751,11 +11788,14 @@ impl App {
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
                 }
+                self.forward_standalone = false;
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_titles.borrow_mut().clear();
                     self.forward_recipients.clear();
                     self.forward_reviewing = false;
+                    self.forward_standalone =
+                        self.forward_selection_is_partial_album(chat, messages);
                     // Until the worker has read the messages' forwarding
                     // scores; it refuses a batch over the real limit anyway.
                     self.forward_limit = crate::model::FORWARD_LIMIT;
@@ -18357,6 +18397,7 @@ mod tests {
                     from_chat,
                     messages,
                     to_chats,
+                    ..
                 } => Some((from_chat, messages, to_chats)),
                 _ => None,
             })
