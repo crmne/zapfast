@@ -1914,7 +1914,11 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             egui::StrokeKind::Inside,
         );
     }
-    let _ = response.on_hover_cursor(egui::CursorIcon::Grab);
+    let _ = response.on_hover_cursor(if draft.converting {
+        egui::CursorIcon::NotAllowed
+    } else {
+        egui::CursorIcon::Grab
+    });
 
     let largest = draft.width.min(draft.height).max(1);
     let smallest = (largest / 8).max(1);
