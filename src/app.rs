@@ -414,6 +414,44 @@ impl Conversation {
     fn sort(&mut self) {
         self.messages
             .sort_by_key(|message| (message.timestamp, message.history_order.unwrap_or(i64::MAX)));
+        // Protocol album children keep their individual timestamps for
+        // receipt ordering, but the transcript draws and forwards the album
+        // as one row at its earliest child, even when another message's
+        // timestamp falls between the children's acknowledgements.
+        type AlbumGroupKey = (String, String, bool, Option<jiff::civil::Date>);
+        let mut albums: HashMap<AlbumGroupKey, (i64, usize)> = HashMap::new();
+        for (index, message) in self.messages.iter().enumerate() {
+            if let Some(album) = crate::model::album_id(message) {
+                let key = (
+                    album.to_owned(),
+                    message.sender.clone(),
+                    message.from_me,
+                    crate::util::day_key(message.timestamp),
+                );
+                albums.entry(key).or_insert((message.timestamp, index));
+            }
+        }
+        let mut keyed: Vec<((i64, usize), Message)> = std::mem::take(&mut self.messages)
+            .into_iter()
+            .enumerate()
+            .map(|(index, message)| {
+                let key = crate::model::album_id(&message)
+                    .and_then(|album| {
+                        albums
+                            .get(&(
+                                album.to_owned(),
+                                message.sender.clone(),
+                                message.from_me,
+                                crate::util::day_key(message.timestamp),
+                            ))
+                            .copied()
+                    })
+                    .unwrap_or((message.timestamp, index));
+                (key, message)
+            })
+            .collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        self.messages = keyed.into_iter().map(|(_, message)| message).collect();
     }
 
     pub fn message_mut(&mut self, id: &str) -> Option<&mut Message> {
@@ -27539,6 +27577,55 @@ mod tests {
             .expect("still present");
         assert_eq!(media.path, Some(relocated));
         assert_eq!(media.state, MediaState::Idle);
+    }
+
+    #[test]
+    fn interleaved_album_children_sort_together_for_the_transcript_and_forward() {
+        let chat = "fixture@s.whatsapp.net";
+        let album_picture = |id: &str, timestamp: i64| {
+            let mut row = message(chat, id, timestamp);
+            row.content = Content::Image {
+                caption: None,
+                motion: None,
+                media: Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: Some("album-1".into()),
+                    path: None,
+                    state: MediaState::Idle,
+                },
+            };
+            row
+        };
+        let mut conversation = Conversation::default();
+        conversation.merge(
+            vec![
+                album_picture("a0", 100),
+                message(chat, "between", 150),
+                album_picture("a1", 200),
+            ],
+            false,
+        );
+        let ids: Vec<&str> = conversation
+            .messages
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a0", "a1", "between"]);
+        assert_eq!(
+            crate::ui::conversation::row_starts(&conversation.messages, false),
+            [0, 2]
+        );
+        for id in ["a0", "a1"] {
+            let targets = crate::ui::conversation::forward_request(
+                &conversation.messages,
+                conversation.message(id).unwrap(),
+            )
+            .expect("forwardable");
+            assert_eq!(targets, ["a0", "a1"]);
+        }
     }
 
     /// Checks that clicking a pending video note resumes playback only after its download arrives.

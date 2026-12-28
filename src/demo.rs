@@ -24851,8 +24851,11 @@ mod tests {
                 ],
                 "album-2"
             ),
-            None,
-            "an uploading member keeps the album from forwarding"
+            Some(Dialog::Forward {
+                chat: SAMPLES[0].id.to_owned(),
+                messages: vec!["album-2".to_owned()],
+            }),
+            "an uploading sibling leaves the delivered tile forwardable alone"
         );
         assert_eq!(
             forward_from(
@@ -24864,8 +24867,11 @@ mod tests {
                 ],
                 "album-2"
             ),
-            None,
-            "the hovered member no longer decides alone"
+            Some(Dialog::Forward {
+                chat: SAMPLES[0].id.to_owned(),
+                messages: vec!["album-2".to_owned()],
+            }),
+            "the hovered delivered tile forwards alone when a sibling is not ready"
         );
     }
 

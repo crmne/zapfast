@@ -9374,11 +9374,9 @@ pub(crate) fn can_reply(content: &Content) -> bool {
 pub(crate) fn forward_targets(album: Option<&[Message]>, message: &Message) -> Option<Vec<String>> {
     if let Some(members) = album
         && crate::model::album_id(message).is_some()
+        && members.iter().all(crate::app::can_forward)
     {
-        return members
-            .iter()
-            .all(crate::app::can_forward)
-            .then(|| members.iter().map(|member| member.id.clone()).collect());
+        return Some(members.iter().map(|member| member.id.clone()).collect());
     }
     crate::app::can_forward(message).then(|| vec![message.id.clone()])
 }
@@ -9386,7 +9384,9 @@ pub(crate) fn forward_targets(album: Option<&[Message]>, message: &Message) -> O
 /// [`forward_targets`] for a message among the whole conversation.
 pub(crate) fn forward_request(messages: &[Message], message: &Message) -> Option<Vec<String>> {
     let index = messages.iter().position(|item| item.id == message.id)?;
-    forward_targets(album_run(messages, index), message)
+    let album = album_run(messages, index)
+        .or_else(|| crate::model::protocol_album_at(messages, index).map(|(_, members)| members));
+    forward_targets(album, message)
 }
 
 /// The message menu's "Delete for me": its confirmation, never the deletion.
@@ -15345,6 +15345,29 @@ END:VCARD"
             album_picture("two", Some("album-1"), "bob"),
         ];
         assert!(album_run(&senders, 0).is_none());
+    }
+
+    #[test]
+    fn a_delivered_album_tile_stays_forwardable_beside_a_failed_sibling() {
+        let delivered = {
+            let mut row = album_picture("one", Some("album-1"), "me");
+            row.from_me = true;
+            row.status = crate::model::Delivery::Sent;
+            row
+        };
+        let failed = {
+            let mut row = album_picture("two", Some("album-1"), "me");
+            row.from_me = true;
+            row.status = crate::model::Delivery::Failed;
+            row
+        };
+        let album = vec![delivered.clone(), failed.clone()];
+        assert_eq!(
+            forward_targets(Some(&album), &delivered),
+            Some(vec!["one".to_owned()]),
+            "the delivered tile falls back to forwarding itself"
+        );
+        assert_eq!(forward_targets(Some(&album), &failed), None);
     }
 
     fn message(content: Content) -> Message {
