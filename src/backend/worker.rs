@@ -12707,7 +12707,7 @@ impl Worker {
             if !entry.mark_failed && entry.dispatched && entry.id == id {
                 entry.dispatched = false;
                 entry.recover = true;
-                entry.running = false;
+                entry.running = true;
                 changed = true;
             }
         }
@@ -12716,7 +12716,7 @@ impl Worker {
         }
     }
 
-    fn mark_album_journal_running(&mut self, id: &str) {
+    fn mark_album_journal_running(&mut self, id: &str) -> bool {
         let mut changed = false;
         for entry in &mut self.pending_album_cleanup {
             if !entry.mark_failed
@@ -12730,7 +12730,9 @@ impl Worker {
             }
         }
         if changed {
-            self.write_pending_album_cleanup();
+            self.write_pending_album_cleanup()
+        } else {
+            true
         }
     }
 
@@ -12752,22 +12754,27 @@ impl Worker {
         let canonical = self.canonical_str(&entry.chat);
         entry.chat = canonical.clone();
         match self.archive.message(&canonical, &entry.id) {
-            Ok(Some(row)) if row.status == Delivery::Pending => match self.archive.set_status(
-                &canonical,
-                &entry.id,
-                Delivery::Sent,
-                crate::util::now(),
-            ) {
-                Ok(_) => {
-                    self.emit_message(&canonical, &entry.id);
-                    self.emit_chat(&canonical);
-                    true
+            Ok(Some(row)) if row.status == Delivery::Pending => {
+                let status = if entry.running {
+                    Delivery::Sent
+                } else {
+                    Delivery::Failed
+                };
+                match self
+                    .archive
+                    .set_status(&canonical, &entry.id, status, crate::util::now())
+                {
+                    Ok(_) => {
+                        self.emit_message(&canonical, &entry.id);
+                        self.emit_chat(&canonical);
+                        true
+                    }
+                    Err(error) => {
+                        log::warn!("could not reconcile an interrupted album child: {error}");
+                        false
+                    }
                 }
-                Err(error) => {
-                    log::warn!("could not reconcile an interrupted album child: {error}");
-                    false
-                }
-            },
+            }
             Ok(_) => true,
             Err(error) => {
                 log::warn!("could not read an interrupted album child: {error}");
@@ -12794,31 +12801,8 @@ impl Worker {
             }
             if entry.dispatched {
                 entry.dispatched = false;
+                entry.recover = true;
                 changed = true;
-                if entry.running {
-                    entry.running = false;
-                    entry.recover = true;
-                } else {
-                    let canonical = self.canonical_str(&entry.chat);
-                    entry.chat = canonical.clone();
-                    match self.archive.set_status(
-                        &canonical,
-                        &entry.id,
-                        Delivery::Failed,
-                        crate::util::now(),
-                    ) {
-                        Ok(_) => {
-                            self.emit_message(&canonical, &entry.id);
-                            self.emit_chat(&canonical);
-                            continue;
-                        }
-                        Err(_) => {
-                            entry.mark_failed = true;
-                            remaining.push(entry);
-                            continue;
-                        }
-                    }
-                }
             }
             if entry.recover {
                 if self.reconcile_interrupted_album_entry(&mut entry) {
@@ -12970,7 +12954,19 @@ impl Worker {
             let chat = self.canonical_str(&job.chat);
             if self.forward_writable(&chat) {
                 job.chat = chat;
-                self.mark_album_journal_running(&id);
+                if !self.mark_album_journal_running(&id) {
+                    self.awaiting_ack.remove(&id);
+                    self.persist_forward_failure(&job.chat, &id);
+                    self.settle_album_journal_entry(&id);
+                    self.emit_message(&job.chat, &id);
+                    self.emit_chat(&job.chat);
+                    if let Some(AlbumJobRole::Child { parent }) = &job.album {
+                        let parent = parent.clone();
+                        self.fail_queued_album_children(&parent);
+                    }
+                    completed = id;
+                    continue;
+                }
                 return Some((id, job));
             }
             // Never sent, so never acked.
@@ -27664,6 +27660,27 @@ mod tests {
             recover: false,
             running: false,
         });
+        // queued child: recovery keeps stronger evidence and marks Pending Failed
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(chat, "queued-accepted", 400, true),
+                None,
+            )
+            .unwrap();
+        worker
+            .archive
+            .set_status(chat, "queued-accepted", Delivery::Sent, 400)
+            .unwrap();
+        worker.pending_album_cleanup.push(AlbumCleanup {
+            chat: chat.into(),
+            id: "queued-accepted".into(),
+            activity: Some(50),
+            mark_failed: false,
+            dispatched: true,
+            recover: false,
+            running: false,
+        });
         assert!(worker.write_pending_album_cleanup());
         worker.recover_dispatched_album_jobs();
         assert_eq!(
@@ -27675,6 +27692,16 @@ mod tests {
                 .status,
             Delivery::Failed,
             "a queued child never started is failed, not marked Sent"
+        );
+        assert_eq!(
+            worker
+                .archive
+                .message(chat, "queued-accepted")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Sent,
+            "stronger delivery evidence is preserved by recovery"
         );
         assert!(worker.pending_album_cleanup.is_empty());
     }
