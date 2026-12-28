@@ -3593,6 +3593,7 @@ impl Archive {
         chat: &str,
         from_id: &str,
         before: (i64, &str),
+        limit: usize,
     ) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(&format!(
             "SELECT {SEARCH_COLUMNS}
@@ -3608,10 +3609,46 @@ impl Archive {
                         AND (COALESCE(history_order, 9223372036854775807), rowid) <
                             (SELECT COALESCE(history_order, 9223372036854775807), rowid
                              FROM messages WHERE chat = ?1 AND id = ?4)))
-             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC"
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             LIMIT ?5"
         ))?;
-        let rows =
-            statement.query_map(params![chat, from_id, before.0, before.1], searched_message)?;
+        let rows = statement.query_map(
+            params![chat, from_id, before.0, before.1, limit as i64],
+            searched_message,
+        )?;
+        rows.collect()
+    }
+
+    /// Returns the continuous archive range after `after_id` (exclusive)
+    /// through `through_id` (inclusive), oldest first, capped at `limit`.
+    pub fn messages_after(
+        &self,
+        chat: &str,
+        after_id: &str,
+        through_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {SEARCH_COLUMNS}
+             FROM messages
+             WHERE chat = ?1
+               AND (timestamp > (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                    OR (timestamp = (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) >
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?2)))
+               AND (timestamp < (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?3)
+                    OR (timestamp = (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?3)
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) <=
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?3)))
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(
+            params![chat, after_id, through_id, limit as i64],
+            searched_message,
+        )?;
         rows.collect()
     }
 

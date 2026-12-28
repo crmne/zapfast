@@ -5811,6 +5811,8 @@ impl App {
                         _ => Vec::new(),
                     };
                     let moved = existing.timestamp != message.timestamp;
+                    let regrouped =
+                        crate::model::album_id(existing) != crate::model::album_id(&message);
                     *existing = message;
                     for (index, state) in carousel_states.into_iter().enumerate() {
                         if let (Some(state), Some(media)) =
@@ -5832,8 +5834,8 @@ impl App {
                     {
                         motion.state = state;
                     }
-                    if moved {
-                        // Our own message, restamped with the server's time.
+                    if moved || regrouped {
+                        // Our own message restamped, or album membership changed.
                         restamped = Some(existing.chat.clone());
                         conversation.sort();
                     }
@@ -10878,12 +10880,17 @@ impl App {
                 }
             }
             Action::DeleteForEveryone { chat, id } => {
-                if let Some(message) = self
-                    .conversations
-                    .get_mut(&chat)
-                    .and_then(|conversation| conversation.message_mut(&id))
-                {
-                    message.content = Content::Revoked;
+                if let Some(conversation) = self.conversations.get_mut(&chat) {
+                    let regrouped = if let Some(message) = conversation.message_mut(&id) {
+                        let had_album = crate::model::album_id(message).is_some();
+                        message.content = Content::Revoked;
+                        had_album
+                    } else {
+                        false
+                    };
+                    if regrouped {
+                        conversation.sort();
+                    }
                 }
                 self.prune_selection();
                 self.forget_star(&chat, &id);

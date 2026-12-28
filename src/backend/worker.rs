@@ -2440,6 +2440,8 @@ struct AlbumCleanup {
     id: String,
     #[serde(default)]
     activity: Option<i64>,
+    #[serde(default)]
+    mark_failed: bool,
 }
 
 enum AlbumRowDiscard {
@@ -12351,6 +12353,7 @@ impl Worker {
                             chat: to_chat.clone(),
                             id: item.row.id.clone(),
                             activity: Some(activity),
+                            mark_failed: false,
                         })
                         .collect();
                     let staging_ids: Vec<String> =
@@ -12450,23 +12453,25 @@ impl Worker {
             let activity = self
                 .pending_album_cleanup
                 .iter()
-                .find(|entry| entry.chat == chat && entry.id == *id)
+                .find(|entry| !entry.mark_failed && entry.chat == chat && entry.id == *id)
                 .and_then(|entry| entry.activity);
             match self.discard_unsent_album_row(chat, id, activity) {
                 AlbumRowDiscard::Removed | AlbumRowDiscard::Absent => {
-                    self.pending_album_cleanup
-                        .retain(|entry| !(entry.chat == chat && entry.id == *id));
+                    self.pending_album_cleanup.retain(|entry| {
+                        entry.mark_failed || !(entry.chat == chat && entry.id == *id)
+                    });
                 }
                 AlbumRowDiscard::Retry => {
                     if !self
                         .pending_album_cleanup
                         .iter()
-                        .any(|entry| entry.chat == chat && entry.id == *id)
+                        .any(|entry| !entry.mark_failed && entry.chat == chat && entry.id == *id)
                     {
                         self.pending_album_cleanup.push(AlbumCleanup {
                             chat: chat.to_owned(),
                             id: id.clone(),
                             activity,
+                            mark_failed: false,
                         });
                     }
                 }
@@ -12595,20 +12600,39 @@ impl Worker {
                 entry.chat = canonical.clone();
                 changed = true;
             }
-            let outcome = self.discard_unsent_album_row(&canonical, &entry.id, entry.activity);
-            let resolved = match outcome {
-                AlbumRowDiscard::Removed => true,
-                AlbumRowDiscard::Absent if canonical == original => true,
-                AlbumRowDiscard::Absent => {
-                    match self.discard_unsent_album_row(&original, &entry.id, entry.activity) {
-                        AlbumRowDiscard::Removed | AlbumRowDiscard::Absent => true,
-                        AlbumRowDiscard::Retry => {
-                            entry.chat = original;
-                            false
-                        }
+            let resolved = if entry.mark_failed {
+                match self.archive.set_status(
+                    &canonical,
+                    &entry.id,
+                    Delivery::Failed,
+                    crate::util::now(),
+                ) {
+                    Ok(_) => {
+                        self.emit_message(&canonical, &entry.id);
+                        self.emit_chat(&canonical);
+                        true
+                    }
+                    Err(error) => {
+                        log::warn!("could not mark a dropped forward failed: {error}");
+                        false
                     }
                 }
-                AlbumRowDiscard::Retry => false,
+            } else {
+                let outcome = self.discard_unsent_album_row(&canonical, &entry.id, entry.activity);
+                match outcome {
+                    AlbumRowDiscard::Removed => true,
+                    AlbumRowDiscard::Absent if canonical == original => true,
+                    AlbumRowDiscard::Absent => {
+                        match self.discard_unsent_album_row(&original, &entry.id, entry.activity) {
+                            AlbumRowDiscard::Removed | AlbumRowDiscard::Absent => true,
+                            AlbumRowDiscard::Retry => {
+                                entry.chat = original;
+                                false
+                            }
+                        }
+                    }
+                    AlbumRowDiscard::Retry => false,
+                }
             };
             if resolved {
                 changed = true;
@@ -12620,6 +12644,33 @@ impl Worker {
         if changed || self.pending_album_cleanup_unsaved {
             self.write_pending_album_cleanup();
         }
+    }
+
+    /// Persists a dropped forward's failed state, journaling it for retry if
+    /// the archive write fails so it cannot stay Pending without an owner.
+    fn persist_forward_failure(&mut self, chat: &str, id: &str) {
+        let chat = self.canonical_str(chat);
+        if self
+            .archive
+            .set_status(&chat, id, Delivery::Failed, crate::util::now())
+            .is_ok()
+        {
+            return;
+        }
+        if self
+            .pending_album_cleanup
+            .iter()
+            .any(|entry| entry.mark_failed && entry.chat == chat && entry.id == id)
+        {
+            return;
+        }
+        self.pending_album_cleanup.push(AlbumCleanup {
+            chat,
+            id: id.to_owned(),
+            activity: None,
+            mark_failed: true,
+        });
+        self.write_pending_album_cleanup();
     }
 
     /// Marks the queued children of a failed album parent failed and drops
@@ -12644,12 +12695,11 @@ impl Worker {
         if dropped.is_empty() {
             return;
         }
-        let at = crate::util::now();
         let mut chats = HashSet::new();
         for (id, job) in dropped {
             self.awaiting_ack.remove(&id);
             let chat = self.canonical_str(&job.chat);
-            let _ = self.archive.set_status(&chat, &id, Delivery::Failed, at);
+            self.persist_forward_failure(&chat, &id);
             self.emit_message(&chat, &id);
             chats.insert(chat);
         }
@@ -12730,9 +12780,7 @@ impl Worker {
             }
             // Never sent, so never acked.
             self.awaiting_ack.remove(&id);
-            let _ = self
-                .archive
-                .set_status(&chat, &id, Delivery::Failed, crate::util::now());
+            self.persist_forward_failure(&chat, &id);
             self.emit_message(&chat, &id);
             self.emit_chat(&chat);
             if !reported_read_only {
@@ -12774,11 +12822,10 @@ impl Worker {
         if messages.is_empty() {
             return;
         }
-        let at = crate::util::now();
         let mut chats = HashSet::new();
         for (chat, id) in &messages {
             let chat = self.canonical_str(chat);
-            let _ = self.archive.set_status(&chat, id, Delivery::Failed, at);
+            self.persist_forward_failure(&chat, id);
             self.emit_message(&chat, id);
             chats.insert(chat);
         }
@@ -14308,15 +14355,19 @@ impl Worker {
         }
     }
 
-    /// Extends a fetched page backwards so every protocol album it touches is
-    /// whole, loading the continuous archive interval before the page boundary
-    /// so intervening messages are not skipped and archive tie order is kept.
+    /// Extends a fetched page so every protocol album it touches is whole at
+    /// both edges, loading the continuous archive interval up to the expansion
+    /// cap and keeping archive tie order. If the expansion would pass the cap,
+    /// the page stays at its original bounded boundary.
     fn complete_page_albums(&self, chat: &str, messages: &mut Vec<Message>) {
         if messages.is_empty() {
             return;
         }
+        const MAX_PAGE_ALBUM_EXPANSION: usize = 512;
         type AlbumKey = (String, String, bool, Option<jiff::civil::Date>);
-        let mut earliest: HashMap<AlbumKey, String> = HashMap::new();
+        let original = messages.clone();
+        let mut edges: HashMap<AlbumKey, (String, String)> = HashMap::new();
+        let mut expanded = 0usize;
         loop {
             let mut new_groups: HashMap<AlbumKey, String> = HashMap::new();
             for message in messages.iter() {
@@ -14330,66 +14381,105 @@ impl Worker {
                     new_groups.entry(key).or_insert_with(|| message.id.clone());
                 }
             }
-            new_groups.retain(|key, _| !earliest.contains_key(key));
+            new_groups.retain(|key, _| !edges.contains_key(key));
             for (key, anchor_id) in new_groups {
                 let Some(anchor) = self.archive.message(chat, &anchor_id).ok().flatten() else {
-                    earliest.insert(key, anchor_id);
+                    edges.insert(key, (anchor_id.clone(), anchor_id));
                     continue;
                 };
                 let Some(album) = crate::model::album_id(&anchor) else {
-                    earliest.insert(key, anchor_id);
+                    edges.insert(key, (anchor_id.clone(), anchor_id));
                     continue;
                 };
                 let day = key.3;
-                let earliest_id = self
+                let members: Vec<String> = self
                     .archive
                     .album_messages(chat, album, &anchor.sender, anchor.from_me)
                     .unwrap_or_default()
                     .into_iter()
-                    .find(|row| crate::util::day_key(row.timestamp) == day)
+                    .filter(|row| crate::util::day_key(row.timestamp) == day)
                     .map(|row| row.id)
-                    .unwrap_or(anchor_id);
-                earliest.insert(key, earliest_id);
+                    .collect();
+                let first = members.first().cloned().unwrap_or(anchor_id.clone());
+                let last = members.last().cloned().unwrap_or(anchor_id);
+                edges.insert(key, (first, last));
             }
-            let Some(first) = messages.first() else {
+            let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
                 break;
             };
             let Some(first_order) = self.archive.message_order(chat, &first.id).ok().flatten()
             else {
                 break;
             };
+            let Some(last_order) = self.archive.message_order(chat, &last.id).ok().flatten() else {
+                break;
+            };
             let present: HashSet<&str> =
                 messages.iter().map(|message| message.id.as_str()).collect();
             let mut start: Option<((i64, i64, i64), String)> = None;
-            for id in earliest.values() {
-                if present.contains(id.as_str()) {
-                    continue;
+            let mut end: Option<((i64, i64, i64), String)> = None;
+            for (first_id, last_id) in edges.values() {
+                if !present.contains(first_id.as_str())
+                    && let Some(order) = self.archive.message_order(chat, first_id).ok().flatten()
+                    && order < first_order
+                    && start.as_ref().is_none_or(|(best, _)| order < *best)
+                {
+                    start = Some((order, first_id.clone()));
                 }
-                let Some(order) = self.archive.message_order(chat, id).ok().flatten() else {
-                    continue;
+                if !present.contains(last_id.as_str())
+                    && let Some(order) = self.archive.message_order(chat, last_id).ok().flatten()
+                    && order > last_order
+                    && end.as_ref().is_none_or(|(best, _)| order > *best)
+                {
+                    end = Some((order, last_id.clone()));
+                }
+            }
+            let remaining = MAX_PAGE_ALBUM_EXPANSION.saturating_sub(expanded);
+            if remaining == 0 {
+                *messages = original;
+                return;
+            }
+            if let Some((_, start_id)) = start {
+                let Ok(older) = self.archive.messages_from(
+                    chat,
+                    &start_id,
+                    (first.timestamp, &first.id),
+                    remaining + 1,
+                ) else {
+                    break;
                 };
-                if order >= first_order {
-                    continue;
+                if older.is_empty() {
+                    break;
                 }
-                if start.as_ref().is_none_or(|(best, _)| order < *best) {
-                    start = Some((order, id.clone()));
+                if older.len() > remaining {
+                    *messages = original;
+                    return;
                 }
+                expanded += older.len();
+                let mut combined = older;
+                combined.append(messages);
+                *messages = combined;
+                continue;
             }
-            let Some((_, start_id)) = start else {
-                break;
-            };
-            let Ok(older) =
-                self.archive
-                    .messages_from(chat, &start_id, (first.timestamp, &first.id))
-            else {
-                break;
-            };
-            if older.is_empty() {
-                break;
+            if let Some((_, end_id)) = end {
+                let Ok(newer) = self
+                    .archive
+                    .messages_after(chat, &last.id, &end_id, remaining + 1)
+                else {
+                    break;
+                };
+                if newer.is_empty() {
+                    break;
+                }
+                if newer.len() > remaining {
+                    *messages = original;
+                    return;
+                }
+                expanded += newer.len();
+                messages.extend(newer);
+                continue;
             }
-            let mut combined = older;
-            combined.append(messages);
-            *messages = combined;
+            break;
         }
     }
 
@@ -22564,6 +22654,88 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_page_restores_album_members_missing_at_the_newer_edge() {
+        let (worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        for (id, timestamp, album) in [
+            ("a0", 1_000, true),
+            ("between", 1_001, false),
+            ("a1", 1_002, true),
+        ] {
+            let mut row = crate::archive::tests::message(PEER, id, timestamp, false);
+            if album {
+                let mut attachment = media(None, Some(1), Some(640), Some(480));
+                attachment.album = Some("newer-page".into());
+                row.content = Content::Image {
+                    motion: None,
+                    caption: None,
+                    media: attachment,
+                };
+            }
+            worker.archive.insert_message(&row, None).unwrap();
+        }
+        let mut messages = vec![worker.archive.message(PEER, "a0").unwrap().unwrap()];
+        worker.complete_page_albums(PEER, &mut messages);
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a0", "between", "a1"],
+            "the capped newer edge and its intervening message are loaded"
+        );
+    }
+
+    #[test]
+    fn an_unbounded_album_expansion_keeps_the_original_page_boundary() {
+        let (worker, _events, _inbox, _wa) = receipt_tests::worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        let album_row = |id: &str, timestamp: i64| {
+            let mut row = crate::archive::tests::message(PEER, id, timestamp, false);
+            let mut attachment = media(None, Some(1), Some(640), Some(480));
+            attachment.album = Some("huge-page".into());
+            row.content = Content::Image {
+                motion: None,
+                caption: None,
+                media: attachment,
+            };
+            row
+        };
+        worker
+            .archive
+            .insert_message(&album_row("a0", 1_000), None)
+            .unwrap();
+        for index in 0..600 {
+            worker
+                .archive
+                .insert_message(
+                    &crate::archive::tests::message(
+                        PEER,
+                        &format!("m{index}"),
+                        1_001 + index,
+                        false,
+                    ),
+                    None,
+                )
+                .unwrap();
+        }
+        worker
+            .archive
+            .insert_message(&album_row("a1", 1_700), None)
+            .unwrap();
+        let mut messages = vec![worker.archive.message(PEER, "a1").unwrap().unwrap()];
+        worker.complete_page_albums(PEER, &mut messages);
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a1"],
+            "expansion beyond the cap leaves the bounded page unchanged"
+        );
+    }
+
     /// Someone mentioning the group in their status sends the group a notice
     /// the phone shows no message for, so it is not one here either (#595).
     #[test]
@@ -27159,6 +27331,7 @@ mod tests {
             chat: chat.into(),
             id: "staged".into(),
             activity: Some(50),
+            mark_failed: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27263,6 +27436,7 @@ mod tests {
             chat: chat.into(),
             id: "abandoned".into(),
             activity: Some(50),
+            mark_failed: false,
         });
         for trigger in ["insert", "update"] {
             worker.archive.execute_for_tests(&format!(
@@ -27333,6 +27507,7 @@ mod tests {
             chat: lid.into(),
             id: "abandoned".into(),
             activity: Some(50),
+            mark_failed: false,
         });
         assert!(worker.write_pending_album_cleanup());
 
@@ -27442,6 +27617,66 @@ mod tests {
             Delivery::Failed,
             "the dropped sibling is marked failed at its canonical chat"
         );
+    }
+
+    #[test]
+    fn a_failed_forward_status_write_is_retried_from_the_journal() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let pn = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(pn, "Phone").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(pn, "child", 100, true),
+                None,
+            )
+            .unwrap();
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER reject_failed_status BEFORE UPDATE OF status ON messages
+             WHEN OLD.id = 'child'
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+        );
+        let job = |album| ForwardJob {
+            chat: pn.into(),
+            jid: Jid::pn(pn),
+            message: wa::Message::default(),
+            expiration: None,
+            album,
+        };
+        let mut queue = ForwardQueue::new();
+        queue
+            .push(vec![
+                ("parent".into(), job(Some(AlbumJobRole::Parent))),
+                (
+                    "child".into(),
+                    job(Some(AlbumJobRole::Child {
+                        parent: "parent".into(),
+                    })),
+                ),
+            ])
+            .unwrap();
+        worker.forward_queue = Some(queue);
+        worker.fail_queued_album_children("parent");
+        assert_eq!(
+            worker.archive.message(pn, "child").unwrap().unwrap().status,
+            Delivery::Pending
+        );
+        assert!(
+            worker
+                .pending_album_cleanup
+                .iter()
+                .any(|entry| entry.mark_failed && entry.id == "child"),
+            "the failed status write is journaled for retry"
+        );
+        worker
+            .archive
+            .execute_for_tests("DROP TRIGGER reject_failed_status");
+        worker.retry_pending_album_cleanup();
+        assert_eq!(
+            worker.archive.message(pn, "child").unwrap().unwrap().status,
+            Delivery::Failed
+        );
+        assert!(worker.pending_album_cleanup.is_empty());
     }
 
     #[test]
