@@ -138,7 +138,12 @@ by then, choose **Edit** on that message again to find it.
 Click your message's time or ticks to see when it was delivered and read, as on
 WhatsApp.
 
-Forwarding opens a recipient picker. Its search finds chats by name or number,
+Choosing **Forward** on a message in a chat (from its hover button or
+right-click menu) starts message selection with that message ticked, so you can
+tick additional messages before clicking **Forward…** to open the recipient
+picker. Pressing **F** on a focused message, or choosing **Forward** in
+**Starred** or search results, opens the recipient picker for that message
+directly. Its search finds chats by name or number,
 ignoring case and accents. Select up to five writable chats, as on
 WhatsApp; a message labelled as forwarded many times goes to one chat at a
 time. With one chat selected, **Forward** sends it straight away. With
@@ -212,7 +217,9 @@ message it passes, scrolling when you hold the pointer at the top or bottom
 edge. A drag that starts beside the bubbles, off the text, starts a selection
 too. A drag over the text outside a selection still selects the text to copy.
 **Forward…** sends the selected messages together, in their original
-order, and **Delete…** deletes them all. Unticking the last message keeps the selection open; Escape or the
+order, and **Delete…** deletes them all. If a selection includes an unsent
+attachment alongside forwardable messages, **Forward…** skips the unsent
+attachment and forwards the rest in order. Unticking the last message keeps the selection open; Escape or the
 close button ends it. A batch goes out one message at a time, each starting
 once the one before it reached WhatsApp, so a picture cannot overtake the
 text that came before it. Deleted or unsupported messages, phone-only content,

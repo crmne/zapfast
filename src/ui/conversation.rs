@@ -5605,16 +5605,13 @@ fn reaction_affordance(
             .bidi_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
             .clicked()
         {
-            // An album forwards the item the control is beside, not always
-            // its first member.
+            // An album selects the item the control is beside, not always
+            // its first member, so the user can bulk-select and forward.
             let target = ui
                 .ctx()
                 .data(|data| data.get_temp::<String>(album_target))
                 .unwrap_or_else(|| message.id.clone());
-            actions.push(Action::ShowDialog(Dialog::Forward {
-                chat: view.chat.id.clone(),
-                messages: vec![target],
-            }));
+            actions.push(Action::SelectMessage(target));
         }
     }
 }
@@ -8902,7 +8899,11 @@ fn context_menu(
             &crate::i18n::gettext(view.locale, "Forward"),
         )
     {
-        actions.push(forward_action(chat, &message.id));
+        if matches!(origin, MenuOrigin::Chat) {
+            actions.push(Action::SelectMessage(message.id.clone()));
+        } else {
+            actions.push(forward_action(chat, &message.id));
+        }
     }
     // A photo opens the viewer on its own click; a clip plays in its bubble
     // there, so this is how the album is reached from a chat that holds no
@@ -14333,6 +14334,17 @@ fn select_box(ui: &egui::Ui, palette: &Palette, rect: Rect, checked: bool) {
     }
 }
 
+/// Returns the forwardable message ids from `selected` in conversation order,
+/// so a bulk sweep that catches an unsent-media message still forwards the rest.
+fn forwardable_selection(conversation: &Conversation, selected: &[String]) -> Vec<String> {
+    conversation
+        .messages
+        .iter()
+        .filter(|message| selected.contains(&message.id) && crate::app::can_forward(message))
+        .map(|message| message.id.clone())
+        .collect()
+}
+
 /// Replaces the composer while messages are selected.
 fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[String]) {
     let palette = app.palette;
@@ -14361,17 +14373,14 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
         theme::text(ui, &count, theme::medium(14.5), palette.text);
         ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             // The selection stays open with nothing in it, as its check
-            // boxes do; there is nothing to forward until one is ticked.
-            let can_forward = !selected.is_empty()
-                && app.conversations.get(chat).is_some_and(|conversation| {
-                    conversation
-                        .messages
-                        .iter()
-                        .filter(|message| selected.contains(&message.id))
-                        .all(crate::app::can_forward)
-                });
+            // boxes do; forward all forwardable selected messages in chat order.
+            let forwardable = app
+                .conversations
+                .get(chat)
+                .map(|conversation| forwardable_selection(conversation, selected))
+                .unwrap_or_default();
             let forward = ui
-                .add_enabled_ui(can_forward, |ui| {
+                .add_enabled_ui(!forwardable.is_empty(), |ui| {
                     theme::pill_button(
                         ui,
                         &palette,
@@ -14383,7 +14392,7 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
             if forward.clicked() {
                 app.actions.push(Action::ShowDialog(Dialog::Forward {
                     chat: chat.to_owned(),
-                    messages: selected.to_vec(),
+                    messages: forwardable,
                 }));
             }
             let delete = ui
@@ -17303,6 +17312,49 @@ mod reaction_tests {
             assert_eq!((own.name, own.bar), (tint, tint));
             assert_eq!(own.fill, palette.window.gamma_multiply(0.35));
         }
+    }
+
+    #[test]
+    fn forwardable_selection_filters_unsent_media_and_preserves_order() {
+        let chat = "1@s.whatsapp.net";
+        let text = |id: &str, timestamp: i64| Message {
+            id: id.into(),
+            chat: chat.into(),
+            sender: chat.into(),
+            timestamp,
+            content: Content::text(id),
+            status: Delivery::Sent,
+            ..with_reactions(Vec::new())
+        };
+        let mut unsent = text("unsent-photo", 2);
+        unsent.from_me = true;
+        unsent.status = Delivery::Pending;
+        unsent.content = Content::Image {
+            caption: None,
+            media: crate::model::Media {
+                album: None,
+                mime: "image/jpeg".into(),
+                size: 1,
+                width: None,
+                height: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+            motion: None,
+        };
+        let conversation = Conversation {
+            messages: vec![text("first", 1), unsent, text("third", 3)],
+            ..Default::default()
+        };
+        let selected = vec![
+            "third".to_owned(),
+            "unsent-photo".to_owned(),
+            "first".to_owned(),
+        ];
+        assert_eq!(
+            forwardable_selection(&conversation, &selected),
+            vec!["first".to_owned(), "third".to_owned()]
+        );
     }
 
     #[test]
