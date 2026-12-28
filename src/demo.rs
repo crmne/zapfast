@@ -20368,6 +20368,61 @@ mod tests {
         assert!(format_bar(&mut app, &ctx).is_empty(), "sent");
     }
 
+    /// Whichever line is selected, the bar covers none of the draft and stays
+    /// in the window, down to the smallest one the app allows.
+    #[test]
+    fn composer_format_bar_never_covers_the_draft() {
+        // The last draft has more lines than the composer shows at once.
+        for lines in [1, 3, 6, 9] {
+            for size in [egui::vec2(1180.0, 780.0), egui::vec2(400.0, 300.0)] {
+                for last in [false, true] {
+                    let ctx = egui::Context::default();
+                    let mut app = app();
+                    app.attach(&ctx);
+                    app.composer = vec!["some words"; lines].join("\n");
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                    let mut draw = || {
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(screen),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                let ctx = ui.ctx().clone();
+                                app.background_frame(&ctx);
+                                app.frame_ui(ui);
+                            },
+                        );
+                        output.textures_delta.clear();
+                    };
+                    draw();
+                    let start = if last { (lines - 1) * 11 } else { 0 };
+                    select_draft(&ctx, (start, start + 4));
+                    let id = egui::Id::unique("composer-text");
+                    ctx.memory_mut(|memory| memory.request_focus(id));
+                    for _ in 0..3 {
+                        draw();
+                    }
+                    let case = format!("{lines} lines, {size:?}, last={last}");
+                    let field = ctx.read_response(id).unwrap().interact_rect;
+                    // Scrolled out of view, a selection has no bar.
+                    let Some(bar) = crate::ui::format_bar::rect(&ctx) else {
+                        assert!(lines > 6, "no bar: {case}");
+                        continue;
+                    };
+                    assert!(screen.contains_rect(bar), "{bar:?}: {case}");
+                    // The text's top, or the field's once it scrolls past that.
+                    let text: egui::Rect = ctx
+                        .data(|data| data.get_temp(crate::ui::conversation::composer_text_id()))
+                        .unwrap();
+                    let top = text.top().max(field.top());
+                    assert!(bar.bottom() < top, "{bar:?} {top}: {case}");
+                    assert_eq!(ctx.memory(|memory| memory.focused()), Some(id));
+                }
+            }
+        }
+    }
+
     /// Escape puts the bar away first, and only the next one closes the chat.
     #[test]
     fn escape_closes_the_format_bar_before_the_chat() {

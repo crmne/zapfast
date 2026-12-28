@@ -1,11 +1,12 @@
-//! The formatting bar above the composer's selected text, as in WhatsApp Web.
+//! The formatting bar over the composer's selection, as in WhatsApp Web. It sits
+//! above the whole draft, so no line of it is covered.
 //!
 //! It offers what the composer's context menu does under the text, and never
 //! takes the keyboard: the composer keeps focus and its selection throughout.
 
 use std::sync::Arc;
 
-use egui::{Align2, Context, Galley, Id, LayerId, Order, Pos2, SurrenderFocusOn, Ui, vec2};
+use egui::{Align2, Context, Galley, Id, LayerId, Order, Pos2, SurrenderFocusOn, Ui, pos2, vec2};
 
 use crate::app::App;
 use crate::i18n::gettext;
@@ -16,11 +17,19 @@ use super::{mirror, widgets};
 
 const ICON: f32 = 16.0;
 const SPACING: f32 = 2.0;
-/// The room between the bar and the selected text.
+/// The room between the bar and the draft.
 const GAP: f32 = 6.0;
 
 fn layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::unique("composer-format-bar"))
+}
+
+/// Where the bar is, for tests to hold against the draft.
+#[cfg(test)]
+pub fn rect(ctx: &Context) -> Option<egui::Rect> {
+    shown(ctx)
+        .then(|| ctx.memory(|memory| memory.area_rect(layer().id)))
+        .flatten()
 }
 
 /// Whether the last frame showed the bar.
@@ -131,6 +140,8 @@ pub fn show(app: &mut App, ui: &Ui, galley: &Arc<Galley>, galley_pos: Pos2) {
     if !bounds.is_positive() {
         return;
     }
+    // Over the selection, but clear of the lines above it too.
+    let draft_top = galley_pos.y.max(ui.clip_rect().top());
 
     let palette = app.palette;
     let items = [
@@ -169,7 +180,7 @@ pub fn show(app: &mut App, ui: &Ui, galley: &Arc<Galley>, galley_pos: Pos2) {
     egui::Area::new(layer().id)
         .order(layer().order)
         .pivot(Align2::CENTER_BOTTOM)
-        .fixed_pos(bounds.center_top() - vec2(0.0, GAP))
+        .fixed_pos(pos2(bounds.center().x, draft_top - GAP))
         .show(ctx, |ui| {
             widgets::menu_frame(&palette)
                 .inner_margin(egui::Margin::same(4))
