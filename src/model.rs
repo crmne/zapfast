@@ -4146,6 +4146,7 @@ pub enum Action {
     },
     /// Seeks to a fraction from 0 to 1 and starts playback.
     SeekVoice {
+        chat: ChatId,
         message: String,
         path: PathBuf,
         fraction: f32,

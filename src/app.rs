@@ -11060,15 +11060,13 @@ impl App {
             Action::CycleVideoSpeed => self.video.cycle_speed(),
             Action::ExpandVideo { message, path } => self.expand_video(message, path, ctx),
             Action::SeekVoice {
+                chat,
                 message,
                 path,
                 fraction,
             } => {
                 // One sound at a time, and the clip the reader picked wins
                 // over one a run is still fetching.
-                let Some(chat) = self.open_chat.clone() else {
-                    return;
-                };
                 self.video.stop();
                 self.hold_recording_playback();
                 self.voice_wanted = None;
@@ -27736,6 +27734,7 @@ mod tests {
         app.open_chat = Some(ada.into());
         app.apply(
             Action::SeekVoice {
+                chat: ada.into(),
                 message: "first".into(),
                 path: "missing-first.ogg".into(),
                 fraction: 0.5,
@@ -27751,6 +27750,7 @@ mod tests {
         while commands.try_recv().is_ok() {}
         app.apply(
             Action::SeekVoice {
+                chat: ada.into(),
                 message: "first".into(),
                 path: "missing-first.ogg".into(),
                 fraction: 0.25,
@@ -27856,19 +27856,21 @@ mod tests {
     }
 
     #[test]
-    fn seeking_a_voice_without_an_open_chat_does_nothing() {
-        let (mut app, _, _) = two_voice_chats();
+    fn seeking_a_voice_uses_its_own_chat_without_an_open_chat() {
+        let (mut app, ada, _) = two_voice_chats();
         let ctx = egui::Context::default();
         app.open_chat = None;
         app.apply(
             Action::SeekVoice {
+                chat: ada.into(),
                 message: "first".into(),
                 path: "missing-first.ogg".into(),
                 fraction: 0.5,
             },
             &ctx,
         );
-        assert_eq!(app.player.decoding_start(), None);
+        assert_eq!(app.player.decoding_start(), Some(0.5));
+        assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
     }
 
     #[test]
@@ -35138,7 +35140,11 @@ mod tests {
             audio,
             crate::audio::State::Paused,
         );
-        assert!(matches!(action, Action::SeekVoice { fraction, .. } if fraction == 0.0));
+        assert!(matches!(
+            action,
+            Action::SeekVoice { ref chat, fraction, .. }
+                if fraction == 0.0 && chat == "1@s.whatsapp.net"
+        ));
         let playing = crate::ui::conversation::sound_action(
             chat,
             "sticker",

@@ -12855,6 +12855,7 @@ pub(crate) fn sound_action(
             message: message.to_owned(),
         },
         Some(path) => Action::SeekVoice {
+            chat: chat.to_owned(),
             message: message.to_owned(),
             path: path.clone(),
             fraction: 0.0,
@@ -13901,6 +13902,7 @@ fn voice_player(
                         && let Some(fraction) = pointed
                     {
                         actions.push(Action::SeekVoice {
+                            chat: view.chat.id.clone(),
                             message: message.id.clone(),
                             path: path.clone(),
                             fraction,
