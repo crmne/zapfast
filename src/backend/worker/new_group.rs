@@ -171,6 +171,11 @@ impl Worker {
         if self.archive.ensure_chat(&chat, &group.subject).is_err() {
             log::warn!("could not file a new group");
         }
+        super::group_admin::reconcile_members(
+            &mut group.settings,
+            &mut group.participants,
+            &self.lid_to_pn,
+        );
         let _ = self.archive.set_group_info(
             &chat,
             Some(&group.subject),
@@ -180,7 +185,6 @@ impl Worker {
         let _ = self
             .archive
             .set_group_rights(&chat, group.info_locked, group.admin);
-        super::group_admin::add_member_aliases(&mut group.settings, &self.lid_to_pn);
         let _ = self.archive.set_group_settings(&chat, &group.settings);
         let _ = self.archive.set_group_description(&chat, "");
         let _ = self.archive.touch_activity(&chat, group.created_at);
@@ -232,9 +236,11 @@ pub(super) fn member_id(participant: &GroupParticipant, lids: &HashMap<String, S
 }
 
 /// The privacy ids WhatsApp names a phone number for in a group's members,
-/// as (privacy id, number). A member's number is otherwise only learned from
-/// their messages, and until then they show as WhatsApp's masked label.
-pub(super) fn known_numbers(participants: &[GroupParticipant]) -> Vec<(String, String)> {
+/// together with the number known when the request began.
+pub(super) fn known_numbers(
+    participants: &[GroupParticipant],
+    lids: &HashMap<String, String>,
+) -> Vec<(String, String, Option<String>)> {
     participants
         .iter()
         .filter_map(|participant| {
@@ -244,7 +250,12 @@ pub(super) fn known_numbers(participants: &[GroupParticipant]) -> Vec<(String, S
                 .as_ref()
                 .or(Some(&participant.jid))
                 .filter(|jid| jid.is_lid())?;
-            Some((lid.user_base().to_owned(), phone.user_base().to_owned()))
+            let lid = lid.user_base();
+            Some((
+                lid.to_owned(),
+                phone.user_base().to_owned(),
+                lids.get(lid).cloned(),
+            ))
         })
         .collect()
 }
@@ -336,10 +347,17 @@ mod tests {
         addressed_by_phone.lid = Some("200@lid".parse().unwrap());
         let hidden = GroupParticipant::new("300@lid".parse().unwrap());
         assert_eq!(
-            known_numbers(&[named, addressed_by_phone, hidden]),
+            known_numbers(
+                &[named, addressed_by_phone, hidden],
+                &[("200".into(), "1".into())].into()
+            ),
             [
-                ("100".to_owned(), "233201234542".to_owned()),
-                ("200".to_owned(), "393331234567".to_owned())
+                ("100".to_owned(), "233201234542".to_owned(), None),
+                (
+                    "200".to_owned(),
+                    "393331234567".to_owned(),
+                    Some("1".into())
+                )
             ]
         );
     }

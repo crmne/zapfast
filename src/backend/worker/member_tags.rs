@@ -263,6 +263,58 @@ mod tests {
         assert!(worker.group_info_queue.is_empty());
     }
 
+    #[tokio::test]
+    async fn a_late_group_snapshot_cannot_restore_a_members_previous_number() {
+        use crate::model::GroupSettings;
+        const GROUP: &str = "120363000000000012@g.us";
+        const OLD: &str = "1@s.whatsapp.net";
+        const NEW: &str = "2@s.whatsapp.net";
+        let (mut worker, _events, _commands, _wa) = super::super::receipt_tests::worker();
+        worker.archive.ensure_chat(GROUP, "Club").unwrap();
+        worker.learn_lid("9", "1");
+        let snapshot = |phone: &str, tag: &str| Command::GroupInfo {
+            chat: GROUP.into(),
+            name: Some("Club".into()),
+            description: String::new(),
+            description_generation: 0,
+            request_generation: 0,
+            participants: vec![phone.into()],
+            read_only: false,
+            ephemeral_expiration: None,
+            ephemeral_setting_timestamp: None,
+            leave_generation: 0,
+            info_locked: false,
+            admin: false,
+            subject_generation: 0,
+            settings: GroupSettings {
+                member_tags: Some([(phone.into(), tag.into())].into()),
+                member_tag_aliases: [("9@lid".into(), phone.into())].into(),
+                ..Default::default()
+            },
+            settings_generation: 0,
+        };
+        worker.handle_command(snapshot(OLD, "Coach")).await;
+        let late = snapshot(OLD, "Captain");
+        worker.learn_lid("9", "2");
+        // The fetch may also report the old number before its group snapshot.
+        worker
+            .handle_command(Command::LearnNumbers(vec![(
+                "9".into(),
+                "1".into(),
+                Some("1".into()),
+            )]))
+            .await;
+        assert_eq!(worker.lid_to_pn["9"], "2");
+        for (answer, tag) in [(late, "Captain"), (snapshot(NEW, "Keeper"), "Keeper")] {
+            worker.handle_command(answer).await;
+            let row = worker.archive.chat(GROUP).unwrap().unwrap();
+            assert_eq!(row.participants, [NEW]);
+            assert_eq!(row.member_tag("9@lid"), Some(tag));
+            assert_eq!(row.member_tag(NEW), Some(tag));
+            assert_eq!(row.member_tag(OLD), None);
+        }
+    }
+
     #[test]
     fn retrying_a_cached_tag_after_an_uncertain_send_requires_the_server() {
         const GROUP: &str = "120363000000000012@g.us";

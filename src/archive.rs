@@ -1166,20 +1166,33 @@ impl Archive {
         // Read the previous number before put_lid replaces it. A replay of
         // an older alias must not undo a later change of number.
         let old = self.reactor(lid)?;
-        let previous = (old != lid && old != phone).then_some(old.as_str());
+        let replacement = old != lid && old != phone;
         let aliases = self.member_lids(phone)?;
         let mut changed = false;
         for (id, json) in candidates {
             let Ok(mut settings) = serde_json::from_str::<GroupSettings>(&json) else {
                 continue;
             };
-            // Move the tag first, even when its id comes last in the lookup.
-            let mut updated = settings.rekey_member_tag(lid, phone, previous);
+            // Only number changes can move a phone-keyed roster entry.
+            let mut participants = if replacement && settings.member_tag_aliases.contains_key(lid) {
+                let roster: String = self.connection.query_row(
+                    "SELECT participants FROM chats WHERE id = ?1",
+                    [&id],
+                    |row| row.get(0),
+                )?;
+                serde_json::from_str(&roster).ok()
+            } else {
+                None
+            };
+            let mut updated = settings.rekey_member_tag(lid, phone, participants.as_mut());
             for alias in &aliases {
                 updated |= settings.rekey_member_tag(alias, phone, None);
             }
             if updated {
                 self.write_group_settings(&id, &settings)?;
+                if let Some(participants) = participants {
+                    self.set_participants(&id, &participants)?;
+                }
                 changed = true;
             }
         }
@@ -6770,6 +6783,51 @@ pub(crate) mod tests {
         let row = archive.chat(group).unwrap().unwrap();
         assert_eq!(row.member_tag("9@lid"), Some("Coach"));
         assert_eq!(row.member_tag(new), Some("Treasurer"));
+    }
+
+    #[test]
+    fn a_second_privacy_id_moves_the_current_tag_and_roster_together() {
+        let archive = Archive::in_memory().unwrap();
+        let group = "fixture@g.us";
+        let old = "1@s.whatsapp.net";
+        let other = "4@s.whatsapp.net";
+        archive.ensure_chat(group, "Club").unwrap();
+        archive.put_lid("8", "1").unwrap();
+        archive.put_lid("9", "1").unwrap();
+        archive
+            .set_participants(group, &[old.into(), other.into()])
+            .unwrap();
+        let settings = GroupSettings {
+            member_tags: Some(
+                [
+                    (old.into(), "Treasurer".into()),
+                    (other.into(), "Coach".into()),
+                ]
+                .into(),
+            ),
+            admins: vec![old.into()],
+            super_admins: vec![old.into()],
+            ..Default::default()
+        };
+        archive.set_group_settings(group, &settings).unwrap();
+
+        for (lid, number) in [("9", "2"), ("8", "3")] {
+            assert!(archive.put_lid(lid, number).unwrap());
+            assert!(!archive.put_lid(lid, number).unwrap());
+            let row = archive.chat(group).unwrap().unwrap();
+            let current = format!("{number}@s.whatsapp.net");
+            assert_eq!(row.participants, [current.as_str(), other]);
+            assert!(row.is_group_admin(&current));
+            assert!(row.is_group_creator(&current));
+            for id in ["8@lid", "9@lid", &row.participants[0]] {
+                assert_eq!(row.member_tag(id), Some("Treasurer"));
+            }
+            assert_eq!(row.member_tag(other), Some("Coach"));
+            assert_eq!(row.member_tag(old), None);
+        }
+        let row = archive.chat(group).unwrap().unwrap();
+        assert_eq!(row.member_tag("2@s.whatsapp.net"), None);
+        assert!(!archive.put_lid("9", "2").unwrap());
     }
 
     #[test]

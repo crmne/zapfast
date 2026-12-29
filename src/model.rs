@@ -391,6 +391,14 @@ pub struct GroupSettings {
     pub member_tag_aliases: BTreeMap<ChatId, ChatId>,
 }
 
+fn replace_member_id(ids: &mut Vec<ChatId>, old: &str, phone: &str) {
+    if ids.iter().any(|id| id == phone) {
+        ids.retain(|id| id != old);
+    } else if let Some(id) = ids.iter_mut().find(|id| *id == old) {
+        *id = phone.to_owned();
+    }
+}
+
 impl GroupSettings {
     pub(crate) fn member_id<'a>(&'a self, id: &'a str) -> &'a str {
         self.member_tag_aliases.get(id).map_or(id, String::as_str)
@@ -402,19 +410,25 @@ impl GroupSettings {
         &mut self,
         lid: &str,
         phone: &str,
-        previous: Option<&str>,
+        replacement_roster: Option<&mut Vec<ChatId>>,
     ) -> bool {
         let Some(tags) = &mut self.member_tags else {
             return false;
         };
-        // A number change can arrive after the tag moved off the privacy id.
-        // An existing tag on the destination already belongs to that number.
-        let previous = previous.filter(|old| {
-            self.member_tag_aliases.get(lid).map(String::as_str) == Some(*old)
-                && !tags.contains_key(phone)
-                && !tags.contains_key(lid)
-        });
-        let source = previous.unwrap_or(lid);
+        // Several privacy ids may have followed an earlier number change.
+        // Only a genuine replacement may move the current owner's details.
+        let previous = self
+            .member_tag_aliases
+            .get(lid)
+            .filter(|old| {
+                replacement_roster.is_some()
+                    && *old != phone
+                    && tags.contains_key(*old)
+                    && !tags.contains_key(phone)
+                    && !tags.contains_key(lid)
+            })
+            .cloned();
+        let source = previous.as_deref().unwrap_or(lid);
         if let Some(tag) = tags.remove(source) {
             tags.entry(phone.to_owned()).or_insert(tag);
         } else if !tags.contains_key(phone)
@@ -425,9 +439,14 @@ impl GroupSettings {
         {
             return false;
         }
+        if let (Some(old), Some(roster)) = (&previous, replacement_roster) {
+            for ids in [roster, &mut self.admins, &mut self.super_admins] {
+                replace_member_id(ids, old, phone);
+            }
+        }
         self.member_tag_aliases.remove(phone);
         for target in self.member_tag_aliases.values_mut() {
-            if target == lid || previous == Some(target.as_str()) {
+            if target == lid || previous.as_ref() == Some(target) {
                 *target = phone.to_owned();
             }
         }
