@@ -11065,6 +11065,14 @@ impl App {
                 path,
                 fraction,
             } => {
+                // A locked chat stays silent while its folder is closed, even
+                // from a preview opened before it locked.
+                if !self
+                    .chat(&chat)
+                    .is_some_and(|known| !known.locked || self.locked_folder_open())
+                {
+                    return;
+                }
                 // One sound at a time, and the clip the reader picked wins
                 // over one a run is still fetching.
                 self.video.stop();
@@ -27871,6 +27879,25 @@ mod tests {
         );
         assert_eq!(app.player.decoding_start(), Some(0.5));
         assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
+    }
+
+    #[test]
+    fn seeking_a_locked_chats_clip_is_rejected() {
+        let (mut app, ada, _) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.chat_mut(ada).unwrap().locked = true;
+        app.open_chat = None;
+        app.apply(
+            Action::SeekVoice {
+                chat: ada.into(),
+                message: "first".into(),
+                path: "missing-first.ogg".into(),
+                fraction: 0.5,
+            },
+            &ctx,
+        );
+        assert_eq!(app.player.decoding_start(), None);
+        assert!(app.voice_clip_chat.is_none());
     }
 
     #[test]
