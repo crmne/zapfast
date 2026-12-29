@@ -3201,7 +3201,7 @@ msgstr "{count} atualizações"
 #: src/ui/updates.rs:218
 #, rust-format
 msgid "{count} new"
-msgstr "{count} novas"
+msgstr "Não vistas: {count}"
 
 #: src/ui/updates.rs:352
 msgid "Click a person to see their status. Updates disappear after 24 hours."
