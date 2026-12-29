@@ -1021,6 +1021,16 @@ impl Settings {
     }
 }
 
+/// A chat's own local wallpaper, independent of the account default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatWallpaper {
+    pub light: WallpaperColor,
+    pub dark: WallpaperColor,
+    pub doodles: bool,
+    pub image: Option<std::path::PathBuf>,
+}
+
 /// Preferences that belong to one WhatsApp account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1036,6 +1046,9 @@ pub struct AccountSettings {
     pub save_contacts_to_phone: bool,
     /// This account's copy of the chosen chat wallpaper image.
     pub wallpaper_image: Option<std::path::PathBuf>,
+    /// Local overrides, keyed by chat within this account only.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub chat_wallpapers: std::collections::HashMap<String, ChatWallpaper>,
     /// Whether this account's phone is asked for older history in the
     /// background. Off by default: it asks the phone for history nobody
     /// scrolled to, so an account that has never turned it on does not.
@@ -1120,6 +1133,7 @@ impl Default for AccountSettings {
             limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: true,
             wallpaper_image: None,
+            chat_wallpapers: Default::default(),
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
@@ -1141,6 +1155,7 @@ impl AccountSettings {
             limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: settings.save_contacts_to_phone,
             wallpaper_image: settings.wallpaper_image.clone(),
+            chat_wallpapers: Default::default(),
             history_prefetch: false,
             list_filter: None,
             call_filter: None,

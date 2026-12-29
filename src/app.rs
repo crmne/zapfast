@@ -661,6 +661,7 @@ pub struct App {
     zoom_applied: bool,
     /// The wallpaper image named in the settings, decoded off this thread.
     pub wallpaper_image: crate::wallpaper::CustomImage,
+    pub(crate) chat_wallpaper_editor: Option<(ChatId, Page)>,
 
     /// A sent message moves its chat up, so the chat list goes to the top,
     /// if it is near the top already (the list decides, from its offset).
@@ -2010,6 +2011,7 @@ impl App {
             reveal_theme_changes: !cfg!(test),
             zoom_applied: false,
             wallpaper_image: crate::wallpaper::CustomImage::default(),
+            chat_wallpaper_editor: None,
             scroll_chats_to_top: false,
             stale_images: Vec::new(),
             pictures_checked: Instant::now(),
@@ -2571,6 +2573,7 @@ impl App {
 
     /// Drops App-owned pointers into the previous account's chats and media.
     fn clear_account_ui(&mut self) {
+        self.chat_wallpaper_editor = None;
         self.invalidate_composer_undo();
         self.picture_reopen = None;
         self.gif_request = self.gif_request.wrapping_add(1);
@@ -2821,25 +2824,79 @@ impl App {
         }
     }
 
+    fn wallpaper_chat(&self) -> Option<&str> {
+        match self.page {
+            Page::Wallpaper => self
+                .chat_wallpaper_editor
+                .as_ref()
+                .map(|(chat, _)| chat.as_str()),
+            Page::Chats | Page::Calls | Page::Communities => self.open_chat.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn chat_wallpaper(&self) -> Option<&crate::settings::ChatWallpaper> {
+        self.account()
+            .settings
+            .chat_wallpapers
+            .get(self.wallpaper_chat()?)
+    }
+
+    pub(crate) fn wallpaper_color(&self) -> crate::settings::WallpaperColor {
+        self.chat_wallpaper().map_or_else(
+            || self.settings.wallpaper_color_for(self.palette.dark),
+            |wallpaper| {
+                if self.palette.dark {
+                    wallpaper.dark
+                } else {
+                    wallpaper.light
+                }
+            },
+        )
+    }
+
+    pub(crate) fn wallpaper_doodles(&self) -> bool {
+        self.chat_wallpaper()
+            .map_or(self.settings.show_wallpaper, |wallpaper| wallpaper.doodles)
+    }
+
+    pub(crate) fn wallpaper_path(&self) -> Option<&std::path::Path> {
+        match self.chat_wallpaper() {
+            Some(wallpaper) => wallpaper.image.as_deref(),
+            None => self.account().settings.wallpaper_image.as_deref(),
+        }
+    }
+
+    fn chat_wallpaper_mut(&mut self, chat: ChatId) -> &mut crate::settings::ChatWallpaper {
+        let inherited = crate::settings::ChatWallpaper {
+            light: self.settings.wallpaper_color,
+            dark: self.settings.dark_wallpaper_color,
+            doodles: self.settings.show_wallpaper,
+            image: None,
+        };
+        self.account_mut().mark_settings_dirty();
+        self.account_mut()
+            .settings
+            .chat_wallpapers
+            .entry(chat)
+            .or_insert(inherited)
+    }
+
     /// What the conversation shows behind its bubbles, for the chat and the
     /// wallpaper preview alike.
     pub fn wallpaper(&self) -> crate::wallpaper::Look {
-        let mut color = self.settings.wallpaper_background(&self.palette);
+        let mut color = self.wallpaper_color().color32(&self.palette);
         if self.palette.vibrant() {
             color = self.palette.vibrant_chat(color);
         }
         crate::wallpaper::Look {
             color,
             // Messages draws its conversations on a plain background.
-            doodles: self.settings.show_wallpaper
+            doodles: self.wallpaper_doodles()
                 && self.palette.bubbles != crate::theme::BubbleStyle::Messages,
             image: self
-                .account()
-                .settings
-                .wallpaper_image
-                .is_some()
-                .then(|| self.wallpaper_image.ready())
-                .flatten(),
+                .wallpaper_path()
+                .and_then(|path| self.wallpaper_image.ready_for(path)),
         }
     }
 
@@ -3667,6 +3724,13 @@ impl App {
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
         self.leave_chat(id);
+        self.account_mut().chat_wallpaper_picking.remove(id);
+        if let Some(wallpaper) = self.account_mut().settings.chat_wallpapers.remove(id) {
+            self.account_mut().mark_settings_dirty();
+            if let Some(path) = wallpaper.image {
+                self.backend.send(Command::RemoveChatWallpaperImage(path));
+            }
+        }
         self.forward_titles.borrow_mut().clear();
         self.clear_chat_notifications(id);
         self.chats.retain(|chat| chat.id != id);
@@ -3712,6 +3776,14 @@ impl App {
                 self.open_chat = None;
             }
             return;
+        }
+        if self
+            .chat_wallpaper_editor
+            .as_ref()
+            .is_some_and(|(chat, _)| chat == id)
+        {
+            self.chat_wallpaper_editor = None;
+            self.page = Page::Chats;
         }
         if self.info.as_ref().is_some_and(|info| info.chat == id) {
             self.close_info();
@@ -6252,6 +6324,31 @@ impl App {
                 let message = crate::i18n::gettext(self.locale, "Could not use this image");
                 self.toast_error(format!("{message}: {error}"));
             }
+            Event::ChatWallpaperImagePicked {
+                chat,
+                token,
+                result,
+            } => {
+                let pending = self.account().chat_wallpaper_picking.get(&chat) == Some(&token);
+                if pending {
+                    self.account_mut().chat_wallpaper_picking.remove(&chat);
+                }
+                match result {
+                    Ok(Some(path)) if pending => {
+                        let old = self.chat_wallpaper_mut(chat).image.replace(path);
+                        if let Some(old) = old {
+                            self.backend.send(Command::RemoveChatWallpaperImage(old));
+                        }
+                    }
+                    Ok(Some(path)) => self.backend.send(Command::RemoveChatWallpaperImage(path)),
+                    Ok(None) => {}
+                    Err(error) if pending && live => {
+                        let message = crate::i18n::gettext(self.locale, "Could not use this image");
+                        self.toast_error(format!("{message}: {error}"));
+                    }
+                    Err(_) => {}
+                }
+            }
             Event::NotificationSoundPicked { mention, result } => match result {
                 // The sounds are the app's, not one account's: a pick whose
                 // account left the screen meanwhile still applies.
@@ -6897,6 +6994,17 @@ impl App {
                 self.selected_community = None;
                 self.communities_loading = false;
                 self.joining_subgroups.clear();
+                self.account_mut().chat_wallpaper_picking.clear();
+                for wallpaper in
+                    std::mem::take(&mut self.account_mut().settings.chat_wallpapers).into_values()
+                {
+                    if let Some(path) = wallpaper.image {
+                        self.backend.send(Command::RemoveChatWallpaperImage(path));
+                    }
+                }
+                if !self.events_hidden {
+                    self.chat_wallpaper_editor = None;
+                }
                 self.account_mut().settings.pinned_communities.clear();
                 self.account_mut().settings.collapsed_communities.clear();
                 self.account_mut().mark_settings_dirty();
@@ -8313,6 +8421,9 @@ impl App {
 
     /// Opens an eligible chat, parking the previous draft and restoring this chat's composer.
     fn open_chat(&mut self, id: ChatId) {
+        if self.chat_wallpaper_editor.take().is_some() {
+            self.page = Page::Chats;
+        }
         // Community parent containers are browsed in Communities, not opened as conversations.
         if self
             .chat(&id)
@@ -9672,6 +9783,7 @@ impl App {
                 }
             }
             Action::Open(page) => {
+                self.chat_wallpaper_editor = None;
                 let opens_chats = page == Page::Chats;
                 // Privacy can change on the phone at any time, and nothing
                 // announces it: read it again whenever Settings opens.
@@ -12386,20 +12498,84 @@ impl App {
                     self.apply_theme(ctx);
                 }
             }
-            Action::SetWallpaperColor(color) => {
-                if self.palette.dark {
-                    self.settings.dark_wallpaper_color = color;
-                } else {
-                    self.settings.wallpaper_color = color;
+            Action::OpenChatWallpaper(chat) => {
+                if self.chat(&chat).is_some() {
+                    let previous = self.page.clone();
+                    self.close_info();
+                    self.chat_wallpaper_editor = Some((chat, previous));
+                    self.page = Page::Wallpaper;
                 }
-                self.mark_settings_dirty();
+            }
+            Action::CloseWallpaper => {
+                let page = self
+                    .chat_wallpaper_editor
+                    .take()
+                    .map_or(Page::Settings, |(_, page)| page);
+                self.apply(Action::Open(page), ctx);
+            }
+            Action::ResetChatWallpaper => {
+                if let Some((chat, _)) = self.chat_wallpaper_editor.clone()
+                    && !self.account().chat_wallpaper_picking.contains_key(&chat)
+                    && let Some(wallpaper) =
+                        self.account_mut().settings.chat_wallpapers.remove(&chat)
+                {
+                    self.account_mut().mark_settings_dirty();
+                    if let Some(path) = wallpaper.image {
+                        self.backend.send(Command::RemoveChatWallpaperImage(path));
+                    }
+                    crate::wallpaper::forget_image(ctx);
+                }
+            }
+            Action::SetWallpaperColor(color) => {
+                if let Some((chat, _)) = self.chat_wallpaper_editor.clone() {
+                    let dark = self.palette.dark;
+                    let wallpaper = self.chat_wallpaper_mut(chat);
+                    if dark {
+                        wallpaper.dark = color;
+                    } else {
+                        wallpaper.light = color;
+                    }
+                } else {
+                    if self.palette.dark {
+                        self.settings.dark_wallpaper_color = color;
+                    } else {
+                        self.settings.wallpaper_color = color;
+                    }
+                    self.mark_settings_dirty();
+                }
             }
             Action::SetWallpaperDoodles(show) => {
-                self.settings.show_wallpaper = show;
-                self.mark_settings_dirty();
+                if let Some((chat, _)) = self.chat_wallpaper_editor.clone() {
+                    self.chat_wallpaper_mut(chat).doodles = show;
+                } else {
+                    self.settings.show_wallpaper = show;
+                    self.mark_settings_dirty();
+                }
             }
-            Action::PickWallpaperImage => self.backend.send(Command::PickWallpaperImage),
+            Action::PickWallpaperImage => {
+                if let Some((chat, _)) = self.chat_wallpaper_editor.clone() {
+                    if !self.account().chat_wallpaper_picking.contains_key(&chat) {
+                        let account = self.account_mut();
+                        account.chat_wallpaper_sequence += 1;
+                        let token = account.chat_wallpaper_sequence;
+                        account.chat_wallpaper_picking.insert(chat.clone(), token);
+                        self.backend
+                            .send(Command::PickChatWallpaperImage { chat, token });
+                    }
+                } else {
+                    self.backend.send(Command::PickWallpaperImage);
+                }
+            }
             Action::RemoveWallpaperImage => {
+                if let Some((chat, _)) = self.chat_wallpaper_editor.clone() {
+                    if !self.account().chat_wallpaper_picking.contains_key(&chat) {
+                        if let Some(path) = self.chat_wallpaper_mut(chat).image.take() {
+                            self.backend.send(Command::RemoveChatWallpaperImage(path));
+                        }
+                        crate::wallpaper::forget_image(ctx);
+                    }
+                    return;
+                }
                 if self.account_mut().settings.wallpaper_image.take().is_some() {
                     self.account_mut().mark_settings_dirty();
                 }
@@ -13358,8 +13534,6 @@ impl App {
         self.actions.extend(crate::macos::drain(self.window_hidden));
         self.handle_control_commands();
         self.poll_custom_themes();
-        let wallpaper = self.account().settings.wallpaper_image.clone();
-        self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         self.handle_notification_opens();
         // Before this frame's pages: a reader who moved on ends the wait.
         self.end_pending_follow(ctx);
@@ -13372,6 +13546,16 @@ impl App {
         self.tick_audio(ctx);
         self.tick_video(ctx);
         self.apply_actions(ctx);
+        // Resolve after applying account and chat changes, before drawing.
+        let wallpaper = self.wallpaper_path().map(std::path::Path::to_path_buf);
+        self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
+        if wallpaper
+            .as_deref()
+            .and_then(|path| self.wallpaper_image.ready_for(path))
+            .is_none()
+        {
+            crate::wallpaper::forget_image(ctx);
+        }
         let focused_now = !self.window_hidden
             && !self.app_lock.is_locked()
             && (self.window_focused || ctx.input(|input| input.viewport().focused) == Some(true));
@@ -21402,6 +21586,70 @@ mod tests {
             SidebarDisplayMode::Expanded,
             "and brings the full list back"
         );
+    }
+
+    #[test]
+    fn chat_wallpaper_isolated_and_round_trips_through_account_settings() {
+        use crate::settings::WallpaperColor;
+        let directory = tempfile::tempdir().unwrap();
+        let chat = "15550007777@s.whatsapp.net";
+        let other = "15550008888@s.whatsapp.net";
+        let (mut app, _) = two_accounts_on_settings(directory.path(), chat);
+        let ctx = egui::Context::default();
+        app.palette.dark = false;
+        app.page = Page::Chats;
+        app.settings.wallpaper_color = WallpaperColor::Theme;
+        app.chats.push(Chat::new(other.into(), "Other".into()));
+        app.apply(Action::OpenChatWallpaper(chat.into()), &ctx);
+        app.apply(Action::SetWallpaperColor(WallpaperColor::Cruise), &ctx);
+        app.apply(Action::SetWallpaperDoodles(false), &ctx);
+        assert_eq!(app.wallpaper_color(), WallpaperColor::Cruise);
+        assert!(!app.wallpaper_doodles());
+        let saved = serde_json::to_string(&app.account().settings).unwrap();
+        let settings: crate::settings::AccountSettings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            settings.chat_wallpapers,
+            app.account().settings.chat_wallpapers
+        );
+        app.apply(Action::CloseWallpaper, &ctx);
+        assert_eq!(app.page, Page::Chats);
+        app.open_chat = Some(other.into());
+        assert_eq!(app.wallpaper_color(), WallpaperColor::Theme);
+        app.active = 1;
+        app.open_chat = Some(chat.into());
+        assert_eq!(app.wallpaper_color(), WallpaperColor::Theme);
+        app.active = 0;
+        app.open_chat = Some(chat.into());
+        assert_eq!(app.wallpaper_color(), WallpaperColor::Cruise);
+        app.apply(Action::OpenChatWallpaper(chat.into()), &ctx);
+        app.apply(Action::ResetChatWallpaper, &ctx);
+        assert_eq!(app.wallpaper_color(), WallpaperColor::Theme);
+        assert!(app.account().settings.chat_wallpapers.is_empty());
+    }
+
+    #[test]
+    fn chat_wallpaper_pick_completes_on_its_own_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let chat = "15550007777@s.whatsapp.net";
+        let (mut app, events) = two_accounts_on_settings(directory.path(), chat);
+        let path = directory.path().join("synthetic.png");
+        app.accounts[1]
+            .chat_wallpaper_picking
+            .insert(chat.into(), 7);
+        events
+            .send(Event::ChatWallpaperImagePicked {
+                chat: chat.into(),
+                token: 7,
+                result: Ok(Some(path.clone())),
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(app.accounts[0].settings.chat_wallpapers.is_empty());
+        assert_eq!(
+            app.accounts[1].settings.chat_wallpapers[chat].image,
+            Some(path)
+        );
+        assert!(!app.accounts[1].chat_wallpaper_picking.contains_key(chat));
     }
 
     #[test]

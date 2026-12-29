@@ -4651,6 +4651,9 @@ pub enum Action {
     SetCustomTitlebar(bool),
     SetInterfaceLanguage(Option<crate::i18n::Locale>),
     SetCustomTheme(String),
+    OpenChatWallpaper(ChatId),
+    CloseWallpaper,
+    ResetChatWallpaper,
     SetWallpaperColor(crate::settings::WallpaperColor),
     SetWallpaperDoodles(bool),
     /// Asks for an image to use as the chat wallpaper.

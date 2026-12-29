@@ -1033,6 +1033,11 @@ between the chat list, Settings, and the wallpaper picker. Forward repeats a
 step until you visit something new. The buttons do nothing while a dialog,
 menu, or other overlay is open; close it first, with Escape or its own button.
 
+For a conversation's own background, open its information panel and choose
+**Wallpaper**. The picker offers the same image, colour and doodle choices
+as Settings. **Use default wallpaper** restores the account wallpaper.
+Each override is local to this account on this computer, not sent to WhatsApp.
+
 Sending while reading older messages keeps your place. Use the
 newest-message button or `End` to return to the latest message when you are
 ready. After you send, the chat moves to the top of the chat list, and the list

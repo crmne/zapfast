@@ -845,6 +845,12 @@ pub enum Command {
     PickWallpaperImage,
     /// Deletes the copied wallpaper image.
     RemoveWallpaperImage,
+    /// Picks an image into a private, unique directory for a chat wallpaper.
+    PickChatWallpaperImage {
+        chat: ChatId,
+        token: u64,
+    },
+    RemoveChatWallpaperImage(std::path::PathBuf),
     /// Changes our display name and About text; `None` keeps the current one.
     SetProfile {
         name: Option<String>,
@@ -1856,6 +1862,11 @@ pub enum Event {
     DownloadFolderPicked(std::path::PathBuf),
     /// The copy of a chosen wallpaper image, or why it could not be used.
     WallpaperImagePicked(Result<std::path::PathBuf, String>),
+    ChatWallpaperImagePicked {
+        chat: ChatId,
+        token: u64,
+        result: Result<Option<std::path::PathBuf>, String>,
+    },
     /// ZapFast's copy of an audio file chosen as a notification sound, or why
     /// it could not be used.
     NotificationSoundPicked {
