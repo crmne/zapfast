@@ -35,9 +35,10 @@ revoked sources, invalid indices, and read-only conversations cannot produce
 an interactive response. In-flight sends prevent repeated clicks until the
 ordinary send result arrives; a failure permits another attempt.
 
-The version-4 derived-content backfill upgrades existing cards and legacy
-placeholders without relinking, preserving local image paths (including each carousel card), edits, reactions,
-read state, and original protobuf. No schema migration is required.
+The version-5 derived-content backfill upgrades existing cards and legacy
+placeholders without relinking, preserving local image and document paths
+(including each carousel card's image), edits, reactions, read state, and
+original protobuf. No schema migration is required.
 
 ## Verification
 
@@ -79,6 +80,11 @@ Carousel images use the existing whatsapp-rust media downloader and retry path,
 with the original message id and an explicit card index. Opening an image uses
 the usual local file handler. Calls and carousel reply envelopes have not been
 implemented merely because fields exist in the protobuf.
+
+Interactive headers, legacy button headers, and hydrated template titles also
+show document messages, including PDFs. They use the standalone document
+filename and download/open behavior, with the parent message id and no card
+index. Carousel documents and embedded videos remain phone-only.
 
 ## Synthetic interface examples
 

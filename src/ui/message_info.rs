@@ -1,12 +1,13 @@
 //! "Message info": who has received, read, or played one of our messages.
 
-use egui::{Align, Frame, Layout, Margin, Sense, vec2};
+use egui::{Align, Frame, Margin, Sense, vec2};
 use fastframe_ui::MessageStatus;
 
 use super::widgets;
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::i18n::{gettext, ngettext};
-use crate::model::{Action, Delivery, Message, MessageReceipts, Recipient};
+use crate::model::{Action, Content, Delivery, Message, MessageReceipts, Recipient};
 use crate::theme::{self, Icon, Palette};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
@@ -19,7 +20,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
             theme::semibold(18.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             if theme::icon_button(
                 ui,
                 Icon::X,
@@ -79,7 +80,17 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
         crate::model::ChatKind::from_id(chat),
         app.account_receipts_off,
     );
-    preview(ui, &palette, app.locale, message, delivery);
+    let summary = message.content.summary_in(app.locale);
+    // Only text and captions carry mentions and formatting: a file's name is
+    // shown as it is.
+    let text = match &message.content {
+        Content::Text { .. }
+        | Content::Interactive { .. }
+        | Content::Image { .. }
+        | Content::Video { .. } => crate::markup::plain(&summary, &app.mention_list(message)),
+        _ => summary,
+    };
+    preview(ui, &palette, message, &text, delivery);
     if crate::model::ChatKind::from_id(chat) != crate::model::ChatKind::Group {
         direct(app, ui, message);
         return;
@@ -100,27 +111,29 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
     group(app, ui, &receipts);
 }
 
-/// The message as its bubble shows it, shortened to a few lines.
+/// The message as its bubble shows it, with `text` (its summary, mentions
+/// named) shortened to a few lines.
 fn preview(
     ui: &mut egui::Ui,
     palette: &Palette,
-    locale: crate::i18n::Locale,
     message: &Message,
+    text: &str,
     delivery: Delivery,
 ) {
     let text = widgets::line(
         ui,
-        &message.content.summary_in(locale),
+        text,
         theme::regular(14.0),
         palette.text,
         (ui.available_width() * 0.85 - 24.0).max(1.0),
         4,
     );
-    // Our bubbles sit on the right, as wide as their text.
+    // Our bubbles sit at the end, as wide as their text: the right, or the
+    // left when the interface is mirrored, as in the chat.
     let width = text.size().x.max(90.0);
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 0.0),
-        Layout::right_to_left(Align::Min),
+        super::mirror::from_end(ui, Align::Min),
         |ui| {
             // Room for the tail, which reaches out past the bubble's side.
             ui.add_space(widgets::TAIL_WIDTH);
@@ -142,7 +155,7 @@ fn bubble(
     let shown = Frame::new()
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
-            let clock = ui.painter().layout_no_wrap(
+            let clock = ui.painter().bidi_layout_no_wrap(
                 crate::util::clock(message.timestamp),
                 theme::regular(11.5),
                 palette.secondary,
@@ -170,7 +183,11 @@ fn bubble(
             palette,
             shown.response.rect,
             palette.bubble_out,
-            Some(widgets::Side::Right),
+            Some(if super::mirror::rtl(ui.ctx()) {
+                widgets::Side::Left
+            } else {
+                widgets::Side::Right
+            }),
             ui.ctx().pixels_per_point(),
             ui.clip_rect().y_range(),
         ),
@@ -222,7 +239,7 @@ fn direct(app: &App, ui: &mut egui::Ui, message: &Message) {
                 MessageStatus::Delivered,
                 color,
             );
-            ui.vertical(|ui| {
+            super::mirror::vertical(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 theme::text(ui, label, theme::medium(14.0), palette.text);
                 let when = match (reached, known_time(at)) {
@@ -337,7 +354,7 @@ fn section(
         let picture = app.avatar(&recipient.id);
         ui.horizontal(|ui| {
             widgets::avatar(ui, &palette, &name, &recipient.id, 34.0, picture.as_deref());
-            ui.vertical(|ui| {
+            super::mirror::vertical(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 widgets::rich_text(ui, &name, theme::regular(14.0), palette.text);
                 if let Some(at) = known_time(at(recipient)) {

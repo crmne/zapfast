@@ -452,7 +452,7 @@ mod tests {
         let far_end = FarEnd::new();
         let mut tap = far_end.tap();
         tap.configure(rate, 2);
-        let speaker = super::super::Layout { rate, channels: 2 };
+        let mut speaker = super::super::Playback::new(super::super::Layout { rate, channels: 2 });
         let mut canceller = Canceller::new(far_end.clone(), None, stages);
         let mut out = Vec::with_capacity(mic.len());
         for (far, mic) in far
@@ -558,10 +558,10 @@ mod tests {
         drop(first);
         let far = speech(12.0, 7, 120.0);
         let mic = room(&far, 960);
-        let speaker = super::super::Layout {
+        let mut speaker = super::super::Playback::new(super::super::Layout {
             rate: 48_000,
             channels: 2,
-        };
+        });
         let mut out = Vec::with_capacity(mic.len());
         for (far, mic) in far
             .as_chunks::<CHUNK>()
@@ -600,10 +600,10 @@ mod tests {
         let far_end = FarEnd::new();
         let mut tap = far_end.tap();
         tap.configure(44_100, 2);
-        let speaker = super::super::Layout {
+        let mut speaker = super::super::Playback::new(super::super::Layout {
             rate: 44_100,
             channels: 2,
-        };
+        });
         let mut canceller = Canceller::new(far_end.clone(), None, Stages::All);
         canceller.dump =
             Some(super::super::dump::AudioDump::create(folder.path()).expect("a dump"));
@@ -940,20 +940,23 @@ mod tests {
     #[test]
     fn the_speaker_reference_comes_back_at_the_engine_rate_exactly() {
         // 48 kHz is three times the engine's rate, so the speaker's interpolation up and the tap's
-        // down hand back the engine's own samples.
+        // down hand back the engine's own samples, one sample late.
         let mut down = Downsampler::new(48_000);
         let frame: Vec<i16> = (0..960).map(|i| ((i * 37) % 2000) as i16 - 1000).collect();
-        let speaker = super::super::Layout {
+        let mut speaker = super::super::Playback::new(super::super::Layout {
             rate: 48_000,
             channels: 1,
-        };
+        });
         let played = speaker.convert(&frame);
         let mut back = Vec::new();
         for sample in played {
             down.push(sample, |s| back.push(s));
         }
+        // The speaker plays one engine sample late, so the frame interpolates on from the one
+        // before it rather than starting on a step: here, from silence.
         assert_eq!(back.len(), 960);
-        for (got, want) in back.iter().zip(&frame) {
+        assert_eq!(back[0], 0.0);
+        for (got, want) in back[1..].iter().zip(&frame) {
             assert!((got - f32::from(*want) / f32::from(i16::MAX)).abs() < 1e-6);
         }
     }

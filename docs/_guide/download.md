@@ -62,6 +62,11 @@ newer. The Microsoft Basic Display Adapter, some virtual machines and some
 remote desktop sessions offer none, and Windows then shows a message instead
 of starting {{ app }}. Install the driver from the maker of your graphics chip.
 
+{{ app }} 0.22.1 and older also need Microsoft's
+[Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+If Windows reports that `VCRUNTIME140.dll` or `MSVCP140.dll` is missing,
+install the one for your PC's processor (x64 or ARM64), or update {{ app }}.
+
 ## If the installer doesn't work
 
 These install one release by hand. Most don't update with your system:
@@ -101,7 +106,14 @@ sudo apt install ~/Downloads/{{ name }}_{{ v }}_amd64.deb   # or _arm64.deb
 
 ```sh
 sudo dnf install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm      # or .aarch64.rpm
-sudo zypper install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm   # on openSUSE
+```
+
+On openSUSE, add the key that signs the packages first, or zypper refuses the
+file:
+
+```sh
+sudo rpm --import https://pkgs.plenty.is/rpm/plenty.asc
+sudo zypper install ~/Downloads/{{ name }}-{{ v }}-1.x86_64.rpm   # or .aarch64.rpm
 ```
 
 ### Arch Linux
@@ -143,7 +155,10 @@ attach through the system's file picker. {{ app }} is not on Flathub yet.
 
 Make it executable and run it. It needs FUSE; without FUSE, start it with
 `--appimage-extract-and-run`. It does not update itself: download the new
-file when {{ app }} says a release is out.
+file when {{ app }} says a release is out, or use a tool such as
+[AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate), which
+downloads only what changed. That works for releases after 0.22.2; replace an
+older file by hand once.
 
 ### Other distributions
 
@@ -200,6 +215,12 @@ every activation, so the window size, recent emoji, and lock verifiers the app
 keeps there are left alone. A declared key that is changed in the app is reset
 on the next activation. Per-account preferences such as read receipts and
 notifications live in each account's own file and cannot be declared here.
+Each linked number keeps its own theme: a declared `theme` or `custom_theme`
+that differs from the one {{ app }} last saved becomes the theme of the number
+on screen when {{ app }} next starts. A local
+palette wins over `theme`, so declare a built-in theme together with
+`custom_theme = null;`, and `theme = "system";` together with
+`messages_theme = false;` so a saved Messages choice does not come back.
 Restart {{ app }} after activating: it reads the file at start, and its next
 save writes back the values it already had.
 

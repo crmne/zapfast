@@ -1,5 +1,6 @@
 //! Export confirmation and account-local progress, using the normal dialog controls.
 use crate::app::App;
+use crate::bidi::ResponseExt as _;
 use crate::i18n::gettext;
 use crate::model::{Action, Dialog};
 use crate::theme;
@@ -15,24 +16,33 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, mut include_med
         palette.text,
     );
     if let Some(chat) = app.chat(chat) {
-        ui.label(app.chat_title(chat));
+        crate::bidi::label(ui, app.chat_title(chat));
     }
-    ui.label(gettext(locale, "Save all messages stored on this computer. Missing history and attachments will not be downloaded."));
-    ui.label(gettext(
-        locale,
-        "Exported files are not encrypted. Locked chats cannot be exported.",
-    ));
+    crate::bidi::label(
+        ui,
+        gettext(
+            locale,
+            "Save all messages stored on this computer. Missing history and attachments will not be downloaded.",
+        ),
+    );
+    crate::bidi::label(
+        ui,
+        gettext(
+            locale,
+            "Exported files are not encrypted. Locked chats cannot be exported.",
+        ),
+    );
     ui.add_space(8.0);
     let busy = app.chat_export.is_some();
-    if ui
-        .add_enabled(
+    let include = gettext(locale, "Include downloaded attachments (ZIP)");
+    if super::mirror::in_place(ui, |ui| {
+        ui.add_enabled(
             !busy,
-            egui::Checkbox::new(
-                &mut include_media,
-                gettext(locale, "Include downloaded attachments (ZIP)"),
-            ),
+            egui::Checkbox::new(&mut include_media, crate::bidi::atom(&*include)),
         )
-        .changed()
+    })
+    .bidi_name(&include)
+    .changed()
     {
         app.actions.push(Action::ShowDialog(Dialog::ExportChat {
             chat: chat.into(),
@@ -42,9 +52,10 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, mut include_med
     if let Some((_, counts)) = app.chat_export {
         ui.horizontal(|ui| {
             theme::spinner(ui, 16.0, palette.accent);
-            ui.label(gettext(locale, "Exporting…"));
+            crate::bidi::label(ui, gettext(locale, "Exporting…"));
         });
-        ui.label(
+        crate::bidi::label(
+            ui,
             gettext(
                 locale,
                 "{messages} messages, {files} attachments; {missing} unavailable",

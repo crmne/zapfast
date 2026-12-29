@@ -33,11 +33,13 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Whether `name` is called in `code`: the name on its own, then `(`.
 fn calls(code: &str, name: &str) -> bool {
     code.match_indices(name).any(|(at, _)| {
-        let own = code[..at]
+        let before = &code[..at];
+        let own = before
             .chars()
             .next_back()
             .is_none_or(|last| !(last.is_alphanumeric() || last == '_'));
-        own && code[at + name.len()..].starts_with('(')
+        let declaration = before.split_whitespace().next_back() == Some("fn");
+        own && !declaration && code[at + name.len()..].starts_with('(')
     })
 }
 
@@ -56,9 +58,15 @@ fn translates(source: &str) -> bool {
             name.trim_start().starts_with('{').then_some(&source[..at])
         })
         .unwrap_or(source);
-    ["gettext", "pgettext", "ngettext", "translated"]
-        .iter()
-        .any(|name| calls(shipped, name))
+    [
+        "gettext",
+        "pgettext",
+        "ngettext",
+        "translated",
+        "pgettext_with_fallback",
+    ]
+    .iter()
+    .any(|name| calls(shipped, name))
 }
 
 #[test]
@@ -72,6 +80,12 @@ fn the_shipped_code_ends_at_a_test_module_and_not_before_it() {
         "a test-only module declared in a file of its own ends nothing"
     );
     assert!(translates(&format!("{asking}{tests}")));
+    assert!(translates(
+        "fn f() { pgettext_with_fallback(locale, \"message status\", \"Unread\"); }"
+    ));
+    assert!(!translates(
+        "pub(crate) fn pgettext_with_fallback(locale: Locale) {}"
+    ));
     assert!(
         !translates(tests),
         "tests may translate without a catalog seeing it"
