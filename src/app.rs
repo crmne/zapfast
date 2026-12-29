@@ -24,7 +24,9 @@ use crate::settings::{AccountRoster, NotificationSound, Settings, ThemeChoice};
 use crate::single_instance::{ControlCommand, Guard};
 use crate::theme::{self, Palette};
 
-static PENDING_CUSTOM_FONT: std::sync::OnceLock<std::sync::Mutex<Option<(String, Vec<u8>)>>> =
+type PendingCustomFont = Option<(String, Vec<u8>)>;
+
+static PENDING_CUSTOM_FONT: std::sync::OnceLock<std::sync::Mutex<PendingCustomFont>> =
     std::sync::OnceLock::new();
 
 /// The notice a failed attachment download shows, in the chat bubble and in
