@@ -1669,7 +1669,10 @@ fn bot_links_sample(app: &mut App) {
         status: reply.status,
     });
     app.chats.insert(0, chat);
-    app.conversations.entry(id.into()).or_default().messages = messages;
+    let conversation = app.conversations.entry(id.into()).or_default();
+    conversation.messages = messages;
+    conversation.complete = true;
+    conversation.phone_exhausted = true;
     app.open_chat = Some(id.into());
 }
 
@@ -14535,6 +14538,17 @@ mod tests {
             "only the group row shows it"
         );
 
+        // However long its address, a bot's link shows its label.
+        let url = format!("https://app.example.com/{}", "a".repeat(3_000));
+        let row = app.chats.iter_mut().find(|chat| chat.id == direct).unwrap();
+        let last = row.last.as_mut().unwrap();
+        last.sender = "1807000000000001@bot".into();
+        last.summary = "Done.".into();
+        last.full = format!("Done.\n[Your report]({url}) is ready");
+        let texts = rest_on(&mut app, direct);
+        assert_eq!(count(&texts, "Your report is ready"), 1, "{texts:?}");
+        assert_eq!(count(&texts, "https://app.example.com"), 0, "{texts:?}");
+
         app.drop_pointer = Some(egui::Pos2::ZERO);
         let texts = rest_on(&mut app, group);
         assert_eq!(
@@ -14551,6 +14565,32 @@ mod tests {
             1,
             "an open menu hides the tooltip"
         );
+    }
+
+    /// Text selected from the message above a bot's link card to the one below
+    /// it copies the card's message too, as the bot sent it.
+    #[test]
+    fn a_selection_across_a_bots_link_card_copies_its_message() {
+        let mut app = app();
+        apply_flags(&mut app, Some("bot-links"));
+        let id = app.open_chat.clone().unwrap();
+        let messages = &mut app.conversations.get_mut(&id).unwrap().messages;
+        let card = messages.last().unwrap();
+        assert!(card.link_card().is_some());
+        let Content::Text { text: sent, .. } = card.content.clone() else {
+            panic!("a text reply");
+        };
+        let mut after = card.clone();
+        after.id = "bot-links-after".into();
+        after.content = Content::text("Anything else?");
+        messages.push(after);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let rows = app.copy_rows.lock().unwrap();
+        let copied = crate::transcript::refine("report back.\nAnything", &rows).unwrap();
+        assert_eq!(copied.matches(&sent).count(), 1, "{copied}");
+        assert!(copied.ends_with("Anything"), "{copied}");
     }
 
     /// A chat row runs the last message's lines together, so a short first

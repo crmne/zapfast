@@ -2079,7 +2079,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     );
     theme::reveal_focus(&response);
     // The preview area and the whole last message, when the row cuts it short.
-    let mut full_preview: Option<(Rect, String, String, crate::markup::Author)> = None;
+    let mut full_preview: Option<(Rect, String, String)> = None;
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -2268,8 +2268,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     pos2(left, line_y - 4.0),
                     pos2(badge_right, line_y + words.size().y.max(16.0) + 4.0),
                 );
-                let full = last.full_in(app.locale).into_owned();
-                full_preview = Some((area, prefix, full, last.author()));
+                full_preview = Some((area, prefix, full));
             }
             words
         } else {
@@ -2280,10 +2279,10 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     let card = (widgets::row_card(response.rect), theme::RADIUS + 2);
     spring_load(app, ui, &chat.id, response.rect, card);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if let Some((area, prefix, full, author)) = full_preview {
+    if let Some((area, prefix, full)) = full_preview {
         // The area answers the pointer where the line is seen.
         let area = super::mirror::place(ui, area);
-        full_preview_tooltip(app, ui, &chat.id, area, &prefix, &full, author);
+        full_preview_tooltip(app, ui, &chat.id, area, &prefix, &full);
     }
     if response.clicked() {
         app.actions.push(Action::OpenChat(chat.id.clone()));
@@ -2550,7 +2549,6 @@ fn full_preview_tooltip(
     area: Rect,
     prefix: &str,
     full: &str,
-    author: crate::markup::Author,
 ) {
     let hover = ui.interact(area, preview_id(chat), Sense::hover());
     // Under dragged files it would cover the next chat they may be taken to.
@@ -2563,11 +2561,9 @@ fn full_preview_tooltip(
     egui::Tooltip::for_enabled(&hover)
         .width(FULL_PREVIEW_WIDTH)
         .show(|ui| {
+            // Cut as it reads: a cut through a link's address would show it raw.
             let full: String = full.chars().take(FULL_PREVIEW_CHARS).collect();
-            let text = format!(
-                "{prefix}{}",
-                crate::markup::plain_by(&app.resolve_mention_tokens(&full), author, &[])
-            );
+            let text = format!("{prefix}{full}");
             let color = ui.visuals().text_color();
             let line = widgets::line(
                 ui,

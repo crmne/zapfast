@@ -9890,8 +9890,17 @@ fn content(
             if let Some(preview) = &card {
                 preview_card(ui, view, message, preview, width, actions);
             }
-            // A card made from the text already says all of it.
+            // A card made from the text already says all of it. Text selected
+            // across it copies what the bot sent, as it does a photo's marker.
             if matches!(card, Some(Cow::Owned(_))) {
+                if let Some(copy_rows) = view.copy_rows {
+                    let mut row = transcript_row(view, message, String::new(), Vec::new());
+                    row.marker = Some(markup::source(text, &mentions_of(view, message)));
+                    copy_rows
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(row);
+                }
                 return None;
             }
             let span = (message.quoted.is_some() || card.is_some()).then_some(width);
@@ -11666,7 +11675,10 @@ fn rich_body(
             actions.push(Action::OpenUrl(url.to_owned()));
         }
         // A bot's label does not say where it leads.
-        if message.author() == markup::Author::Bot && !laid.galley.text().contains(url) {
+        let character = laid.galley.cursor_from_pos(pos - origin).index.0;
+        if message.author() == markup::Author::Bot
+            && let Some(url) = laid.named_link_at(character)
+        {
             egui::Tooltip::for_enabled(&response)
                 .at_pointer()
                 .show(|ui| {
@@ -16281,6 +16293,34 @@ END:VCARD"
             assert!(rect_of(&ctx, &msg, "preview").is_none());
             assert!(rect_of(&ctx, &msg, "body").is_some());
         }
+    }
+
+    #[test]
+    fn a_bots_label_gives_its_address_even_when_the_text_shows_it_elsewhere() {
+        let url = "https://example.com/a";
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut laid = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let style = markup::Style {
+                size: BODY_SIZE,
+                color: Color32::WHITE,
+                secondary: Color32::GRAY,
+                link: Color32::LIGHT_BLUE,
+                mention: Color32::GREEN,
+            };
+            let text = format!("See [docs]({url}) or {url}");
+            let bot = markup::Author::Bot;
+            laid = Some(markup::layout_by(ui, &text, bot, &[], &style, 500.0));
+        })
+        .textures_delta
+        .clear();
+        let laid = laid.unwrap();
+        let at = |part: &str| laid.galley.text().find(part).unwrap() + 1;
+        assert_eq!(laid.named_link_at(at("docs")), Some(url));
+        assert_eq!(laid.link_at(at(url)), Some(url));
+        assert_eq!(laid.named_link_at(at(url)), None, "it shows there");
+        assert_eq!(laid.named_link_at(at("See")), None);
     }
 
     #[test]

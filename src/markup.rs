@@ -6,6 +6,7 @@
 //! Emoji go through [`crate::emoji`].
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -70,6 +71,17 @@ impl Text {
             .iter()
             .find(|(range, _)| range.contains(&character))
             .map(|(_, url)| url.as_str())
+    }
+
+    /// The link at a character index when the text there is not its address.
+    pub fn named_link_at(&self, character: usize) -> Option<&str> {
+        let (range, url) = self
+            .links
+            .iter()
+            .find(|(range, _)| range.contains(&character))?;
+        let shown = self.galley.text().chars();
+        let shown = shown.skip(range.start).take(range.len());
+        (!shown.eq(url.chars())).then_some(url)
     }
 }
 
@@ -415,8 +427,9 @@ pub fn link_ranges(text: &str) -> Vec<Range<usize>> {
 /// The label and address of a bot's reply that is one named link and nothing
 /// else, which the phone shows as a card.
 pub fn lone_link(text: &str) -> Option<(String, String)> {
-    // Most replies are told apart by their first character.
-    if !text.trim_start().starts_with('[') {
+    // Asked in every frame. Most replies are told apart by their first
+    // character, and one this long stays text, whose layout is kept.
+    if text.len() > 4096 || !text.trim_start().starts_with('[') {
         return None;
     }
     let text = without_repeated_links(text);
@@ -737,10 +750,12 @@ fn named_links(line: &str) -> Vec<NamedLink<'_>> {
                             label,
                             url,
                         });
-                        open.clear();
-                        i = end + 1;
-                        continue;
                     }
+                    // A label turned down is not read again inside a longer
+                    // one, so many of them cost no more than their length.
+                    open.clear();
+                    i = end + 1;
+                    continue;
                 }
             }
             _ => {}
@@ -777,9 +792,10 @@ fn named_address_end(line: &str, at: usize) -> Option<usize> {
     None
 }
 
-/// Whether `label` can stand for `url`: it says something, and any address in
-/// it is on the site the link opens. An address with a user in it, as
-/// `https://bank.com@other.org`, passes for another site by itself.
+/// Whether `label` can stand for `url`: it says something, and any address it
+/// shows, whatever its marks, is on the site the link opens. An address with a
+/// user in it, as `https://bank.com@other.org`, passes for another site by
+/// itself.
 fn names_its_address(label: &str, url: &str) -> bool {
     let host = |address: &str| {
         let address = reqwest::Url::parse(&crate::safety::preview_url(address)?).ok()?;
@@ -791,10 +807,30 @@ fn names_its_address(label: &str, url: &str) -> bool {
     let Some(site) = host(url) else {
         return false;
     };
-    !label.is_empty()
-        && links(label)
-            .iter()
-            .all(|address| host(address).as_ref() == Some(&site))
+    if label == url {
+        return true;
+    }
+    // The label as it is read. Marks, code, quotes, or invisible characters
+    // at an address must not keep it from being seen here.
+    let shown: String = plain(label, &[])
+        .chars()
+        .filter(|&c| !crate::safety::disguises(c) && !matches!(c, '\u{200C}' | '\u{200D}'))
+        .collect();
+    let in_address = |c: char| c.is_alphanumeric() || "-._~%:/@?#".contains(c);
+    !shown.trim().is_empty()
+        && shown
+            .split(|c| !in_address(c))
+            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+            .flat_map(|word| {
+                let word = Span {
+                    text: word.to_owned(),
+                    ..Default::default()
+                };
+                link_and_mention(word, &[])
+            })
+            .filter_map(|span| span.link)
+            .filter(|link| !link.starts_with("mailto:") && !link.starts_with("tel:"))
+            .all(|address| host(&address).as_ref() == Some(&site))
 }
 
 /// A bot's text without the lines that only repeat, as `[address](address)`, a
@@ -804,7 +840,7 @@ fn without_repeated_links(text: &str) -> std::borrow::Cow<'_, str> {
         return text.into();
     }
     let mut kept: Vec<&str> = Vec::new();
-    let mut named: Vec<&str> = Vec::new();
+    let mut named: HashSet<String> = HashSet::new();
     let mut in_block = false;
     let mut dropped = false;
     for line in text.split('\n') {
@@ -816,7 +852,7 @@ fn without_repeated_links(text: &str) -> std::borrow::Cow<'_, str> {
             if let [link] = links.as_slice()
                 && link.is_bare()
                 && link.range == (0..content.len())
-                && named.contains(&link.url)
+                && named.contains(link.url)
             {
                 while kept.last().is_some_and(|line| line.trim().is_empty()) {
                     kept.pop();
@@ -824,7 +860,14 @@ fn without_repeated_links(text: &str) -> std::borrow::Cow<'_, str> {
                 dropped = true;
                 continue;
             }
-            named.extend(links.iter().map(|link| link.url));
+            // Only links that open: one inside code is just text.
+            if !links.is_empty() {
+                named.extend(
+                    inline(content, &links)
+                        .into_iter()
+                        .filter_map(|span| span.link),
+                );
+            }
         }
         kept.push(line);
     }
@@ -2763,10 +2806,39 @@ mod monospace_tests {
         ] {
             assert_eq!(plain_by(text, Author::Bot, &[]), text);
         }
-        assert_eq!(
-            plain_by("[example.com](https://example.com/long)", Author::Bot, &[]),
-            "example.com"
-        );
+        // Marks and code in the label do not hide the address it shows.
+        for label in [
+            "`example.com`",
+            "```example.com```",
+            "``example.com``",
+            "example.*com*",
+            "__example.com__",
+            "“example.com”",
+            "docs|example.com|docs",
+            "example.com,example.org",
+            "exam\u{200b}ple.com",
+        ] {
+            let shown = plain_by(
+                &format!("[{label}](https://example.org/login)"),
+                Author::Bot,
+                &[],
+            );
+            assert!(shown.ends_with("](https://example.org/login)"), "{shown}");
+        }
+        for label in [
+            "example.com",
+            "docs (example.com/a_readme.md)",
+            "v1.2, *new*",
+        ] {
+            assert_eq!(
+                plain_by(
+                    &format!("[{label}](https://example.com/long)"),
+                    Author::Bot,
+                    &[]
+                ),
+                plain(label, &[])
+            );
+        }
     }
 
     #[test]
@@ -2797,6 +2869,12 @@ mod monospace_tests {
         );
         assert_eq!(lone_link(&text), None);
         assert_eq!(lone_link(&format!("See [Thread]({url})")), None);
+        // One in code opens nothing, so the link below it is still needed.
+        let text = format!("`[Thread]({url})`\n{bare}");
+        assert_eq!(
+            plain_by(&text, Author::Bot, &[]),
+            format!("[Thread]({url})\n{url}")
+        );
     }
 
     #[test]
@@ -2812,6 +2890,11 @@ mod monospace_tests {
             parse_by(&text, Author::Bot, &[]);
             assert!(start.elapsed().as_secs() < 5, "{piece}");
         }
+        // Labels turned down, each inside the next, as long as a message gets.
+        let text = "[".repeat(2_000) + &"example.com](https://example.org)".repeat(2_000);
+        let start = std::time::Instant::now();
+        assert_eq!(plain_by(&text, Author::Bot, &[]), text);
+        assert!(start.elapsed().as_secs() < 5);
     }
 
     #[test]
