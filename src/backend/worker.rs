@@ -10153,6 +10153,7 @@ impl Worker {
                         super::sticker_maker::render_video_preview_frame(&source, start, &cache);
                     let _ = commands.send(Command::StickerVideoPreviewRendered {
                         generation,
+                        source,
                         start,
                         result,
                     });
@@ -10160,17 +10161,23 @@ impl Worker {
             }
             Command::StickerVideoPreviewRendered {
                 generation,
+                source,
                 start,
                 result,
-            } => {
-                if let Ok(path) = result {
-                    self.emit(Event::StickerVideoPreviewReady {
-                        generation,
-                        start,
-                        path,
-                    });
-                }
-            }
+            } => match result {
+                Ok(path) => self.emit(Event::StickerVideoPreviewReady {
+                    generation,
+                    source,
+                    start,
+                    path,
+                }),
+                Err(error) => self.emit(Event::StickerVideoPreviewFailed {
+                    generation,
+                    source,
+                    start,
+                    error: sticker_failure(self.locale, &error),
+                }),
+            },
             Command::MakeSticker {
                 source,
                 crop,

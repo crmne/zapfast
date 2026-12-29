@@ -1052,6 +1052,7 @@ pub enum Command {
     /// Internal result of sticker preview frame rendering.
     StickerVideoPreviewRendered {
         generation: u64,
+        source: PathBuf,
         start: f32,
         result: Result<PathBuf, String>,
     },
@@ -1809,8 +1810,16 @@ pub enum Event {
     /// Rendered frame for the sticker maker video crop preview.
     StickerVideoPreviewReady {
         generation: u64,
+        source: PathBuf,
         start: f32,
         path: PathBuf,
+    },
+    /// A sticker maker video crop preview frame could not be rendered.
+    StickerVideoPreviewFailed {
+        generation: u64,
+        source: PathBuf,
+        start: f32,
+        error: String,
     },
     /// Bounded preview pixels; only the UI uploads the texture.
     PicturePreviewReady {

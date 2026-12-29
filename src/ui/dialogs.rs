@@ -2007,13 +2007,54 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                     start_dragging = response.dragged();
                     start_drag_stopped = response.drag_stopped();
                 });
-                if !draft.converting
-                    && (draft.trim_start - draft.preview_start).abs() > 0.01
-                    && ((start_changed && !start_dragging) || start_drag_stopped)
+                let preview_pending_id = ui
+                    .scope_id()
+                    .with(("sticker-preview-pending", &draft.source));
+                let mut pending_start: Option<f32> =
+                    ui.ctx().data(|d| d.get_temp(preview_pending_id));
+                let mut pending_due: Option<f64> = ui
+                    .ctx()
+                    .data(|d| d.get_temp(preview_pending_id.with("due")));
+                let now = ui.input(|i| i.time);
+                let mismatch = (draft.trim_start - draft.preview_start).abs() > 0.01;
+                if draft.converting || !mismatch {
+                    pending_start = None;
+                    pending_due = None;
+                } else if start_drag_stopped {
+                    // Render the released position immediately.
+                    pending_start = Some(draft.trim_start);
+                    pending_due = Some(0.0);
+                } else if start_dragging {
+                    // Wait for release; drag_stopped will schedule the final frame.
+                    pending_start = None;
+                    pending_due = None;
+                } else if start_changed {
+                    // Debounce non-drag edits and keep only the latest start.
+                    pending_start = Some(draft.trim_start);
+                    pending_due = Some(now + 0.25);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(260));
+                } else if let Some(due) = pending_due
+                    && now < due
                 {
-                    app.actions
-                        .push(Action::RenderStickerVideoPreview(draft.trim_start));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(
+                            (due - now).max(0.0),
+                        ));
                 }
+                if let (Some(start), Some(due)) = (pending_start, pending_due)
+                    && !draft.converting
+                    && (start - draft.preview_start).abs() > 0.01
+                    && (start_drag_stopped || (!start_dragging && now >= due))
+                {
+                    app.actions.push(Action::RenderStickerVideoPreview(start));
+                    pending_start = None;
+                    pending_due = None;
+                }
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(preview_pending_id, pending_start);
+                    d.insert_temp(preview_pending_id.with("due"), pending_due);
+                });
                 let remaining = (duration - draft.trim_start).max(0.5);
                 let max_len = if draft.include_audio && draft.has_audio {
                     60.0f32.min(remaining)

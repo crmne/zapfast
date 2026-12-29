@@ -6523,6 +6523,7 @@ impl App {
             }
             Event::StickerVideoPreviewReady {
                 generation,
+                source,
                 start,
                 path,
             } => {
@@ -6537,6 +6538,7 @@ impl App {
                 if draft.converting
                     || draft.kind != crate::model::StickerSourceKind::Video
                     || draft.created.is_some()
+                    || draft.source != source
                 {
                     return;
                 }
@@ -6545,6 +6547,33 @@ impl App {
                 }
                 draft.preview = path;
                 draft.preview_start = start;
+                draft.error = None;
+            }
+            Event::StickerVideoPreviewFailed {
+                generation,
+                source,
+                start,
+                error,
+            } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
+                {
+                    return;
+                }
+                let Some(draft) = self.sticker_draft.as_mut() else {
+                    return;
+                };
+                if draft.converting
+                    || draft.kind != crate::model::StickerSourceKind::Video
+                    || draft.created.is_some()
+                    || draft.source != source
+                    || (draft.trim_start - start).abs() > 0.01
+                {
+                    return;
+                }
+                if !error.is_empty() {
+                    draft.error = Some(error);
+                }
             }
             Event::StickerCreated { generation, result } => {
                 if !live {
