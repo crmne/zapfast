@@ -562,6 +562,31 @@ fn crop_and_scale(
     sticker
 }
 
+fn compact_animation_frames(frames: &mut Vec<(image::RgbaImage, u32)>) {
+    if frames.len() <= MAX_ANIMATED_FRAMES {
+        return;
+    }
+    let old = std::mem::take(frames);
+    let mut merged = Vec::with_capacity(old.len() / 2 + 1);
+    let mut it = old.into_iter();
+    while let Some((img, delay)) = it.next() {
+        if let Some((_, next_delay)) = it.next() {
+            merged.push((img, delay.saturating_add(next_delay)));
+        } else {
+            merged.push((img, delay));
+        }
+    }
+    *frames = merged;
+}
+
+fn push_animation_frame(frames: &mut Vec<(image::RgbaImage, u32)>, frame: (image::RgbaImage, u32)) {
+    frames.push(frame);
+    // Keep the decode buffer bounded while preserving full-duration timing.
+    while frames.len() > MAX_ANIMATED_FRAMES {
+        compact_animation_frames(frames);
+    }
+}
+
 /// Decodes frames and delays (in ms) from an animated GIF or animated WebP.
 fn decode_animated_image(
     bytes: &[u8],
@@ -578,12 +603,15 @@ fn decode_animated_image(
             let frame = frame.map_err(|error| format!("Could not read a GIF frame: {error}"))?;
             let (num, den) = frame.delay().numer_denom_ms();
             let delay = num.checked_div(den).unwrap_or(100).max(20);
-            frames.push((
-                crop_and_scale(&frame.into_buffer(), crop, transparent),
-                delay,
-            ));
+            push_animation_frame(
+                &mut frames,
+                (
+                    crop_and_scale(&frame.into_buffer(), crop, transparent),
+                    delay,
+                ),
+            );
             elapsed += u64::from(delay);
-            if elapsed >= MAX_ANIMATED_MS || frames.len() >= 180 {
+            if elapsed >= MAX_ANIMATED_MS {
                 break;
             }
         }
@@ -603,8 +631,11 @@ fn decode_animated_image(
             let ts = frame.timestamp();
             let delay = (ts - last_ts).clamp(20, MAX_ANIMATED_MS as i32) as u32;
             last_ts = ts;
-            frames.push((crop_and_scale(&rgba, crop, transparent), delay));
-            if ts as u64 >= MAX_ANIMATED_MS || frames.len() >= 180 {
+            push_animation_frame(
+                &mut frames,
+                (crop_and_scale(&rgba, crop, transparent), delay),
+            );
+            if ts as u64 >= MAX_ANIMATED_MS {
                 break;
             }
         }
@@ -1030,19 +1061,24 @@ mod tests {
     }
 
     fn animated_gif(width: u16, height: u16) -> Vec<u8> {
+        animated_gif_frames(width, height, 3, 80)
+    }
+
+    fn animated_gif_frames(width: u16, height: u16, count: usize, delay_ms: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
         {
             let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
-            for step in 0..3u8 {
+            for step in 0..count {
+                let shade = ((step * 17) % 255) as u8;
                 let frame_img =
                     image::RgbaImage::from_fn(u32::from(width), u32::from(height), |x, _| {
-                        image::Rgba([step * 80, (x % 255) as u8, 120, 255])
+                        image::Rgba([shade, (x % 255) as u8, 120, 255])
                     });
                 let frame = image::Frame::from_parts(
                     frame_img,
                     0,
                     0,
-                    image::Delay::from_numer_denom_ms(80, 1),
+                    image::Delay::from_numer_denom_ms(delay_ms, 1),
                 );
                 encoder.encode_frame(frame).expect("encodes frame");
             }
@@ -1201,6 +1237,22 @@ mod tests {
         let total: u32 = prepared.iter().map(|(_, d)| *d).sum();
         assert!(prepared.len() <= MAX_ANIMATED_FRAMES);
         assert_eq!(total, 180 * 33);
+    }
+
+    #[test]
+    fn a_300_frame_gif_decodes_and_encodes_within_limits() {
+        let bytes = animated_gif_frames(16, 16, 300, 20);
+        let crop = StickerCrop::centered(16, 16);
+        let frames = decode_animated_image(&bytes, crop, false).expect("decodes");
+        let total: u32 = frames.iter().map(|(_, d)| *d).sum();
+        assert_eq!(total, 6_000);
+        assert!(frames.len() <= MAX_ANIMATED_FRAMES * 2);
+
+        let webp = encode_animated_frames(frames).expect("encodes");
+        assert!(webp.len() <= ANIMATED_LIMIT);
+        let decoder =
+            image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&webp)).expect("webp");
+        assert!(decoder.has_animation());
     }
 
     #[test]

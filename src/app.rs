@@ -11505,13 +11505,14 @@ impl App {
                 {
                     self.player.stop();
                 }
+                // Invalidate stale source inspections from a previous session.
+                self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
                 // Keep a completed result so a failed send/save can be retried.
                 if !self
                     .sticker_draft
                     .as_ref()
                     .is_some_and(|d| d.created.is_some())
                 {
-                    self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
                     self.sticker_draft = None;
                 }
                 self.dialog = Some(Dialog::StickerMaker);
@@ -11958,14 +11959,25 @@ impl App {
                 self.dialog = Some(dialog);
             }
             Action::CloseDialog => {
-                if matches!(self.dialog, Some(Dialog::StickerMaker))
-                    && self
+                if matches!(self.dialog, Some(Dialog::StickerMaker)) {
+                    if self
                         .player
                         .current()
                         .or_else(|| self.player.pending())
                         .is_some_and(|id| id.starts_with("sticker-maker-preview"))
-                {
-                    self.player.stop();
+                    {
+                        self.player.stop();
+                    }
+                    // Cancel discards a completed draft; send/save already closed
+                    // the dialog and rely on reopening for retry recovery.
+                    if self
+                        .sticker_draft
+                        .as_ref()
+                        .is_some_and(|d| d.created.is_some())
+                    {
+                        self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                        self.sticker_draft = None;
+                    }
                 }
                 if matches!(self.dialog, Some(Dialog::ExportChat { .. }))
                     && self.chat_export.is_some()
@@ -18978,6 +18990,68 @@ mod tests {
             draft.created.as_ref().map(|created| created.path.clone()),
             Some(PathBuf::from("made.webp"))
         );
+    }
+
+    #[test]
+    fn cancelling_a_completed_sticker_discards_it_but_save_close_keeps_it_for_retry() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let make_draft = || crate::model::StickerDraft {
+            source: PathBuf::from("synthetic-sticker.png"),
+            preview: PathBuf::from("synthetic-sticker.png"),
+            kind: crate::model::StickerSourceKind::Static,
+            width: 100,
+            height: 100,
+            duration_secs: None,
+            trim_start: 0.0,
+            trim_duration: 6.0,
+            audio_duration: 6.0,
+            use_full_video: false,
+            no_loop: false,
+            has_audio: false,
+            include_audio: false,
+            transparent: false,
+            crop: crate::model::StickerCrop::centered(100, 100),
+            keep_transparent: false,
+            emojis: String::new(),
+            converting: false,
+            create_generation: 0,
+            error: None,
+            created: Some(crate::model::CreatedSticker {
+                path: PathBuf::from("made.webp"),
+                animated: false,
+                bytes: 123,
+                audio_path: None,
+            }),
+        };
+
+        app.dialog = Some(Dialog::StickerMaker);
+        app.sticker_draft = Some(make_draft());
+        app.apply(Action::SaveCreatedSticker(PathBuf::from("made.webp")), &ctx);
+        assert_eq!(app.dialog, None);
+        assert!(
+            app.sticker_draft
+                .as_ref()
+                .is_some_and(|d| d.created.is_some())
+        );
+
+        app.apply(Action::OpenStickerMaker, &ctx);
+        assert_eq!(app.dialog, Some(Dialog::StickerMaker));
+        assert!(
+            app.sticker_draft
+                .as_ref()
+                .is_some_and(|d| d.created.is_some())
+        );
+
+        app.apply(Action::CloseDialog, &ctx);
+        assert_eq!(app.dialog, None);
+        assert!(app.sticker_draft.is_none());
+
+        app.apply(Action::OpenStickerMaker, &ctx);
+        assert_eq!(app.dialog, Some(Dialog::StickerMaker));
+        assert!(app.sticker_draft.is_none());
     }
 
     /// Settings cancel number-entry lookups while shared-contact requests remain active.
