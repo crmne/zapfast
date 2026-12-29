@@ -8048,9 +8048,7 @@ impl App {
     fn ensure_loaded(&mut self, chat: &str) {
         let request = {
             let conversation = self.conversations.entry(chat.to_owned()).or_default();
-            if conversation.requested
-                && !(conversation.messages.is_empty() && !conversation.complete)
-            {
+            if conversation.requested && !conversation.messages.is_empty() {
                 false
             } else {
                 conversation.requested = true;
