@@ -298,8 +298,34 @@ pub fn render_video_preview_frame(
         return Ok(preview_path);
     }
     ensure_ffmpeg()?;
-    render_video_preview_frame_ffmpeg(source, start, &preview_path)?;
-    Ok(preview_path)
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_path = cache_dir.join(format!(
+        "video-preview-{hash}-{start_ms}.{}.{nonce}.tmp.png",
+        std::process::id()
+    ));
+    let render = render_video_preview_frame_ffmpeg(source, start, &tmp_path);
+    match render {
+        Ok(()) => {
+            if preview_path.is_file() {
+                let _ = std::fs::remove_file(&tmp_path);
+            } else if let Err(error) = std::fs::rename(&tmp_path, &preview_path) {
+                if preview_path.is_file() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                } else {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(error.to_string());
+                }
+            }
+            Ok(preview_path)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(error)
+        }
+    }
 }
 
 fn probe_video_info_ffmpeg(source: &Path) -> (Option<f32>, bool) {
