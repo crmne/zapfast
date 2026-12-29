@@ -493,7 +493,13 @@ pub fn can_play_video() -> bool {
 
 /// Starts building a call to `ffmpeg` or `ffprobe`. ZapFast has no console on
 /// Windows, so each call would otherwise open a console window of its own.
-fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(crate) fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(target_os = "macos")]
+    let program = tool_in(
+        program.as_ref(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+        "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin".as_ref(),
+    );
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(program);
     #[cfg(windows)]
@@ -502,6 +508,25 @@ fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
     command
+}
+
+/// `program` from `path`, or else from `installed`, where Homebrew and MacPorts
+/// put it: macOS does not give an app opened from Finder the shell's `PATH`.
+#[cfg(target_os = "macos")]
+fn tool_in(
+    program: &std::ffi::OsStr,
+    path: &std::ffi::OsStr,
+    installed: &std::ffi::OsStr,
+) -> std::ffi::OsString {
+    let find = |dirs| {
+        std::env::split_paths(dirs)
+            .map(|dir| dir.join(program))
+            .find(|file| file.is_file())
+    };
+    if find(path).is_some() {
+        return program.into();
+    }
+    find(installed).map_or_else(|| program.into(), Into::into)
 }
 
 /// Whether `ffmpeg` is available for other MP4 codecs.
@@ -1209,6 +1234,24 @@ mod tests {
 
     /// Only video containers reach ffmpeg, each with its demuxer pinned:
     /// a sender's `.m3u8` or `.sdp` must not make it fetch from the network.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_tool_missing_from_the_path_is_found_where_it_is_installed() {
+        let (path, installed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let find = || {
+            super::tool_in(
+                "ffmpeg".as_ref(),
+                path.path().as_os_str(),
+                installed.path().as_os_str(),
+            )
+        };
+        assert_eq!(find(), "ffmpeg");
+        std::fs::write(installed.path().join("ffmpeg"), "").unwrap();
+        assert_eq!(find(), installed.path().join("ffmpeg"));
+        std::fs::write(path.path().join("ffmpeg"), "").unwrap();
+        assert_eq!(find(), "ffmpeg");
+    }
+
     #[test]
     fn ffmpeg_reads_only_pinned_video_containers() {
         for (name, format) in [

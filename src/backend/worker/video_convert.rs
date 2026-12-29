@@ -1,20 +1,21 @@
 //! Optional `ffmpeg` conversion of non-MP4 videos to WhatsApp-playable MP4 (#553).
 //!
 //! Transcodes supported containers to H.264 (`yuv420p`) + AAC MP4 (`+faststart`)
-//! when `ffmpeg` with `libx264` or `libopenh264` is on `PATH`; otherwise falls
+//! when `ffmpeg` with `libx264` or `libopenh264` is installed; otherwise falls
 //! back to sending the original file as a document.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
+use crate::animation::media_tool;
 use crate::model::{ATTACHMENT_DOWNLOAD_LIMIT, UploadGate};
 
 const MAX_CONVERTED_BYTES: u64 = ATTACHMENT_DOWNLOAD_LIMIT;
@@ -100,7 +101,10 @@ impl Handle {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the tests swap the slots, cache, program and timeouts one by one"
+    )]
     async fn convert_using(
         &self,
         slots: &Arc<Semaphore>,
@@ -391,16 +395,6 @@ fn safe_input_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn configure_command(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    #[cfg(not(windows))]
-    let _ = command;
-}
-
 fn resolve_encoder(
     cache: &EncoderCache,
     ffmpeg_bin: &OsStr,
@@ -435,8 +429,7 @@ fn detect_encoder(ffmpeg_bin: &OsStr, cancel: &CancelSignal, timeout: Duration) 
         return ProbeOutcome::Fallback;
     };
     let spawn_result = {
-        let mut command = Command::new(ffmpeg_bin);
-        configure_command(&mut command);
+        let mut command = media_tool(ffmpeg_bin);
         command
             .args(["-hide_banner", "-v", "error", "-encoders"])
             .stdin(Stdio::null())
@@ -531,8 +524,7 @@ fn convert_with(
     let output = dir.path().join("video.mp4");
     let input = safe_input_path(path);
     let child = {
-        let mut command = Command::new(ffmpeg_bin);
-        configure_command(&mut command);
+        let mut command = media_tool(ffmpeg_bin);
         command
             .args([
                 "-v",
@@ -608,6 +600,8 @@ fn convert_with(
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     fn test_cancel(gate: UploadGate) -> (CancelSignal, watch::Sender<bool>) {
@@ -898,7 +892,8 @@ mod tests {
                 &timeout_cache,
                 timeout_script.as_os_str(),
                 &cancel,
-                Duration::from_millis(400),
+                // Long enough for the script to start on a busy machine.
+                Duration::from_secs(3),
             )
         });
         let pid = wait_for_pid(&pid_file);
