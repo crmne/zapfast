@@ -700,12 +700,15 @@ an hour (less for a file with more than two channels or above 48 kHz) does not p
 ZapFast. Pausing releases the sound output so it can
 sleep; playing again resumes from the same position. Starting another voice message or audio file
 keeps the previous one paused at the position where it stopped, for one clip only: starting a
-third drops the oldest saved place. In its own chat the paused bubble shows that elapsed time and
-filled waveform or track; in another chat the bar under the header shows the paused previous clip
-with its chat title, time, filled progress and play button, even while the chat on screen plays
-another clip. Playing it again resumes from the saved position and pauses the clip that was
-active. With no chat open, a paused previous clip has no bar; active playback keeps its bar at
-the top of the window, below the window buttons. When the bar shows a paused previous clip while
+third drops the oldest saved place when the second clip has advanced, while a second clip that
+has not advanced leaves the first clip's saved place intact. In its own chat the paused bubble
+shows that elapsed time and filled waveform or track; in another chat the bar under the header
+shows the paused previous clip with its chat title, time, filled progress and play button, even
+while the chat on screen plays another clip. When both the paused previous clip and the active
+clip are off-screen, the bar shows the active clip, and the saved clip appears when you open its
+chat. Playing it again resumes from the saved position and pauses the clip that was active. With
+no chat open, a paused previous clip has no bar; active playback keeps its bar at the top of the
+window, below the window buttons. When the bar shows a paused previous clip while
 another clip plays in the open chat, its X dismisses that bar without stopping the clip in the
 chat. Stop, starting a recording and playing a video still stop active playback, keeping the
 interrupted clip's partial position when it had advanced, and hide the bar. Audio stickers always

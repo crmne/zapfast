@@ -3666,14 +3666,16 @@ impl App {
     /// locked chat this discards the draft, because there is nothing left to
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
+        // Clean up the player first so leaving an open deleted chat cannot
+        // capture its position over another chat's saved place.
+        if !self.events_hidden {
+            self.player.forget_chat(id);
+        }
         self.leave_chat(id);
         self.forward_titles.borrow_mut().clear();
         self.clear_chat_notifications(id);
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
-        if !self.events_hidden {
-            self.player.forget_chat(id);
-        }
         // The recorded places belong to the account on screen, and chat ids
         // repeat across accounts.
         if !self.events_hidden {
@@ -11088,9 +11090,9 @@ impl App {
                 {
                     Ok(()) => {
                         self.voice_chat = Some(chat.clone());
-                        self.voice_clip_chat = Some(chat);
+                        self.voice_clip_chat = Some(chat.clone());
                         if keep_place {
-                            self.tell_played(message);
+                            self.tell_played(&chat, message);
                         }
                     }
                     Err(error) => self.toast_error(error),
@@ -14028,7 +14030,7 @@ impl App {
             .and_then(|conversation| conversation.message(&message))
             .is_some_and(|row| matches!(row.content, Content::Video { note: true, .. }));
         if starting && note {
-            self.tell_played(message);
+            self.tell_played(&chat, message);
         }
     }
 
@@ -14146,9 +14148,9 @@ impl App {
             return;
         }
         self.voice_chat = Some(chat.clone());
-        self.voice_clip_chat = Some(chat);
+        self.voice_clip_chat = Some(chat.clone());
         if !resuming && keep_place {
-            self.tell_played(message);
+            self.tell_played(&chat, message);
         }
     }
 
@@ -14305,16 +14307,13 @@ impl App {
         self.voice_clip_chat = Some(chat.to_owned());
     }
 
-    fn tell_played(&mut self, message: String) {
-        let Some(chat) = self.open_chat.clone() else {
-            return;
-        };
+    fn tell_played(&mut self, chat: &str, message: String) {
         if self.played_told.contains(&message) {
             return;
         }
         let Some(row) = self
             .conversations
-            .get(&chat)
+            .get(chat)
             .and_then(|conversation| conversation.message(&message))
         else {
             return;
@@ -14326,7 +14325,7 @@ impl App {
         let sender = row.sender.clone();
         self.played_told.insert(message.clone());
         self.backend.send(Command::MarkPlayed {
-            chat,
+            chat: chat.to_owned(),
             message,
             sender,
             receipts: self.account().settings.send_read_receipts,
@@ -27107,7 +27106,7 @@ mod tests {
                 ..
             }
         ));
-        app.tell_played("voice".into());
+        app.tell_played(chat, "voice".into());
         assert!(matches!(
             commands.try_recv().unwrap(),
             Command::MarkPlayed {
@@ -27117,7 +27116,7 @@ mod tests {
         ));
         app.account_mut().settings.send_read_receipts = true;
         app.played_told.clear();
-        app.tell_played("voice".into());
+        app.tell_played(chat, "voice".into());
         assert!(matches!(
             commands.try_recv().unwrap(),
             Command::MarkPlayed { receipts: true, .. }
@@ -27824,6 +27823,26 @@ mod tests {
     }
 
     #[test]
+    fn deleting_the_open_chat_preserves_another_chats_saved_place() {
+        let (mut app, ada, bob) = two_voice_chats();
+        app.open_chat = Some(ada.into());
+        app.player.hold_paused_in(bob, "second");
+        app.player
+            .toggle_in(ada, "first", Path::new("missing-first.ogg"), true)
+            .expect("saves the previous chat's place");
+        app.player.hold_paused_in(ada, "first");
+        app.forget_chat(ada);
+        let kept = app.player.status_for(bob, "second");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Idle
+        );
+    }
+
+    #[test]
     fn resuming_a_locked_chats_saved_clip_keeps_its_place_until_unlocked() {
         let (mut app, ada, bob) = two_voice_chats();
         let ctx = egui::Context::default();
@@ -27920,6 +27939,8 @@ mod tests {
     fn seeking_a_voice_uses_its_own_chat_without_an_open_chat() {
         let (mut app, ada, _) = two_voice_chats();
         let ctx = egui::Context::default();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
         app.open_chat = None;
         app.apply(
             Action::SeekVoice {
@@ -27932,6 +27953,11 @@ mod tests {
         );
         assert_eq!(app.player.decoding_start(), Some(0.5));
         assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::MarkPlayed { ref chat, ref message, .. })
+                if chat == ada && message == "first"
+        ));
     }
 
     #[test]

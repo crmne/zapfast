@@ -129,6 +129,9 @@ pub struct Player {
     /// Where the previous clip stopped part way: only metadata is kept, so
     /// the paused clip releases its samples and sound device.
     held: Option<Held>,
+    /// Lets a test make the next output open fail without a real device.
+    #[cfg(test)]
+    fail_next_output: bool,
 }
 
 /// The paused place of a clip that is not loaded.
@@ -177,6 +180,9 @@ struct Loaded {
     /// Voice messages and audio files keep their place; sticker sounds and
     /// the recording preview do not.
     keep_place: bool,
+    /// The clip that was active when this one started resuming, kept until
+    /// playback really starts so an output failure does not lose its place.
+    pending_previous: Option<Held>,
 }
 
 struct Stretching {
@@ -222,6 +228,8 @@ impl Player {
             finished: None,
             ended: None,
             held: None,
+            #[cfg(test)]
+            fail_next_output: false,
         }
     }
 
@@ -548,6 +556,11 @@ impl Player {
             .as_ref()
             .and_then(|decoding| decoding.resume.as_ref())
             .and_then(|resume| resume.previous.as_ref())
+            .or_else(|| {
+                self.loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.pending_previous.as_ref())
+            })
         {
             return Some((&previous.chat, &previous.message, previous.bar_hidden));
         }
@@ -576,6 +589,15 @@ impl Player {
         {
             previous.bar_hidden = true;
         }
+        if let Some(previous) = self
+            .loaded
+            .as_mut()
+            .and_then(|loaded| loaded.pending_previous.as_mut())
+            && previous.chat == chat
+            && previous.message == message
+        {
+            previous.bar_hidden = true;
+        }
         if let Some(held) = self.held.as_mut()
             && held.chat == chat
             && held.message == message
@@ -592,6 +614,11 @@ impl Player {
             .as_ref()
             .and_then(|decoding| decoding.resume.as_ref())
             .and_then(|resume| resume.previous.as_ref())
+            .or_else(|| {
+                self.loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.pending_previous.as_ref())
+            })
             .filter(|previous| previous.chat != chat)
             .cloned();
         let active_in_chat = self
@@ -621,6 +648,14 @@ impl Player {
                 .is_some_and(|previous| previous.chat == chat)
         {
             resume.previous = None;
+        }
+        if let Some(loaded) = self.loaded.as_mut()
+            && loaded
+                .pending_previous
+                .as_ref()
+                .is_some_and(|previous| previous.chat == chat)
+        {
+            loaded.pending_previous = None;
         }
         if self.ended.as_ref().is_some_and(|ended| ended.chat == chat) {
             self.ended = None;
@@ -657,6 +692,14 @@ impl Player {
                 .is_some_and(|previous| previous.chat == chat && previous.message == message)
         {
             resume.previous = None;
+        }
+        if let Some(loaded) = self.loaded.as_mut()
+            && loaded
+                .pending_previous
+                .as_ref()
+                .is_some_and(|previous| previous.chat == chat && previous.message == message)
+        {
+            loaded.pending_previous = None;
         }
         if self
             .ended
@@ -713,6 +756,11 @@ impl Player {
             .as_ref()
             .and_then(|decoding| decoding.resume.as_ref())
             .and_then(|resume| resume.previous.as_ref())
+            .or_else(|| {
+                self.loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.pending_previous.as_ref())
+            })
             .filter(|previous| previous.chat == chat && previous.message == message)
             .cloned()
     }
@@ -775,6 +823,7 @@ impl Player {
             // fails to open leaves the clip paused, to try again on Play.
             paused: true,
             keep_place: false,
+            pending_previous: None,
         });
         self.restart(start)?;
         self.ensure_stretch();
@@ -819,6 +868,7 @@ impl Player {
             base: Duration::from_secs(1),
             paused: true,
             keep_place: true,
+            pending_previous: None,
         });
     }
 
@@ -908,6 +958,11 @@ impl Player {
             .as_ref()
             .and_then(|decoding| decoding.resume.as_ref())
             .and_then(|resume| resume.previous.as_ref())
+            .or_else(|| {
+                self.loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.pending_previous.as_ref())
+            })
             && matches(&previous.chat, &previous.message)
         {
             return Status {
@@ -967,6 +1022,7 @@ impl Player {
             samples,
             paused: true,
             keep_place,
+            pending_previous: None,
         });
         self.ensure_stretch();
     }
@@ -995,14 +1051,9 @@ impl Player {
                 Err(error) => return Err(error),
             };
             self.take_decoded_in(chat, message, samples, start, keep_place);
-            match self.restart(start) {
-                Ok(()) => {
-                    if let Some(resume) = resume {
-                        self.held = resume.previous;
-                    }
-                }
-                Err(error) => return Err(error),
-            }
+            self.loaded.as_mut().expect("just decoded").pending_previous =
+                resume.and_then(|resume| resume.previous);
+            self.restart(start)?;
         }
         let compressed = self
             .stretching
@@ -1124,6 +1175,10 @@ impl Player {
         let (buffer, factor) = Self::buffer_for(loaded, &self.stretches, self.speed);
         let total = clip_length(loaded.samples.len());
         let offset = ((fraction.clamp(0.0, 1.0) * buffer.len() as f32) as usize).min(buffer.len());
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_output) {
+            return Err("the sound output could not open".to_owned());
+        }
         if self.output.is_none() {
             let waker = self.waker.clone();
             let device = open_output(Some(Arc::new(move || waker.wake())))?;
@@ -1143,6 +1198,9 @@ impl Player {
         loaded.base =
             Duration::from_secs_f64(fraction.clamp(0.0, 1.0) as f64 * total.as_secs_f64());
         loaded.paused = false;
+        if let Some(previous) = loaded.pending_previous.take() {
+            self.held = Some(previous);
+        }
         Ok(())
     }
 }
@@ -2624,6 +2682,7 @@ mod tests {
             base: Duration::ZERO,
             paused: false,
             keep_place: true,
+            pending_previous: None,
         };
         let mut stretches = vec![(1.5, Arc::clone(&one_and_a_half))];
 
@@ -2656,6 +2715,7 @@ mod tests {
             base: Duration::ZERO,
             paused: true,
             keep_place: true,
+            pending_previous: None,
         });
         assert!(!player.preparing_speed("clip"));
         player.speed = 2.0;
@@ -2990,6 +3050,7 @@ mod tests {
             base: Duration::ZERO,
             paused: true,
             keep_place: true,
+            pending_previous: None,
         });
         player
             .toggle_in("chat", "next", Path::new("missing.ogg"), true)
@@ -3142,6 +3203,65 @@ mod tests {
         assert_eq!(kept.total, Duration::from_secs(4));
         assert_eq!(player.status_for("chat-two", "second").state, State::Idle);
         assert_eq!(player.status_for("chat-one", "third").state, State::Loading);
+    }
+
+    #[test]
+    fn a_failed_output_keeps_the_pending_previous_place() {
+        let mut player = Player::new(Waker::default());
+        let samples = Arc::new(vec![0.0; 48_000 * 4]);
+        player.held = Some(Held {
+            chat: "chat-one".into(),
+            message: "a".into(),
+            position: Duration::from_secs(1),
+            total: Duration::from_secs(4),
+            bar_hidden: false,
+        });
+        player.loaded = Some(Loaded {
+            chat: "chat-one".into(),
+            message: "a".into(),
+            buffer: Arc::clone(&samples),
+            samples,
+            factor: 1.0,
+            base: Duration::from_secs(1),
+            paused: true,
+            keep_place: true,
+            pending_previous: Some(Held {
+                chat: "chat-two".into(),
+                message: "b".into(),
+                position: Duration::from_secs(2),
+                total: Duration::from_secs(4),
+                bar_hidden: false,
+            }),
+        });
+        player.fail_next_output = true;
+        assert!(player.restart(0.25).is_err());
+        let kept = player.status_for("chat-two", "b");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(2));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(
+            player.paused_previous(),
+            Some(("chat-two", "b", false)),
+            "the previous place survives the output failure"
+        );
+        assert_eq!(
+            player
+                .loaded
+                .as_ref()
+                .and_then(|loaded| loaded.pending_previous.as_ref())
+                .map(|previous| previous.message.as_str()),
+            Some("b")
+        );
+        player.restart(0.25).expect("retry opens the output");
+        let kept = player.status_for("chat-two", "b");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(2));
+        assert!(
+            player
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| loaded.pending_previous.is_none())
+        );
     }
 
     #[test]

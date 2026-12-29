@@ -502,6 +502,7 @@ mod tests {
             base: Duration::ZERO,
             paused: false,
             keep_place: true,
+            pending_previous: None,
         });
         player.stretches.push((2.0, Arc::clone(&double)));
         player.output = Some((
@@ -557,6 +558,7 @@ mod tests {
             base: Duration::from_secs(1),
             paused: false,
             keep_place: true,
+            pending_previous: None,
         });
         player.output = Some((
             Output {
