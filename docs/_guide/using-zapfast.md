@@ -705,7 +705,21 @@ for later messages. A message may start at 1x for a moment, also when you
 replay it, while ZapFast prepares the faster sound. To give one chat its own speed, right-click the chat in the
 list and pick **Voice message speed**. That chat then always plays at its own
 speed, and the chip there changes only that chat. Pick **Default** to follow
-the speed of the other chats again. A voice message keeps playing when you
+the speed of the other chats again.
+
+Click **⋯** beside the speed button to adjust a downloaded voice message or
+audio file. Move **Volume** to the left end to mute, to 0 dB for the original
+level, or up to +30 dB to amplify quiet sound. **Auto boost** adds up to
+20 dB based on the whole recording. **Noise suppression** reduces steady
+background noise and **High-pass filter** reduces low rumble. Start at a low
+volume when combining boosts.
+
+The dots change colour while adjustments are active. They apply only to this
+message until you switch accounts or quit. **Reset audio controls** restores
+the original sound and leaves playback speed alone. **Download** lets you
+save a copy of the original file.
+
+A voice message keeps playing when you
 open another chat, with a bar under the header there to pause it, stop it, or
 go back to it. With no chat open, the bar sits at the top of the window,
 below the window buttons. When a voice message ends, playback carries on

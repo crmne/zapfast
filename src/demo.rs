@@ -4948,7 +4948,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                 }
             }
-            "voice" => {
+            "voice" | "audio-controls" => {
                 // Use a valid clip for playback tests.
                 let tone: Vec<f32> = (0..crate::voice::RATE * 6)
                     .map(|i| {
@@ -5538,6 +5538,11 @@ fn phone_menu_sample(app: &mut App) {
 pub fn page_popup(page: &str) -> Option<egui::Id> {
     page.split(',').find_map(|part| match part.trim() {
         "phone-menu" => Some(phone_menu_popup_id()),
+        "audio-controls" => Some(
+            crate::ui::conversation::bubble_id(SAMPLES[0].id, "ada-voice")
+                .with("audio-controls")
+                .with("popup"),
+        ),
         "reaction-list" => Some(
             crate::ui::conversation::bubble_id(SAMPLES[1].id, "group-photo").with("reaction-list"),
         ),
@@ -17250,6 +17255,32 @@ mod tests {
             assert_eq!(app.player.speed(), expected);
             assert_eq!(app.settings.voice_speed, expected);
         }
+        let controls =
+            crate::ui::conversation::bubble_id(&chat, "voice-speed").with("audio-controls");
+        click(&mut app, chip, egui::PointerButton::Primary);
+        click(&mut app, controls, egui::PointerButton::Primary);
+        for key in ["auto", "noise", "filter"] {
+            click(&mut app, controls.with(key), egui::PointerButton::Primary);
+        }
+        let effects = app.player.enhancements("voice-speed");
+        assert!(effects.auto_boost && effects.high_pass && effects.suppress_noise);
+        assert_eq!(app.player.enhancements("another"), Default::default());
+        click(
+            &mut app,
+            controls.with("reset"),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(app.player.enhancements("voice-speed"), Default::default());
+        assert_eq!(app.player.speed(), 1.5);
+        app.backend.record_demo_commands();
+        click(
+            &mut app,
+            controls.with("download"),
+            egui::PointerButton::Primary,
+        );
+        assert!(app.backend.take_demo_commands().iter().any(|command| matches!(
+            command, crate::backend::Command::SaveAttachmentAs { source, .. } if source == std::path::Path::new("demo/voice.ogg")
+        )));
         // Right-clicking it opens the message menu, which lists every speed.
         for option in crate::audio::SPEEDS.into_iter().rev() {
             click(&mut app, chip, egui::PointerButton::Secondary);
@@ -33912,6 +33943,9 @@ mod bubble_detail_tests {
                             );
                             if let Some(chip) = chip {
                                 assert!(frame.contains_rect(chip), "speed control fits in bubble");
+                                let more = rect(&ctx, bubble.with("audio-controls")).unwrap();
+                                assert!(frame.contains_rect(more));
+                                assert!(more.left() >= chip.right());
                             }
                             assert_eq!(rect(&ctx, bubble.with("forwarded")).is_some(), forwarded);
                         }

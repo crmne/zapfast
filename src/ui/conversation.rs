@@ -13688,6 +13688,128 @@ fn bottom_filler(viewport: f32, natural: Option<f32>, spacing: f32) -> f32 {
     natural.map_or(0.0, |natural| (viewport - natural - spacing).max(0.0))
 }
 
+/// Keep the speed chip independent of the per-message listening controls.
+fn audio_controls(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    path: &Path,
+    at: Rect,
+    actions: &mut Vec<Action>,
+) {
+    use crate::audio::Enhancements;
+    use crate::i18n::gettext;
+    let palette = view.palette;
+    let locale = view.locale;
+    let id = bubble_id(&view.chat.id, &message.id).with("audio-controls");
+    let mut controls = view.player.enhancements(&message.id);
+    let original = controls;
+    let active = controls != Enhancements::default();
+    let response = ui.interact(at, id, Sense::click());
+    let label = gettext(locale, "Audio controls");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.as_ref()));
+    theme::reveal_focus(&response);
+    if response.hovered() || response.is_pointer_button_down_on() {
+        ui.painter()
+            .circle_filled(at.center(), at.width() / 2.0, palette.surface_hover);
+    }
+    theme::paint_icon(
+        ui,
+        Icon::Ellipsis,
+        at,
+        18.0,
+        if active {
+            palette.accent
+        } else {
+            palette.secondary
+        },
+    );
+    ui.ctx().data_mut(|data| data.insert_temp(id, at));
+    let response = response.bidi_hover_text(label);
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(224.0)
+        .frame(widgets::menu_frame(&palette))
+        .show(|ui| {
+            ui.set_width(224.0);
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.vertical(|ui| {
+                let label = ui.label(crate::bidi::atom(&*gettext(locale, "Volume")));
+                ui.spacing_mut().slider_width = 154.0;
+                ui.add(
+                    egui::Slider::new(&mut controls.db, Enhancements::MUTE..=Enhancements::MAX)
+                        .custom_formatter(|value, _| {
+                            if value as i32 == Enhancements::MUTE {
+                                "−∞ dB".into()
+                            } else {
+                                format!("{value:+.0} dB")
+                            }
+                        })
+                        .trailing_fill(true),
+                )
+                .labelled_by(label.id);
+                for (key, label, checked) in [
+                    (
+                        "auto",
+                        gettext(locale, "Auto boost"),
+                        &mut controls.auto_boost,
+                    ),
+                    (
+                        "noise",
+                        gettext(locale, "Noise suppression"),
+                        &mut controls.suppress_noise,
+                    ),
+                    (
+                        "filter",
+                        gettext(locale, "High-pass filter"),
+                        &mut controls.high_pass,
+                    ),
+                ] {
+                    let row = super::mirror::in_place(ui, |ui| {
+                        ui.checkbox(checked, crate::bidi::atom(&*label))
+                    });
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(id.with(key), row.rect));
+                }
+            });
+            widgets::menu_separator(ui, &palette);
+            let download = widgets::menu_item_response(
+                ui,
+                &palette,
+                Some(Icon::Download),
+                &gettext(locale, "Download"),
+                true,
+            );
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(id.with("download"), download.rect));
+            if download.clicked() {
+                actions.push(Action::SaveAttachmentAs {
+                    path: path.to_owned(),
+                    name: attachment_name(&message.content, message.timestamp, path),
+                });
+                ui.close();
+            }
+            let reset = widgets::menu_item_response(
+                ui,
+                &palette,
+                Some(Icon::Undo),
+                &gettext(locale, "Reset audio controls"),
+                active,
+            );
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(id.with("reset"), reset.rect));
+            if active && reset.clicked() {
+                controls = Enhancements::default();
+            }
+        });
+    if original != controls {
+        actions.push(Action::SetAudioControls {
+            message: message.id.clone(),
+            controls,
+        });
+    }
+}
+
 /// Draws the in-chat player with a waveform for voice notes or a track and music badge
 /// for audio files. Playback, seeking and speed controls remain shared between both types.
 #[allow(clippy::too_many_arguments)]
@@ -13718,11 +13840,17 @@ fn voice_player(
     // The chip appears with the playable clip; the waveform takes its space
     // back while the audio is still downloading.
     let shows_chip = media.path.is_some();
+    let more = 26.0;
+    let gap = if width < 240.0 { 4.0 } else { 8.0 };
     let wave_width = (width
         - button
-        - 10.0
-        - if shows_chip { chip + 10.0 } else { 0.0 }
-        - if voice_note { 0.0 } else { button + 10.0 })
+        - gap
+        - if shows_chip {
+            chip + more + gap * 2.0
+        } else {
+            0.0
+        }
+        - if voice_note { 0.0 } else { button + gap })
     .max(0.0);
     let bars: Vec<u8> = if !waveform.is_empty() {
         waveform.to_vec()
@@ -13752,7 +13880,7 @@ fn voice_player(
         vec2(width.max(0.0), button),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().item_spacing.x = gap;
             match (&media.path, &media.state) {
                 (None, MediaState::Downloading) => waiting(ui, download_fraction(view, message)),
                 (None, _) => {
@@ -14005,7 +14133,7 @@ fn voice_player(
             }
             // Speed chip, cycling 1x, 1.5x, and 2x like the phone. The
             // message menu lists every speed, including 1.25x and 1.75x.
-            if shows_chip {
+            if let Some(path) = &media.path {
                 let speed = view.voice_speed;
                 // The label follows the click at once, faded until this
                 // clip actually plays at that speed.
@@ -14041,6 +14169,10 @@ fn voice_player(
                         "Playback speed. Right-click for every speed.",
                     )
                 });
+                let (slot, _) = ui.allocate_exact_size(Vec2::splat(more), Sense::hover());
+                let at = Rect::from_center_size(pos2(slot.center().x, at.center().y), slot.size());
+                controls = controls.union(at);
+                audio_controls(ui, view, message, path, at, actions);
             }
         },
     );

@@ -482,6 +482,42 @@ mod tests {
     }
 
     #[test]
+    fn changing_gain_reaches_the_mix_only_for_the_selected_clip() {
+        use crate::audio::{Clip, Enhancements, Player};
+        let (mut mix, slot) = Mix::new(None);
+        mix.configure(48_000, 1);
+        let mixer = slot.take().unwrap();
+        let sink = rodio::Player::connect_new(&mixer);
+        let mut player = Player::new(crate::backend::Waker::default());
+        player.take_decoded("quiet".into(), Clip::new(vec![0.01; 48_000]), 0.0);
+        player.output = Some((
+            Output {
+                mixer,
+                generation: 0,
+                current: Arc::new(AtomicU64::new(0)),
+                _wake: None,
+            },
+            sink,
+        ));
+        player.restart(0.0).unwrap();
+        let mut out = [0.0; 4800];
+        let auto = Enhancements {
+            auto_boost: true,
+            ..Default::default()
+        };
+        player.set_enhancements("other".into(), auto);
+        mix.render(&mut out);
+        assert!((out[4799] - 0.01).abs() < 0.001);
+        player.set_enhancements("quiet".into(), auto);
+        mix.render(&mut out);
+        assert!((out[4799] - 0.1).abs() < 0.001);
+        player.set_enhancements("quiet".into(), Enhancements::default());
+        mix.render(&mut out);
+        assert!((out[4799] - 0.01).abs() < 0.001);
+        assert!(player.status("quiet").position > Duration::from_millis(200));
+    }
+
+    #[test]
     fn a_clip_that_ends_lets_go_of_its_samples_and_keeps_its_length() {
         use crate::audio::{Loaded, Player, State};
 
@@ -494,6 +530,7 @@ mod tests {
         let double = Arc::new(vec![0.5; 24_000]);
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
+            auto_gain: 1.0,
             message: "clip".to_owned(),
             samples: Arc::clone(&samples),
             buffer: Arc::clone(&double),
@@ -547,6 +584,7 @@ mod tests {
         let samples = Arc::new(vec![0.5; 480_000]);
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
+            auto_gain: 1.0,
             message: "clip".to_owned(),
             buffer: Arc::clone(&samples),
             samples,
