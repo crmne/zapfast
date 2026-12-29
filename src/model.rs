@@ -3787,6 +3787,7 @@ impl Dialog {
             | Self::Forward { chat, .. }
             | Self::PollResults { chat, .. }
             | Self::InteractiveList { chat, .. }
+            | Self::ConfirmCallWithoutProxy { chat, .. }
             | Self::MessageInfo { chat, .. } => move_chat(chat, from, to),
             Self::ConfirmRemoveMember { chat, member } => {
                 move_chat(chat, from, to);
@@ -4254,6 +4255,7 @@ pub enum Action {
     /// Starts, cancels, or sends a voice recording.
     StartRecording,
     CancelRecording,
+    NextRecordingDraft,
     SendRecording,
     /// Pauses the voice recording, keeping what it has so far, or records
     /// again after a pause.
@@ -4343,6 +4345,7 @@ pub enum Action {
         message: String,
     },
     CancelReply,
+    NextReplyDraft,
     /// Stops sending the file with this upload id.
     CancelUpload(u64),
     /// Takes away the link preview above the composer, for its link only:

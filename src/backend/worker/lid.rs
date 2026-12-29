@@ -420,7 +420,9 @@ mod tests {
         let mut merged = 0;
         while let Ok(event) = events.try_recv() {
             match event {
-                Event::ChatMerged { from, to, snapshot } => {
+                Event::ChatMerged {
+                    from, to, snapshot, ..
+                } => {
                     assert_eq!(from, PEER_LID);
                     assert_eq!(to, PEER);
                     assert_eq!(snapshot.unwrap().id, PEER);
@@ -507,5 +509,110 @@ mod tests {
         for id in ["a", "b"] {
             assert!(worker.archive.message(PEER, id).unwrap().is_some());
         }
+    }
+
+    #[test]
+    fn merge_reports_combined_clear_boundary_and_source_stars() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        for (chat, id, at) in [
+            (PEER_LID, "old", 5),
+            (PEER_LID, "starred", 5),
+            (PEER_LID, "new", 15),
+        ] {
+            worker.ensure_chat(chat, None);
+            worker
+                .archive
+                .insert_message(&crate::archive::tests::message(chat, id, at, false), None)
+                .unwrap();
+        }
+        worker.archive.star(PEER_LID, "starred", 20).unwrap();
+        worker.ensure_chat(PEER, None);
+        worker.archive.clear_chat_through(PEER, 10, false).unwrap();
+
+        worker.learn_lid(PEER_LID_USER, "4917663430455");
+
+        let retention = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::ChatMerged {
+                    from,
+                    to,
+                    retention,
+                    ..
+                } if from == PEER_LID && to == PEER => Some(retention),
+                _ => None,
+            })
+            .expect("merge event");
+        assert_eq!(retention.through, Some(10));
+        assert!(retention.starred.contains("starred"));
+        assert!(!retention.starred.contains("old"));
+        assert!(worker.archive.message(PEER, "old").unwrap().is_none());
+        assert!(worker.archive.message(PEER, "starred").unwrap().is_some());
+        assert!(worker.archive.message(PEER, "new").unwrap().is_some());
+    }
+
+    #[test]
+    fn poll_history_failure_with_old_alias_retries_merged_request() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let now = Instant::now();
+        worker.ensure_chat(PEER_LID, None);
+        worker.poll_history.request(PEER_LID, "poll1", now);
+        assert_eq!(
+            worker.poll_history.next(now),
+            Some((PEER_LID.to_owned(), "poll1".to_owned()))
+        );
+        worker.learn_lid(PEER_LID_USER, "4917663430455");
+        let chat = worker.canonical_str(PEER_LID);
+        assert_eq!(chat, PEER);
+        worker.poll_history.fail(&chat, "poll1", now, now);
+        assert_eq!(worker.poll_history.state(PEER, "poll1"), (true, true, true));
+        assert_eq!(
+            worker.poll_history.next(now + Duration::from_secs(30)),
+            Some((PEER.to_owned(), "poll1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn withheld_merges_replay_before_chats_and_preserve_order() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        const MID_LID: &str = "100000000002@lid";
+        worker.privacy_ready = false;
+        worker.privacy_confirmed = false;
+        worker.ensure_chat(PEER_LID, None);
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(PEER_LID, "old", 5, false),
+                None,
+            )
+            .unwrap();
+        worker.ensure_chat(MID_LID, None);
+        worker.archive.clear_chat_through(PEER, 10, false).unwrap();
+
+        worker.merge_privacy_chat(PEER_LID, MID_LID, Some((PEER_LID_USER, "100000000002")));
+        worker.merge_privacy_chat(MID_LID, PEER, Some(("100000000002", "4917663430455")));
+        assert!(
+            events.try_recv().is_err(),
+            "merges wait for privacy recovery"
+        );
+        assert_eq!(worker.withheld_merges.len(), 2);
+
+        worker.reveal_private_content();
+        let emitted: Vec<_> = events.try_iter().collect();
+        let first_merge = emitted
+            .iter()
+            .position(|event| matches!(event, Event::ChatMerged { from, to, snapshot: None, .. } if from == PEER_LID && to == MID_LID))
+            .expect("first merge");
+        let second_merge = emitted
+            .iter()
+            .position(|event| matches!(event, Event::ChatMerged { from, to, snapshot: None, retention, .. } if from == MID_LID && to == PEER && retention.through == Some(10)))
+            .expect("second merge");
+        let chats_pos = emitted
+            .iter()
+            .position(|event| matches!(event, Event::Chats(_)))
+            .expect("replacement chats");
+        assert!(first_merge < second_merge);
+        assert!(second_merge < chats_pos);
+        assert!(worker.withheld_merges.is_empty());
     }
 }

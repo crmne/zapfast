@@ -1724,6 +1724,20 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     ).clicked() {
                                         app.actions.push(Action::CancelReply);
                                     }
+                                    if !app.extra_quotes.is_empty()
+                                        && theme::icon_button(
+                                            ui,
+                                            Icon::Refresh,
+                                            16.0,
+                                            palette.secondary,
+                                            palette.text,
+                                            crate::i18n::gettext(app.locale, "Switch reply draft")
+                                                .as_ref(),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.actions.push(Action::NextReplyDraft);
+                                    }
                                 });
                             });
                         });
@@ -2826,8 +2840,15 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
         };
         ui.painter()
             .rect_filled(place(0.0, 3.0, row.height()), 2.0, palette.accent);
+        let has_other = !app.extra_quotes.is_empty();
+        let controls = if has_other {
+            row.height() * 2.0 + 4.0
+        } else {
+            row.height()
+        };
         let button = place(row.width() - row.height(), row.height(), row.height());
-        let mut end = row.width() - row.height() - 6.0;
+        let switch = place(row.width() - controls, row.height(), row.height());
+        let mut end = row.width() - controls - 6.0;
         if has_reply_picture(quoted) {
             end -= REPLY_PICTURE;
             let picture = place(end, REPLY_PICTURE, REPLY_PICTURE);
@@ -2878,6 +2899,27 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                 }
             },
         );
+        if has_other {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(switch)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                |ui| {
+                    if theme::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        16.0,
+                        palette.secondary,
+                        palette.text,
+                        crate::i18n::gettext(app.locale, "Switch reply draft").as_ref(),
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::NextReplyDraft);
+                    }
+                },
+            );
+        }
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
@@ -5193,9 +5235,11 @@ fn asks_phone_at_top(
 fn phone_history_link_wanted(
     history_prefetch: bool,
     connected: bool,
+    chat: &str,
     conversation: &Conversation,
 ) -> bool {
-    (!history_prefetch || conversation.phone_quiet)
+    let lid_empty = conversation.messages.is_empty() && crate::model::is_lid_chat(chat);
+    (!history_prefetch || conversation.phone_quiet || lid_empty)
         && connected
         && !conversation.fetching_phone
         && !conversation.phone_exhausted
@@ -5206,9 +5250,10 @@ fn phone_history_link_wanted(
 fn phone_history_link_offered(
     history_prefetch: bool,
     connected: bool,
+    chat: &str,
     conversation: &Conversation,
 ) -> bool {
-    phone_history_link_wanted(history_prefetch, connected, conversation)
+    phone_history_link_wanted(history_prefetch, connected, chat, conversation)
         && !conversation.phone_waiting()
 }
 
@@ -5220,10 +5265,20 @@ fn phone_history_link(
     conversation: &Conversation,
     actions: &mut Vec<Action>,
 ) {
-    if !phone_history_link_wanted(view.history_prefetch, view.connected, conversation) {
+    if !phone_history_link_wanted(
+        view.history_prefetch,
+        view.connected,
+        &view.chat.id,
+        conversation,
+    ) {
         return;
     }
-    if !phone_history_link_offered(view.history_prefetch, view.connected, conversation) {
+    if !phone_history_link_offered(
+        view.history_prefetch,
+        view.connected,
+        &view.chat.id,
+        conversation,
+    ) {
         // Only the cooldown can be left: it ends by itself, so repaint then,
         // or the link stays hidden until another event wakes the window.
         if let Some(left) = conversation.phone_cooldown_left() {
@@ -14128,6 +14183,21 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.actions.push(Action::CancelRecording);
             }
+            let has_other_recording = !app.extra_recordings.is_empty();
+            if has_other_recording
+                && theme::circle_button(
+                    ui,
+                    Icon::Refresh,
+                    button,
+                    palette.surface,
+                    palette.surface_hover,
+                    palette.secondary,
+                    crate::i18n::gettext(app.locale, "Switch recording draft").as_ref(),
+                )
+                .clicked()
+            {
+                app.actions.push(Action::NextRecordingDraft);
+            }
             let time = theme::tabular(fastframe_fonts::Weight::Medium, 14.0);
             if paused {
                 let (icon, label) = if playback.state == State::Playing {
@@ -14183,8 +14253,14 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 0.0
             };
+            let switch_width = if has_other_recording {
+                button + spacing
+            } else {
+                0.0
+            };
             let wave_width =
-                (ui.available_width() - 2.0 * (button + spacing) - time_width).max(0.0);
+                (ui.available_width() - 2.0 * (button + spacing) - time_width - switch_width)
+                    .max(0.0);
             let sense = if paused {
                 Sense::click()
             } else {
@@ -16681,36 +16757,55 @@ END:VCARD"
             complete: true,
             ..Conversation::default()
         };
-        assert!(phone_history_link_offered(false, true, &conversation));
+        assert!(phone_history_link_offered(
+            false,
+            true,
+            "1@s.whatsapp.net",
+            &conversation
+        ));
         assert!(
-            !phone_history_link_offered(true, true, &conversation),
+            !phone_history_link_offered(true, true, "1@s.whatsapp.net", &conversation),
             "the prefetch asks by itself"
         );
+        for lid in ["9@lid", "9@hosted.lid"] {
+            assert!(
+                phone_history_link_offered(true, true, lid, &conversation),
+                "an empty privacy-id chat does not ask automatically"
+            );
+        }
+        conversation
+            .messages
+            .push(crate::archive::tests::message("9@lid", "m1", 1, false));
+        assert!(
+            !phone_history_link_offered(true, true, "9@lid", &conversation),
+            "a non-empty privacy-id chat lets prefetch ask"
+        );
+        conversation.messages.clear();
         conversation.phone_quiet = true;
         assert!(
-            phone_history_link_offered(true, true, &conversation),
+            phone_history_link_offered(true, true, "1@s.whatsapp.net", &conversation),
             "until the phone brought nothing"
         );
         conversation.phone_quiet = false;
         assert!(
-            !phone_history_link_offered(false, false, &conversation),
+            !phone_history_link_offered(false, false, "1@s.whatsapp.net", &conversation),
             "a disconnected phone is not asked"
         );
         conversation.fetching_phone = true;
         assert!(
-            !phone_history_link_offered(false, true, &conversation),
+            !phone_history_link_offered(false, true, "1@s.whatsapp.net", &conversation),
             "one request at a time"
         );
         conversation.fetching_phone = false;
         conversation.phone_answered = Some(std::time::Instant::now());
         assert!(
-            !phone_history_link_offered(false, true, &conversation),
+            !phone_history_link_offered(false, true, "1@s.whatsapp.net", &conversation),
             "a click would be dropped during the phone's cooldown"
         );
         conversation.phone_answered = None;
         conversation.phone_exhausted = true;
         assert!(
-            !phone_history_link_offered(false, true, &conversation),
+            !phone_history_link_offered(false, true, "1@s.whatsapp.net", &conversation),
             "the phone has nothing older"
         );
     }

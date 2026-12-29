@@ -144,7 +144,20 @@ impl Quiet {
     }
 }
 
-type Throttle = Arc<Mutex<std::collections::HashMap<(String, String), Instant>>>;
+#[derive(Clone, Copy, Debug)]
+struct ThrottleEntry {
+    /// Stable identity so failure cleanup still finds a moved entry.
+    id: u64,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct ThrottleState {
+    next_id: u64,
+    entries: std::collections::HashMap<(String, String), ThrottleEntry>,
+}
+
+type Throttle = Arc<Mutex<ThrottleState>>;
 
 type PendingByAccountChat =
     std::collections::HashMap<(String, String), Vec<(u64, tokio::sync::oneshot::Sender<Stop>)>>;
@@ -212,11 +225,16 @@ impl Notifications {
             }
         }
         let mut throttle = self.throttle.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(at) = throttle.remove(&(account.clone(), from.to_owned())) {
+        if let Some(moved) = throttle.entries.remove(&(account.clone(), from.to_owned())) {
             throttle
+                .entries
                 .entry((account, to.to_owned()))
-                .and_modify(|latest| *latest = (*latest).max(at))
-                .or_insert(at);
+                .and_modify(|latest| {
+                    if moved.at > latest.at || (moved.at == latest.at && moved.id > latest.id) {
+                        *latest = moved;
+                    }
+                })
+                .or_insert(moved);
         }
     }
 
@@ -298,14 +316,19 @@ impl Notifications {
         let mut throttle = self.throttle.lock().unwrap_or_else(|p| p.into_inner());
         // Every chat that notifies leaves an entry. None can matter past the
         // longest window, whichever window the chat's next message uses.
-        throttle.retain(|_, last| now.saturating_duration_since(*last) < THROTTLE_WINDOW);
+        throttle
+            .entries
+            .retain(|_, last| now.saturating_duration_since(last.at) < THROTTLE_WINDOW);
         if throttle
+            .entries
             .get(&key)
-            .is_some_and(|last| now.saturating_duration_since(*last) < window)
+            .is_some_and(|last| now.saturating_duration_since(last.at) < window)
         {
             return false;
         }
-        throttle.insert(key, now);
+        throttle.next_id = throttle.next_id.wrapping_add(1);
+        let id = throttle.next_id;
+        throttle.entries.insert(key, ThrottleEntry { id, at: now });
         true
     }
 
@@ -314,6 +337,7 @@ impl Notifications {
         self.throttle
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .entries
             .remove(&(account.as_str().to_owned(), chat.to_owned()));
     }
 
@@ -324,18 +348,23 @@ impl Notifications {
         account: &crate::model::AccountId,
         chat: &str,
     ) -> Box<dyn FnOnce() + Send> {
-        let key = (account.as_str().to_owned(), chat.to_owned());
+        let account = account.as_str().to_owned();
+        let key = (account.clone(), chat.to_owned());
         let throttle = Arc::clone(&self.throttle);
-        let started = throttle
+        let token = throttle
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .entries
             .get(&key)
-            .copied();
+            .map(|entry| entry.id);
         Box::new(move || {
+            let Some(token) = token else {
+                return;
+            };
             let mut throttle = throttle.lock().unwrap_or_else(|p| p.into_inner());
-            if started.is_some() && throttle.get(&key).copied() == started {
-                throttle.remove(&key);
-            }
+            throttle.entries.retain(|(entry_account, _), entry| {
+                !(entry_account == &account && entry.id == token)
+            });
         })
     }
 
@@ -346,9 +375,10 @@ impl Notifications {
             .throttle
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .entries
             .values_mut()
         {
-            *last = last.checked_sub(by).unwrap_or(*last);
+            last.at = last.at.checked_sub(by).unwrap_or(last.at);
         }
     }
 
@@ -357,6 +387,7 @@ impl Notifications {
         self.throttle
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .entries
             .retain(|(id, _), _| id != account);
         let keys: Vec<_> = self
             .pending
@@ -778,8 +809,16 @@ mod tests {
             ]
         );
         let throttle = notifications.throttle.lock().unwrap();
-        assert!(throttle.contains_key(&("1".to_owned(), "1@s.whatsapp.net".to_owned())));
-        assert!(!throttle.contains_key(&("1".to_owned(), "9@lid".to_owned())));
+        assert!(
+            throttle
+                .entries
+                .contains_key(&("1".to_owned(), "1@s.whatsapp.net".to_owned()))
+        );
+        assert!(
+            !throttle
+                .entries
+                .contains_key(&("1".to_owned(), "9@lid".to_owned()))
+        );
     }
 
     /// Answering a call takes back its own notification and leaves a
@@ -871,9 +910,9 @@ mod tests {
         assert!(notifications.allow(&one, "b", start + Duration::from_secs(1), Quiet::Limited));
         assert!(notifications.allow(&one, "c", start + THROTTLE_WINDOW, Quiet::Burst));
         let throttle = notifications.throttle.lock().unwrap();
-        assert!(!throttle.contains_key(&("1".into(), "a".into())));
-        assert!(throttle.contains_key(&("1".into(), "b".into())));
-        assert!(throttle.contains_key(&("1".into(), "c".into())));
+        assert!(!throttle.entries.contains_key(&("1".into(), "a".into())));
+        assert!(throttle.entries.contains_key(&("1".into(), "b".into())));
+        assert!(throttle.entries.contains_key(&("1".into(), "c".into())));
     }
 
     #[test]
@@ -893,6 +932,46 @@ mod tests {
         assert!(notifications.allow(&one, "a", later, Quiet::Limited));
         undo();
         assert!(!notifications.allow(&one, "a", later, Quiet::Limited));
+
+        // Even a replacement at the exact same instant keeps its own identity.
+        let undo = notifications.undo_throttle(&one, "a");
+        notifications.reset_throttle(&one, "a");
+        assert!(notifications.allow(&one, "a", later, Quiet::Limited));
+        undo();
+        assert!(!notifications.allow(&one, "a", later, Quiet::Limited));
+    }
+
+    #[test]
+    fn failed_delivery_clears_a_moved_throttle_without_dropping_a_newer_one() {
+        let mut notifications = Notifications::default();
+        let one = account("1");
+        let t0 = Instant::now();
+
+        // Single and chained renames keep failure cleanup attached.
+        assert!(notifications.allow(&one, "9@lid", t0, Quiet::Limited));
+        let undo = notifications.undo_throttle(&one, "9@lid");
+        notifications.rename(&one, "9@lid", "10@lid");
+        notifications.rename(&one, "10@lid", "1@s.whatsapp.net");
+        undo();
+        assert!(notifications.allow(&one, "1@s.whatsapp.net", t0, Quiet::Limited));
+
+        // A newer wait on the destination survives cleanup of the older alias.
+        assert!(notifications.allow(&one, "11@lid", t0, Quiet::Limited));
+        let undo = notifications.undo_throttle(&one, "11@lid");
+        assert!(notifications.allow(
+            &one,
+            "2@s.whatsapp.net",
+            t0 + Duration::from_secs(1),
+            Quiet::Limited
+        ));
+        notifications.rename(&one, "11@lid", "2@s.whatsapp.net");
+        undo();
+        assert!(!notifications.allow(
+            &one,
+            "2@s.whatsapp.net",
+            t0 + Duration::from_secs(2),
+            Quiet::Limited
+        ));
     }
 
     #[test]
@@ -902,7 +981,7 @@ mod tests {
         let start = Instant::now();
         assert!(notifications.allow(&one, "a", start, Quiet::Never));
         assert!(notifications.allow(&one, "a", start, Quiet::Never));
-        assert!(notifications.throttle.lock().unwrap().is_empty());
+        assert!(notifications.throttle.lock().unwrap().entries.is_empty());
     }
 
     #[test]

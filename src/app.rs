@@ -369,8 +369,20 @@ pub(crate) struct RowHeight {
 }
 
 impl Conversation {
-    pub(crate) fn absorb(&mut self, mut other: Conversation, from: &str, to: &str) {
+    pub(crate) fn absorb(
+        &mut self,
+        mut other: Conversation,
+        from: &str,
+        to: &str,
+        retention: &crate::backend::MergeRetention,
+    ) {
         self.requested = false;
+        other.messages.retain(|message| retention.keeps(message));
+        let kept_ids: HashSet<String> = other
+            .messages
+            .iter()
+            .map(|message| message.id.clone())
+            .collect();
         let existing: HashMap<_, _> = self
             .messages
             .iter()
@@ -406,7 +418,12 @@ impl Conversation {
         };
         self.phone_misses = self.phone_misses.max(other.phone_misses);
         self.phone_delivered |= other.phone_delivered;
-        self.rows.extend(other.rows);
+        self.rows.extend(
+            other
+                .rows
+                .into_iter()
+                .filter(|(id, _)| kept_ids.contains(id)),
+        );
         if self.key_scroll.is_none() {
             self.key_scroll = other.key_scroll;
         }
@@ -745,6 +762,8 @@ pub struct App {
     /// Account baseline, advanced on unlink without reusing an old destination lifetime.
     /// Reply target in the open chat.
     pub reply_to: Option<crate::model::ReplyTarget>,
+    /// Additional reply quotes preserved when two drafts merge.
+    pub(crate) extra_quotes: Vec<crate::model::ReplyTarget>,
     /// Outgoing message being edited.
     pub editing: Option<String>,
     /// What the composer held, set aside while it holds the message being
@@ -943,6 +962,8 @@ pub struct App {
     voice_wanted: Option<(ChatId, String, Instant)>,
     /// Active voice recorder.
     pub recording: Option<Recorder>,
+    /// Additional paused recordings preserved when two drafts merge.
+    pub(crate) extra_recordings: Vec<Recorder>,
     /// Keeps other apps' music paused while recording or playing audio.
     media_hold: Option<crate::media_pause::Hold>,
     /// Only the real app pauses other apps' media, never tests or demos.
@@ -1367,17 +1388,44 @@ pub(crate) struct AttachmentDraft {
     pub(crate) pending: Vec<Staged>,
     pub(crate) view_once: bool,
     quoting: Option<crate::model::ReplyTarget>,
+    /// Additional quotes preserved when merging two drafts that both carry one.
+    extra_quotes: Vec<crate::model::ReplyTarget>,
     /// A voice recording left unsent, paused.
     recording: Option<Recorder>,
+    /// Additional paused recordings preserved when merging two drafts.
+    extra_recordings: Vec<Recorder>,
 }
 
 impl AttachmentDraft {
     /// Moves a quote taken in a privacy-id chat to the chat it merged into.
     pub(crate) fn rename_chat(&mut self, from: &str, to: &str) {
-        if let Some(quoting) = &mut self.quoting
-            && quoting.chat.as_deref() == Some(from)
-        {
-            quoting.chat = Some(to.to_owned());
+        for quoting in self.quoting.iter_mut().chain(self.extra_quotes.iter_mut()) {
+            if quoting.chat.as_deref() == Some(from) {
+                quoting.chat = Some(to.to_owned());
+            }
+        }
+    }
+
+    /// Combines two drafts without dropping staged attachments, clipboard
+    /// images, view-once privacy, quotes, or paused recordings.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.pending.extend(other.pending);
+        self.view_once |= other.view_once;
+        for quoting in other.quoting.into_iter().chain(other.extra_quotes) {
+            match &self.quoting {
+                None => self.quoting = Some(quoting),
+                Some(current) if current != &quoting && !self.extra_quotes.contains(&quoting) => {
+                    self.extra_quotes.push(quoting);
+                }
+                Some(_) => {}
+            }
+        }
+        for recording in other.recording.into_iter().chain(other.extra_recordings) {
+            if self.recording.is_none() {
+                self.recording = Some(recording);
+            } else {
+                self.extra_recordings.push(recording);
+            }
         }
     }
 }
@@ -2080,6 +2128,7 @@ impl App {
             mention_start: None,
             mention_selected: 0,
             reply_to: None,
+            extra_quotes: Vec::new(),
             editing: None,
             edit_draft: None,
             composing: false,
@@ -2173,6 +2222,7 @@ impl App {
             voice_clip_chat: None,
             voice_wanted: None,
             recording: None,
+            extra_recordings: Vec::new(),
             media_hold: None,
             pauses_media: false,
             image_preview: None,
@@ -2516,6 +2566,8 @@ impl App {
         self.pending_view_once = false;
         self.forget_unstaged_pictures();
         self.reply_to = None;
+        self.extra_quotes.clear();
+        self.extra_recordings.clear();
         self.editing = None;
         self.camera = None;
         self.emoji_start = None;
@@ -2534,12 +2586,16 @@ impl App {
             self.pending = attachments.pending;
             self.pending_view_once = attachments.view_once;
             self.reply_to = attachments.quoting;
+            self.extra_quotes = attachments.extra_quotes;
             self.recording = attachments.recording;
+            self.extra_recordings = attachments.extra_recordings;
         } else {
             self.composer.clear();
             self.composer_mentions.clear();
             self.pending_view_once = false;
+            self.extra_quotes.clear();
             self.recording = None;
+            self.extra_recordings.clear();
         }
         self.focus_composer = self.open_chat.is_some();
     }
@@ -2656,6 +2712,8 @@ impl App {
         self.selection_anchor = None;
         self.sweep = None;
         self.reply_to = None;
+        self.extra_quotes.clear();
+        self.extra_recordings.clear();
         self.editing = None;
         self.reaction_target = None;
         self.reaction_anchor = None;
@@ -3180,11 +3238,7 @@ impl App {
             self.switch_account(&target.account);
             match target.message {
                 Some(message) => self.actions.push(Action::OpenMessage {
-                    chat: self
-                        .merged_chats
-                        .get(&target.chat)
-                        .cloned()
-                        .unwrap_or(target.chat),
+                    chat: self.canonical_chat(&target.chat),
                     message,
                 }),
                 // A call's notification brings the window up, where the call
@@ -3804,6 +3858,7 @@ impl App {
             self.pending_view_once = false;
             self.forget_unstaged_pictures();
             self.reply_to = None;
+            self.extra_quotes.clear();
             self.editing = None;
             self.edit_draft = None;
             self.picker = None;
@@ -3814,6 +3869,7 @@ impl App {
             self.emoji_jump = None;
             self.dialog = None;
             self.recording = None;
+            self.extra_recordings.clear();
             self.camera = None;
             self.player.stop();
         }
@@ -4855,10 +4911,11 @@ impl App {
         self.drafts
             .get(chat)
             .is_some_and(|text| !text.trim().is_empty())
-            || self
-                .attachment_drafts
-                .get(chat)
-                .is_some_and(|draft| !draft.pending.is_empty() || draft.recording.is_some())
+            || self.attachment_drafts.get(chat).is_some_and(|draft| {
+                !draft.pending.is_empty()
+                    || draft.recording.is_some()
+                    || !draft.extra_recordings.is_empty()
+            })
     }
 
     /// Opening a draft keeps its priority until the reader leaves. New
@@ -4906,7 +4963,7 @@ impl App {
             return Some(line);
         }
         let draft = self.attachment_drafts.get(chat)?;
-        if draft.recording.is_some() {
+        if draft.recording.is_some() || !draft.extra_recordings.is_empty() {
             return Some(crate::i18n::gettext(self.locale, "Voice message").into_owned());
         }
         let attachment = &draft.pending.first()?.item;
@@ -5057,7 +5114,64 @@ impl App {
         }
     }
 
-    fn handle_chat_merged(&mut self, from: &str, to: &str, live: bool) {
+    fn merge_into_composer(&mut self, parked: AttachmentDraft) {
+        self.pending.extend(parked.pending);
+        self.pending_view_once |= parked.view_once;
+        for quoting in parked.quoting.into_iter().chain(parked.extra_quotes) {
+            if self.editing.is_some()
+                && let Some(edit_draft) = &mut self.edit_draft
+            {
+                match &edit_draft.reply {
+                    None => edit_draft.reply = Some(quoting),
+                    Some(current)
+                        if current != &quoting && !self.extra_quotes.contains(&quoting) =>
+                    {
+                        self.extra_quotes.push(quoting);
+                    }
+                    Some(_) => {}
+                }
+            } else {
+                match &self.reply_to {
+                    None => self.reply_to = Some(quoting),
+                    Some(current)
+                        if current != &quoting && !self.extra_quotes.contains(&quoting) =>
+                    {
+                        self.extra_quotes.push(quoting);
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        if !self.app_lock.is_locked() {
+            for recording in parked.recording.into_iter().chain(parked.extra_recordings) {
+                if self.recording.is_none() {
+                    self.recording = Some(recording);
+                } else {
+                    self.extra_recordings.push(recording);
+                }
+            }
+        }
+    }
+
+    fn promote_next_reply(&mut self) {
+        if self.reply_to.is_none() && !self.extra_quotes.is_empty() {
+            self.reply_to = Some(self.extra_quotes.remove(0));
+        }
+    }
+
+    fn promote_next_recording(&mut self) {
+        if self.recording.is_none() && !self.extra_recordings.is_empty() {
+            self.recording = Some(self.extra_recordings.remove(0));
+        }
+    }
+
+    fn handle_chat_merged(
+        &mut self,
+        from: &str,
+        to: &str,
+        retention: &crate::backend::MergeRetention,
+        live: bool,
+    ) {
         if from == to {
             return;
         }
@@ -5065,7 +5179,7 @@ impl App {
         self.rekey_typing(from, to);
         self.rekey_pending_notifications(from, to);
         self.notifications.rename(&account, from, to);
-        self.account_mut().merge_chat_state(from, to);
+        self.account_mut().merge_chat_state(from, to, retention);
         if !live {
             return;
         }
@@ -5140,9 +5254,6 @@ impl App {
         if let Some((chat, _, _)) = &mut self.voice_wanted {
             rename(chat);
         }
-        if let Some((chat, _)) = &mut self.unsent_voice {
-            rename(chat);
-        }
         #[cfg(any(test, feature = "demo"))]
         {
             for menu in [
@@ -5178,6 +5289,24 @@ impl App {
         }
         if let Some(chat) = self.reply_to.as_mut().and_then(|reply| reply.chat.as_mut()) {
             rename(chat);
+        }
+        for quote in &mut self.extra_quotes {
+            if let Some(chat) = quote.chat.as_mut() {
+                rename(chat);
+            }
+        }
+        if let Some(chat) = self
+            .edit_draft
+            .as_mut()
+            .and_then(|draft| draft.reply.as_mut())
+            .and_then(|reply| reply.chat.as_mut())
+        {
+            rename(chat);
+        }
+        if self.open_chat.as_deref() == Some(to)
+            && let Some(parked) = self.attachment_drafts.remove(to)
+        {
+            self.merge_into_composer(parked);
         }
         for message in &mut self.chat_search_hits {
             message.rename_chat(from, to);
@@ -5244,8 +5373,13 @@ impl App {
                     self.toast_error(error.message(self.locale).into_owned());
                 }
             }
-            Event::ChatMerged { from, to, snapshot } => {
-                self.handle_chat_merged(&from, &to, live);
+            Event::ChatMerged {
+                from,
+                to,
+                snapshot,
+                retention,
+            } => {
+                self.handle_chat_merged(&from, &to, &retention, live);
                 if let Some(chat) = snapshot {
                     self.handle_chat_updated(*chat, live);
                     if live && self.open_chat.as_deref() == Some(&to) {
@@ -5261,8 +5395,9 @@ impl App {
                 to,
                 chats,
                 state,
+                retention,
             } => {
-                self.handle_chat_merged(&from, &to, live);
+                self.handle_chat_merged(&from, &to, &retention, live);
                 self.blocklist = state;
                 self.apply_backend_event(Event::Chats(chats), live);
             }
@@ -5837,6 +5972,7 @@ impl App {
                 message,
                 pending,
             } => {
+                let chat = self.account().canonical_chat(&chat);
                 if pending {
                     self.interactive_sending.insert((chat, message));
                 } else {
@@ -5883,6 +6019,7 @@ impl App {
                 message,
                 error,
             } => {
+                let chat = self.account().canonical_chat(&chat);
                 self.poll_voting.remove(&(chat, message));
                 if let Some(error) = error {
                     self.toast_error(crate::blocking::localize_error(self.locale, error));
@@ -8612,7 +8749,9 @@ impl App {
             self.close_chat_search();
             self.close_info();
             self.reply_to = attachments.quoting;
+            self.extra_quotes = attachments.extra_quotes;
             self.recording = attachments.recording;
+            self.extra_recordings = attachments.extra_recordings;
             self.editing = None;
             // A starred row's pending quote belongs to its own chat too.
             if self
@@ -9100,14 +9239,21 @@ impl App {
             // One whose microphone never woke has nothing to keep.
             recorder.is_paused().then_some(recorder)
         });
-        if self.pending.is_empty() && !private && recording.is_none() {
+        if self.pending.is_empty()
+            && !private
+            && recording.is_none()
+            && self.extra_quotes.is_empty()
+            && self.extra_recordings.is_empty()
+        {
             self.attachment_drafts.remove(chat);
         } else {
             let draft = AttachmentDraft {
                 pending: std::mem::take(&mut self.pending),
                 view_once: self.pending_view_once,
                 quoting: self.reply_to.take(),
+                extra_quotes: std::mem::take(&mut self.extra_quotes),
                 recording,
+                extra_recordings: std::mem::take(&mut self.extra_recordings),
             };
             self.attachment_drafts.insert(chat.to_owned(), draft);
         }
@@ -9216,6 +9362,7 @@ impl App {
         self.composer_mentions = selected;
         // The reply travels with the first attachment, like the caption.
         let mut quoting = self.reply_to.take();
+        self.promote_next_reply();
         let caption = caption.trim().to_owned();
         let (caption, mentions) = self.encode_composer_mentions(&chat, caption);
         let caption = Some(caption).filter(|text| !text.is_empty());
@@ -10221,6 +10368,7 @@ impl App {
                     self.set_composer_cursor(ctx, self.composer.chars().count());
                 } else {
                     self.reply_to = None;
+                    self.promote_next_reply();
                 }
             }
             Action::SendLocation {
@@ -10231,6 +10379,7 @@ impl App {
             } => {
                 self.send_location(chat, latitude, longitude, quoting);
                 self.reply_to = None;
+                self.promote_next_reply();
                 self.location_draft.clear();
                 self.dialog = None;
             }
@@ -10803,6 +10952,15 @@ impl App {
             Action::CancelReply => {
                 self.reply_to = None;
                 self.reply_when_loaded = None;
+                self.promote_next_reply();
+            }
+            Action::NextReplyDraft => {
+                if !self.extra_quotes.is_empty() {
+                    let next = self.extra_quotes.remove(0);
+                    if let Some(current) = self.reply_to.replace(next) {
+                        self.extra_quotes.push(current);
+                    }
+                }
             }
             Action::DismissLinkPreview => {
                 if let Some(chat) = self.open_chat.clone()
@@ -11324,7 +11482,24 @@ impl App {
             }
             Action::CancelRecording => {
                 self.recording = None;
+                self.promote_next_recording();
                 self.refocus_composer(ctx);
+            }
+            Action::NextRecordingDraft => {
+                if !self.extra_recordings.is_empty() {
+                    let mut can_swap = true;
+                    if let Some(current) = self.recording.as_mut() {
+                        current.hold_playback();
+                        current.pause();
+                        can_swap = current.is_paused();
+                    }
+                    if can_swap {
+                        let next = self.extra_recordings.remove(0);
+                        if let Some(current) = self.recording.replace(next) {
+                            self.extra_recordings.push(current);
+                        }
+                    }
+                }
             }
             Action::SendRecording => {
                 self.send_recording();
@@ -11633,6 +11808,7 @@ impl App {
             Action::SendSticker(path) => {
                 if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
+                    self.promote_next_reply();
                     self.backend.send(Command::SendSticker {
                         chat,
                         path,
@@ -11680,6 +11856,7 @@ impl App {
                 if let Some(chat) = self.open_chat.clone() {
                     self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
                     let quoting = self.reply_to.take();
+                    self.promote_next_reply();
                     self.backend.send(Command::SendGif { chat, gif, quoting });
                     self.picker = None;
                     self.follow_outgoing();
@@ -13830,9 +14007,11 @@ impl App {
         self.window_focused = false;
         self.flush_open_draft();
         self.recording = None;
+        self.extra_recordings.clear();
         for account in &mut self.accounts {
             for draft in account.attachment_drafts.values_mut() {
                 draft.recording = None;
+                draft.extra_recordings.clear();
             }
         }
         self.camera = None;
@@ -13884,8 +14063,7 @@ impl App {
                             .accounts
                             .iter()
                             .find(|account| account.id == target.account)
-                            .and_then(|account| account.merged_chats.get(&target.chat))
-                            .cloned()
+                            .map(|account| account.canonical_chat(&target.chat))
                             .unwrap_or(target.chat),
                         message,
                     });
@@ -14719,11 +14897,13 @@ impl App {
                     return;
                 };
                 let quoting = self.reply_to.take();
+                self.promote_next_reply();
                 self.backend.send(Command::SendVoice {
                     chat,
                     samples,
                     quoting,
                 });
+                self.promote_next_recording();
                 self.follow_outgoing();
             }
             return;
@@ -14732,7 +14912,9 @@ impl App {
             return;
         };
         match recorder.finish() {
-            Ok(samples) if samples.len() < crate::voice::RATE as usize / 2 => {}
+            Ok(samples) if samples.len() < crate::voice::RATE as usize / 2 => {
+                self.promote_next_recording();
+            }
             Ok(samples) => {
                 if self
                     .reply_to
@@ -14748,11 +14930,13 @@ impl App {
                     return;
                 }
                 let quoting = self.reply_to.take();
+                self.promote_next_reply();
                 self.backend.send(Command::SendVoice {
                     chat,
                     samples,
                     quoting,
                 });
+                self.promote_next_recording();
                 self.follow_sent_chat();
             }
             Err(error) => self.recording_failed(&error),
@@ -17007,6 +17191,7 @@ mod tests {
                 from: from.into(),
                 to: to.into(),
                 snapshot: Some(Box::new(chat)),
+                retention: Default::default(),
             },
             true,
         );
@@ -17057,6 +17242,7 @@ mod tests {
                 from: from.into(),
                 to: to.into(),
                 snapshot: Some(Box::new(Chat::new(to.into(), "Ada".into()))),
+                retention: Default::default(),
             },
             true,
         );
@@ -17068,6 +17254,303 @@ mod tests {
         assert!(!app.conversations.contains_key(from));
         assert_eq!(app.conversations[to].messages.len(), 2);
         assert!(app.conversations[to].messages.iter().all(|m| m.chat == to));
+    }
+
+    #[test]
+    fn merge_respects_clear_boundary_and_source_stars() {
+        let mut app = app();
+        let (from, to) = ("9@lid", "1@s.whatsapp.net");
+        let source = app.conversations.entry(from.into()).or_default();
+        for (id, at) in [("old", 5), ("star", 5), ("new", 15)] {
+            source
+                .messages
+                .push(crate::archive::tests::message(from, id, at, false));
+            source.rows.insert(
+                id.into(),
+                RowHeight {
+                    height: 40.0,
+                    pass: Some(1),
+                },
+            );
+        }
+        app.conversations
+            .entry(to.into())
+            .or_default()
+            .messages
+            .push(crate::archive::tests::message(to, "dest_old", 4, false));
+        let retention = crate::backend::MergeRetention {
+            through: Some(10),
+            starred: ["star".to_owned()].into_iter().collect(),
+        };
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: to.into(),
+                snapshot: None,
+                retention,
+            },
+            true,
+        );
+        let merged = &app.conversations[to];
+        let ids: HashSet<&str> = merged.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["dest_old", "star", "new"]
+                .into_iter()
+                .collect::<HashSet<_>>()
+        );
+        assert!(!merged.rows.contains_key("old"));
+        assert!(merged.rows.contains_key("star"));
+        assert!(merged.rows.contains_key("new"));
+    }
+
+    #[test]
+    fn hidden_account_merge_moves_unsent_work_and_uploads() {
+        let mut app = app();
+        let (from, to) = ("9@lid", "1@s.whatsapp.net");
+        app.unsent_edits
+            .insert((from.into(), "m1".into()), "from edit".into());
+        app.unsent_edits
+            .insert((from.into(), "m2".into()), "losing edit".into());
+        app.unsent_edits
+            .insert((to.into(), "m2".into()), "dest edit".into());
+        app.unsent_voice = Some((from.into(), vec![0.1; 10]));
+        let gate = crate::model::UploadGate::default();
+        app.uploads.push(crate::model::Upload {
+            id: 42,
+            gate: gate.clone(),
+            chat: from.into(),
+            name: "clip.mp4".into(),
+            percent: 50,
+            seconds_left: Some(3),
+        });
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: to.into(),
+                snapshot: None,
+                retention: Default::default(),
+            },
+            false,
+        );
+        assert_eq!(app.unsent_edits[&(to.into(), "m1".into())], "from edit");
+        assert_eq!(app.unsent_edits[&(to.into(), "m2".into())], "dest edit");
+        assert!(!app.unsent_edits.contains_key(&(from.into(), "m1".into())));
+        assert_eq!(app.unsent_voice, Some((to.into(), vec![0.1; 10])));
+        assert_eq!(app.uploads[0].chat, to);
+        assert_eq!(app.uploads[0].id, 42);
+        gate.cancel();
+        assert!(app.uploads[0].gate.is_cancelled());
+    }
+
+    #[test]
+    fn merge_preserves_conflicting_attachment_drafts_and_live_composer() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let (from, to) = ("9@lid", "1@s.whatsapp.net");
+        app.chats.push(Chat::new(from.into(), "Ada".into()));
+        app.chats.push(Chat::new(to.into(), "Ada".into()));
+        let from_file = app.prepare_staged(Pending::File("/fixture/from.png".into()));
+        let to_pic = app.prepare_staged(Pending::Picture {
+            width: 1,
+            height: 1,
+            rgba: std::sync::Arc::new(vec![255, 0, 0, 255]),
+            texture: None,
+        });
+        let from_quote = crate::model::ReplyTarget {
+            id: "q_from".into(),
+            chat: Some(from.into()),
+        };
+        let to_quote = crate::model::ReplyTarget {
+            id: "q_to".into(),
+            chat: Some("group@g.us".into()),
+        };
+        app.attachment_drafts.insert(
+            from.into(),
+            AttachmentDraft {
+                pending: vec![from_file],
+                view_once: true,
+                quoting: Some(from_quote.clone()),
+                extra_quotes: Vec::new(),
+                recording: Some(Recorder::paused_rehearsal()),
+                extra_recordings: Vec::new(),
+            },
+        );
+        app.attachment_drafts.insert(
+            to.into(),
+            AttachmentDraft {
+                pending: vec![to_pic],
+                view_once: false,
+                quoting: Some(to_quote.clone()),
+                extra_quotes: Vec::new(),
+                recording: Some(Recorder::paused_rehearsal()),
+                extra_recordings: Vec::new(),
+            },
+        );
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: to.into(),
+                snapshot: None,
+                retention: Default::default(),
+            },
+            true,
+        );
+        let merged = &app.attachment_drafts[to];
+        assert_eq!(merged.pending.len(), 2);
+        assert!(merged.view_once);
+        assert_eq!(merged.quoting.as_ref(), Some(&to_quote));
+        assert_eq!(merged.extra_quotes.len(), 1);
+        assert_eq!(merged.extra_quotes[0].id, "q_from");
+        assert_eq!(merged.extra_quotes[0].chat.as_deref(), Some(to));
+        assert!(merged.recording.is_some());
+        assert_eq!(merged.extra_recordings.len(), 1);
+
+        // Open the merged chat and verify both quotes and recordings are reachable.
+        app.open_chat = Some(to.into());
+        app.restore_composer();
+        assert_eq!(app.pending.len(), 2);
+        assert!(app.pending_view_once);
+        assert_eq!(app.reply_to.as_ref(), Some(&to_quote));
+        assert_eq!(app.extra_quotes.len(), 1);
+        assert!(app.recording.is_some());
+        assert_eq!(app.extra_recordings.len(), 1);
+
+        app.apply(Action::NextReplyDraft, &ctx);
+        assert_eq!(app.reply_to.as_ref().map(|q| q.id.as_str()), Some("q_from"));
+        app.apply(Action::CancelReply, &ctx);
+        assert_eq!(app.reply_to.as_ref(), Some(&to_quote));
+        assert!(app.extra_quotes.is_empty());
+
+        app.apply(Action::NextRecordingDraft, &ctx);
+        assert!(app.recording.is_some());
+        assert_eq!(app.extra_recordings.len(), 1);
+        app.apply(Action::CancelRecording, &ctx);
+        assert!(app.recording.is_some());
+        assert!(app.extra_recordings.is_empty());
+
+        // Merging a parked draft into the currently open chat keeps both.
+        let extra_file = app.prepare_staged(Pending::File("/fixture/late.png".into()));
+        let late_quote = crate::model::ReplyTarget {
+            id: "q_late".into(),
+            chat: Some(from.into()),
+        };
+        app.attachment_drafts.insert(
+            from.into(),
+            AttachmentDraft {
+                pending: vec![extra_file],
+                view_once: false,
+                quoting: Some(late_quote),
+                extra_quotes: Vec::new(),
+                recording: Some(Recorder::paused_rehearsal()),
+                extra_recordings: Vec::new(),
+            },
+        );
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: to.into(),
+                snapshot: None,
+                retention: Default::default(),
+            },
+            true,
+        );
+        assert_eq!(app.pending.len(), 3);
+        assert_eq!(app.extra_quotes.len(), 1);
+        assert_eq!(app.extra_quotes[0].chat.as_deref(), Some(to));
+        assert_eq!(app.extra_recordings.len(), 1);
+    }
+
+    #[test]
+    fn merge_canonicalizes_poll_and_interactive_completions() {
+        let mut app = app();
+        let (from, mid, to) = ("9@lid", "10@lid", "1@s.whatsapp.net");
+        app.poll_voting.insert((from.into(), "poll1".into()));
+        app.interactive_sending
+            .insert((from.into(), "card1".into()));
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: mid.into(),
+                snapshot: None,
+                retention: Default::default(),
+            },
+            true,
+        );
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: mid.into(),
+                to: to.into(),
+                snapshot: None,
+                retention: Default::default(),
+            },
+            true,
+        );
+        assert!(app.poll_voting.contains(&(to.into(), "poll1".into())));
+        assert!(
+            app.interactive_sending
+                .contains(&(to.into(), "card1".into()))
+        );
+        app.apply_backend_event(
+            Event::PollVoted {
+                chat: from.into(),
+                message: "poll1".into(),
+                error: None,
+            },
+            true,
+        );
+        app.apply_backend_event(
+            Event::InteractiveReplyState {
+                chat: from.into(),
+                message: "card1".into(),
+                pending: false,
+            },
+            true,
+        );
+        assert!(app.poll_voting.is_empty());
+        assert!(app.interactive_sending.is_empty());
+    }
+
+    #[test]
+    fn withheld_merge_keeps_open_and_last_chat_across_replacement_chats() {
+        let mut app = app();
+        let (from, to) = ("9@lid", "1@s.whatsapp.net");
+        app.open_chat = Some(from.into());
+        app.settings.last_chat = Some(from.into());
+        app.account_mut().settings.last_chat = Some(from.into());
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: to.into(),
+                snapshot: None,
+                retention: Default::default(),
+            },
+            true,
+        );
+        app.apply_backend_event(Event::Chats(vec![Chat::new(to.into(), "Ada".into())]), true);
+        assert_eq!(app.open_chat.as_deref(), Some(to));
+        assert_eq!(app.settings.last_chat.as_deref(), Some(to));
+        assert_eq!(app.account().settings.last_chat.as_deref(), Some(to));
+
+        let mut locked = Chat::new(to.into(), "Ada".into());
+        locked.locked = true;
+        app.apply_backend_event(Event::Chats(vec![locked]), true);
+        assert!(app.open_chat.is_none());
+    }
+
+    #[test]
+    fn confirm_call_without_proxy_dialog_follows_merge() {
+        let (from, to) = ("9@lid", "1@s.whatsapp.net");
+        let mut dialog = Dialog::ConfirmCallWithoutProxy {
+            chat: from.into(),
+            video: true,
+            proxy: [0u8; 32],
+        };
+        dialog.rename_chat(from, to);
+        assert!(matches!(
+            dialog,
+            Dialog::ConfirmCallWithoutProxy { chat, video: true, .. } if chat == to
+        ));
     }
 
     #[test]
@@ -17196,6 +17679,7 @@ mod tests {
                 to: pn.into(),
                 chats: app.chats.clone(),
                 state: app.blocklist.clone(),
+                retention: Default::default(),
             },
             true,
         );
@@ -19344,6 +19828,7 @@ mod tests {
                 to: chat.into(),
                 chats: vec![mapped],
                 state: app.blocklist.clone(),
+                retention: Default::default(),
             },
             false,
         );
@@ -30855,6 +31340,7 @@ mod tests {
                     view_once: false,
                     quoting: Some(quote.clone()),
                     recording: None,
+                    ..Default::default()
                 },
             );
             if delete {
@@ -36327,16 +36813,20 @@ mod app_lock_tests {
     #[test]
     fn locking_discards_a_recording_waiting_in_another_chat() {
         let mut app = unlocked_app();
+        app.extra_recordings.push(Recorder::paused_rehearsal());
         app.attachment_drafts.insert(
             "waiting".into(),
             AttachmentDraft {
                 recording: Some(Recorder::paused_rehearsal()),
+                extra_recordings: vec![Recorder::paused_rehearsal()],
                 ..Default::default()
             },
         );
         app.lock_app();
         assert!(app.app_lock.is_locked());
+        assert!(app.extra_recordings.is_empty());
         assert!(app.attachment_drafts["waiting"].recording.is_none());
+        assert!(app.attachment_drafts["waiting"].extra_recordings.is_empty());
     }
 
     #[test]
@@ -37643,6 +38133,7 @@ mod app_lock_tests {
                 to: CHAT.into(),
                 chats: vec![mapped_chat],
                 state: Default::default(),
+                retention: Default::default(),
             },
             true,
         );

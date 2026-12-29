@@ -946,7 +946,7 @@ a phone number. ZapFast checks the linked device's saved mappings and asks
 WhatsApp for missing matches. When WhatsApp confirms a match, ZapFast joins
 the two chat histories. It also checks for older duplicates when it connects.
 An unresolved chat stays available, even if WhatsApp never supplies a number.
-You can still request older messages by scrolling up in an empty chat.
+You can still request older messages by selecting **Load older messages from your phone** when that link is available.
 
 To delete a contact, open their **Contact info** and choose **Delete contact**.
 They leave your phone's contacts too, and the chat stays. A contact deleted on

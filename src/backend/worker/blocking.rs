@@ -341,7 +341,7 @@ mod tests {
         worker.blocklist.ids = Some([lid.into()].into());
         worker.learn_lid("200000000000001", "15550002222");
         assert!(events.try_iter().any(|event| matches!(event,
-            Event::BlocklistMapped { from, to, chats, state }
+            Event::BlocklistMapped { from, to, chats, state, .. }
                 if from == lid && to == PEER && state.contains(PEER)
                     && chats.iter().any(|chat| chat.id == PEER && chat.locked)
         )));
@@ -556,6 +556,7 @@ mod tests {
             to: PEER.into(),
             chats: vec![],
             state: worker.blocklist.clone(),
+            retention: Default::default(),
         });
         assert!(events.try_iter().next().is_none());
         worker.privacy_ready = true;

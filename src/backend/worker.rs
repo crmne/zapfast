@@ -1465,6 +1465,7 @@ pub async fn run(
         pin_generation: HashMap::new(),
         reactions_sending: HashMap::new(),
         withheld_pages: Vec::new(),
+        withheld_merges: Vec::new(),
         dirs,
         events,
         commands,
@@ -1989,6 +1990,15 @@ enum WithheldPage {
     Media(ChatId, u64),
 }
 
+/// A chat merge completed while private content was withheld, replayed before
+/// the replacement chat list so reopened chats follow their new id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WithheldMerge {
+    from: ChatId,
+    to: ChatId,
+    retention: crate::backend::MergeRetention,
+}
+
 /// What a deletion did to this account's copy of a message, for the log.
 #[derive(Debug, PartialEq)]
 enum RemovalHere {
@@ -2127,6 +2137,8 @@ struct Worker {
     /// answers never reached the interface, which still waits for them, so
     /// they are read again once content is shown (#180).
     withheld_pages: Vec<WithheldPage>,
+    /// Privacy-id merges applied while private content was withheld.
+    withheld_merges: Vec<WithheldMerge>,
     read_sync: ReadSync,
     /// Sending favorite chats to the phone, and reading its list once.
     favorite_chats: favorite_chats::FavoriteChats,
@@ -3033,7 +3045,10 @@ impl Worker {
         self.emit_chats_mapped(None);
     }
 
-    fn emit_chats_mapped(&mut self, mapping: Option<(ChatId, ChatId)>) {
+    fn emit_chats_mapped(
+        &mut self,
+        mapping: Option<(ChatId, ChatId, crate::backend::MergeRetention)>,
+    ) {
         match self.archive.chats() {
             Ok(mut chats) => {
                 // Early preference sync can create an empty privacy-id row.
@@ -3044,11 +3059,12 @@ impl Worker {
                 }
                 self.prefetch.set_chats(&chats);
                 self.emit(match mapping {
-                    Some((from, to)) => Event::BlocklistMapped {
+                    Some((from, to, retention)) => Event::BlocklistMapped {
                         from,
                         to,
                         chats,
                         state: self.blocklist.clone(),
+                        retention,
                     },
                     None => Event::Chats(chats),
                 });
@@ -4424,6 +4440,17 @@ impl Worker {
             return;
         }
         self.privacy_ready = true;
+        // Replay withheld identity merges before emitting the replacement chat
+        // list so open and saved chats move to their canonical ids instead of
+        // being closed as missing.
+        for merge in std::mem::take(&mut self.withheld_merges) {
+            self.emit(Event::ChatMerged {
+                from: merge.from,
+                to: merge.to,
+                snapshot: None,
+                retention: merge.retention,
+            });
+        }
         self.load_state();
         self.publish_blocklist(None);
         self.emit(Event::Syncing(self.syncing));
@@ -4499,6 +4526,26 @@ impl Worker {
             .archive
             .group_messages_received_by(from)
             .unwrap_or_default();
+        // Capture retention rules before put_lid/merge_alias purge source rows
+        // and move source stars.
+        let through = [from, to]
+            .into_iter()
+            .filter_map(|chat| match self.archive.removal_point(chat) {
+                Ok(through) => through,
+                Err(error) => {
+                    log::warn!("could not read a chat clear boundary before merging: {error}");
+                    None
+                }
+            })
+            .max();
+        let starred = match self.archive.starred_ids(from) {
+            Ok(ids) => ids,
+            Err(error) => {
+                log::warn!("could not read starred messages before merging: {error}");
+                HashSet::new()
+            }
+        };
+        let retention = crate::backend::MergeRetention { through, starred };
         let result = match pair {
             Some((lid, pn)) => self.archive.put_lid(lid, pn),
             None => self
@@ -4544,10 +4591,17 @@ impl Worker {
             }
             removed
         });
+        if !self.privacy_ready && (blocks_changed || changed) {
+            self.withheld_merges.push(WithheldMerge {
+                from: lid_chat.clone(),
+                to: chat.clone(),
+                retention: retention.clone(),
+            });
+        }
         if blocks_changed {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
-            self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
+            self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone(), retention)));
         } else if changed {
             self.cancel_chat_export_for(from);
             let mut snapshot = self.archive.chat(to).unwrap_or_default();
@@ -4561,6 +4615,7 @@ impl Worker {
                 from: lid_chat.clone(),
                 to: chat.clone(),
                 snapshot: snapshot.map(Box::new),
+                retention,
             });
         }
         if statuses_moved {
@@ -6033,6 +6088,7 @@ impl Worker {
         self.emit(Event::LinkPreviewsDisabled(true));
         // Reads for the unlinked account must not be answered for the next.
         self.withheld_pages.clear();
+        self.withheld_merges.clear();
         self.early.clear();
         // Downloads still running belong to the account that went away.
         self.status_downloads.clear();
@@ -8989,6 +9045,7 @@ impl Worker {
                 message,
                 requested,
             } => {
+                let chat = self.canonical_str(&chat);
                 self.poll_history
                     .fail(&chat, &message, requested, Instant::now());
                 self.emit_message(&chat, &message);
@@ -26287,6 +26344,7 @@ mod receipt_tests {
             pin_generation: HashMap::new(),
             reactions_sending: HashMap::new(),
             withheld_pages: Vec::new(),
+            withheld_merges: Vec::new(),
             dirs: crate::paths::AppDirs::under(&root).as_account(),
             events,
             commands,
