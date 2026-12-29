@@ -7845,7 +7845,15 @@ impl App {
                 } else {
                     Pending::File
                 };
-                if let Some(draft) = draft_caption {
+                // Older callers can carry only a wire caption. It still belongs
+                // to the refused file, not to an unrelated staged document.
+                let draft = draft_caption.or_else(|| {
+                    caption.map(|text| CaptionDraft {
+                        text,
+                        mentions: Vec::new(),
+                    })
+                });
+                if let Some(draft) = draft {
                     self.restore_captioned_attachments(
                         &chat,
                         paths.into_iter().map(pending),
@@ -7860,7 +7868,6 @@ impl App {
                         quoting,
                         view_once,
                     );
-                    self.restore_text(&chat, caption.unwrap_or_default());
                 }
             }
             Unsent::Image {
@@ -7877,11 +7884,16 @@ impl App {
                     rgba: std::sync::Arc::new(rgba),
                     texture: None,
                 }];
-                if let Some(draft) = draft_caption {
+                let draft = draft_caption.or_else(|| {
+                    caption.map(|text| CaptionDraft {
+                        text,
+                        mentions: Vec::new(),
+                    })
+                });
+                if let Some(draft) = draft {
                     self.restore_captioned_attachments(&chat, pending, quoting, view_once, draft);
                 } else {
                     self.restore_attachments(&chat, pending, quoting, view_once);
-                    self.restore_text(&chat, caption.unwrap_or_default());
                 }
             }
             Unsent::Sticker | Unsent::Gif => {}
@@ -7946,6 +7958,12 @@ impl App {
                 self.mention_start = None;
             } else {
                 self.pending[first].caption = draft_caption;
+                // A recovered view-once attachment must retain its caption
+                // when the user removes the extra files to send it privately.
+                // Show it immediately if doing so does not replace newer text.
+                if view_once && self.composer.is_empty() && self.editing.is_none() {
+                    self.select_pending(self.pending[first].id);
+                }
             }
         } else {
             let first = self
@@ -7976,12 +7994,21 @@ impl App {
                 self.drafts.insert(chat.to_owned(), draft_caption.text);
                 self.draft_mentions
                     .insert(chat.to_owned(), draft_caption.mentions);
-            } else if let Some(staged) = self
-                .attachment_drafts
-                .get_mut(chat)
-                .and_then(|draft| draft.pending.get_mut(first))
-            {
-                staged.caption = draft_caption;
+            } else {
+                let select_refused =
+                    view_once && self.drafts.get(chat).is_none_or(String::is_empty);
+                if let Some(parked) = self.attachment_drafts.get_mut(chat)
+                    && let Some(staged) = parked.pending.get_mut(first)
+                {
+                    if select_refused {
+                        parked.selected = Some(staged.id);
+                        self.drafts.insert(chat.to_owned(), draft_caption.text);
+                        self.draft_mentions
+                            .insert(chat.to_owned(), draft_caption.mentions);
+                    } else {
+                        staged.caption = draft_caption;
+                    }
+                }
             }
         }
     }
@@ -29646,6 +29673,7 @@ mod tests {
                 ))
             );
             assert_eq!(app.pending.len(), 3);
+            assert_eq!(app.selected_pending_index(), Some(2));
             assert!(app.pending_view_once);
             assert_eq!(app.composer, "Caption fixture");
             assert!(!error_toasts(&app).is_empty());
@@ -29671,8 +29699,9 @@ mod tests {
                     command,
                     Command::SendFiles {
                         view_once: true,
+                        caption: Some(ref text),
                         ..
-                    }
+                    } if text == "Caption fixture"
                 ))
             );
         }
