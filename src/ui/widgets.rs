@@ -1920,27 +1920,50 @@ pub fn bubble_shape(
         let points: Vec<_> = points.iter().map(|point| *point + offset).collect();
         shapes.push(soft_triangle(&points, shadow.color, shadow.blur.into()));
     }
-    // The raised edge: the same outline a hair higher, under the fill, so
-    // only its top shows, thinning out down the rounded corners.
-    let edge = palette
-        .bubble_outline
-        .unwrap_or_else(|| palette.raised_edge(fill));
-    let lift = vec2(0.0, -theme::RAISED_EDGE);
-    shapes.push(egui::Shape::rect_filled(
-        rect.translate(lift),
-        corners,
-        edge,
-    ));
-    if let Some(points) = &tail_points {
-        shapes.push(egui::Shape::convex_polygon(
-            points.iter().map(|point| *point + lift).collect(),
-            edge,
-            Stroke::NONE,
+    if let Some(outline) = palette.bubble_outline {
+        shapes.push(egui::Shape::rect_filled(rect, corners, fill));
+        if let Some(points) = &tail_points {
+            shapes.push(egui::Shape::convex_polygon(
+                points.clone(),
+                fill,
+                Stroke::NONE,
+            ));
+        }
+        let stroke = Stroke::new(1.0, outline);
+        shapes.push(egui::Shape::rect_stroke(
+            rect,
+            corners,
+            stroke,
+            egui::StrokeKind::Inside,
         ));
-    }
-    shapes.push(egui::Shape::rect_filled(rect, corners, fill));
-    if let Some(points) = tail_points {
-        shapes.push(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
+        if let Some(points) = tail_points {
+            shapes.push(egui::Shape::convex_polygon(
+                points,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+        }
+    } else {
+        // The raised edge: the same outline a hair higher, under the fill, so
+        // only its top shows, thinning out down the rounded corners.
+        let edge = palette.raised_edge(fill);
+        let lift = vec2(0.0, -theme::RAISED_EDGE);
+        shapes.push(egui::Shape::rect_filled(
+            rect.translate(lift),
+            corners,
+            edge,
+        ));
+        if let Some(points) = &tail_points {
+            shapes.push(egui::Shape::convex_polygon(
+                points.iter().map(|point| *point + lift).collect(),
+                edge,
+                Stroke::NONE,
+            ));
+        }
+        shapes.push(egui::Shape::rect_filled(rect, corners, fill));
+        if let Some(points) = tail_points {
+            shapes.push(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
+        }
     }
     egui::Shape::Vec(shapes)
 }
@@ -2096,7 +2119,13 @@ fn dotted_chip(
     selected: bool,
 ) -> egui::Response {
     let color = if selected {
-        palette.chip_active_text.unwrap_or(palette.accent)
+        palette
+            .chip_active_text
+            .unwrap_or(if palette.chip_active.is_some() {
+                palette.on_accent
+            } else {
+                palette.accent
+            })
     } else {
         palette.secondary
     };
