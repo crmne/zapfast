@@ -1702,6 +1702,11 @@ fn sticker_pack(app: &mut App, ui: &mut egui::Ui) {
 const MAKER_VIEW: f32 = 300.0;
 
 /// Crops a chosen picture or video into a sticker.
+fn sticker_preview_pending_id(source: &std::path::Path) -> egui::Id {
+    #[allow(deprecated)]
+    egui::Id::new(("sticker-preview-pending", source.to_path_buf()))
+}
+
 fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
@@ -2007,14 +2012,15 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                     start_dragging = response.dragged();
                     start_drag_stopped = response.drag_stopped();
                 });
-                let preview_pending_id = ui
-                    .scope_id()
-                    .with(("sticker-preview-pending", &draft.source));
-                let mut pending_start: Option<f32> =
-                    ui.ctx().data(|d| d.get_temp(preview_pending_id));
+                let preview_pending_id = sticker_preview_pending_id(&draft.source);
+                let mut pending_start: Option<f32> = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<Option<f32>>(preview_pending_id))
+                    .flatten();
                 let mut pending_due: Option<f64> = ui
                     .ctx()
-                    .data(|d| d.get_temp(preview_pending_id.with("due")));
+                    .data(|d| d.get_temp::<Option<f64>>(preview_pending_id.with("due")))
+                    .flatten();
                 let now = ui.input(|i| i.time);
                 let mismatch = (draft.trim_start - draft.preview_start).abs() > 0.01;
                 if draft.converting || !mismatch {
@@ -3226,6 +3232,84 @@ mod tests {
         assert_eq!(names("E"), ["émile", "Eva", "Zoe"]);
         assert_eq!(names("EMI"), ["émile"]);
         assert_eq!(names("4915000000"), ["Ada", "émile", "Eva", "Zoe"]);
+    }
+
+    #[test]
+    fn keyboard_start_edit_refreshes_sticker_crop_preview_after_debounce() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let (backend, _commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        app.dialog = Some(crate::model::Dialog::StickerMaker);
+        app.sticker_draft = Some(crate::model::StickerDraft {
+            source: std::path::PathBuf::from("/tmp/video.mp4"),
+            preview: std::path::PathBuf::from("/tmp/video-preview.png"),
+            kind: crate::model::StickerSourceKind::Video,
+            width: 100,
+            height: 100,
+            duration_secs: Some(10.0),
+            // A non-drag edit (keyboard/numeric) leaves trim_start ahead of the shown preview.
+            trim_start: 2.0,
+            preview_start: 0.0,
+            trim_duration: 4.0,
+            audio_duration: 4.0,
+            use_full_video: false,
+            no_loop: false,
+            has_audio: true,
+            include_audio: true,
+            transparent: false,
+            crop: crate::model::StickerCrop::centered(100, 100),
+            keep_transparent: false,
+            emojis: String::new(),
+            converting: false,
+            create_generation: 0,
+            error: None,
+            created: None,
+        });
+
+        let ctx = egui::Context::default();
+        let frame = |ctx: &egui::Context, app: &mut crate::app::App, time: f64| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 900.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| super::show(app, ui.ctx()),
+            );
+            output.textures_delta.clear();
+        };
+
+        // Store a pending debounce (same shape the UI stores: Option<f32>/Option<f64> temps).
+        let pending_id = super::sticker_preview_pending_id(std::path::Path::new("/tmp/video.mp4"));
+        ctx.data_mut(|d| {
+            d.insert_temp(pending_id, Some(2.0f32));
+            d.insert_temp(pending_id.with("due"), Some(0.2f64));
+        });
+
+        // Before the debounce deadline: keep waiting.
+        frame(&ctx, &mut app, 0.1);
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, crate::model::Action::RenderStickerVideoPreview(_))),
+            "debounced edit should not render before deadline"
+        );
+
+        // After the debounce deadline: render the latest selected start.
+        app.actions.clear();
+        frame(&ctx, &mut app, 0.3);
+        assert!(app.actions.iter().any(|action| matches!(
+            action,
+            crate::model::Action::RenderStickerVideoPreview(start) if (*start - 2.0).abs() < 0.01
+        )));
     }
 
     #[test]
