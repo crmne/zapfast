@@ -258,6 +258,9 @@ name or description, in the interface language or in English.
   Ogg Vorbis, up to 10 MB), so moving or deleting the original keeps the
   sound; a chat's own sound is copied the same way. Copies no setting uses any
   more are deleted the next time ZapFast starts.
+  On Omarchy, **Silence notifications** also silences the sounds ZapFast plays
+  for new messages and mentions, and the ringtone of a call that comes in
+  meanwhile. This does not reach the Flatpak.
 - **Play sounds for group messages**: when off, only mentions and replies to
   you make a sound in groups.
 - **Limit repeat notifications**: off by default. Choose **Direct messages**,

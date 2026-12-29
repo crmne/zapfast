@@ -397,7 +397,7 @@ impl Notifications {
                         undo();
                     }
                 };
-                if !played_by_notification(&sound) {
+                if !played_by_notification(&sound) && !desktop_silenced() {
                     play_sound(sound.clone());
                 }
                 deliver(
@@ -453,6 +453,28 @@ fn native_sound(sound: &NotificationSound) -> fastframe_notifications::Sound {
     } else {
         Sound::Silent
     }
+}
+
+/// Whether Omarchy's "Silence notifications" is on. Its notification server
+/// hides the banner but cannot silence a sound ZapFast plays itself, and has
+/// no D-Bus property for it, so its shell is asked. Blocks for up to a second:
+/// call it off the interface thread. Any failure, as on other desktops, means
+/// not silenced.
+pub fn desktop_silenced() -> bool {
+    cfg!(target_os = "linux")
+        && answers_on(std::process::Command::new("timeout").args([
+            "1",
+            "omarchy-shell",
+            "notifications",
+            "isDnd",
+        ]))
+}
+
+/// Whether `command` succeeds and prints `on`.
+fn answers_on(command: &mut std::process::Command) -> bool {
+    command
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"on")
 }
 
 /// Plays a notification sound on its own thread, for notifications and
@@ -685,6 +707,18 @@ mod tests {
 
     use super::*;
     use crate::model::AccountId;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_successful_on_silences_the_sound() {
+        let answer = |script| answers_on(std::process::Command::new("sh").args(["-c", script]));
+        assert!(answer("echo on"));
+        assert!(!answer("echo off"));
+        assert!(!answer("echo on; exit 1"));
+        assert!(!answers_on(&mut std::process::Command::new(
+            "/nonexistent/omarchy-shell"
+        )));
+    }
 
     fn account(id: &str) -> AccountId {
         AccountId(id.into())

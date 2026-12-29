@@ -117,6 +117,9 @@ impl Playing {
         let spawned = std::thread::Builder::new()
             .name("call-tone".into())
             .spawn(move || {
+                if tone == Tone::Ringtone && crate::notify::desktop_silenced() {
+                    return;
+                }
                 let mut retry = RETRY;
                 loop {
                     let device = match crate::audio::open_output(None) {
