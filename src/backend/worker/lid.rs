@@ -79,7 +79,7 @@ async fn resolve(client: Arc<Client>, serial: u64, batch: Vec<(String, bool)>) -
         let jid = Jid::lid(lid.as_str());
         // The phone may have taught the library since our last server miss.
         match client.get_lid_pn_entry(&jid).await {
-            Ok(Some(entry)) if &*entry.lid == lid => {
+            Ok(Some(entry)) if *entry.lid == lid => {
                 pairs.push((lid, entry.phone_number.to_string()));
             }
             Ok(None) if eligible => {
