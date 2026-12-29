@@ -408,29 +408,42 @@ pub struct GroupMemberIdentity {
 }
 
 impl GroupSettings {
-    /// Moves member details to a newly learned phone-number id. Knowing the
-    /// mapping does not change whether the group disclosed the phone number.
-    pub(crate) fn rekey_member(&mut self, lid: &str, phone: &str) -> bool {
-        let tag = move_member_detail(self.member_tags.as_mut(), lid, phone);
-        let identity = move_member_detail(self.member_identities.as_mut(), lid, phone);
-        if !tag && !identity {
-            // A phone-keyed snapshot predating the mapping may still
-            // have messages under the LID.
-            let has_phone_details = self
-                .member_tags
+    fn has_member_details(&self, id: &str) -> bool {
+        self.member_tags
+            .as_ref()
+            .is_some_and(|tags| tags.contains_key(id))
+            || self
+                .member_identities
                 .as_ref()
-                .is_some_and(|tags| tags.contains_key(phone))
-                || self
-                    .member_identities
-                    .as_ref()
-                    .is_some_and(|members| members.contains_key(phone));
-            if !has_phone_details || self.member_id(lid) == phone {
-                return false;
-            }
+                .is_some_and(|members| members.contains_key(id))
+    }
+
+    /// Moves cached details with a privacy id. A snapshot already naming
+    /// the destination takes precedence over details on an older number.
+    pub(crate) fn rekey_member(&mut self, lid: &str, phone: &str, previous: Option<&str>) -> bool {
+        let previous = previous.filter(|old| {
+            self.member_id(lid) == *old
+                && !self.has_member_details(phone)
+                && !self.has_member_details(lid)
+        });
+        let source = previous.unwrap_or(lid);
+        let tag = move_member_detail(self.member_tags.as_mut(), source, phone);
+        let identity = move_member_detail(self.member_identities.as_mut(), source, phone);
+        if previous.is_some()
+            && let Some(member) = self
+                .member_identities
+                .as_mut()
+                .and_then(|members| members.get_mut(phone))
+        {
+            // The group disclosed only the old number.
+            member.phone_visible = false;
+        }
+        if !tag && !identity && (!self.has_member_details(phone) || self.member_id(lid) == phone) {
+            return false;
         }
         self.member_aliases.remove(phone);
         for target in self.member_aliases.values_mut() {
-            if target == lid {
+            if target == lid || previous == Some(target.as_str()) {
                 *target = phone.to_owned();
             }
         }
