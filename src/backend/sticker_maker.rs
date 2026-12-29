@@ -623,6 +623,7 @@ fn decode_animated_image(
             .map_err(|error| format!("Could not decode the animated WebP: {error:?}"))?;
         let mut frames = Vec::new();
         let mut last_ts = 0i32;
+        let mut elapsed = 0u64;
         for frame in decoder.into_iter() {
             let (w, h) = frame.dimensions();
             let Some(rgba) = image::RgbaImage::from_raw(w, h, frame.data().to_vec()) else {
@@ -635,7 +636,8 @@ fn decode_animated_image(
                 &mut frames,
                 (crop_and_scale(&rgba, crop, transparent), delay),
             );
-            if ts as u64 >= MAX_ANIMATED_MS {
+            elapsed += u64::from(delay);
+            if elapsed >= MAX_ANIMATED_MS {
                 break;
             }
         }
@@ -1086,6 +1088,32 @@ mod tests {
         bytes
     }
 
+    fn animated_webp_frames(width: u32, height: u32, count: usize, delay_ms: i32) -> Vec<u8> {
+        use webp_animation::prelude::*;
+        let mut encoder = Encoder::new_with_options(
+            (width, height),
+            EncoderOptions {
+                encoding_config: Some(EncodingConfig {
+                    quality: 80.0,
+                    encoding_type: EncodingType::Lossy(LossyEncodingConfig::default()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("encoder");
+        let mut ts = 0i32;
+        for step in 0..count {
+            let shade = ((step * 17) % 255) as u8;
+            let frame = image::RgbaImage::from_fn(width, height, |x, _| {
+                image::Rgba([shade, (x % 255) as u8, 120, 255])
+            });
+            encoder.add_frame(frame.as_raw(), ts).expect("frame");
+            ts += delay_ms;
+        }
+        encoder.finalize(ts).expect("finalize").to_vec()
+    }
+
     #[test]
     fn a_picture_becomes_a_still_512_pixel_sticker_with_its_emojis() {
         let source = png(800, 600, true);
@@ -1253,6 +1281,20 @@ mod tests {
         let decoder =
             image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&webp)).expect("webp");
         assert!(decoder.has_animation());
+    }
+
+    #[test]
+    fn short_delay_webp_frames_keep_motion_until_duration_limit() {
+        let bytes = animated_webp_frames(16, 16, 400, 10);
+        let crop = StickerCrop::centered(16, 16);
+        let frames = decode_animated_image(&bytes, crop, false).expect("decodes");
+        let total: u32 = frames.iter().map(|(_, d)| *d).sum();
+        assert_eq!(total, 6_000);
+        assert!(
+            frames.len() > 8,
+            "motion should not collapse into a few frames"
+        );
+        assert!(frames.len() <= MAX_ANIMATED_FRAMES * 2);
     }
 
     #[test]
