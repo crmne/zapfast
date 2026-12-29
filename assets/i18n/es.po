@@ -8,7 +8,7 @@ msgstr ""
 "Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=tra"
 "nslation.yml\n"
 "POT-Creation-Date: 2026-12-27 17:41+0100\n"
-"PO-Revision-Date: 2026-12-28 12:12-0700\n"
+"PO-Revision-Date: 2026-12-28 16:59-0700\n"
 "Last-Translator: techmanwalker <lito.15@proton.me>\n"
 "Language-Team: Spanish <kde-i18n-doc@kde.org>\n"
 "Language: es\n"
@@ -372,7 +372,7 @@ msgstr "mensaje"
 
 #: src/model.rs:2297
 msgid "Waiting for this message. Open WhatsApp on your phone"
-msgstr "Esperando mensaje. Abre WhatsApp en tu teléfono"
+msgstr "Esperando este mensaje. Abre WhatsApp en tu teléfono"
 
 #: src/model.rs:2299
 msgid "edited message"
