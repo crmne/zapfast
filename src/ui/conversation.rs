@@ -6511,24 +6511,17 @@ fn sender_heading(
     let font = theme::semibold(13.0);
     let width = ui.available_width();
     let gap = SENDER_GAP;
-    let detail = labels
+    let detail_line = |text: &str, limit| {
+        widgets::line(ui, text, theme::regular(11.5), palette.secondary, limit, 1)
+    };
+    let detail_limit = width * 0.42;
+    let mut detail = labels
         .detail
         .as_deref()
         .filter(|_| width >= 56.0)
-        .map(|text| {
-            widgets::line(
-                ui,
-                text,
-                theme::regular(11.5),
-                palette.secondary,
-                width * 0.42,
-                1,
-            )
-        });
-    let detail_width = detail
-        .as_ref()
-        .map_or(0.0, |line| line.size().x + 2.0 * gap);
-    let left_width = (width - detail_width).max(1.0);
+        .map(|text| detail_line(text, detail_limit));
+    let detail_width = |line: &widgets::Line| line.size().x + 2.0 * gap;
+    let left_width = (width - detail.as_ref().map_or(0.0, detail_width)).max(1.0);
     let tag = tag.filter(|_| left_width >= 42.0);
     if tag.is_none() && detail.is_none() {
         return SenderHeading {
@@ -6561,7 +6554,16 @@ fn sender_heading(
         (left_width - tag_width).max(1.0),
         1,
     );
-    let row_width = name.size().x + tag_width + detail_width;
+    // Give a clipped username any room the name and tag did not use.
+    let used = name.size().x + tag_width;
+    let remaining = width - used - 2.0 * gap;
+    if remaining > detail_limit
+        && let (Some(line), Some(text)) = (&mut detail, &labels.detail)
+        && line.is_elided()
+    {
+        *line = detail_line(text, remaining);
+    }
+    let row_width = used + detail.as_ref().map_or(0.0, detail_width);
     let (row, _) =
         ui.allocate_exact_size(vec2(row_width, name.size().y.max(pill.y)), Sense::hover());
     let name_rect = Rect::from_min_size(
@@ -16009,10 +16011,24 @@ END:VCARD"
                     ..*view
                 };
                 let thin = STICKER_SIDE / 4.0;
-                assert!(
-                    reply_card_width(ui, &group, &quoted("Ok"), thin, 600.0)
-                        > reply_card_width(ui, view, &quoted("Ok"), thin, 600.0)
-                );
+                let card = reply_card_width(ui, &group, &quoted("Ok"), thin, 600.0);
+                assert!(card > reply_card_width(ui, view, &quoted("Ok"), thin, 600.0));
+                ui.scope(|ui| {
+                    let width = card - QUOTE_BAR - 17.0 - 2.0 * REPLY_CARD_PAD;
+                    ui.set_width(width);
+                    let sender = quoted_sender(&group, &quoted("Ok"), "You");
+                    let heading = sender_heading(
+                        ui,
+                        &sender,
+                        None,
+                        group.palette.text,
+                        group.palette.bubble_in,
+                        &group.palette,
+                    );
+                    let (row, username) = heading.detail.unwrap();
+                    assert!(!username.is_elided());
+                    assert!(row.width() <= width + 0.01);
+                });
                 // A narrow window narrows the card with the media.
                 assert_eq!(
                     reply_card_width(ui, view, &quoted(&long), NOTE_SIDE, 150.0),
