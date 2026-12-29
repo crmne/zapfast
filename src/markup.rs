@@ -810,14 +810,20 @@ fn names_its_address(label: &str, url: &str) -> bool {
     if label == url {
         return true;
     }
-    // The label as it is read. Marks, code, quotes, or invisible characters
-    // at an address must not keep it from being seen here.
-    let shown: String = plain(label, &[])
+    // The label as it is read, its characters mapped as a browser maps those
+    // of a host: `example．com` is `example.com`. Marks, code, quotes, or
+    // invisible characters at an address must not keep it from being seen.
+    let shown = plain(label, &[]);
+    let shown = shown
         .chars()
-        .filter(|&c| !crate::safety::disguises(c) && !matches!(c, '\u{200C}' | '\u{200D}'))
+        .filter(|&c| !crate::safety::disguises(c) && !matches!(c, '\u{200C}' | '\u{200D}'));
+    let shown: String = icu_normalizer::uts46::Uts46MapperBorrowed::new()
+        .map_normalize(shown)
         .collect();
     let in_address = |c: char| c.is_alphanumeric() || "-._~%:/@?#".contains(c);
     !shown.trim().is_empty()
+        // An IPv6 host, whose brackets would split it below.
+        && !shown.contains("://[")
         && shown
             .split(|c| !in_address(c))
             .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -829,8 +835,15 @@ fn names_its_address(label: &str, url: &str) -> bool {
                 link_and_mention(word, &[])
             })
             .filter_map(|span| span.link)
-            .filter(|link| !link.starts_with("mailto:") && !link.starts_with("tel:"))
-            .all(|address| host(&address).as_ref() == Some(&site))
+            .filter(|link| !link.starts_with("tel:"))
+            .all(|link| {
+                // A mail address names the site after its `@`.
+                let address = match link.strip_prefix("mailto:") {
+                    Some(mail) => mail.rsplit('@').next().unwrap_or(mail),
+                    None => &link,
+                };
+                host(address).as_ref() == Some(&site)
+            })
 }
 
 /// A bot's text without the lines that only repeat, as `[address](address)`, a
@@ -2817,6 +2830,12 @@ mod monospace_tests {
             "docs|example.com|docs",
             "example.com,example.org",
             "exam\u{200b}ple.com",
+            "example\u{FF0E}com",
+            "example\u{3002}com",
+            "example\u{FF61}com",
+            "ｅｘａｍｐｌｅ.com",
+            "help@example.com",
+            "https://[::1]",
         ] {
             let shown = plain_by(
                 &format!("[{label}](https://example.org/login)"),
@@ -2828,7 +2847,9 @@ mod monospace_tests {
         for label in [
             "example.com",
             "docs (example.com/a_readme.md)",
+            "help@example.com",
             "v1.2, *new*",
+            "Ação… 请看。更多",
         ] {
             assert_eq!(
                 plain_by(
