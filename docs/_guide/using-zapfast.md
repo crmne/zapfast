@@ -1328,6 +1328,8 @@ each community, its **Announcements** group, and the groups of it you were
 active in last, with **View all** for the rest. ZapFast reads your communities
 and their groups from WhatsApp when it connects and keeps them in the
 account's archive; the refresh button in the list's header reads them again.
+If reading them on connecting fails, ZapFast keeps the list it has and tries
+again the next time it connects.
 
 - Click **Announcements** or a group to open its chat beside the list, or a
   group you have not joined to join it. Click a community to see its
