@@ -1921,27 +1921,25 @@ pub fn bubble_shape(
         shapes.push(soft_triangle(&points, shadow.color, shadow.blur.into()));
     }
     if let Some(outline) = palette.bubble_outline {
-        shapes.push(egui::Shape::rect_filled(rect, corners, fill));
-        if let Some(points) = &tail_points {
-            shapes.push(egui::Shape::convex_polygon(
-                points.clone(),
-                fill,
-                Stroke::NONE,
-            ));
-        }
+        // Draw the outline stroke underneath both fills so the shared edge
+        // between the bubble rectangle and its tail has no internal seam.
         let stroke = Stroke::new(1.0, outline);
         shapes.push(egui::Shape::rect_stroke(
             rect,
             corners,
             stroke,
-            egui::StrokeKind::Inside,
+            egui::StrokeKind::Outside,
         ));
-        if let Some(points) = tail_points {
+        if let Some(points) = &tail_points {
             shapes.push(egui::Shape::convex_polygon(
-                points,
-                Color32::TRANSPARENT,
+                points.clone(),
+                outline,
                 stroke,
             ));
+        }
+        shapes.push(egui::Shape::rect_filled(rect, corners, fill));
+        if let Some(points) = tail_points {
+            shapes.push(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
         }
     } else {
         // The raised edge: the same outline a hair higher, under the fill, so
