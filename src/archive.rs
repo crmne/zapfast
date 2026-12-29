@@ -3732,6 +3732,18 @@ impl Archive {
         rows.collect()
     }
 
+    /// Returns the visible delivery state stored for one message.
+    pub fn message_status(&self, chat: &str, id: &str) -> Result<Option<Delivery>> {
+        self.connection
+            .query_row(
+                "SELECT status FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|rank| rank.map(status_from_rank))
+    }
+
     /// Returns a message's raw protobuf for attachment downloads.
     pub fn raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
         self.connection

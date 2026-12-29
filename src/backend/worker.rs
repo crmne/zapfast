@@ -8336,9 +8336,7 @@ impl Worker {
                 // A transcript already on screen is not paged again, so a
                 // status history moves forward, such as a voice message the
                 // phone played, is sent to it.
-                let status_advanced = existing
-                    .as_ref()
-                    .is_some_and(|existing| existing.status < row.status);
+                let previous_status = existing.as_ref().map(|existing| existing.status);
                 // What the info panel listed for this row before it lands,
                 // so a change to its pictures, documents or links is told.
                 let before = existing.as_ref().map(|existing| existing.content.clone());
@@ -8375,7 +8373,14 @@ impl Worker {
                     failed += 1;
                     log::warn!("could not store a history message: {error}");
                 } else {
-                    if live_location_changed || status_advanced {
+                    let status_changed = existed
+                        && self
+                            .archive
+                            .message_status(&id, &row.id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|status| Some(status) != previous_status);
+                    if live_location_changed || status_changed {
                         self.emit_message(&id, &row.id);
                     }
                     self.retire_local_call_twins(&row);
@@ -33144,6 +33149,53 @@ mod receipt_tests {
         assert_eq!(parsed(Status::PLAYED), Delivery::Played);
         assert_eq!(parsed(Status::READ), Delivery::None);
         assert_eq!(parsed(Status::DELIVERY_ACK), Delivery::None);
+    }
+
+    #[test]
+    fn history_repairs_an_uncertain_album_child_on_screen() {
+        use wa::web_message_info::Status;
+        let (mut worker, events, _inbox, _wa) = receipt_tests::worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        let mut row = crate::archive::tests::message(PEER, "attempted-child", 100, true);
+        row.status = Delivery::Pending;
+        worker.archive.insert_message(&row, None).unwrap();
+        assert!(
+            worker
+                .archive
+                .set_status_uncertain_failure(PEER, "attempted-child")
+                .unwrap()
+        );
+        let entry = {
+            let mut entry = history_entry(
+                PEER,
+                "attempted-child",
+                true,
+                None,
+                wa::Message::text("hi"),
+                Vec::new(),
+                None,
+            );
+            entry.message.as_option_mut().unwrap().status = Some(Status::READ);
+            entry
+        };
+        file_history_entries(&mut worker, vec![entry]);
+        assert_eq!(
+            worker
+                .archive
+                .message(PEER, "attempted-child")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Read
+        );
+        let told = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+            matches!(event, Event::MessageUpdated(message)
+                if message.id == "attempted-child" && message.status == Delivery::Read)
+        });
+        assert!(
+            told,
+            "the repaired uncertain child is sent to the open transcript"
+        );
     }
 
     #[test]
