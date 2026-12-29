@@ -109,6 +109,10 @@ anything and says why in its log. If `accounts/1/` already holds a linked
 session, ZapFast uses it and leaves any older files beside it alone; an older
 ZapFast still installed can leave such files.
 
+An update can add an index to the message archive. The first start after it
+builds the index before showing the chat list, which can take a few seconds
+with a very large archive. This happens once.
+
 On Linux and macOS, ZapFast restricts its configuration, state, and cache
 directories to your user (`0700`) and stops at startup if it cannot. Windows
 uses the permissions inherited from your user profile.
