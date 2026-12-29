@@ -1043,6 +1043,18 @@ pub enum Command {
         generation: u64,
         result: Result<(PathBuf, bool, usize, Option<PathBuf>), String>,
     },
+    /// Renders one video frame for the sticker maker crop preview.
+    RenderStickerVideoPreview {
+        source: PathBuf,
+        start: f32,
+        generation: u64,
+    },
+    /// Internal result of sticker preview frame rendering.
+    StickerVideoPreviewRendered {
+        generation: u64,
+        start: f32,
+        result: Result<PathBuf, String>,
+    },
     /// Makes a sticker from a picture, then adds it to favorites or, with a
     /// chat, sends it there.
     MakeSticker {
@@ -1793,6 +1805,12 @@ pub enum Event {
     StickerCreated {
         generation: u64,
         result: Result<(PathBuf, bool, usize, Option<PathBuf>), String>,
+    },
+    /// Rendered frame for the sticker maker video crop preview.
+    StickerVideoPreviewReady {
+        generation: u64,
+        start: f32,
+        path: PathBuf,
     },
     /// Bounded preview pixels; only the UI uploads the texture.
     PicturePreviewReady {

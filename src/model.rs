@@ -3545,6 +3545,8 @@ pub struct StickerDraft {
     pub duration_secs: Option<f32>,
     /// Start offset in seconds when trimming a video sticker.
     pub trim_start: f32,
+    /// Preview frame time currently shown/requested for video trimming.
+    pub preview_start: f32,
     /// Clip length in seconds when trimming a video sticker.
     pub trim_duration: f32,
     /// Audio clip length in seconds when creating an audio sticker.
@@ -4476,10 +4478,13 @@ pub enum Action {
     SaveCreatedSticker(PathBuf),
     /// Returns from the created-sticker preview to the draft editor.
     StickerMakerBack,
+    /// Renders a sticker-maker video preview frame for the selected trim start.
+    RenderStickerVideoPreview(f32),
     /// Plays or pauses a sticker maker audio preview.
     PlayStickerAudio {
         message: String,
         path: PathBuf,
+        picture: PathBuf,
     },
     /// Makes the drafted sticker, then sends it to the open chat or adds it
     /// to favorites.

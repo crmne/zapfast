@@ -183,48 +183,13 @@ fn is_animated_image(bytes: &[u8], ext: &str) -> bool {
 
 fn inspect_video(source: &Path, cache_dir: &Path) -> Result<StickerSourceInspection, String> {
     std::fs::create_dir_all(cache_dir).map_err(|error| error.to_string())?;
-    let hash = {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(source.to_string_lossy().as_bytes());
-        if let Ok(meta) = std::fs::metadata(source) {
-            h.update(meta.len().to_le_bytes());
-            if let Ok(modified) = meta.modified() {
-                h.update(format!("{modified:?}").as_bytes());
-            }
-        }
-        let digest = h.finalize();
-        digest[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
+    let hash = video_cache_hash(source);
     let preview_path = cache_dir.join(format!("video-preview-{hash}.png"));
 
     if ensure_ffmpeg().is_ok() {
         let (probed_duration, has_audio) = probe_video_info_ffmpeg(source);
         let duration = probed_duration.unwrap_or(6.0).max(0.5);
-        let mut cmd = ffmpeg_command();
-        cmd.args([
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            "0",
-            "-protocol_whitelist",
-            "file",
-        ]);
-        if let Some(format) = ffmpeg_format(source) {
-            cmd.args(["-f", format]);
-        }
-        cmd.args(["-i"])
-            .arg(source)
-            .args(["-frames:v", "1", "-f", "image2"])
-            .arg(&preview_path);
-        let status = cmd
-            .status()
-            .map_err(|error| format!("Error running ffmpeg: {error}"))?;
-        if status.success() && preview_path.is_file() {
+        if render_video_preview_frame_ffmpeg(source, 0.0, &preview_path).is_ok() {
             let png = std::fs::read(&preview_path).map_err(|error| error.to_string())?;
             let (width, height, _) = inspect(&png)?;
             return Ok(StickerSourceInspection {
@@ -265,6 +230,76 @@ fn inspect_video(source: &Path, cache_dir: &Path) -> Result<StickerSourceInspect
     }
 
     Err("Could not open this video. Install ffmpeg or choose an MP4 (H.264) file.".to_owned())
+}
+
+fn video_cache_hash(source: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(source.to_string_lossy().as_bytes());
+    if let Ok(meta) = std::fs::metadata(source) {
+        h.update(meta.len().to_le_bytes());
+        if let Ok(modified) = meta.modified() {
+            h.update(format!("{modified:?}").as_bytes());
+        }
+    }
+    let digest = h.finalize();
+    digest[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+}
+
+fn render_video_preview_frame_ffmpeg(
+    source: &Path,
+    start: f32,
+    preview_path: &Path,
+) -> Result<(), String> {
+    let start = start.max(0.0);
+    let (fast, fine) = hybrid_seek_args(start);
+    let mut cmd = ffmpeg_command();
+    cmd.args([
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        &fast,
+        "-protocol_whitelist",
+        "file",
+    ]);
+    if let Some(format) = ffmpeg_format(source) {
+        cmd.args(["-f", format]);
+    }
+    cmd.args(["-i"])
+        .arg(source)
+        .args(["-ss", &fine, "-frames:v", "1", "-f", "image2"])
+        .arg(preview_path);
+    let status = cmd
+        .status()
+        .map_err(|error| format!("Error running ffmpeg: {error}"))?;
+    if status.success() && preview_path.is_file() {
+        Ok(())
+    } else {
+        Err("Could not render a video preview frame".to_owned())
+    }
+}
+
+/// Renders a preview frame for a local video at `start` seconds.
+pub fn render_video_preview_frame(
+    source: &Path,
+    start: f32,
+    cache_dir: &Path,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(cache_dir).map_err(|error| error.to_string())?;
+    let start = start.max(0.0);
+    let hash = video_cache_hash(source);
+    let start_ms = (start * 1000.0).round() as u64;
+    let preview_path = cache_dir.join(format!("video-preview-{hash}-{start_ms}.png"));
+    if preview_path.is_file() {
+        return Ok(preview_path);
+    }
+    ensure_ffmpeg()?;
+    render_video_preview_frame_ffmpeg(source, start, &preview_path)?;
+    Ok(preview_path)
 }
 
 fn probe_video_info_ffmpeg(source: &Path) -> (Option<f32>, bool) {

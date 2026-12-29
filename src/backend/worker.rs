@@ -168,6 +168,9 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
                 "Could not decode this video. Install ffmpeg to create video stickers.",
             )
         }
+        "Could not render a video preview frame" => {
+            crate::i18n::gettext(locale, "Could not render a video preview frame")
+        }
         "Audio extraction thread panicked" => {
             crate::i18n::gettext(locale, "Audio extraction thread panicked")
         }
@@ -10138,6 +10141,36 @@ impl Worker {
                     });
                 }
             },
+            Command::RenderStickerVideoPreview {
+                source,
+                start,
+                generation,
+            } => {
+                let commands = self.commands.clone();
+                let cache = self.dirs.sticker_cache_dir().join("preview");
+                tokio::task::spawn_blocking(move || {
+                    let result =
+                        super::sticker_maker::render_video_preview_frame(&source, start, &cache);
+                    let _ = commands.send(Command::StickerVideoPreviewRendered {
+                        generation,
+                        start,
+                        result,
+                    });
+                });
+            }
+            Command::StickerVideoPreviewRendered {
+                generation,
+                start,
+                result,
+            } => {
+                if let Ok(path) = result {
+                    self.emit(Event::StickerVideoPreviewReady {
+                        generation,
+                        start,
+                        path,
+                    });
+                }
+            }
             Command::MakeSticker {
                 source,
                 crop,

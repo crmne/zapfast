@@ -6442,6 +6442,7 @@ impl App {
                     height,
                     duration_secs: None,
                     trim_start: 0.0,
+                    preview_start: 0.0,
                     trim_duration: 6.0,
                     audio_duration: 6.0,
                     use_full_video: false,
@@ -6492,6 +6493,7 @@ impl App {
                     height: inspection.height,
                     duration_secs: inspection.duration_secs,
                     trim_start: 0.0,
+                    preview_start: 0.0,
                     trim_duration,
                     audio_duration,
                     use_full_video: false,
@@ -6518,6 +6520,31 @@ impl App {
                 if !error.is_empty() {
                     self.toast_error(error);
                 }
+            }
+            Event::StickerVideoPreviewReady {
+                generation,
+                start,
+                path,
+            } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
+                {
+                    return;
+                }
+                let Some(draft) = self.sticker_draft.as_mut() else {
+                    return;
+                };
+                if draft.converting
+                    || draft.kind != crate::model::StickerSourceKind::Video
+                    || draft.created.is_some()
+                {
+                    return;
+                }
+                if (draft.trim_start - start).abs() > 0.01 {
+                    return;
+                }
+                draft.preview = path;
+                draft.preview_start = start;
             }
             Event::StickerCreated { generation, result } => {
                 if !live {
@@ -11605,14 +11632,49 @@ impl App {
                     draft.error = None;
                 }
             }
-            Action::PlayStickerAudio { message, path } => {
+            Action::RenderStickerVideoPreview(start) => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    return;
+                }
+                let Some(cmd) = self.sticker_draft.as_ref().and_then(|draft| {
+                    if draft.kind != crate::model::StickerSourceKind::Video
+                        || draft.created.is_some()
+                    {
+                        return None;
+                    }
+                    Some(Command::RenderStickerVideoPreview {
+                        source: draft.source.clone(),
+                        start,
+                        generation: self.sticker_pick_generation,
+                    })
+                }) else {
+                    return;
+                };
+                self.backend.send(cmd);
+            }
+            Action::PlayStickerAudio {
+                message,
+                path,
+                picture,
+            } => {
                 self.video.stop();
                 self.voice_wanted = None;
                 self.video_wanted = None;
                 self.cancel_sticker_sound();
                 self.player.set_speed(1.0);
+                let starting_fresh = self.player.current() != Some(message.as_str());
+                let was_playing =
+                    self.player.status(&message).state == crate::audio::State::Playing;
                 if let Err(error) = self.player.toggle(&message, &path) {
                     self.toast_error(error);
+                } else if starting_fresh && !was_playing {
+                    let state = self.player.status(&message).state;
+                    if matches!(
+                        state,
+                        crate::audio::State::Playing | crate::audio::State::Loading
+                    ) {
+                        crate::animation::restart(ctx, &picture);
+                    }
                 }
             }
             Action::MakeSticker { send } => {
@@ -18923,6 +18985,7 @@ mod tests {
             height: 100,
             duration_secs: None,
             trim_start: 0.0,
+            preview_start: 0.0,
             trim_duration: 6.0,
             audio_duration: 6.0,
             use_full_video: false,
@@ -19006,6 +19069,7 @@ mod tests {
             height: 100,
             duration_secs: None,
             trim_start: 0.0,
+            preview_start: 0.0,
             trim_duration: 6.0,
             audio_duration: 6.0,
             use_full_video: false,
@@ -31250,6 +31314,7 @@ mod tests {
                             height: 1,
                             duration_secs: None,
                             trim_start: 0.0,
+                            preview_start: 0.0,
                             trim_duration: 6.0,
                             audio_duration: 6.0,
                             use_full_video: false,

@@ -1757,72 +1757,104 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     };
 
     if let Some(created) = draft.created.clone() {
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 220.0), Sense::hover());
-        if ui.is_rect_visible(area) {
-            ui.painter()
-                .rect_filled(area, CornerRadius::same(theme::RADIUS), palette.surface);
-            let preview_rect = egui::Rect::from_center_size(area.center(), vec2(200.0, 200.0));
-            if created.animated {
-                match crate::animation::frame(ui, &created.path, preview_rect, app.window_focused) {
-                    crate::animation::Frame::Ready(texture) => {
-                        ui.painter().image(
-                            texture.id(),
+        let max_body = (ui.available_height() - 52.0).max(0.0);
+        egui::ScrollArea::vertical()
+            .id_salt("sticker-maker-result-body")
+            .max_height(max_body)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let preview_h = (max_body - 8.0).clamp(0.0, 220.0);
+                let (area, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), preview_h), Sense::hover());
+                if ui.is_rect_visible(area) && preview_h > 1.0 {
+                    ui.painter().rect_filled(
+                        area,
+                        CornerRadius::same(theme::RADIUS),
+                        palette.surface,
+                    );
+                    let side = (preview_h - 20.0).min(area.width() - 20.0).max(1.0);
+                    let preview_rect =
+                        egui::Rect::from_center_size(area.center(), vec2(side, side));
+                    if created.animated {
+                        match crate::animation::frame(
+                            ui,
+                            &created.path,
                             preview_rect,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    }
-                    _ => {
-                        theme::paint_icon(ui, Icon::Sticker, preview_rect, 40.0, palette.secondary);
+                            app.window_focused,
+                        ) {
+                            crate::animation::Frame::Ready(texture) => {
+                                ui.painter().image(
+                                    texture.id(),
+                                    preview_rect,
+                                    egui::Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+                            _ => {
+                                theme::paint_icon(
+                                    ui,
+                                    Icon::Sticker,
+                                    preview_rect,
+                                    40.0,
+                                    palette.secondary,
+                                );
+                            }
+                        }
+                    } else {
+                        super::widgets::file_image(ui, &created.path)
+                            .fit_to_exact_size(preview_rect.size())
+                            .paint_at(ui, preview_rect);
                     }
                 }
-            } else {
-                super::widgets::file_image(ui, &created.path)
-                    .fit_to_exact_size(preview_rect.size())
-                    .paint_at(ui, preview_rect);
-            }
-        }
-        ui.add_space(6.0);
-        let kind_label = if created.animated {
-            crate::i18n::gettext(locale, "Animated")
-        } else {
-            crate::i18n::gettext(locale, "Static")
-        };
-        let kb = format!("{:.0}", (created.bytes as f64 / 1024.0).max(1.0));
-        let summary = if created.audio_path.is_some() {
-            crate::i18n::gettext(locale, "Sticker ready · 512x512 · {kind} · audio · {kb} KB")
-                .replace("{kind}", &kind_label)
-                .replace("{kb}", &kb)
-        } else {
-            crate::i18n::gettext(locale, "Sticker ready · 512x512 · {kind} · {kb} KB")
-                .replace("{kind}", &kind_label)
-                .replace("{kb}", &kb)
-        };
-        theme::text(ui, summary, theme::medium(12.5), palette.secondary);
-        if let Some(audio_path) = &created.audio_path {
-            let preview_id = format!("sticker-maker-preview:{}", audio_path.display());
-            let playing = app.player.status(&preview_id).state == crate::audio::State::Playing;
-            let label = if playing {
-                crate::i18n::gettext(locale, "Stop sound")
-            } else {
-                crate::i18n::gettext(locale, "Play sound")
-            };
-            if theme::soft_button(
-                ui,
-                &palette,
-                Some(if playing { Icon::Pause } else { Icon::Play }),
-                &label,
-                playing,
-            )
-            .clicked()
-            {
-                app.actions.push(Action::PlayStickerAudio {
-                    message: preview_id,
-                    path: audio_path.clone(),
-                });
-            }
-        }
-        ui.add_space(10.0);
+                ui.add_space(6.0);
+                let kind_label = if created.animated {
+                    crate::i18n::gettext(locale, "Animated")
+                } else {
+                    crate::i18n::gettext(locale, "Static")
+                };
+                let kb = format!("{:.0}", (created.bytes as f64 / 1024.0).max(1.0));
+                let summary = if created.audio_path.is_some() {
+                    crate::i18n::gettext(
+                        locale,
+                        "Sticker ready · 512x512 · {kind} · audio · {kb} KB",
+                    )
+                    .replace("{kind}", &kind_label)
+                    .replace("{kb}", &kb)
+                } else {
+                    crate::i18n::gettext(locale, "Sticker ready · 512x512 · {kind} · {kb} KB")
+                        .replace("{kind}", &kind_label)
+                        .replace("{kb}", &kb)
+                };
+                theme::text(ui, summary, theme::medium(12.5), palette.secondary);
+                if let Some(audio_path) = &created.audio_path {
+                    let preview_id = format!("sticker-maker-preview:{}", audio_path.display());
+                    let playing =
+                        app.player.status(&preview_id).state == crate::audio::State::Playing;
+                    let label = if playing {
+                        crate::i18n::gettext(locale, "Stop sound")
+                    } else {
+                        crate::i18n::gettext(locale, "Play sound")
+                    };
+                    if theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(if playing { Icon::Pause } else { Icon::Play }),
+                        &label,
+                        playing,
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::PlayStickerAudio {
+                            message: preview_id,
+                            path: audio_path.clone(),
+                            picture: created.path.clone(),
+                        });
+                    }
+                }
+                ui.add_space(10.0);
+            });
+
         let can_send = app.open_chat.is_some();
         ui.horizontal(|ui| {
             ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
@@ -1954,6 +1986,9 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             {
                 ui.add_space(4.0);
                 let max_start = (duration - 0.5).max(0.0);
+                let mut start_changed = false;
+                let mut start_dragging = false;
+                let mut start_drag_stopped = false;
                 ui.horizontal(|ui| {
                     theme::text(
                         ui,
@@ -1962,13 +1997,23 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                         palette.secondary,
                     );
                     ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-                    ui.add_enabled(
+                    let response = ui.add_enabled(
                         !draft.converting,
                         egui::Slider::new(&mut draft.trim_start, 0.0..=max_start)
                             .suffix(" s")
                             .clamping(egui::SliderClamping::Always),
                     );
+                    start_changed = response.changed();
+                    start_dragging = response.dragged();
+                    start_drag_stopped = response.drag_stopped();
                 });
+                if !draft.converting
+                    && (draft.trim_start - draft.preview_start).abs() > 0.01
+                    && ((start_changed && !start_dragging) || start_drag_stopped)
+                {
+                    app.actions
+                        .push(Action::RenderStickerVideoPreview(draft.trim_start));
+                }
                 let remaining = (duration - draft.trim_start).max(0.5);
                 let max_len = if draft.include_audio && draft.has_audio {
                     60.0f32.min(remaining)
