@@ -1114,13 +1114,13 @@ impl Archive {
             if phone != *member {
                 mapped
                     .get_or_insert_with(|| settings.clone())
-                    .rekey_member_tag(member, &phone);
+                    .rekey_member_tag(member, &phone, None);
             }
             // Older messages may name another privacy id for the same phone.
             for lid in self.member_lids(&phone)? {
                 mapped
                     .get_or_insert_with(|| settings.clone())
-                    .rekey_member_tag(&lid, &phone);
+                    .rekey_member_tag(&lid, &phone, None);
             }
         }
         self.write_group_settings(id, mapped.as_ref().unwrap_or(settings))
@@ -1163,6 +1163,10 @@ impl Archive {
         if candidates.is_empty() {
             return Ok(false);
         }
+        // Read the previous number before put_lid replaces it. A replay of
+        // an older alias must not undo a later change of number.
+        let old = self.reactor(lid)?;
+        let previous = (old != lid && old != phone).then_some(old.as_str());
         let aliases = self.member_lids(phone)?;
         let mut changed = false;
         for (id, json) in candidates {
@@ -1170,9 +1174,9 @@ impl Archive {
                 continue;
             };
             // Move the tag first, even when its id comes last in the lookup.
-            let mut updated = settings.rekey_member_tag(lid, phone);
+            let mut updated = settings.rekey_member_tag(lid, phone, previous);
             for alias in &aliases {
-                updated |= settings.rekey_member_tag(alias, phone);
+                updated |= settings.rekey_member_tag(alias, phone, None);
             }
             if updated {
                 self.write_group_settings(&id, &settings)?;
@@ -1810,11 +1814,11 @@ impl Archive {
         let phone_chat = format!("{pn}@s.whatsapp.net");
         Self::merge_group_recipient(&transaction, &lid_chat, &phone_chat)?;
         let favorite = Self::move_favorite(&transaction, &lid_chat, &phone_chat)?;
+        let group_tags = self.rekey_group_member_tags(&lid_chat, &phone_chat)?;
         self.connection.execute(
             "INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
             params![lid, pn],
         )?;
-        let group_tags = self.rekey_group_member_tags(&lid_chat, &phone_chat)?;
         self.connection.execute(
             "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
@@ -6726,6 +6730,46 @@ pub(crate) mod tests {
             }
             assert!(!archive.put_lid("9", "1").unwrap());
         }
+    }
+
+    #[test]
+    fn a_replacement_number_keeps_group_tags_and_respects_existing_details() {
+        let archive = Archive::in_memory().unwrap();
+        let group = "fixture@g.us";
+        let old = "1@s.whatsapp.net";
+        let new = "2@s.whatsapp.net";
+        archive.ensure_chat(group, "Club").unwrap();
+        archive.put_lid("8", "1").unwrap();
+        archive.put_lid("9", "1").unwrap();
+        let settings = GroupSettings {
+            member_tags: Some([(old.into(), "Treasurer".into())].into()),
+            ..Default::default()
+        };
+        archive.set_group_settings(group, &settings).unwrap();
+        assert!(archive.put_lid("9", "2").unwrap());
+        let row = archive.chat(group).unwrap().unwrap();
+        for id in ["8@lid", "9@lid", new] {
+            assert_eq!(row.member_tag(id), Some("Treasurer"));
+        }
+        assert_eq!(row.member_tag(old), None);
+        assert!(!archive.put_lid("9", "2").unwrap());
+        assert!(!archive.put_lid("8", "1").unwrap());
+        assert_eq!(
+            archive.chat(group).unwrap().unwrap().member_tag(new),
+            Some("Treasurer")
+        );
+
+        let mut settings = row.group_settings.unwrap();
+        settings
+            .member_tags
+            .as_mut()
+            .unwrap()
+            .insert(old.into(), "Coach".into());
+        archive.set_group_settings(group, &settings).unwrap();
+        assert!(archive.put_lid("9", "1").unwrap());
+        let row = archive.chat(group).unwrap().unwrap();
+        assert_eq!(row.member_tag("9@lid"), Some("Coach"));
+        assert_eq!(row.member_tag(new), Some("Treasurer"));
     }
 
     #[test]

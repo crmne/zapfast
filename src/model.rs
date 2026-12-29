@@ -398,11 +398,24 @@ impl GroupSettings {
 
     /// Moves a tag to a newly learned phone-number id, keeping older ids
     /// usable by messages and by the cached member list.
-    pub(crate) fn rekey_member_tag(&mut self, lid: &str, phone: &str) -> bool {
+    pub(crate) fn rekey_member_tag(
+        &mut self,
+        lid: &str,
+        phone: &str,
+        previous: Option<&str>,
+    ) -> bool {
         let Some(tags) = &mut self.member_tags else {
             return false;
         };
-        if let Some(tag) = tags.remove(lid) {
+        // A number change can arrive after the tag moved off the privacy id.
+        // An existing tag on the destination already belongs to that number.
+        let previous = previous.filter(|old| {
+            self.member_tag_aliases.get(lid).map(String::as_str) == Some(*old)
+                && !tags.contains_key(phone)
+                && !tags.contains_key(lid)
+        });
+        let source = previous.unwrap_or(lid);
+        if let Some(tag) = tags.remove(source) {
             tags.entry(phone.to_owned()).or_insert(tag);
         } else if !tags.contains_key(phone)
             || self
@@ -414,7 +427,7 @@ impl GroupSettings {
         }
         self.member_tag_aliases.remove(phone);
         for target in self.member_tag_aliases.values_mut() {
-            if target == lid {
+            if target == lid || previous == Some(target.as_str()) {
                 *target = phone.to_owned();
             }
         }
