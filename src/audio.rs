@@ -485,14 +485,27 @@ impl Player {
     }
 
     fn clear_active(&mut self) {
+        let previous = self
+            .decoding
+            .take()
+            .and_then(|decoding| decoding.resume)
+            .and_then(|resume| resume.previous);
+        self.adopt_previous(previous);
         self.output = None;
         self.loaded = None;
-        self.decoding = None;
         self.stretches.clear();
         self.stretching = None;
         // A clip the reader stopped is not one that played to its end.
         self.finished = None;
         self.ended = None;
+    }
+
+    /// Keeps a pending previous place when the resume target no longer has a
+    /// saved place of its own (for example, because its message was deleted).
+    fn adopt_previous(&mut self, previous: Option<Held>) {
+        if self.held.is_none() {
+            self.held = previous;
+        }
     }
 
     /// Lets go of a clip that played to its end: the output device, the
@@ -839,7 +852,12 @@ impl Player {
     /// Pauses the clip that is playing, and drops one still decoding, which
     /// would otherwise start playing once it is ready.
     pub fn hold(&mut self) -> Result<(), String> {
-        self.decoding = None;
+        let previous = self
+            .decoding
+            .take()
+            .and_then(|decoding| decoding.resume)
+            .and_then(|resume| resume.previous);
+        self.adopt_previous(previous);
         if self.is_playing() {
             self.toggle_current()
         } else {
@@ -1051,14 +1069,20 @@ impl Player {
                 resume,
                 ..
             } = self.decoding.take().expect("just seen");
+            let previous = resume.and_then(|resume| resume.previous);
             let samples = match result {
                 Ok(samples) if !samples.is_empty() => samples,
-                Ok(_) => return Err("The clip is empty".to_owned()),
-                Err(error) => return Err(error),
+                Ok(_) => {
+                    self.adopt_previous(previous);
+                    return Err("The clip is empty".to_owned());
+                }
+                Err(error) => {
+                    self.adopt_previous(previous);
+                    return Err(error);
+                }
             };
             self.take_decoded_in(chat, message, samples, start, keep_place);
-            self.loaded.as_mut().expect("just decoded").pending_previous =
-                resume.and_then(|resume| resume.previous);
+            self.loaded.as_mut().expect("just decoded").pending_previous = previous;
             self.restart(start)?;
         }
         let compressed = self
@@ -3277,6 +3301,54 @@ mod tests {
                 .as_ref()
                 .is_some_and(|loaded| loaded.pending_previous.is_none())
         );
+    }
+
+    #[test]
+    fn a_failed_or_cancelled_resume_of_a_deleted_target_keeps_the_previous_place() {
+        let make = |result: Result<Vec<f32>, String>| {
+            let mut player = Player::new(Waker::default());
+            player.held = Some(Held {
+                chat: "chat-one".into(),
+                message: "a".into(),
+                position: Duration::from_secs(1),
+                total: Duration::from_secs(4),
+                bar_hidden: false,
+            });
+            player.decoding = Some(Decoding {
+                chat: "chat-one".into(),
+                message: "a".into(),
+                start: 0.25,
+                slot: Arc::new(Mutex::new(Some(result))),
+                keep_place: true,
+                resume: Some(Resume {
+                    previous: Some(Held {
+                        chat: "chat-two".into(),
+                        message: "b".into(),
+                        position: Duration::from_secs(2),
+                        total: Duration::from_secs(4),
+                        bar_hidden: false,
+                    }),
+                }),
+            });
+            player.forget_message("chat-one", "a");
+            assert!(player.held.is_none());
+            assert_eq!(player.status_for("chat-two", "b").state, State::Paused);
+            player
+        };
+
+        let mut failed = make(Err("decode failed".into()));
+        assert!(failed.poll().is_err());
+        let kept = failed.status_for("chat-two", "b");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(2));
+        assert_eq!(kept.total, Duration::from_secs(4));
+
+        let mut stopped = make(Ok(vec![0.0; 48_000]));
+        stopped.stop_preserving_place();
+        let kept = stopped.status_for("chat-two", "b");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(2));
+        assert_eq!(kept.total, Duration::from_secs(4));
     }
 
     #[test]
