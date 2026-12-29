@@ -8493,6 +8493,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Copy video"),
         gettext(locale, "Save as…"),
         gettext(locale, "Show in folder"),
+        gettext(locale, "Transcription language…"),
         gettext(locale, "Downloading…"),
         gettext(locale, "Download"),
         gettext(locale, "Message info"),
@@ -9171,18 +9172,16 @@ fn context_menu(
         && media.path.is_some()
     {
         speed_menu_row(ui, view, message, actions);
-        if matches!(
-            message.content,
-            Content::Audio {
-                voice_note: true,
-                ..
-            }
-        ) && widgets::menu_item(
-            ui,
-            &palette,
-            None,
-            &crate::i18n::gettext(view.locale, "Transcription language…"),
-        ) {
+        // The language picker opens inline, inside the conversation bubble.
+        if matches!(origin, MenuOrigin::Chat)
+            && crate::transcribe::voice_path(message).is_some()
+            && widgets::menu_item(
+                ui,
+                &palette,
+                None,
+                &crate::i18n::gettext(view.locale, "Transcription language…"),
+            )
+        {
             actions.push(Action::Transcribe {
                 chat: chat.clone(),
                 message: message.id.clone(),
@@ -13791,7 +13790,8 @@ fn transcription(
         return response.rect;
     }
 
-    ui.allocate_ui_with_layout(vec2(row.width(), 0.0), Layout::top_down(Align::Min), |ui| {
+    let layout = Layout::top_down(Align::Min);
+    let panel = ui.allocate_ui_with_layout(vec2(row.width(), 0.0), layout, |ui| {
         ui.set_width(row.width());
         ui.spacing_mut().item_spacing.y = 5.0;
         ui.add_space(3.0);
@@ -13902,7 +13902,8 @@ fn transcription(
             _ => {}
         }
     });
-    response.rect
+    // Keep selection clicks off the setup buttons and the transcript itself.
+    response.rect.union(panel.response.rect)
 }
 
 /// Draws the in-chat player with a waveform for voice notes or a track and music badge
@@ -17739,6 +17740,33 @@ mod reaction_tests {
     }
 
     #[test]
+    fn starred_voice_notes_do_not_offer_inline_transcription_setup() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            Default::default(),
+        );
+        crate::demo::populate(&mut app);
+        crate::demo::apply_flags(&mut app, Some("transcription"));
+        let chat = app.open_chat.as_ref().unwrap();
+        let row = MenuRow {
+            message: app.conversations[chat]
+                .message("entrance.ogg")
+                .unwrap()
+                .clone(),
+            marks: Marks { starred: true },
+            pinned: false,
+        };
+        let labels = drawn_menu_labels(crate::i18n::Locale::English, &row);
+        assert!(labels.iter().any(|label| label == "Open file"));
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label == "Transcription language…")
+        );
+    }
+
+    #[test]
     fn the_message_menu_speaks_the_interface_language() {
         // #552: the menu came out in English whatever the language.
         const TEMPLATE: &str = include_str!("../../assets/i18n/zapfast.pot");
@@ -17809,13 +17837,17 @@ mod reaction_tests {
         }
         // The fixtures reach every entry a list row's menu can show. A private
         // reply starts from the group on screen, and Copy link only appears
-        // when right-clicking a link inside a chat bubble.
+        // when right-clicking a link inside a chat bubble. The transcription
+        // language picker also needs the bubble on screen.
         let undrawn: Vec<&str> = measured
             .iter()
             .map(String::as_str)
             .filter(|label| !labels.iter().any(|drawn| drawn == label))
             .collect();
-        assert_eq!(undrawn, ["Reply privately", "Copy link"]);
+        assert_eq!(
+            undrawn,
+            ["Reply privately", "Copy link", "Transcription language…"]
+        );
         // Hover texts are not in the accessibility tree (React with any
         // emoji is, as its button's name).
         labels.extend(["React with any emoji".into(), "Remove your reaction".into()]);

@@ -2933,6 +2933,7 @@ fn transcription_sample(app: &mut App) {
             last.sender = chat.into();
             last.summary = rows[3].summary();
             last.full = rows[3].content.full_summary();
+            last.labelled = rows[3].content.labelled();
             last.status = Delivery::None;
         }
     }
@@ -23040,6 +23041,91 @@ mod tests {
         // And a second click on the text leaves the message out again.
         click(&mut app, rect("ada-reply", "body").center());
         assert_eq!(selected(&app), ["ada-doc", "ada-voice"]);
+    }
+
+    #[test]
+    fn transcription_preview_identifies_the_last_voice_note() {
+        let mut app = app();
+        apply_flags(&mut app, Some("transcription"));
+        let last = app.current_chat().unwrap().last.as_ref().unwrap();
+        assert_eq!(last.preview_kind(), Some(crate::model::PreviewKind::Voice));
+    }
+
+    #[test]
+    fn transcription_survives_reactions_but_not_replacement_or_revocation() {
+        use crate::backend::Event;
+        use crate::transcribe::State;
+
+        let mut app = app();
+        apply_flags(&mut app, Some("transcription"));
+        let chat = SAMPLES[0].id;
+        let id = "entrance.ogg";
+        let mut note = app.conversations[chat].message(id).unwrap().clone();
+        for state in [
+            State::Working { downloading: false },
+            State::Text {
+                text: "Hello".into(),
+                visible: true,
+                expanded: false,
+            },
+        ] {
+            app.conversations
+                .get_mut(chat)
+                .unwrap()
+                .transcripts
+                .insert(id.into(), state);
+            note.reactions.push(Reaction {
+                sender: ME.into(),
+                from_me: true,
+                emoji: "👍".into(),
+            });
+            app.apply_backend_event(Event::MessageUpdated(Box::new(note.clone())), true);
+            assert!(app.conversations[chat].transcripts.contains_key(id));
+            note.reactions.clear();
+            app.apply_backend_event(Event::MessageUpdated(Box::new(note.clone())), true);
+            assert!(app.conversations[chat].transcripts.contains_key(id));
+        }
+
+        note.content.media_mut().unwrap().path = Some("replacement.ogg".into());
+        app.apply_backend_event(Event::MessageUpdated(Box::new(note.clone())), true);
+        assert!(!app.conversations[chat].transcripts.contains_key(id));
+        app.conversations
+            .get_mut(chat)
+            .unwrap()
+            .transcripts
+            .insert(id.into(), State::Working { downloading: false });
+        note.content = Content::Revoked;
+        app.apply_backend_event(Event::MessageUpdated(Box::new(note)), true);
+        assert!(!app.conversations[chat].transcripts.contains_key(id));
+    }
+
+    #[test]
+    fn transcription_cancel_does_not_select_the_voice_note() {
+        use crate::transcribe::{Language, State};
+        let mut app = app();
+        apply_flags(&mut app, Some("transcription"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let chat = SAMPLES[0].id;
+        app.conversations.get_mut(chat).unwrap().transcripts.insert(
+            "directions.ogg".into(),
+            State::Setup {
+                language: Language::English,
+                download: true,
+            },
+        );
+        app.actions
+            .push(crate::model::Action::SelectMessage("meeting".into()));
+        render(&mut app, &ctx);
+        let cancel = accessible_nodes(&mut app, &ctx, Vec::new())
+            .into_iter()
+            .find(|(label, _, _)| label == "Cancel")
+            .expect("setup cancel button")
+            .2;
+        press_at(&mut app, &ctx, cancel);
+        assert_eq!(app.selection.as_ref().unwrap().1, ["meeting"]);
+        assert!(app.conversations[chat].transcripts.is_empty());
     }
 
     /// #1054: while selecting, a voice message's play button and waveform

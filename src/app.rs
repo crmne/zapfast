@@ -5725,8 +5725,15 @@ impl App {
                 }
             }
             Event::MessageUpdated(message) => {
-                if let Some(conversation) = self.conversations.get_mut(&message.chat) {
-                    conversation.transcripts.remove(&message.id);
+                // Reactions and receipts update the message but keep the same audio.
+                if let Some(conversation) = self.conversations.get_mut(&message.chat)
+                    && conversation.transcripts.contains_key(&message.id)
+                {
+                    use crate::transcribe::voice_path;
+                    let previous = conversation.message(&message.id).and_then(voice_path);
+                    if previous.is_none() || previous != voice_path(&message) {
+                        conversation.transcripts.remove(&message.id);
+                    }
                 }
                 let message = *message;
                 self.update_pending_notification(&message);

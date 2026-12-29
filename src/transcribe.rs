@@ -99,7 +99,7 @@ struct Job {
     result: Receiver<Result<String, Failure>>,
 }
 
-fn voice_path(message: &Message) -> Option<&Path> {
+pub(crate) fn voice_path(message: &Message) -> Option<&Path> {
     match &message.content {
         Content::Audio {
             media,
