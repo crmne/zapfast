@@ -1479,7 +1479,7 @@ pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bo
                 ui.painter().hline(
                     rect.x_range(),
                     rect.bottom() - 1.0,
-                    Stroke::new(1.0, palette.link),
+                    Stroke::new(1.0, palette.link_hover.unwrap_or(palette.link)),
                 );
             }
         }
@@ -1922,7 +1922,9 @@ pub fn bubble_shape(
     }
     // The raised edge: the same outline a hair higher, under the fill, so
     // only its top shows, thinning out down the rounded corners.
-    let edge = palette.raised_edge(fill);
+    let edge = palette
+        .bubble_outline
+        .unwrap_or_else(|| palette.raised_edge(fill));
     let lift = vec2(0.0, -theme::RAISED_EDGE);
     shapes.push(egui::Shape::rect_filled(
         rect.translate(lift),
@@ -2094,7 +2096,7 @@ fn dotted_chip(
     selected: bool,
 ) -> egui::Response {
     let color = if selected {
-        palette.accent
+        palette.chip_active_text.unwrap_or(palette.accent)
     } else {
         palette.secondary
     };
@@ -2112,8 +2114,10 @@ fn dotted_chip(
     if ui.is_rect_visible(rect) {
         let radius = rect.height() / 2.0;
         if selected {
-            ui.painter()
-                .rect_filled(rect, radius, palette.accent.gamma_multiply(0.18));
+            let fill = palette
+                .chip_active
+                .unwrap_or_else(|| palette.accent.gamma_multiply(0.18));
+            ui.painter().rect_filled(rect, radius, fill);
         } else {
             let (hover, edge) = if palette.vibrant() {
                 (
