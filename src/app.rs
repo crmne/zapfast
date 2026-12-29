@@ -14168,6 +14168,10 @@ impl App {
             self.player.forget_message(chat, message);
             return;
         }
+        if self.chat(chat).is_some_and(|known| known.locked) && !self.locked_folder_open() {
+            // Keep the saved place for when the folder opens again.
+            return;
+        }
         let Some(path) = row.content.media().and_then(|media| media.path.clone()) else {
             return;
         };
@@ -27817,6 +27821,26 @@ mod tests {
             crate::audio::State::Idle
         );
         assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn resuming_a_locked_chats_saved_clip_keeps_its_place_until_unlocked() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the saved clip");
+        app.player.stop_active();
+        app.chat_mut(ada).unwrap().locked = true;
+        app.locked_folder = true;
+        assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
+        app.apply(Action::ToggleVoice, &ctx);
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(app.voice_clip_chat, None);
     }
 
     #[test]
