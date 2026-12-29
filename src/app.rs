@@ -14164,6 +14164,10 @@ impl App {
             self.player.forget_message(chat, message);
             return;
         };
+        if matches!(row.content, Content::Revoked) {
+            self.player.forget_message(chat, message);
+            return;
+        }
         let Some(path) = row.content.media().and_then(|media| media.path.clone()) else {
             return;
         };
@@ -27808,6 +27812,31 @@ mod tests {
             },
             true,
         );
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Idle
+        );
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn resuming_a_revoked_saved_clip_discards_it() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the saved clip");
+        app.player.stop_active();
+        app.conversations
+            .get_mut(ada)
+            .unwrap()
+            .message_mut("first")
+            .unwrap()
+            .content = Content::Revoked;
+        assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
+        app.apply(Action::ToggleVoice, &ctx);
         assert_eq!(
             app.player.status_for(ada, "first").state,
             crate::audio::State::Idle

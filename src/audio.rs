@@ -627,8 +627,21 @@ impl Player {
         }
     }
 
-    /// Drops a deleted message's saved place.
+    /// Drops a deleted message's saved place and stops it from being saved
+    /// again if it is the active clip or a pending decode.
     pub fn forget_message(&mut self, chat: &str, message: &str) {
+        if let Some(loaded) = self.loaded.as_mut()
+            && loaded.chat == chat
+            && loaded.message == message
+        {
+            loaded.keep_place = false;
+        }
+        if let Some(decoding) = self.decoding.as_mut()
+            && decoding.chat == chat
+            && decoding.message == message
+        {
+            decoding.keep_place = false;
+        }
         if self
             .held
             .as_ref()
@@ -3220,6 +3233,26 @@ mod tests {
         player.forget_message("chat-one", "a");
         assert_eq!(player.status_for("chat-one", "a").state, State::Idle);
         assert_eq!(player.paused_previous(), None);
+    }
+
+    #[test]
+    fn deleting_an_active_message_cannot_replace_the_saved_place() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "a");
+        player
+            .toggle_in("chat-two", "b", Path::new("missing-b.ogg"), true)
+            .expect("switches from a");
+        player.stop_active();
+        player.hold_paused_in("chat-two", "b");
+        player.forget_message("chat-two", "b");
+        player
+            .toggle_in("chat-one", "c", Path::new("missing-c.ogg"), true)
+            .expect("switches from the deleted clip");
+        let kept = player.status_for("chat-one", "a");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(player.status_for("chat-two", "b").state, State::Idle);
     }
 
     #[test]
