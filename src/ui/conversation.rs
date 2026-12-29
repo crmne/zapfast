@@ -8604,8 +8604,8 @@ fn quick_reactions<'a>(message: &'a Message, preferred: &'a [(String, u32)]) -> 
 /// The file the menu's viewer item would open, when the message has one to
 /// show.
 ///
-/// The album decides what belongs in the viewer: a sticker, a GIF or a card's
-/// image is not in it, so none of them offers the item. The recorded path has
+/// The album decides what belongs in the viewer: a sticker or a card's
+/// image is not in it, so neither offers the item. The recorded path has
 /// to still be a file: a path the archive kept after the file was deleted or
 /// moved elsewhere would open a viewer with nothing to show, and the click
 /// would fall back to opening a file that is not there.
@@ -13007,9 +13007,9 @@ fn video(
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
-            && let Some(path) = &media.path
+            && media.path.is_some()
         {
-            actions.push(Action::OpenFile(path.clone()));
+            video_clicked(view, message, media, true, false, actions);
         }
         return size.x;
     }
@@ -13071,7 +13071,7 @@ fn video(
                     theme::paint_spinner(ui, disc, 24.0, Color32::WHITE)
                 }
                 (Some(_), _) if gif => {
-                    theme::paint_icon(ui, Icon::ExternalLink, disc, 22.0, Color32::WHITE)
+                    theme::paint_icon(ui, Icon::Maximize, disc, 22.0, Color32::WHITE)
                 }
                 (None, MediaState::Downloading) => theme::paint_progress(
                     ui,
@@ -13182,7 +13182,7 @@ fn expand_video_action(message: &str, path: &Path) -> Action {
 }
 
 /// What a click on a video does: a downloaded video plays or pauses, a GIF
-/// that cannot play here opens in the system viewer, and a video still on
+/// opens the silent animation viewer, and a video still on
 /// WhatsApp's servers downloads and then plays. The full-window viewer is a
 /// separate way in, from the message's own menu, so a clip keeps playing in
 /// its bubble here. `downloading` is set when this frame already asked for the
@@ -13196,7 +13196,12 @@ fn video_clicked(
     actions: &mut Vec<Action>,
 ) {
     match &media.path {
-        Some(path) if gif => actions.push(Action::OpenFile(path.clone())),
+        Some(path) if gif => actions.push(Action::PreviewImage {
+            path: path.clone(),
+            chat: view.chat.id.clone(),
+            message: message.id.clone(),
+            card: None,
+        }),
         Some(path) => actions.push(Action::PlayVideo {
             message: message.id.clone(),
             path: path.clone(),
@@ -15524,11 +15529,11 @@ END:VCARD"
             "a path with no file offers nothing"
         );
 
-        // A GIF plays inline as an animation, so the album leaves it out.
+        // A downloaded GIF also offers the native viewer.
         let animation = dir.path().join("animation.gif");
         std::fs::write(&animation, b"gif").unwrap();
         let inline = picture(&animation);
-        assert_eq!(viewer_file(&inline), None);
+        assert_eq!(viewer_file(&inline), Some(animation.as_path()));
 
         // Neither does a message whose file was never downloaded.
         let pending = message(Content::Image {

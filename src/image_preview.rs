@@ -17,9 +17,8 @@ pub enum OpenTarget {
 /// The viewer browses the chat's album, so it takes exactly what the album
 /// holds, decided by the same rule the album uses to decide what joins it: a
 /// photo it can decode, or a clip it can play. A clip is not an image, so
-/// `can_preview_image` alone would send it to the system player; a GIF is an
-/// inline animation and is deliberately not in the album, so it is not opened
-/// here either.
+/// `can_preview_image` alone would send it to the system player. GIFs use
+/// the bounded animation decoder.
 pub fn can_view(path: &Path) -> bool {
     crate::model::gallery_kind_for_path(path).is_some()
 }
@@ -34,8 +33,7 @@ pub fn is_video(path: &Path) -> bool {
 /// conversation view.
 ///
 /// The test is `can_view`, not "is an image": the viewer opens what the album
-/// holds, so a GIF, which the album leaves out, goes to the system viewer
-/// instead of opening a preview that has nothing to show.
+/// holds; GIFs open natively too.
 pub fn open_target(path: &Path, rendered: bool) -> OpenTarget {
     if rendered && can_view(path) {
         OpenTarget::Preview
@@ -177,6 +175,8 @@ pub struct PreviewState {
     /// Whether this item is known to be a clip although neither the album nor
     /// the file's name says so: a video opened from its own bubble.
     clip: bool,
+    /// A looping, silent animation (including GIFs sent in an MP4 container).
+    animation: bool,
     /// A motion photo's clip, playing over its photo, when one is.
     motion: Option<PathBuf>,
     /// URI of the last full-resolution photo drawn during this open viewer
@@ -203,6 +203,7 @@ impl PreviewState {
             fit: true,
             fit_scale: 1.0,
             clip: false,
+            animation: false,
             motion: None,
             held_photo: None,
             prefetch: PrefetchState::Unplanned,
@@ -306,17 +307,36 @@ impl PreviewState {
             .position(|item| item.id == self.message && item.card == self.card)
     }
 
+    pub fn with_animation(mut self, animation: bool) -> Self {
+        self.animation = animation;
+        self
+    }
+
+    pub fn shows_animation(&self, album: &[crate::model::MediaItem]) -> bool {
+        self.motion.is_none()
+            && (self.animation
+                || self
+                    .position(album)
+                    .and_then(|i| album.get(i))
+                    .is_some_and(|item| item.animation)
+                || self.path().is_some_and(|path| {
+                    crate::model::gallery_kind_for_path(path)
+                        == Some(crate::model::GalleryKind::Animation)
+                }))
+    }
+
     /// Whether the viewer is showing a clip. The album item says so when the
     /// album holds this message, and the file's own name otherwise: the same
     /// rule the viewer draws with, so a clip is played and never handed to the
     /// image decoder, and the actions that would decode it are left out.
     pub fn shows_video(&self, album: &[crate::model::MediaItem]) -> bool {
-        self.motion.is_some()
-            || self.clip
-            || self
-                .position(album)
-                .and_then(|index| album.get(index))
-                .map_or_else(|| self.path().is_some_and(is_video), |item| item.video)
+        !self.shows_animation(album)
+            && (self.motion.is_some()
+                || self.clip
+                || self
+                    .position(album)
+                    .and_then(|index| album.get(index))
+                    .map_or_else(|| self.path().is_some_and(is_video), |item| item.video))
     }
 
     /// Points the viewer at another item, back to fitting the window.
@@ -334,6 +354,7 @@ impl PreviewState {
         self.message = message;
         self.card = card;
         self.clip = false;
+        self.animation = false;
         self.motion = None;
         self.fit = true;
         self.zoom = 1.0;
@@ -540,6 +561,7 @@ mod tests {
             id: id.into(),
             timestamp: 0,
             video: false,
+            animation: false,
             path: None,
             thumbnail: None,
             sender: String::new(),
@@ -785,15 +807,15 @@ mod tests {
 
     /// The viewer browses the album, so it opens what the album holds: a photo
     /// it can decode, and a clip it can play. A clip is not an image, so the
-    /// image test alone would send it to the system player instead, and a GIF
-    /// is an inline animation the album leaves out.
+    /// image test alone would send it to the system player instead. GIFs are
+    /// shown as silent animations.
     #[test]
     fn the_viewer_opens_photos_and_clips_but_not_anything_else() {
         assert!(can_view(Path::new("photo.png")));
         assert!(can_view(Path::new("clip.mp4")));
         assert!(can_view(Path::new("holiday.MOV")));
-        assert!(!can_view(Path::new("anim.gif")));
-        assert!(!can_view(Path::new("sticker.webp.png.gif")));
+        assert!(can_view(Path::new("anim.gif")));
+        assert!(can_view(Path::new("sticker.webp.png.gif")));
         assert!(!can_view(Path::new("notes.pdf")));
         assert!(!can_view(Path::new("song.mp3")));
         assert!(!can_view(Path::new("no-extension")));
@@ -809,11 +831,10 @@ mod tests {
             open_target(Path::new("clip.mp4"), true),
             OpenTarget::Preview
         );
-        // A GIF is an inline animation the album leaves out, so the preview has
-        // nothing to show for it and it goes to the system viewer.
+        // GIFs use the native silent animation viewer.
         assert_eq!(
             open_target(Path::new("anim.gif"), true),
-            OpenTarget::External
+            OpenTarget::Preview
         );
         assert_eq!(
             open_target(Path::new("photo.heic"), true),
@@ -823,6 +844,28 @@ mod tests {
             open_target(Path::new("photo.png"), false),
             OpenTarget::External
         );
+    }
+
+    #[test]
+    fn mp4_gif_is_not_a_video_player_item() {
+        let path = PathBuf::from("animated.mp4");
+        let mut preview =
+            PreviewState::new(Some(path.clone()), "chat".into(), "gif".into()).with_animation(true);
+        assert!(preview.shows_animation(&[]));
+        assert!(!preview.shows_video(&[]));
+        let mut gif = item("gif");
+        gif.animation = true;
+        gif.path = Some(path);
+        let mut clip = item("clip");
+        clip.video = true;
+        clip.path = Some(PathBuf::from("clip.mp4"));
+        let album = [gif, clip];
+        preview.show_item(album[1].path.clone(), "clip".into());
+        assert!(preview.shows_video(&album));
+        assert!(!preview.shows_animation(&album));
+        preview.show_item(album[0].path.clone(), "gif".into());
+        assert!(preview.shows_animation(&album));
+        assert!(!preview.shows_video(&album));
     }
 
     /// A clip opened before the album arrives has no item to ask, so the file
@@ -848,7 +891,7 @@ mod tests {
                 "{name}"
             );
         }
-        for name in ["scan.bmp", "scan.tif", "scan.tiff", "anim.gif", "notes.pdf"] {
+        for name in ["scan.bmp", "scan.tif", "scan.tiff", "notes.pdf"] {
             assert_eq!(
                 crate::model::gallery_kind_for_path(Path::new(name)),
                 None,

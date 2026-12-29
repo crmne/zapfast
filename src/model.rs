@@ -1402,6 +1402,8 @@ pub struct MediaItem {
     pub card: Option<usize>,
     pub timestamp: i64,
     pub video: bool,
+    /// Plays silently using the bounded animation decoder, even for MP4 GIFs.
+    pub animation: bool,
     /// `None` until the attachment is downloaded.
     pub path: Option<std::path::PathBuf>,
     /// The stored thumbnail, drawn instead of decoding the file.
@@ -1432,11 +1434,12 @@ impl MediaItem {
         sender: &str,
         sender_name: Option<&str>,
     ) -> Vec<MediaItem> {
-        let item = |card, video, path, thumbnail: Option<&[u8]>| MediaItem {
+        let item = |card, video, animation, path, thumbnail: Option<&[u8]>| MediaItem {
             id: id.to_owned(),
             card,
             timestamp,
             video,
+            animation,
             path,
             thumbnail: thumbnail.map(<[u8]>::to_vec),
             sender: sender.to_owned(),
@@ -1453,7 +1456,20 @@ impl MediaItem {
             {
                 return Vec::new();
             }
-            return vec![item(None, kind == GalleryKind::Video, path, thumbnail)];
+            let kind = if path.as_deref().and_then(gallery_kind_for_path)
+                == Some(GalleryKind::Animation)
+            {
+                GalleryKind::Animation
+            } else {
+                kind
+            };
+            return vec![item(
+                None,
+                kind == GalleryKind::Video,
+                kind == GalleryKind::Animation,
+                path,
+                thumbnail,
+            )];
         }
         let Content::Interactive {
             card: Some(card), ..
@@ -1478,7 +1494,7 @@ impl MediaItem {
                     .thumbnail
                     .as_deref()
                     .or(thumbnail.filter(|_| index.is_none()));
-                Some(item(index, false, Some(path), preview))
+                Some(item(index, false, false, Some(path), preview))
             })
             .collect()
     }
@@ -1502,6 +1518,7 @@ impl MediaItem {
 pub enum GalleryKind {
     Photo,
     Video,
+    Animation,
 }
 
 impl Content {
@@ -1853,12 +1870,12 @@ impl Content {
 
     /// Whether this message belongs in the viewer album, and as what.
     ///
-    /// A GIF is not a video here: it plays inline as an animation, so it is
-    /// left out.
+    /// GIF playback stays silent, independent of the file container.
     pub fn gallery_kind(&self) -> Option<GalleryKind> {
         match self {
             Self::Image { .. } => Some(GalleryKind::Photo),
             Self::Video { gif: false, .. } => Some(GalleryKind::Video),
+            Self::Video { gif: true, .. } => Some(GalleryKind::Animation),
             _ => None,
         }
     }
@@ -2172,8 +2189,8 @@ pub(crate) fn gallery_kind_for_path(path: &Path) -> Option<GalleryKind> {
     gallery_file(&path.file_name()?.to_string_lossy())
 }
 
-/// The viewer kind of a file, from its name. A GIF is an inline animation, not
-/// a clip, so it is left out, and a photo is only a format the image crate is
+/// The viewer kind of a file, from its name. A GIF uses the animation decoder,
+/// and a photo is only a format the image crate is
 /// built to draw (`jpeg`, `png`, `webp`): a `bmp` or a `tif` opens the viewer
 /// and fails to decode, where the system viewer draws it.
 fn gallery_file(file_name: &str) -> Option<GalleryKind> {
@@ -2183,6 +2200,7 @@ fn gallery_file(file_name: &str) -> Option<GalleryKind> {
         .map(|ext| ext.to_ascii_lowercase())?;
     match ext.as_str() {
         "jpg" | "jpeg" | "png" | "webp" => Some(GalleryKind::Photo),
+        "gif" => Some(GalleryKind::Animation),
         "mp4" | "m4v" | "mov" | "webm" | "mkv" | "3gp" | "3gpp" => Some(GalleryKind::Video),
         _ => None,
     }
@@ -5727,7 +5745,7 @@ mod tests {
             note: false,
         };
         assert_eq!(clip(false).gallery_kind(), Some(GalleryKind::Video));
-        assert_eq!(clip(true).gallery_kind(), None, "a GIF plays inline");
+        assert_eq!(clip(true).gallery_kind(), Some(GalleryKind::Animation));
         let file = Content::Document {
             media: media(),
             file_name: "holiday.jpg".into(),

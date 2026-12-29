@@ -38,9 +38,13 @@ pub(crate) fn modal_id() -> egui::Id {
     egui::Id::unique("image-preview")
 }
 
-/// Draws the open viewer for this frame: the header, the stage with the
-/// picture or clip, the album strip along the bottom, and the clicks that
-/// move between items or close it.
+/// Separate from inline animation clocks, so hovering the strip cannot
+/// interrupt the animation in the stage.
+fn gif_scope() -> egui::Id {
+    egui::Id::unique("viewer-gif-frames")
+}
+
+/// Draws the open viewer, the album strip and its controls.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     // The album carries every thumbnail of the chat, so it is moved out for
     // the frame and put back at the end instead of being copied: a copy per
@@ -48,6 +52,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // two strings, and it is moved the same way so the drawing functions can
     // borrow it mutably while `app` is borrowed too.
     let Some(mut preview) = app.image_preview.take() else {
+        crate::animation::release(ctx, gif_scope());
+        ctx.data_mut(|data| data.remove::<std::path::PathBuf>(gif_scope()));
         // Nothing on screen: the strip centres on the current item again the
         // next time the viewer opens, whatever it was left on.
         ctx.data_mut(|data| {
@@ -74,6 +80,18 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // With no album item yet, the file's own name still says whether this is a
     // clip, so a clip is never handed to the image decoder.
     let clip = preview.shows_video(&album);
+    let animation = preview.shows_animation(&album);
+    let animation_path = preview.path().filter(|_| animation).map(Path::to_path_buf);
+    let previous_path = ctx.data(|data| data.get_temp::<std::path::PathBuf>(gif_scope()));
+    if animation_path != previous_path || animation_path.is_none() {
+        crate::animation::release(ctx, gif_scope());
+        ctx.data_mut(|data| {
+            data.remove::<std::path::PathBuf>(gif_scope());
+            if let Some(path) = animation_path.clone() {
+                data.insert_temp(gif_scope(), path);
+            }
+        });
+    }
     let strip = album.len() > 1;
     let mut actions: Vec<Action> = Vec::new();
 
@@ -196,14 +214,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     &mut preview,
                     shown.as_deref(),
                     thumbnail,
-                    clip,
+                    animation,
                     sent,
                     &chat,
                     &message,
                     stage,
                     &mut actions,
                 );
-                if still_draw.ready {
+                if still_draw.ready && !animation {
                     prefetch_neighbors(ui.ctx(), &mut preview, &album, position);
                 }
                 still_draw.drawn
@@ -420,12 +438,16 @@ fn header(
                 {
                     actions.push(Action::OpenFile(path.to_owned()));
                 }
-                let copy_label = if clip { "Copy video" } else { "Copy image" };
-                let copy_hint = format!(
-                    "{} ({})",
-                    crate::i18n::gettext(app.locale, copy_label),
-                    super::keys::label("Ctrl+C"),
-                );
+                let animation =
+                    item.is_some_and(|item| item.animation) || preview.shows_animation(&[]);
+                let copy_label = if animation {
+                    crate::i18n::gettext(app.locale, "Copy GIF")
+                } else if clip {
+                    crate::i18n::gettext(app.locale, "Copy video")
+                } else {
+                    crate::i18n::gettext(app.locale, "Copy image")
+                };
+                let copy_hint = format!("{} ({})", copy_label, super::keys::label("Ctrl+C"));
                 if theme::icon_button(
                     ui,
                     Icon::Copy,
@@ -436,7 +458,7 @@ fn header(
                 )
                 .clicked()
                 {
-                    actions.push(if clip {
+                    actions.push(if clip || animation {
                         Action::CopyFile(preview.clip_path().unwrap_or(path).to_owned())
                     } else {
                         Action::CopyImage(path.to_owned())
@@ -1107,7 +1129,7 @@ fn still(
     preview: &mut PreviewState,
     path: Option<&Path>,
     thumbnail: Option<&[u8]>,
-    video: bool,
+    animation: bool,
     // When the picture on screen was sent, to name a saved copy by.
     sent: Option<i64>,
     chat: &str,
@@ -1125,7 +1147,7 @@ fn still(
         let idle = crate::model::MediaState::Idle;
         let state = app.viewer_media_state.get(message).unwrap_or(&idle);
         pending(
-            app, ui, thumbnail, video, message, chat, stage, state, actions,
+            app, ui, thumbnail, animation, message, chat, stage, state, actions,
         );
         return StillDraw {
             drawn: None,
@@ -1135,10 +1157,29 @@ fn still(
     // Registered with the image cache like every other draw site, so a sweep
     // never releases the picture while it is on screen, without marking it as
     // resident under default texture options.
-    let image = crate::ui::widgets::file_image_with_options(ui, path, VIEWER_TEXTURE_OPTIONS);
-    match image.load_for_size(ui.ctx(), canvas) {
+    let loaded = if animation {
+        preview.clear_held_photo();
+        match crate::animation::frame_with_cache(ui, path, stage, app.window_focused, gif_scope()) {
+            crate::animation::Frame::Ready(texture) => Ok(egui::load::TexturePoll::Ready {
+                texture: egui::load::SizedTexture {
+                    id: texture.id(),
+                    size: texture.resolution_vec2(),
+                },
+            }),
+            crate::animation::Frame::Pending => Ok(egui::load::TexturePoll::Pending { size: None }),
+            crate::animation::Frame::Unavailable => Err(egui::load::LoadError::Loading(
+                "animation unavailable".into(),
+            )),
+        }
+    } else {
+        crate::ui::widgets::file_image_with_options(ui, path, VIEWER_TEXTURE_OPTIONS)
+            .load_for_size(ui.ctx(), canvas)
+    };
+    match loaded {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
-            preview.set_held_photo(crate::util::image_uri(path));
+            if !animation {
+                preview.set_held_photo(crate::util::image_uri(path));
+            }
             if texture.size.x > 0.0 {
                 let fitted = display_size(texture.size, canvas, true, 1.0);
                 preview.set_fit_scale(fitted.x / texture.size.x);
@@ -1190,14 +1231,22 @@ fn still(
                         // The same three actions the header offers, on the
                         // picture itself: copy it, save it, or hand it to
                         // another app.
-                        let copy_label = crate::i18n::gettext(app.locale, "Copy image");
+                        let copy_label = if animation {
+                            crate::i18n::gettext(app.locale, "Copy GIF")
+                        } else {
+                            crate::i18n::gettext(app.locale, "Copy image")
+                        };
                         let save_label = crate::i18n::gettext(app.locale, "Save as…");
                         let open_label = crate::i18n::gettext(app.locale, "Open in another app");
                         fastframe_ui::Menu::new().min_width(180.0).show_context(
                             &image_response,
                             |ui| {
                                 if crate::ui::menu::item(ui, Some(Icon::Copy), &copy_label) {
-                                    app.actions.push(Action::CopyImage(path.to_owned()));
+                                    app.actions.push(if animation {
+                                        Action::CopyFile(path.to_owned())
+                                    } else {
+                                        Action::CopyImage(path.to_owned())
+                                    });
                                 }
                                 if crate::ui::menu::item(ui, Some(Icon::Download), &save_label) {
                                     app.actions.push(Action::SaveAttachmentAs {
@@ -1626,7 +1675,9 @@ fn strip_bar(
                     // The kind is looked up on its own so both literals stay
                     // direct arguments of `gettext` and the extractor emits
                     // them; picking between them inside the call hides both.
-                    let kind = if item.video {
+                    let kind = if item.animation {
+                        "GIF".into()
+                    } else if item.video {
                         crate::i18n::gettext(app.locale, "Video")
                     } else {
                         crate::i18n::gettext(app.locale, "Photo")
@@ -1745,6 +1796,7 @@ mod tile_tests {
                     id: "crop-fixture".into(),
                     timestamp: 0,
                     video,
+                    animation: false,
                     path: None,
                     thumbnail: Some(png.into_inner()),
                     sender: String::new(),
@@ -1830,6 +1882,7 @@ mod tile_tests {
                 card: None,
                 timestamp: 0,
                 video: false,
+                animation: false,
                 path: Some(path.clone()),
                 thumbnail: None,
                 sender: String::new(),
@@ -1890,6 +1943,7 @@ mod tile_tests {
             id: "m1".into(),
             timestamp: 0,
             video: false,
+            animation: false,
             path: Some(PathBuf::from("/photos/a.jpg")),
             thumbnail: Some(vec![1, 2, 3]),
             sender: String::new(),
@@ -2585,6 +2639,161 @@ mod tests {
     }
 
     #[test]
+    fn viewer_loads_gifs_and_releases_its_animation_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        app.window_focused = true;
+        let stage = Rect::from_min_size(pos2(0.0, 56.0), vec2(600.0, 400.0));
+        for frames in [1, 2] {
+            let path = root.path().join(format!("{frames}.gif"));
+            let file = std::fs::File::create(&path).unwrap();
+            let mut encoder = image::codecs::gif::GifEncoder::new(file);
+            for index in 0..frames {
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        image::RgbaImage::from_pixel(
+                            24,
+                            16,
+                            image::Rgba([40 + index * 100, 120, 200, 255]),
+                        ),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(20_000, 1),
+                    ))
+                    .unwrap();
+            }
+            drop(encoder);
+            let mut preview = PreviewState::new(Some(path.clone()), "chat".into(), "gif".into());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut ready = false;
+            let mut selected = 0;
+            loop {
+                let mut actions = Vec::new();
+                let expected = crate::animation::test_frame_at(&ctx, gif_scope(), &path, selected);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let result = still(
+                            &mut app,
+                            ui,
+                            &mut preview,
+                            Some(&path),
+                            None,
+                            true,
+                            None,
+                            "chat",
+                            "gif",
+                            stage,
+                            &mut actions,
+                        );
+                        ready = result.ready;
+                    },
+                );
+                // A headless test has no renderer to consume texture uploads.
+                output.textures_delta.clear();
+                assert!(
+                    actions.is_empty(),
+                    "no external player or audio is requested"
+                );
+                if let Some(texture) = expected {
+                    fn draws(shape: &egui::Shape, texture: egui::TextureId) -> bool {
+                        match shape {
+                            egui::Shape::Mesh(mesh) => mesh.texture_id == texture,
+                            egui::Shape::Vec(shapes) => {
+                                shapes.iter().any(|shape| draws(shape, texture))
+                            }
+                            _ => false,
+                        }
+                    }
+                    assert!(ready);
+                    assert!(
+                        output
+                            .shapes
+                            .iter()
+                            .any(|shape| draws(&shape.shape, texture)),
+                        "the stage draws the selected decoded frame, not just the poster"
+                    );
+                    selected += 1;
+                    if selected == frames as usize {
+                        break;
+                    }
+                }
+                assert!(std::time::Instant::now() < deadline, "GIF did not decode");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(preview.held_photo().is_none());
+            assert!(crate::animation::resident(&ctx, gif_scope(), None) > 0);
+            show(&mut app, &ctx);
+            assert_eq!(crate::animation::resident(&ctx, gif_scope(), None), 0);
+        }
+    }
+
+    #[test]
+    fn a_corrupt_gif_does_not_launch_the_system_player() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("corrupt.gif");
+        std::fs::write(&path, b"GIF89a broken data").unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        let ctx = egui::Context::default();
+        crate::bounded_image::install(&ctx);
+        let stage = Rect::from_min_size(pos2(0.0, 56.0), vec2(600.0, 400.0));
+        let mut preview = PreviewState::new(Some(path.clone()), "chat".into(), "gif".into());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let mut actions = Vec::new();
+            let mut unavailable = false;
+            let mut ready = false;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 500.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let result = still(
+                        &mut app,
+                        ui,
+                        &mut preview,
+                        Some(&path),
+                        None,
+                        true,
+                        None,
+                        "chat",
+                        "gif",
+                        stage,
+                        &mut actions,
+                    );
+                    ready = result.ready;
+                    unavailable = matches!(
+                        crate::animation::frame_with_cache(ui, &path, stage, false, gif_scope()),
+                        crate::animation::Frame::Unavailable
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            assert!(!ready);
+            assert!(actions.is_empty(), "external playback requires a click");
+            if unavailable {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "bad GIF did not fail");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        show(&mut app, &ctx);
+        assert_eq!(crate::animation::resident(&ctx, gif_scope(), None), 0);
+    }
+
+    #[test]
     fn neighbor_prefetch_picks_next_then_previous() {
         assert_eq!(neighbor_indices(0, 0), Vec::<usize>::new());
         assert_eq!(neighbor_indices(0, 1), Vec::<usize>::new());
@@ -2691,6 +2900,7 @@ mod tests {
             card: None,
             timestamp: 0,
             video,
+            animation: false,
             path,
             thumbnail: None,
             sender: String::new(),
@@ -2829,6 +3039,7 @@ mod tests {
             card: None,
             timestamp: 0,
             video: false,
+            animation: false,
             path: Some(path.to_path_buf()),
             thumbnail: None,
             sender: String::new(),
@@ -2984,6 +3195,7 @@ mod tests {
             card: None,
             timestamp: 0,
             video: false,
+            animation: false,
             path: Some(path.to_path_buf()),
             thumbnail: None,
             sender: String::new(),

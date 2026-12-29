@@ -430,6 +430,34 @@ pub(crate) fn resident(ctx: &egui::Context, scope: egui::Id, seed: Option<&Path>
     animations.entries.len()
 }
 
+/// Set a fully decoded animation's clock to the middle of a specified
+/// frame; return its texture so a viewer test can verify what is painted.
+#[cfg(test)]
+pub(crate) fn test_frame_at(
+    ctx: &egui::Context,
+    scope: egui::Id,
+    path: &Path,
+    index: usize,
+) -> Option<egui::TextureId> {
+    let cache = cache_for(ctx, scope);
+    let mut animations = cache.0.lock().unwrap_or_else(|p| p.into_inner());
+    let Entry::Ready(playing) = animations.entries.get_mut(path)? else {
+        return None;
+    };
+    if !playing.complete {
+        return None;
+    }
+    let (texture, delay) = playing.frames.get(index)?;
+    let elapsed = playing.frames[..index]
+        .iter()
+        .map(|(_, delay)| *delay)
+        .sum::<Duration>()
+        + *delay / 2;
+    playing.started = Instant::now() - elapsed;
+    playing.animating = true;
+    Some(texture.id())
+}
+
 /// Whether a decoder thread could be started.
 enum Start {
     Started,

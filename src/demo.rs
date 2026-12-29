@@ -4985,6 +4985,68 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "recording-paused" => {
                 app.recording = Some(crate::audio::Recorder::paused_rehearsal());
             }
+            // A tiny generated GIF, so reviewing the viewer uses no account
+            // data, network service or extra image asset.
+            "gif-chat" | "preview-gif" => {
+                let chat = app.open_chat.clone().expect("demo chat");
+                let now = crate::util::now();
+                let path = app.dirs.media_cache_dir().join("review-animation.gif");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let mut encoder =
+                    image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap());
+                for step in 0..8 {
+                    let mut frame =
+                        image::RgbaImage::from_pixel(320, 180, image::Rgba([23, 42, 65, 255]));
+                    for y in 50..130 {
+                        for x in (20 + step * 28)..(100 + step * 28) {
+                            frame.put_pixel(x, y, image::Rgba([249, 184, 77, 255]));
+                        }
+                    }
+                    encoder
+                        .encode_frame(image::Frame::from_parts(
+                            frame,
+                            0,
+                            0,
+                            image::Delay::from_numer_denom_ms(120, 1),
+                        ))
+                        .unwrap();
+                }
+                drop(encoder);
+                let mut attachment = media(
+                    "image/gif",
+                    std::fs::metadata(&path).unwrap().len(),
+                    Some(320),
+                    Some(180),
+                );
+                attachment.path = Some(path.clone());
+                let row = message(
+                    &chat,
+                    "review-gif",
+                    false,
+                    now,
+                    Content::Video {
+                        caption: None,
+                        media: attachment,
+                        seconds: Some(1),
+                        gif: true,
+                        note: false,
+                    },
+                );
+                let album = crate::model::MediaItem::of_message(&row);
+                app.conversations.get_mut(&chat).unwrap().messages = vec![row];
+                if part == "preview-gif" {
+                    app.viewer_media = album;
+                    app.viewer_media_chat = Some(chat.clone());
+                    app.image_preview = Some(
+                        crate::image_preview::PreviewState::new(
+                            Some(path),
+                            chat,
+                            "review-gif".to_owned(),
+                        )
+                        .with_animation(true),
+                    );
+                }
+            }
             // Shows the native image preview over the demo chat.
             "preview" => {
                 // Three photos with a text between the second and the third,
@@ -19409,6 +19471,46 @@ mod tests {
         render(&mut app, &ctx);
         assert!(app.image_preview.is_none(), "Enter activates Close");
         assert_eq!(app.composer, "draft");
+    }
+
+    #[test]
+    fn clicking_a_gif_opens_its_silent_viewer_and_escape_closes_it() {
+        let mut app = app();
+        apply_flags(&mut app, Some("gif-chat"));
+        let chat = app.open_chat.clone().unwrap();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let pos = bubble_rect(&ctx, &chat, "review-gif")
+            .expect("demo GIF is drawn")
+            .center();
+        for pressed in [true, false] {
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        render(&mut app, &ctx);
+        let preview = app.image_preview.as_ref().expect("GIF opens in the app");
+        assert!(preview.shows_animation(&app.viewer_media));
+        assert!(!preview.shows_video(&app.viewer_media));
+        assert!(app.video.message().is_none(), "no audio player for GIFs");
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        render(&mut app, &ctx);
+        assert!(app.image_preview.is_none());
     }
 
     #[test]
