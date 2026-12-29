@@ -650,6 +650,11 @@ fn searched_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     })
 }
 
+/// Stored rank for an attempted send left unconfirmed by an interruption.
+/// It reads back as `Delivery::Failed`, never `Sent`, but unlike a confirmed
+/// failure a later receipt or history row can advance it.
+const UNCERTAIN_FAILURE_RANK: i64 = -1;
+
 fn status_rank(status: Delivery) -> i64 {
     match status {
         Delivery::None => 0,
@@ -678,7 +683,7 @@ fn status_from_rank(rank: i64) -> Delivery {
         3 => Delivery::Delivered,
         4 => Delivery::Read,
         5 => Delivery::Played,
-        6 => Delivery::Failed,
+        UNCERTAIN_FAILURE_RANK | 6 => Delivery::Failed,
         _ => Delivery::None,
     }
 }
@@ -2235,6 +2240,8 @@ impl Archive {
                 sender_name = COALESCE(excluded.sender_name, sender_name),
                 content = excluded.content,
                 status = CASE
+                    WHEN messages.status = ?20 AND excluded.status <= ?21
+                    THEN messages.status
                     WHEN messages.status > excluded.status AND excluded.status <> ?18
                     THEN messages.status
                     ELSE excluded.status
@@ -2276,6 +2283,8 @@ impl Archive {
             // An explicit failure still writes over a further state.
             status_rank(Delivery::Failed),
             message.history_order,
+            UNCERTAIN_FAILURE_RANK,
+            status_rank(Delivery::Pending),
         ])?;
         if matches!(message.content, Content::Image { motion: None, .. }) {
             self.connection
@@ -3761,6 +3770,24 @@ impl Archive {
         Ok(changed > 0)
     }
 
+    /// Marks a Pending outgoing row whose send attempt was interrupted before
+    /// its result was confirmed. It reads back as `Failed`, never `Sent`, but
+    /// remains distinguishable from a confirmed failure so later receipts can
+    /// advance it.
+    pub fn set_status_uncertain_failure(&self, chat: &str, id: &str) -> Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE messages SET status = ?3
+             WHERE chat = ?1 AND id = ?2 AND status = ?4",
+            params![
+                chat,
+                id,
+                UNCERTAIN_FAILURE_RANK,
+                status_rank(Delivery::Pending)
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Replaces the local clock's stamp on a message we sent with the time
     /// WhatsApp's server acknowledged it, which incoming messages are stamped
     /// with too, so a reply never sorts above it when this computer's clock is
@@ -3815,23 +3842,31 @@ impl Archive {
         let rank = status_rank(status);
         let sent = status_rank(Delivery::Sent);
         let mut statement = self.connection.prepare(
-            "SELECT id FROM messages WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2 AND status >= ?4 AND status < ?3",
+            "SELECT id FROM messages
+             WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2
+               AND ((status >= ?4 AND status < ?3) OR status = ?5)",
         )?;
         let ids: Vec<String> = statement
-            .query_map(params![chat, up_to, rank, sent], |row| row.get(0))?
+            .query_map(
+                params![chat, up_to, rank, sent, UNCERTAIN_FAILURE_RANK],
+                |row| row.get(0),
+            )?
             .collect::<Result<_>>()?;
         if let Some(column) = stamp_column(status) {
             self.connection.execute(
                 &format!(
                     "UPDATE messages SET status = ?3, {column} = COALESCE({column}, ?4)
-                     WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2 AND status >= ?5 AND status < ?3"
+                     WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2
+                       AND ((status >= ?5 AND status < ?3) OR status = ?6)"
                 ),
-                params![chat, up_to, rank, at, sent],
+                params![chat, up_to, rank, at, sent, UNCERTAIN_FAILURE_RANK],
             )?;
         } else {
             self.connection.execute(
-                "UPDATE messages SET status = ?3 WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2 AND status >= ?4 AND status < ?3",
-                params![chat, up_to, rank, sent],
+                "UPDATE messages SET status = ?3
+                 WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2
+                   AND ((status >= ?4 AND status < ?3) OR status = ?5)",
+                params![chat, up_to, rank, sent, UNCERTAIN_FAILURE_RANK],
             )?;
         }
         Ok(ids)
@@ -7183,6 +7218,79 @@ pub(crate) mod tests {
             archive
                 .set_status(chat, "m1", Delivery::Failed, 700)
                 .expect("status")
+        );
+    }
+
+    #[test]
+    fn uncertain_failure_advances_on_receipt_but_confirmed_failure_stays() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "A").expect("chat");
+        for (id, timestamp, status) in [
+            ("uncertain-receipt", 100, Delivery::Pending),
+            ("uncertain-history", 200, Delivery::Pending),
+            ("confirmed-failure", 300, Delivery::Failed),
+        ] {
+            let mut row = message(chat, id, timestamp, true);
+            row.status = status;
+            archive.insert_message(&row, None).expect("insert");
+        }
+        assert!(
+            archive
+                .set_status_uncertain_failure(chat, "uncertain-receipt")
+                .expect("uncertain")
+        );
+        assert!(
+            archive
+                .set_status_uncertain_failure(chat, "uncertain-history")
+                .expect("uncertain")
+        );
+        assert_eq!(
+            archive
+                .message(chat, "uncertain-receipt")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Failed
+        );
+        assert!(
+            archive
+                .set_status(chat, "uncertain-receipt", Delivery::Delivered, 400)
+                .expect("receipt")
+        );
+        assert_eq!(
+            archive
+                .message(chat, "uncertain-receipt")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Delivered
+        );
+
+        let mut history = message(chat, "uncertain-history", 200, true);
+        history.status = Delivery::Read;
+        archive.insert_message(&history, None).expect("history");
+        assert_eq!(
+            archive
+                .message(chat, "uncertain-history")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Read
+        );
+
+        assert!(
+            !archive
+                .set_status(chat, "confirmed-failure", Delivery::Delivered, 500)
+                .expect("confirmed failure")
+        );
+        assert_eq!(
+            archive
+                .message(chat, "confirmed-failure")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Failed
         );
     }
 

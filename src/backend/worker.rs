@@ -12890,22 +12890,26 @@ impl Worker {
     /// Reconciles an album child left Pending by an interrupted process:
     /// never delete it, and mark it Sent only when the journal recorded a
     /// confirmed send result. An interrupted attempt without acceptance
-    /// evidence is marked Failed rather than showing a false sent checkmark.
-    /// Returns whether the journal entry is finished.
+    /// evidence is recorded as an uncertain failure, shown as Failed rather
+    /// than a false sent checkmark, while authoritative receipts can still
+    /// advance it. Returns whether the journal entry is finished.
     fn reconcile_interrupted_album_entry(&mut self, entry: &mut AlbumCleanup) -> bool {
         let canonical = self.canonical_str(&entry.chat);
         entry.chat = canonical.clone();
         match self.archive.message(&canonical, &entry.id) {
             Ok(Some(row)) if row.status == Delivery::Pending => {
-                let status = if entry.accepted {
-                    Delivery::Sent
+                let updated = if entry.accepted {
+                    self.archive.set_status(
+                        &canonical,
+                        &entry.id,
+                        Delivery::Sent,
+                        crate::util::now(),
+                    )
                 } else {
-                    Delivery::Failed
+                    self.archive
+                        .set_status_uncertain_failure(&canonical, &entry.id)
                 };
-                match self
-                    .archive
-                    .set_status(&canonical, &entry.id, status, crate::util::now())
-                {
+                match updated {
                     Ok(_) => {
                         self.emit_message(&canonical, &entry.id);
                         self.emit_chat(&canonical);
@@ -27995,6 +27999,60 @@ mod tests {
             "the running marker proves only that the attempt started, not that WhatsApp accepted it"
         );
         assert!(worker.pending_album_cleanup.is_empty());
+    }
+
+    #[test]
+    fn receipt_after_restart_corrects_an_uncertain_album_child() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let chat = "15550009984@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Destination").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &crate::archive::tests::message(chat, "attempted-child", 300, true),
+                None,
+            )
+            .unwrap();
+        worker.pending_album_cleanup.push(AlbumCleanup {
+            chat: chat.into(),
+            id: "attempted-child".into(),
+            activity: Some(50),
+            mark_failed: false,
+            dispatched: true,
+            recover: false,
+            running: true,
+            accepted: false,
+        });
+        assert!(worker.write_pending_album_cleanup());
+        worker.pending_album_cleanup.clear();
+        worker.pending_album_cleanup_unsaved = false;
+        worker.pending_album_cleanup_loaded = false;
+
+        worker.load_state();
+        assert_eq!(
+            worker
+                .archive
+                .message(chat, "attempted-child")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Failed
+        );
+        worker.on_receipt(&receipt_tests::receipt(
+            chat,
+            &["attempted-child"],
+            ReceiptType::Read,
+        ));
+        assert_eq!(
+            worker
+                .archive
+                .message(chat, "attempted-child")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Read,
+            "an authoritative receipt advances an interrupted attempt without treating it as accepted at startup"
+        );
     }
 
     #[test]
