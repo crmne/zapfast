@@ -103,6 +103,10 @@ const HIGH_QUALITY_ANIMATED_LIMIT: usize = 1024 * 1024;
 const HIGH_QUALITY_PAYLOAD_BUDGET: usize = 990 * 1024;
 /// Maximum animated sticker duration in milliseconds.
 const MAX_ANIMATED_MS: u64 = 6_000;
+/// Maximum frames kept for an animated sticker. The in-app preview decoder
+/// (`animation::MAX_FRAMES`) keeps the same number, so exceeding it makes the
+/// preview end early while audio continues.
+const MAX_ANIMATED_FRAMES: usize = 150;
 /// Maximum standard video sticker duration in seconds.
 pub const MAX_VIDEO_STICKER_SECS: f32 = 6.0;
 /// Maximum video loop duration in seconds for an audio sticker (1 minute).
@@ -636,6 +640,37 @@ fn truncate_animation_delays(prepared: &mut Vec<(image::RgbaImage, u32)>) {
         kept += 1;
     }
     prepared.truncate(kept);
+
+    // The in-app preview decoder keeps only MAX_ANIMATED_FRAMES frames. Sample
+    // evenly and fold dropped frames' delays into the nearest kept frame so the
+    // full clip timing is preserved and preview/audio stay in sync.
+    if prepared.len() > MAX_ANIMATED_FRAMES {
+        let old_len = prepared.len();
+        let mut merged: Vec<(image::RgbaImage, u32)> = Vec::with_capacity(MAX_ANIMATED_FRAMES);
+        let mut acc_delay = 0u32;
+        let mut current_bucket = usize::MAX;
+        for (i, (img, delay)) in prepared.drain(..).enumerate() {
+            let bucket = (i * MAX_ANIMATED_FRAMES) / old_len;
+            acc_delay = acc_delay.saturating_add(delay);
+            if bucket != current_bucket {
+                merged.push((img, acc_delay));
+                acc_delay = 0;
+                current_bucket = bucket;
+            } else if let Some(last) = merged.last_mut() {
+                last.1 = last.1.saturating_add(acc_delay);
+                acc_delay = 0;
+            } else {
+                merged.push((img, acc_delay));
+                acc_delay = 0;
+            }
+        }
+        if acc_delay > 0
+            && let Some(last) = merged.last_mut()
+        {
+            last.1 = last.1.saturating_add(acc_delay);
+        }
+        *prepared = merged;
+    }
 }
 
 /// Encodes RGBA frames into a 512x512 animated WebP within WhatsApp's 500 KB limit.
@@ -834,9 +869,11 @@ fn make_video_sticker(
         // Prioritizes smooth motion (10-24 FPS) by reducing internal spatial detail
         // before scaling to WhatsApp's required 512x512 canvas, only dropping below
         // 10 FPS for very long (30-60s) audio-sticker loops.
+        // Cap FPS so duration*FPS stays within the preview player's frame limit.
         // Tuple: (fps, quality, internal_side, denoise)
-        const TIERS: &[(u32, u32, u32, bool)] = &[
-            (30, 75, 512, false),
+        let max_fps = ((MAX_ANIMATED_FRAMES as f32) / duration).floor().max(1.0) as u32;
+        let tiers: Vec<(u32, u32, u32, bool)> = [
+            (30u32, 75u32, 512u32, false),
             (30, 55, 512, false),
             (30, 38, 512, false),
             (30, 24, 512, false),
@@ -858,11 +895,14 @@ fn make_video_sticker(
             (3, 2, 128, true),
             (2, 2, 128, true),
             (1, 2, 128, true),
-        ];
+        ]
+        .into_iter()
+        .map(|(fps, q, side, denoise)| (fps.min(max_fps).max(1), q, side, denoise))
+        .collect();
 
         let mut hwaccel_ok = true;
         let run_tier = |idx: usize, level: u32, hwaccel_ok: &mut bool| -> Result<Vec<u8>, String> {
-            let (fps, quality, inner_side, denoise) = TIERS[idx];
+            let (fps, quality, inner_side, denoise) = tiers[idx];
             let vf = if inner_side < SIDE {
                 format!(
                     "{crop_filter},scale={inner_side}:{inner_side}:flags=area,hqdn3d=2:2:3:3,scale={SIDE}:{SIDE}:flags=bilinear,fps={fps}"
@@ -890,7 +930,7 @@ fn make_video_sticker(
             lo = 1;
         }
 
-        let mut hi = TIERS.len() - 1;
+        let mut hi = tiers.len() - 1;
         while lo <= hi {
             let mid = lo + (hi - lo) / 2;
             let bytes = run_tier(mid, 3, &mut hwaccel_ok)?;
@@ -912,7 +952,7 @@ fn make_video_sticker(
         }
 
         // Last resort: try the smallest tier with higher libwebp compression.
-        let squeezed = run_tier(TIERS.len() - 1, 5, &mut hwaccel_ok)?;
+        let squeezed = run_tier(tiers.len() - 1, 5, &mut hwaccel_ok)?;
         if squeezed.len() <= payload_budget {
             return Ok(squeezed);
         }
@@ -1149,6 +1189,18 @@ mod tests {
         assert!(total <= MAX_ANIMATED_MS as u32);
         assert_eq!(prepared.len(), 1);
         assert_eq!(prepared[0].1, 5_990);
+    }
+
+    #[test]
+    fn truncation_samples_long_animations_to_preview_frame_limit() {
+        let mut prepared = Vec::new();
+        for _ in 0..180 {
+            prepared.push((image::RgbaImage::new(SIDE, SIDE), 33u32));
+        }
+        truncate_animation_delays(&mut prepared);
+        let total: u32 = prepared.iter().map(|(_, d)| *d).sum();
+        assert!(prepared.len() <= MAX_ANIMATED_FRAMES);
+        assert_eq!(total, 180 * 33);
     }
 
     #[test]
