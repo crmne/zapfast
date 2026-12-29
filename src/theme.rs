@@ -2065,7 +2065,10 @@ mod tests {
             "chip_active_text",
             "bubble_outline",
         ] {
-            assert!(stored.get(key).is_none(), "{key} should be omitted when None");
+            assert!(
+                stored.get(key).is_none(),
+                "{key} should be omitted when None"
+            );
         }
 
         let custom: Palette = fastframe_theme::parse_palette(
@@ -2087,7 +2090,10 @@ mod tests {
         assert_eq!(custom.link, Color32::from_rgb(0xbb, 0x22, 0x33));
         assert_eq!(custom.link_hover(), Color32::from_rgb(0xcc, 0x33, 0x44));
         assert_eq!(custom.chip_active(), Color32::from_rgb(0xdd, 0x44, 0x55));
-        assert_eq!(custom.chip_active_text(), Color32::from_rgb(0xee, 0x55, 0x66));
+        assert_eq!(
+            custom.chip_active_text(),
+            Color32::from_rgb(0xee, 0x55, 0x66)
+        );
         assert_eq!(custom.bubble_outline(), Color32::from_rgb(0xff, 0x66, 0x77));
 
         let round_trip: Palette =
