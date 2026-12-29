@@ -208,7 +208,8 @@ pub struct Account {
     pub status_pick_token: u64,
     /// Participating WhatsApp Communities and their linked subgroups.
     pub communities: Vec<crate::model::CommunityInfo>,
-    /// Whether a community refresh is currently in flight.
+    /// Whether a community refresh somebody asked for is in flight. The one
+    /// each connection starts does not set it.
     pub communities_loading: bool,
     /// The community currently selected in the Communities tab.
     pub selected_community: Option<ChatId>,
