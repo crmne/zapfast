@@ -21483,7 +21483,10 @@ mod tests {
             emojis: [(path.clone(), vec!["🐸".into()])].into(),
         };
         app.apply_backend_event(library(&first), true);
-        assert_eq!(app.cached_sticker_search("frog"), [first.clone()]);
+        assert_eq!(
+            app.cached_sticker_search("frog"),
+            std::slice::from_ref(&first)
+        );
         app.apply(Action::RemoveRecentSticker(first), &ctx);
         assert!(app.cached_sticker_search("frog").is_empty());
         app.apply_backend_event(library(&second), true);
