@@ -17272,6 +17272,9 @@ mod tests {
         );
         assert_eq!(app.player.enhancements("voice-speed"), Default::default());
         assert_eq!(app.player.speed(), 1.5);
+        // Reset is a menu action, so it dismisses the popup.
+        assert!(!egui::Popup::is_id_open(&ctx, controls.with("popup")));
+        click(&mut app, controls, egui::PointerButton::Primary);
         app.backend.record_demo_commands();
         click(
             &mut app,

@@ -13787,7 +13787,6 @@ fn audio_controls(
                     path: path.to_owned(),
                     name: attachment_name(&message.content, message.timestamp, path),
                 });
-                ui.close();
             }
             let reset = widgets::menu_item_response(
                 ui,
