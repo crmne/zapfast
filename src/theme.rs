@@ -63,10 +63,11 @@ pub struct Palette {
     /// Unset, it follows `accent`; read it through [`Palette::focus`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color32>,
-    /// How message bubbles are shaped. Neither palette files nor the copy
-    /// of a palette cached in settings can set it, so custom themes keep
-    /// WhatsApp's: only the built-in Messages palettes choose another.
-    #[serde(skip)]
+    /// How message bubbles are shaped. A palette file cannot set it: it
+    /// comes with the base the file starts from. The copy of a palette
+    /// cached in settings remembers it, because the window is made before
+    /// the file is read. WhatsApp's is left out, as caches always did.
+    #[serde(default, skip_serializing_if = "BubbleStyle::is_whatsapp")]
     pub bubbles: BubbleStyle,
 }
 
@@ -80,6 +81,14 @@ pub enum BubbleStyle {
     /// As macOS Messages draws them: rounder, flat, with a curled tail under
     /// the last message of a run.
     Messages,
+}
+
+impl BubbleStyle {
+    // Serde passes the field by reference.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_whatsapp(&self) -> bool {
+        *self == Self::WhatsApp
+    }
 }
 
 impl Palette {
@@ -219,17 +228,50 @@ impl Palette {
     /// The two ends of the gradient your own bubbles run through in the
     /// Messages style, top of the view to bottom: ChatKit draws them with a
     /// dynamic gradient (`CKUIBehavior.shouldUseDynamicGradient`, on for the
-    /// Mac). [`Palette::bubble_out`] is the top, the lighter end, against
-    /// which the text on the bubble is checked. `None` elsewhere.
+    /// Mac). [`Palette::bubble_out`] is the top, the lighter end. A custom
+    /// theme's own colour deepens toward the bottom as far as the text on it
+    /// stays readable. `None` elsewhere.
     pub fn bubble_out_gradient(&self) -> Option<(Color32, Color32)> {
         (self.bubbles == BubbleStyle::Messages).then(|| {
-            let [_, bottom] = if self.dark {
-                MESSAGES_BLUE_DARK
-            } else {
-                MESSAGES_BLUE_LIGHT
-            };
-            (self.bubble_out, bottom)
+            let top = self.bubble_out;
+            if let Some(blue) = self.messages_blue() {
+                return (top, blue[1]);
+            }
+            let text = self.own_messages_text();
+            let mut shade = MESSAGES_SHADE;
+            let mut bottom = top.lerp_to_gamma(Color32::BLACK, shade);
+            while shade > 0.0 && contrast(text, bottom) < 4.5 {
+                shade = (shade - 0.02).max(0.0);
+                bottom = top.lerp_to_gamma(Color32::BLACK, shade);
+            }
+            (top, bottom)
         })
+    }
+
+    /// Apple's two blues, while your own Messages bubbles are drawn in them
+    /// and not in a custom theme's colour.
+    pub fn messages_blue(&self) -> Option<[Color32; 2]> {
+        let blue = if self.dark {
+            MESSAGES_BLUE_DARK
+        } else {
+            MESSAGES_BLUE_LIGHT
+        };
+        (self.bubble_out == blue[0]).then_some(blue)
+    }
+
+    /// The text on your own bubbles in the Messages style: the palette's in
+    /// the dark, white in the light. On a custom colour too pale for that it
+    /// is black or white, one of which always reaches WCAG AA. Apple's blue
+    /// keeps Apple's white.
+    fn own_messages_text(&self) -> Color32 {
+        let usual = if self.dark { self.text } else { Color32::WHITE };
+        if self.messages_blue().is_some() || contrast(usual, self.bubble_out) >= 4.5 {
+            usual
+        } else if contrast(Color32::WHITE, self.bubble_out) >= 4.5 {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        }
     }
 
     /// Whether this is the Messages theme's glass: a frosted header, glass
@@ -344,20 +386,31 @@ impl Palette {
         // Messages is the bubble's own blue: draw them white on your own.
         let own_messages = own && self.bubbles == BubbleStyle::Messages;
         // Light Messages draws your own bubble saturated, with white on it.
-        if own_messages && !self.dark {
-            let soft = Color32::WHITE.lerp_to_gamma(fill, 0.2);
+        // So does a custom theme whose own text does not read on its bubble,
+        // with black where the bubble is pale.
+        if own_messages
+            && let ink = self.own_messages_text()
+            && (!self.dark || ink != self.text)
+        {
+            // The end of the gradient that is harder to read on, and the
+            // colour furthest from the text.
+            let (hard, away) = match self.bubble_out_gradient() {
+                Some((_, bottom)) if ink == Color32::BLACK => (bottom, Color32::WHITE),
+                _ => (fill, Color32::BLACK),
+            };
+            let soft = readable_on(hard, ink.lerp_to_gamma(fill, 0.2), ink, 4.5);
             return Self {
-                text: Color32::WHITE,
-                secondary: readable_on(fill, soft, Color32::WHITE, 4.5),
-                dim: readable_on(fill, soft, Color32::WHITE, 4.5),
-                link: Color32::WHITE,
-                read: Color32::WHITE,
+                text: ink,
+                secondary: soft,
+                dim: soft,
+                link: ink,
+                read: ink,
                 // Cards inside the bubble wash it with the window colour,
-                // and buttons tint it with the accent: darker blue and white
-                // keep both visible under white text.
-                window: fill.lerp_to_gamma(Color32::BLACK, 0.55),
-                accent: Color32::WHITE,
-                accent_hover: Color32::WHITE,
+                // and buttons tint it with the accent: a colour further from
+                // the text and the text's own keep both visible.
+                window: fill.lerp_to_gamma(away, 0.55),
+                accent: ink,
+                accent_hover: ink,
                 on_accent: fill,
                 ..*self
             };
@@ -475,6 +528,15 @@ impl fastframe_theme::Palette for Palette {
         }
     }
 
+    /// The Messages theme, with its bubbles and glass, in either appearance.
+    fn named_base(name: &str) -> Option<Self> {
+        match name {
+            "messages" => Some(Self::messages()),
+            "messages-light" => Some(Self::messages_light()),
+            _ => None,
+        }
+    }
+
     fn set(&mut self, name: &str, color: Color32) -> bool {
         match name {
             "window" => self.window = color,
@@ -517,7 +579,12 @@ impl fastframe_theme::Palette for Palette {
             self.bubble_in = self.surface.lerp_to_gamma(self.text, 0.05);
         }
         if given.contains("accent") {
-            if !given.contains("bubble_out") {
+            if !given.contains("bubble_out") && self.bubbles == BubbleStyle::Messages {
+                // Messages fills your own bubbles with the accent itself,
+                // darkened only where the text on them needs it.
+                let text = if self.dark { self.text } else { Color32::WHITE };
+                self.bubble_out = readable_on(text, self.accent, Color32::BLACK, 4.5);
+            } else if !given.contains("bubble_out") {
                 // Less of the accent where that much would leave the text
                 // under 4.5:1 (Catppuccin Frappe's mauve).
                 let mut tint = 0.24;
@@ -554,6 +621,9 @@ pub const TINT_SELECTED: f32 = 0.12;
 // appearances, as a Mac with default settings draws them. White text on
 // them is Apple's choice and falls short of WCAG AA (about 1.9:1 at the
 // light top, 3.3:1 at the dark bottom); see `own_messages_bubbles_follow_apple`.
+/// How far your own balloons deepen toward the bottom of the view when a
+/// custom theme gives them its own colour: about as much as Apple's blues.
+const MESSAGES_SHADE: f32 = 0.2;
 /// Messages' grey for others' balloons in the light appearance.
 pub const MESSAGES_GRAY_LIGHT: Color32 = Color32::from_rgb(0xe9, 0xe9, 0xeb);
 /// Messages' grey for others' balloons in the dark appearance.
@@ -1796,14 +1866,114 @@ mod tests {
         }
     }
 
-    /// The bubble style never comes from a stored palette, so a cached or
-    /// edited one cannot turn a custom theme into the Messages style.
+    /// The cached copy of a theme that starts from Messages keeps its style,
+    /// so the next window is made for it before the file is read. Palettes
+    /// cached before that have no style, and stay WhatsApp's.
     #[test]
-    fn stored_palettes_keep_whatsapp_bubbles() {
-        let mut stored = serde_json::to_value(Palette::messages()).unwrap();
-        stored["bubbles"] = "messages".into();
-        let palette: Palette = serde_json::from_value(stored).unwrap();
-        assert_eq!(palette.bubbles, BubbleStyle::WhatsApp);
+    fn cached_palettes_remember_their_bubbles() {
+        for palette in [Palette::messages(), Palette::messages_light()] {
+            let stored = serde_json::to_value(palette).unwrap();
+            assert_eq!(stored["bubbles"], "messages");
+            assert_eq!(serde_json::from_value::<Palette>(stored).unwrap(), palette);
+        }
+        for palette in [Palette::dark(), Palette::light()] {
+            let stored = serde_json::to_value(palette).unwrap();
+            assert!(stored.get("bubbles").is_none(), "{stored}");
+            assert_eq!(serde_json::from_value::<Palette>(stored).unwrap(), palette);
+        }
+    }
+
+    fn theme(json: &str) -> Palette {
+        fastframe_theme::parse_palette(json).unwrap_or_else(|error| panic!("{json}: {error}"))
+    }
+
+    /// A theme file may start from Messages, in either appearance, and gets
+    /// everything it leaves out from there. Nothing else gives it that style.
+    #[test]
+    fn themes_may_start_from_messages() {
+        assert_eq!(theme(r#"{"base": "messages"}"#), Palette::messages());
+        assert_eq!(
+            theme(r#"{"base": "messages-light"}"#),
+            Palette::messages_light()
+        );
+        let mine = theme(r##"{"base": "messages", "colors": {"panel": "#101010"}}"##);
+        assert_eq!(mine.panel, Color32::from_rgb(0x10, 0x10, 0x10));
+        assert_eq!(mine.bubble_out, Palette::messages().bubble_out);
+        assert!(mine.vibrant());
+        for base in ["dark", "light"] {
+            let plain = theme(&format!(
+                r##"{{"base": "{base}", "colors": {{"accent": "#c22d30"}}}}"##
+            ));
+            assert_eq!(plain.bubbles, BubbleStyle::WhatsApp);
+        }
+        for wrong in [
+            r#"{"base": "Messages"}"#,
+            r#"{"base": "messages-dark"}"#,
+            r##"{"colors": {"bubbles": "#ffffff"}}"##,
+        ] {
+            assert!(
+                fastframe_theme::parse_palette::<Palette>(wrong).is_err(),
+                "{wrong}"
+            );
+        }
+    }
+
+    /// Your own bubbles take a custom theme's accent as it is where the text
+    /// on it reads, and `bubble_out` where the theme sets that.
+    #[test]
+    fn own_messages_bubbles_take_the_accent() {
+        let red = Color32::from_rgb(0xc2, 0x2d, 0x30);
+        for base in ["messages", "messages-light"] {
+            let mine = theme(&format!(
+                r##"{{"base": "{base}", "colors": {{"accent": "#c22d30"}}}}"##
+            ));
+            assert_eq!(mine.bubble_out, red);
+            let (top, bottom) = mine.bubble_out_gradient().expect("a gradient");
+            assert_eq!(top, red);
+            assert!(contrast(Color32::WHITE, bottom) > contrast(Color32::WHITE, top));
+            let set = theme(&format!(
+                r##"{{"base": "{base}", "colors": {{"accent": "#c22d30", "bubble_out": "#123456"}}}}"##
+            ));
+            assert_eq!(set.bubble_out, Color32::from_rgb(0x12, 0x34, 0x56));
+        }
+    }
+
+    /// Whatever accent or `bubble_out` a theme that starts from Messages
+    /// picks, the text on your own bubbles reaches WCAG AA and the ticks 3:1,
+    /// at both ends of the gradient.
+    #[test]
+    fn text_on_own_messages_bubbles_reads_on_any_colour() {
+        let levels = [0x00, 0x33, 0x66, 0x99, 0xcc, 0xff];
+        for (r, g, b) in levels
+            .iter()
+            .flat_map(|r| levels.iter().map(move |g| (r, g)))
+            .flat_map(|(r, g)| levels.iter().map(move |b| (r, g, b)))
+        {
+            for base in ["messages", "messages-light"] {
+                for key in ["accent", "bubble_out"] {
+                    let name = format!("{base}, {key} #{r:02x}{g:02x}{b:02x}");
+                    let mine = theme(&format!(
+                        r##"{{"base": "{base}", "colors": {{"{key}": "#{r:02x}{g:02x}{b:02x}"}}}}"##
+                    ));
+                    let inside = mine.on_bubble(true);
+                    let (top, bottom) = mine.bubble_out_gradient().expect("a gradient");
+                    for (end, fill) in [("top", top), ("bottom", bottom)] {
+                        let name = format!("{name}, {end}");
+                        assert_readable(
+                            &name,
+                            &[
+                                ("text", inside.text, fill),
+                                ("secondary", inside.secondary, fill),
+                                ("dim", inside.dim, fill),
+                                ("link", inside.link, fill),
+                            ],
+                            4.5,
+                        );
+                        assert_readable(&name, &[("read ticks", inside.read, fill)], 3.0);
+                    }
+                }
+            }
+        }
     }
 
     /// Bubble contents stay readable for every palette, custom ones included.
