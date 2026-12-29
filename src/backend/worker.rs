@@ -39,6 +39,8 @@ use whatsapp_rust::waproto::protobuf::Message as _;
 use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest};
 
 mod archive_chats;
+#[cfg(test)]
+mod attachment_bench;
 mod blocking;
 mod bot_names;
 mod bot_replies;
