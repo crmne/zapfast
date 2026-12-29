@@ -1358,12 +1358,24 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
     use crate::settings::FontChoice;
     let palette = app.palette;
     let selected = app.settings.font;
+    let selected_custom = app.settings.custom_font.clone();
     // "Inter" is a name; "System" is a word.
     let label = |choice: FontChoice| match choice {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
-    let shown = label(selected);
+    let custom_label = |filename: &str| {
+        std::path::Path::new(filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(filename)
+            .to_owned()
+    };
+    let shown = selected_custom
+        .as_deref()
+        .map(custom_label)
+        .unwrap_or_else(|| label(selected));
+    let custom_fonts = crate::theme::list_custom_fonts(&app.dirs.config);
     let response = super::mirror::combo(
         ui,
         egui::ComboBox::from_id_salt("interface_font")
@@ -1371,9 +1383,21 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
             .width(200.0_f32.min(ui.available_width())),
         |ui| {
             for choice in FontChoice::ALL {
-                if theme_option(ui, &palette, &label(choice), selected == choice) {
+                let active = selected_custom.is_none() && selected == choice;
+                if theme_option(ui, &palette, &label(choice), active) {
                     app.actions.push(Action::SetFont(choice));
                 }
+            }
+            for filename in &custom_fonts {
+                let active = selected_custom.as_deref() == Some(filename.as_str());
+                if theme_option(ui, &palette, &custom_label(filename), active) {
+                    app.actions.push(Action::SetCustomFont(filename.clone()));
+                }
+            }
+            ui.separator();
+            let pick_label = crate::i18n::gettext(app.locale, "Choose font file…");
+            if theme_option(ui, &palette, &pick_label, false) {
+                app.actions.push(Action::PickCustomFont);
             }
         },
     );

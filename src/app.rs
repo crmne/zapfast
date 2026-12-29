@@ -3573,7 +3573,13 @@ impl App {
         // Colour emoji in labels, menus, tooltips and text fields; message
         // bodies paint their own over placeholders, which it leaves alone.
         ctx.add_plugin(crate::emoji::plugin());
-        crate::theme::set_font(ctx, self.settings.font);
+        if let Some(name) = self.settings.custom_font.as_deref()
+            && let Some(bytes) = crate::theme::load_custom_font_bytes(&self.dirs.config, name)
+        {
+            crate::theme::set_custom_font(ctx, name, bytes);
+        } else {
+            crate::theme::set_font(ctx, self.settings.font);
+        }
         crate::theme::install(ctx);
         // Zoom stays in the settings, so egui must not change it behind the
         // app's back: the shortcuts below go through `Action::ZoomBy`.
@@ -12343,9 +12349,38 @@ impl App {
             }
             Action::SetFont(choice) => {
                 self.settings.font = choice;
+                self.settings.custom_font = None;
                 self.mark_settings_dirty();
                 crate::theme::set_font(ctx, choice);
                 ctx.request_repaint();
+            }
+            Action::SetCustomFont(filename) => {
+                if let Some(bytes) =
+                    crate::theme::load_custom_font_bytes(&self.dirs.config, &filename)
+                {
+                    self.settings.custom_font = Some(filename.clone());
+                    self.mark_settings_dirty();
+                    crate::theme::set_custom_font(ctx, &filename, bytes);
+                    ctx.request_repaint();
+                } else {
+                    self.settings.custom_font = None;
+                    self.mark_settings_dirty();
+                    crate::theme::set_font(ctx, self.settings.font);
+                    ctx.request_repaint();
+                }
+            }
+            Action::PickCustomFont => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Font files", &["ttf", "otf"])
+                    .pick_file()
+                    && let Some((filename, bytes)) =
+                        crate::theme::import_custom_font(&self.dirs.config, &path)
+                {
+                    self.settings.custom_font = Some(filename.clone());
+                    self.mark_settings_dirty();
+                    crate::theme::set_custom_font(ctx, &filename, bytes);
+                    ctx.request_repaint();
+                }
             }
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {
