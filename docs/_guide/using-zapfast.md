@@ -34,8 +34,9 @@ English keyword. Press `Ctrl+.` or `Ctrl+;` in the message field (Control on
 macOS too) to open it with its search focused, as in GTK apps; Escape returns to
 the message. Typing `:` and at least two letters of a name (`:smi`) suggests
 emoji: arrow keys choose, Enter or Tab inserts, and Escape or a space leaves
-the text as typed. A single letter after the colon suggests nothing, so
-emoticons such as `:D` and `:P` send as typed.
+the text as typed. The emoticons `:)`, `:(`, `:D`, `:P` and `:O` suggest their
+emoji too, but only Tab inserts it: Enter sends the emoticon as typed. Any
+other single letter after the colon suggests nothing.
 `*bold*`, `_italic_`, `~strike~`, and ```` ```monospace ```` ```` format
 like WhatsApp, and a message of nothing but emoji shows large. The composer
 shows the formatting as you type, with the markers dimmed. Right-click in the
