@@ -4139,6 +4139,12 @@ pub enum Action {
         chat: ChatId,
         message: String,
     },
+    /// Local, user-requested transcription never goes through the player.
+    Transcribe {
+        chat: ChatId,
+        message: String,
+        command: crate::transcribe::Command,
+    },
     /// Plays or pauses a downloaded voice or audio message.
     PlayVoice {
         message: String,

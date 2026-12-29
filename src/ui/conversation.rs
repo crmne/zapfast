@@ -3037,6 +3037,7 @@ struct View<'a> {
     /// The motion photo of this chat whose clip plays.
     motion_playing: Option<&'a str>,
     player: &'a crate::audio::Player,
+    transcripts: Option<&'a HashMap<String, crate::transcribe::State>>,
     /// The speed this chat's voice messages play at.
     voice_speed: f32,
     video: &'a crate::video::Player,
@@ -3548,6 +3549,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             .filter(|(playing, _)| *playing == chat.id)
             .map(|(_, message)| message.as_str()),
         player: &app.player,
+        transcripts: Some(&conversation.transcripts),
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
         // Whole-message exports are already formatted. Do not let the
@@ -8564,6 +8566,7 @@ pub(crate) fn list_menu(
         animate: false,
         hover_plays: false,
         player: &app.player,
+        transcripts: None,
         voice_speed: app.voice_speed_in(Some(&chat.id)),
         video: &app.video,
         account_receipts_off: app.account_receipts_off,
@@ -9168,6 +9171,24 @@ fn context_menu(
         && media.path.is_some()
     {
         speed_menu_row(ui, view, message, actions);
+        if matches!(
+            message.content,
+            Content::Audio {
+                voice_note: true,
+                ..
+            }
+        ) && widgets::menu_item(
+            ui,
+            &palette,
+            None,
+            &crate::i18n::gettext(view.locale, "Transcription language…"),
+        ) {
+            actions.push(Action::Transcribe {
+                chat: chat.clone(),
+                message: message.id.clone(),
+                command: crate::transcribe::Command::Choose,
+            });
+        }
     }
     widgets::menu_separator(ui, &palette);
     // The menu holds actions only. Sent, delivery, and read times, per member
@@ -13688,6 +13709,202 @@ fn bottom_filler(viewport: f32, natural: Option<f32>, spacing: f32) -> f32 {
     natural.map_or(0.0, |natural| (viewport - natural - spacing).max(0.0))
 }
 
+/// Keep the time, delivery status, and seek target in their original positions.
+/// When the translated action would collide with the time it gets its own row.
+fn transcription(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    row: Rect,
+    duration: Rect,
+    reserve: f32,
+    actions: &mut Vec<Action>,
+) -> Rect {
+    use crate::i18n::gettext;
+    use crate::transcribe::{Command, Failure, Language, State};
+
+    let state = view.transcripts.and_then(|notes| notes.get(&message.id));
+    let locale = view.locale;
+    let palette = view.palette;
+    let fill = if message.from_me {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    let color = theme::readable_on(fill, palette.accent, palette.text, 4.5);
+    let id = bubble_id(&view.chat.id, &message.id).with("transcription");
+    let mut request = |command| {
+        actions.push(Action::Transcribe {
+            chat: view.chat.id.clone(),
+            message: message.id.clone(),
+            command,
+        })
+    };
+    let (label, command) = match state {
+        Some(State::Text { visible: true, .. }) => {
+            (gettext(locale, "Hide text"), Some(Command::Toggle))
+        }
+        Some(State::Text { .. }) => (gettext(locale, "Show text"), Some(Command::Toggle)),
+        Some(State::Working { downloading: true }) => (gettext(locale, "Downloading…"), None),
+        Some(State::Working { .. }) => (gettext(locale, "Transcribing…"), None),
+        Some(State::Setup { .. }) => (gettext(locale, "Transcribe"), None),
+        Some(State::Failed(_)) => (gettext(locale, "Retry"), Some(Command::Start)),
+        None => (gettext(locale, "Transcribe"), Some(Command::Start)),
+    };
+    let font = theme::medium(12.0);
+    let needed = ui
+        .painter()
+        .bidi_layout_no_wrap(label.to_string(), font.clone(), color)
+        .size()
+        .x
+        + 8.0;
+    let left = duration.right() + 12.0;
+    let size = vec2(needed.min(row.width()), 20.0);
+    let slot = if left + needed + reserve + 8.0 <= row.right() {
+        Rect::from_center_size(pos2(left + size.x / 2.0, duration.center().y), size)
+    } else {
+        let (_, rect) = ui.allocate_space(vec2(row.width(), size.y));
+        Rect::from_min_size(rect.min, size)
+    };
+    let mut action_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(slot)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let response = if let Some(command) = command {
+        let button = theme::link(&mut action_ui, label.as_ref(), font, color);
+        theme::reveal_focus(&button);
+        if button.clicked() {
+            request(command);
+        }
+        button
+    } else {
+        theme::text(&mut action_ui, label.as_ref(), font, palette.secondary)
+    };
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(id, response.rect));
+    if !matches!(
+        state,
+        Some(State::Setup { .. } | State::Failed(_) | State::Text { visible: true, .. })
+    ) {
+        return response.rect;
+    }
+
+    ui.allocate_ui_with_layout(vec2(row.width(), 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(row.width());
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.add_space(3.0);
+        let (_, line) = ui.allocate_space(vec2(row.width(), 1.0));
+        ui.painter().hline(
+            line.x_range(),
+            line.center().y,
+            Stroke::new(1.0, palette.text.gamma_multiply(0.13)),
+        );
+        match state {
+            Some(State::Setup { language, download }) => {
+                theme::paragraph(
+                    ui,
+                    gettext(locale, "Spoken language"),
+                    theme::medium(13.0),
+                    palette.text,
+                );
+                let mut selected = *language;
+                super::mirror::combo(
+                    ui,
+                    egui::ComboBox::from_id_salt(id.with("language"))
+                        .width(row.width())
+                        .selected_text(selected.name()),
+                    |ui| {
+                        for language in Language::ALL {
+                            ui.selectable_value(&mut selected, language, language.name());
+                        }
+                    },
+                );
+                if selected != *language {
+                    request(Command::Select(selected));
+                }
+                if *download {
+                    theme::paragraph(
+                        ui,
+                        gettext(
+                            locale,
+                            "Download TinyASR once from GitHub. Audio stays on this device.",
+                        ),
+                        theme::regular(12.5),
+                        palette.secondary,
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if theme::link(
+                        ui,
+                        gettext(locale, "Cancel"),
+                        theme::medium(13.0),
+                        palette.secondary,
+                    )
+                    .clicked()
+                    {
+                        request(Command::Cancel);
+                    }
+                    let label = if *download {
+                        gettext(locale, "Download 33 MiB")
+                    } else {
+                        gettext(locale, "Transcribe")
+                    };
+                    if theme::link(ui, label, theme::medium(13.0), color).clicked() {
+                        request(if *download {
+                            Command::Install(selected)
+                        } else {
+                            Command::InLanguage(selected)
+                        });
+                    }
+                });
+            }
+            Some(State::Failed(problem)) => {
+                let reason = match problem {
+                    Failure::Download | Failure::Missing => {
+                        gettext(locale, "Couldn’t install the language pack.")
+                    }
+                    Failure::Silent => gettext(locale, "No speech detected."),
+                    Failure::Audio => gettext(locale, "Couldn’t transcribe this voice note."),
+                    Failure::Busy => gettext(
+                        locale,
+                        "Another voice note is being transcribed. Try again shortly.",
+                    ),
+                };
+                theme::paragraph(ui, reason, theme::regular(13.0), palette.secondary);
+            }
+            Some(State::Text { text, expanded, .. }) => {
+                let mut chars = text.char_indices();
+                let cut = chars.nth(180).map(|(i, _)| i);
+                let shown = if !*expanded && let Some(i) = cut {
+                    let start = &text[..i];
+                    format!(
+                        "{}…",
+                        start.rsplit_once(' ').map_or(start, |(words, _)| words)
+                    )
+                } else {
+                    text.clone()
+                };
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                theme::selectable_text(ui, shown, theme::regular(BODY_SIZE), palette.text);
+                if cut.is_some() {
+                    let label = if *expanded {
+                        gettext(locale, "Show less")
+                    } else {
+                        gettext(locale, "Read more")
+                    };
+                    if theme::link(ui, label, theme::medium(12.0), color).clicked() {
+                        request(Command::Expand);
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+    response.rect
+}
+
 /// Draws the in-chat player with a waveform for voice notes or a track and music badge
 /// for audio files. Playback, seeking and speed controls remain shared between both types.
 #[allow(clippy::too_many_arguments)]
@@ -14044,6 +14261,21 @@ fn voice_player(
             }
         },
     );
+    if voice_note
+        && media.path.is_some()
+        && let Some(duration) = duration
+    {
+        let at = transcription(
+            ui,
+            view,
+            message,
+            row.response.rect,
+            duration,
+            reserve,
+            actions,
+        );
+        controls = controls.union(at);
+    }
     // Only this frame's rect: one left from an earlier frame, before the row
     // scrolled or the controls went, would keep its clicks from the row.
     let controls_id = player_controls_id(&view.chat.id, &message.id);
@@ -16659,6 +16891,7 @@ END:VCARD"
             animate: false,
             hover_plays: false,
             player: &app.player,
+            transcripts: None,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
             account_receipts_off: false,
@@ -17682,6 +17915,7 @@ mod reaction_tests {
             animate: false,
             hover_plays: false,
             player: &app.player,
+            transcripts: None,
             voice_speed: app.settings.voice_speed,
             video: &app.video,
             account_receipts_off: false,

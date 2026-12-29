@@ -2876,6 +2876,79 @@ fn starred_sample(app: &mut App, menu: Option<&str>) {
     app.open_list_menu = menu.map(|id| (chat, id.to_owned()));
 }
 
+/// Real Opus recordings of synthetic speech. The demo goes through the same
+/// decoder and speech recognizer as a downloaded note, without a linked phone.
+fn transcription_sample(app: &mut App) {
+    let chat = SAMPLES[0].id;
+    let base = crate::util::now() - 240;
+    let dir = app.dirs.media_cache_dir();
+    let note = |name: &str, bytes: &[u8], own, time| {
+        let samples = crate::voice::decode(bytes).expect("demo Opus");
+        let mut file = media("audio/ogg; codecs=opus", bytes.len() as u64, None, None);
+        file.path = Some(stock::save(&dir, name, bytes));
+        message(
+            chat,
+            name,
+            own,
+            time,
+            Content::Audio {
+                media: file,
+                seconds: Some((samples.len() as f32 / crate::voice::RATE as f32).round() as u32),
+                voice_note: true,
+                waveform: crate::voice::waveform(&samples),
+            },
+        )
+    };
+    let rows = vec![
+        message(
+            chat,
+            "meeting",
+            true,
+            base,
+            Content::text("Where should we meet?"),
+        ),
+        note(
+            "entrance.ogg",
+            include_bytes!("../assets/demo/voice/entrance.ogg"),
+            false,
+            base + 35,
+        ),
+        note(
+            "reply.ogg",
+            include_bytes!("../assets/demo/voice/reply.ogg"),
+            true,
+            base + 82,
+        ),
+        note(
+            "directions.ogg",
+            include_bytes!("../assets/demo/voice/directions.ogg"),
+            false,
+            base + 140,
+        ),
+    ];
+    if let Some(ada) = app.chats.iter_mut().find(|c| c.id == chat) {
+        ada.last_activity = base + 140;
+        if let Some(last) = &mut ada.last {
+            last.from_me = false;
+            last.sender = chat.into();
+            last.summary = rows[3].summary();
+            last.full = rows[3].content.full_summary();
+            last.status = Delivery::None;
+        }
+    }
+    app.conversations.insert(
+        chat.into(),
+        Conversation {
+            messages: rows,
+            complete: true,
+            ..Default::default()
+        },
+    );
+    app.open_chat = Some(chat.into());
+    app.typing.clear();
+    app.scroll_to_bottom = true;
+}
+
 /// Configures synthetic offline demo states and appearance for tests and screenshots.
 /// Audio fixtures vary voice-note and forwarding metadata independently without playback.
 pub fn apply_flags(app: &mut App, page: Option<&str>) {
@@ -4948,6 +5021,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                 }
             }
+            "transcription" => transcription_sample(app),
             "voice" => {
                 // Use a valid clip for playback tests.
                 let tone: Vec<f32> = (0..crate::voice::RATE * 6)
@@ -33992,6 +34066,63 @@ mod bubble_detail_tests {
             footer.top() >= picture.bottom(),
             "with a caption the time stays below the picture ({footer:?}, {picture:?})"
         );
+    }
+
+    #[test]
+    fn transcription_leaves_the_time_and_waveform_clear() {
+        use crate::transcribe::State;
+        use crate::ui::conversation::{bubble_id, footer_id};
+        for page in [
+            "transcription",
+            "transcription,light",
+            "transcription,messages",
+            "transcription,messages-light",
+            "transcription,theme=Catppuccin.json",
+        ] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            let chat = SAMPLES[0].id;
+            for width in [720.0, 1180.0] {
+                for id in ["entrance.ogg", "reply.ogg"] {
+                    app.conversations.get_mut(chat).unwrap().transcripts.insert(
+                        id.into(),
+                        State::Text {
+                            text: "A short sample transcript.".into(),
+                            visible: true,
+                            expanded: false,
+                        },
+                    );
+                }
+                frames(&mut app, &ctx, egui::vec2(width, 900.0));
+                for id in ["entrance.ogg", "reply.ogg"] {
+                    let key = bubble_id(chat, id);
+                    let button =
+                        rect(&ctx, key.with("transcription")).expect("transcription action");
+                    let bubble = rect(&ctx, key.with("rect")).expect("bubble");
+                    let time = rect(&ctx, footer_id(chat, id)).expect("timestamp");
+                    let wave = rect(&ctx, key.with("voice-waveform")).expect("waveform");
+                    assert!(
+                        bubble.contains_rect(button),
+                        "{page} {id} {button:?} in {bubble:?}"
+                    );
+                    assert!(
+                        !button.intersects(time),
+                        "{page} {id} {button:?} vs {time:?}"
+                    );
+                    assert!(!button.intersects(wave));
+                }
+                assert!(!app.player.is_playing());
+                assert_eq!(
+                    app.conversations[chat]
+                        .message("entrance.ogg")
+                        .unwrap()
+                        .status,
+                    Delivery::None
+                );
+            }
+        }
     }
 
     /// A voice message carries its time and ticks on the duration's line,

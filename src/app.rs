@@ -275,6 +275,8 @@ impl PictureChecker {
 /// Loaded chat history and paging state.
 #[derive(Default)]
 pub struct Conversation {
+    /// In memory only, owned by this account and this conversation.
+    pub(crate) transcripts: HashMap<String, crate::transcribe::State>,
     pub messages: Vec<Message>,
     /// Whether the local archive has no earlier messages.
     pub complete: bool,
@@ -387,6 +389,15 @@ impl Conversation {
                         .content
                         .media()
                         .map(|media| (media.state.clone(), media.path.clone()));
+                    if !matches!(
+                        message.content,
+                        Content::Audio {
+                            voice_note: true,
+                            ..
+                        }
+                    ) {
+                        self.transcripts.remove(&message.id);
+                    }
                     *existing = message;
                     // Keep downloads in flight and files absent from a freshly
                     // classified copy. An incoming path takes precedence.
@@ -876,6 +887,7 @@ pub struct App {
     pub composer_tools_open: bool,
     /// In-chat audio player.
     pub player: Player,
+    pub(crate) transcription: crate::transcribe::Engine,
     /// In-chat video player.
     pub video: crate::video::Player,
     /// Chat of the loaded video; leaving it stops the video.
@@ -2110,6 +2122,7 @@ impl App {
             next_pending_id: 0,
             composer_tools_open: false,
             player: Player::new(waker.clone()),
+            transcription: Default::default(),
             video: crate::video::Player::new(waker.clone()),
             video_chat: None,
             video_status: None,
@@ -5712,6 +5725,9 @@ impl App {
                 }
             }
             Event::MessageUpdated(message) => {
+                if let Some(conversation) = self.conversations.get_mut(&message.chat) {
+                    conversation.transcripts.remove(&message.id);
+                }
                 let message = *message;
                 self.update_pending_notification(&message);
                 // Changed since, by the phone say: a new text for the old one
@@ -5982,6 +5998,7 @@ impl App {
                     self.message_cursor.insert(chat.clone(), neighbour);
                 }
                 if let Some(conversation) = self.conversations.get_mut(&chat) {
+                    conversation.transcripts.remove(&id);
                     conversation.messages.retain(|message| message.id != id);
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
@@ -7177,6 +7194,7 @@ impl App {
         {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
             conversation.messages.retain(kept);
+            conversation.transcripts.clear();
             let unloaded_starred = kept_starred
                 && starred.as_ref().is_none_or(|ids| {
                     ids.is_empty() || ids.iter().any(|star| conversation.message(star).is_none())
@@ -10839,12 +10857,11 @@ impl App {
                 }
             }
             Action::DeleteForEveryone { chat, id } => {
-                if let Some(message) = self
-                    .conversations
-                    .get_mut(&chat)
-                    .and_then(|conversation| conversation.message_mut(&id))
-                {
-                    message.content = Content::Revoked;
+                if let Some(conversation) = self.conversations.get_mut(&chat) {
+                    conversation.transcripts.remove(&id);
+                    if let Some(message) = conversation.message_mut(&id) {
+                        message.content = Content::Revoked;
+                    }
                 }
                 self.prune_selection();
                 self.forget_star(&chat, &id);
@@ -11036,6 +11053,21 @@ impl App {
                 self.pending.clear();
                 self.pending_view_once = false;
                 self.forget_unstaged_pictures();
+            }
+            Action::Transcribe {
+                chat,
+                message,
+                command,
+            } => {
+                let waker = self.waker.clone();
+                self.transcription.apply(
+                    &mut self.accounts[self.active],
+                    &chat,
+                    message,
+                    command,
+                    &self.dirs.cache,
+                    move || waker.wake(),
+                );
             }
             Action::PlayVoice { message, path } => self.play_voice(message, path),
             Action::PlayVideo { message, path } => self.play_video(message, path),
@@ -13837,6 +13869,7 @@ impl App {
 
     /// Polls audio state and schedules repaints while it changes.
     fn tick_audio(&mut self, ctx: &egui::Context) {
+        self.transcription.poll(&mut self.accounts);
         if let Err(error) = self.player.poll() {
             self.toast_error(error);
         }

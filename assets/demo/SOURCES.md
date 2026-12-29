@@ -38,3 +38,9 @@ is cropped out of the launch clips.
 | `avatars/crab.jpg` | [Fiddler Crab](https://www.flickr.com/photos/38451115@N04/8278458818) | pasukaru76 | CC0 1.0 | Cropped square and resized |
 | `avatars/bread.jpg` | [Sourdough bread fresh from the oven](https://www.flickr.com/photos/93936679@N05/51327616477) | Nutrition, Food Safety & Health | CC0 1.0 | Cropped square and resized |
 | `avatars/goat.jpg`, `avatars/owl.jpg`, `avatars/pug.jpg`, `avatars/cat.jpg`, `avatars/astronaut.jpg`, `avatars/bar.jpg` | The goat, owl, pug, cat, spacewalk and bar pictures above | As above | As above | Cropped square and resized |
+
+### Voice notes
+
+The three Ogg Opus clips in `voice/` contain original sample dialogue.
+They were synthesized with FFmpeg's Flite filter (voices `awb` and `rms`)
+and encoded with libopus at 24 kb/s. They contain no WhatsApp recordings.

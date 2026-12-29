@@ -62,6 +62,7 @@ pub mod target;
 pub mod theme;
 pub mod timestretch;
 pub mod tls;
+pub mod transcribe;
 pub mod transcript;
 pub mod transport;
 pub mod ui;
