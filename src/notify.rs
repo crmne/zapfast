@@ -397,15 +397,16 @@ impl Notifications {
                         undo();
                     }
                 };
-                if !played_by_notification(&sound) && !desktop_silenced() {
-                    play_sound(sound.clone());
-                }
+                // Asked only when there is a sound to play, so other banners
+                // do not wait for the answer.
+                let plays = played_by_app(&sound) && !desktop_silenced();
                 deliver(
                     locale,
                     &title,
                     &body,
                     picture.as_deref(),
                     &sound,
+                    plays,
                     target,
                     opened,
                     wake,
@@ -440,6 +441,13 @@ fn sound_file(sound: &NotificationSound) -> Option<&'static str> {
 
 fn played_by_notification(sound: &NotificationSound) -> bool {
     sound_file(sound).is_some_and(fastframe_notifications::bundled_sound_exists)
+}
+
+/// Whether ZapFast plays the sound itself: there is one, and neither the
+/// notification nor the desktop plays it.
+fn played_by_app(sound: &NotificationSound) -> bool {
+    !matches!(sound, NotificationSound::System | NotificationSound::None)
+        && !played_by_notification(sound)
 }
 
 fn native_sound(sound: &NotificationSound) -> fastframe_notifications::Sound {
@@ -589,6 +597,7 @@ fn deliver(
     body: &str,
     picture: Option<&std::path::Path>,
     sound: &NotificationSound,
+    plays: bool,
     target: NotificationTarget,
     opened: Arc<Mutex<Vec<Click>>>,
     wake: impl Fn() + Send + 'static,
@@ -601,6 +610,9 @@ fn deliver(
     let Some(may_wait) = before_showing(&mut cancelled) else {
         return;
     };
+    if plays {
+        play_sound(sound.clone());
+    }
     let client = match CLIENT.get_or_init(|| {
         Client::new(
             App::new(notification_app_id(), "ZapFast")
@@ -707,6 +719,13 @@ mod tests {
 
     use super::*;
     use crate::model::AccountId;
+
+    #[test]
+    fn the_app_plays_neither_the_system_sound_nor_silence() {
+        assert!(!played_by_app(&NotificationSound::System));
+        assert!(!played_by_app(&NotificationSound::None));
+        assert!(played_by_app(&NotificationSound::Custom("/a.wav".into())));
+    }
 
     #[cfg(unix)]
     #[test]

@@ -751,7 +751,8 @@ that a call ended never arrives (a dropped connection can lose it), a call
 still ringing after two minutes is filed as missed, so the next call rings. The
 ringtone follows your notification sound: with the sound set to **None**, or
 notifications off, a call shows without ringing, and so does one that comes in
-while Omarchy's **Silence notifications** is on. A call in a
+while Omarchy's **Silence notifications** is on (except in the Flatpak, which
+cannot see that setting). A call in a
 muted, archived, or locked chat stays as quiet as a message in it. A locked
 chat's call waits in a strip at the bottom of the window as "Locked chat" until
 you open the locked chats with their code.
