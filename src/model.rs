@@ -4144,6 +4144,11 @@ pub enum Action {
         message: String,
         path: PathBuf,
     },
+    /// Resumes a saved clip in its own chat, even when that chat is off screen.
+    ResumeVoice {
+        chat: ChatId,
+        message: String,
+    },
     /// Seeks to a fraction from 0 to 1 and starts playback.
     SeekVoice {
         chat: ChatId,

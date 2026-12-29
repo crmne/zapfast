@@ -8039,6 +8039,11 @@ impl App {
                             message: id.to_owned(),
                             path,
                         });
+                    } else {
+                        self.actions.push(Action::ResumeVoice {
+                            chat: chat.to_owned(),
+                            message: id.to_owned(),
+                        });
                     }
                 }
             }
@@ -11051,6 +11056,7 @@ impl App {
                 self.forget_unstaged_pictures();
             }
             Action::PlayVoice { message, path } => self.play_voice(message, path),
+            Action::ResumeVoice { chat, message } => self.resume_saved_voice(&chat, &message),
             Action::PlayVideo { message, path } => self.play_video(message, path),
             Action::PlayVideoWhenDownloaded(message) => {
                 self.voice_chat = None;
@@ -14181,9 +14187,7 @@ impl App {
             return;
         }
         let Some(path) = row.content.media().and_then(|media| media.path.clone()) else {
-            if self.open_chat.as_deref() == Some(chat) {
-                self.voice_wanted = Some((chat.to_owned(), message.to_owned(), Instant::now()));
-            }
+            self.voice_wanted = Some((chat.to_owned(), message.to_owned(), Instant::now()));
             self.actions.push(Action::Download {
                 manual: true,
                 card: None,
@@ -27876,6 +27880,23 @@ mod tests {
             app.player.status_for(ada, "first").state,
             crate::audio::State::Paused
         );
+        assert!(matches!(
+            app.voice_wanted.as_ref(),
+            Some((chat, message, _)) if chat == ada && message == "first"
+        ));
+        app.actions.clear();
+        app.handle_media(ada, "first", None, Ok(PathBuf::from("first.ogg")));
+        assert!(app.actions.iter().any(|action| matches!(
+            action,
+            Action::ResumeVoice { chat, message } if chat == ada && message == "first"
+        )));
+        app.apply_actions(&ctx);
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Loading,
+            "the downloaded clip resumes in its own chat"
+        );
+        assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
     }
 
     #[test]
