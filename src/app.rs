@@ -3671,7 +3671,9 @@ impl App {
         self.clear_chat_notifications(id);
         self.chats.retain(|chat| chat.id != id);
         self.conversations.remove(id);
-        self.player.forget_chat(id);
+        if !self.events_hidden {
+            self.player.forget_chat(id);
+        }
         // The recorded places belong to the account on screen, and chat ids
         // repeat across accounts.
         if !self.events_hidden {
@@ -5950,6 +5952,9 @@ impl App {
             }
             Event::MessageDeleted { chat, id } => {
                 self.cancel_pending_message(&chat, &id);
+                if !self.events_hidden {
+                    self.player.forget_message(&chat, &id);
+                }
                 self.unsent_edits.remove(&(chat.clone(), id.clone()));
                 // The current message deleted, the list's cursor goes to the
                 // one after it, or before it when it was the newest, so the
@@ -10306,9 +10311,11 @@ impl App {
                             crate::audio::State::Idle,
                         ));
                     }
+                    let sound_chat = sound.as_ref().map(|(chat, _, _)| chat.clone());
                     let sound = sound.map(|(_, message, _)| message);
                     let mut view = crate::image_preview::StickerPreview::new(path);
                     view.sound = sound;
+                    view.sound_chat = sound_chat;
                     self.sticker_view = Some(view);
                     self.dialog = None;
                     self.picker = None;
@@ -14143,13 +14150,15 @@ impl App {
     /// the bar title, speed and sticker/file handling, without resending its
     /// played receipt. Explicit seeks use the seek action instead.
     fn resume_saved_voice(&mut self, chat: &str, message: &str) {
-        let Some(path) = self
+        let Some(row) = self
             .conversations
             .get(chat)
             .and_then(|conversation| conversation.message(message))
-            .and_then(|row| row.content.media())
-            .and_then(|media| media.path.clone())
         else {
+            self.player.forget_message(chat, message);
+            return;
+        };
+        let Some(path) = row.content.media().and_then(|media| media.path.clone()) else {
             return;
         };
         self.video.stop();
@@ -27754,6 +27763,96 @@ mod tests {
                 "seeking again does not resend the played receipt"
             );
         }
+    }
+
+    #[test]
+    fn deleting_a_background_accounts_chat_leaves_playback_alone() {
+        let (mut app, ada, bob) = two_voice_chats();
+        app.open_chat = Some(ada.into());
+        app.player.hold_paused_in(ada, "first");
+        app.play_clip_from(ada);
+        app.events_hidden = true;
+        app.forget_chat(bob);
+        app.events_hidden = false;
+        let kept = app.player.status_for(ada, "first");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(app.player.current(), Some("first"));
+    }
+
+    #[test]
+    fn deleting_a_saved_message_clears_its_bar_and_place() {
+        let (mut app, ada, bob) = two_voice_chats();
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the saved clip");
+        app.player.stop_active();
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Paused
+        );
+        app.apply_backend_event(
+            Event::MessageDeleted {
+                chat: ada.into(),
+                id: "first".into(),
+            },
+            true,
+        );
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Idle
+        );
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn resuming_an_orphaned_saved_clip_discards_it() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(bob.into());
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the saved clip");
+        app.player.stop_active();
+        app.conversations.get_mut(ada).unwrap().messages.clear();
+        assert_eq!(app.voice_elsewhere(), Some((ada.into(), "first".into())));
+        app.apply(Action::ToggleVoice, &ctx);
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Idle
+        );
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn a_sticker_preview_keeps_the_chat_that_opened_it() {
+        let (mut app, ada, _) = two_voice_chats();
+        let ctx = egui::Context::default();
+        let directory = tempfile::tempdir().unwrap();
+        let picture = directory.path().join("sticker.webp");
+        std::fs::write(&picture, b"").unwrap();
+        app.open_chat = Some(ada.into());
+        app.conversations
+            .get_mut(ada)
+            .unwrap()
+            .messages
+            .push(audio_sticker(ada, "sticker", Some("/sound.ogg")));
+        if let Some(Content::Sticker { media, .. }) = app
+            .conversations
+            .get_mut(ada)
+            .unwrap()
+            .messages
+            .last_mut()
+            .map(|message| &mut message.content)
+        {
+            media.path = Some(picture.clone());
+        }
+        app.apply(Action::PreviewSticker(picture), &ctx);
+        let view = app.sticker_view.as_ref().expect("the preview opens");
+        assert_eq!(view.sound_chat.as_deref(), Some(ada));
     }
 
     #[test]

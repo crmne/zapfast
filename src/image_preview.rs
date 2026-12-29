@@ -430,6 +430,8 @@ pub struct StickerPreview {
     /// The open chat's message this audio sticker came from, whose sound
     /// the card plays.
     pub sound: Option<String>,
+    /// The chat that opened the card, kept even if the open chat changes.
+    pub sound_chat: Option<String>,
 }
 
 /// Longest pack name or publisher shown: WhatsApp's own limit for both.
@@ -489,6 +491,7 @@ impl StickerPreview {
             pack_name: sticker_label(&info.pack_name),
             publisher: sticker_label(&info.publisher),
             sound: None,
+            sound_chat: None,
         }
     }
 

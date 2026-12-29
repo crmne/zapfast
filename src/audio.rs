@@ -149,6 +149,14 @@ struct Resume {
     previous: Option<Held>,
 }
 
+/// How a new decode protects the saved place of the clip it resumes.
+enum ResumeStart {
+    /// The held target is being resumed; capture the active clip as its pending previous.
+    CaptureActive,
+    /// The held target is being resumed with an already known pending previous.
+    WithPrevious(Option<Held>),
+}
+
 struct Ended {
     chat: String,
     message: String,
@@ -386,8 +394,7 @@ impl Player {
         }
         if let Some(previous) = self.previous_in_decoding(chat, message) {
             let fraction = fraction_of_held(&previous);
-            self.clear_active();
-            return self.load_clip(chat, message, path, fraction, keep_place, false);
+            return self.promote_previous(chat, message, path, fraction, keep_place);
         }
         if let Some(held) = self
             .held
@@ -396,9 +403,13 @@ impl Player {
             .cloned()
         {
             let fraction = fraction_of_held(&held);
-            return self.load_clip(chat, message, path, fraction, keep_place, true);
+            let resume = match self.pending_resume_previous(chat, message) {
+                Some(previous) => ResumeStart::WithPrevious(previous),
+                None => ResumeStart::CaptureActive,
+            };
+            return self.load_clip(chat, message, path, fraction, keep_place, Some(resume));
         }
-        self.load_clip(chat, message, path, 0.0, keep_place, false)
+        self.load_clip(chat, message, path, 0.0, keep_place, None)
     }
 
     /// Seeks to a fraction from 0 to 1 and starts playback without a chat
@@ -424,17 +435,20 @@ impl Player {
             return self.restart(fraction);
         }
         if self.previous_in_decoding(chat, message).is_some() {
-            self.clear_active();
-            return self.load_clip(chat, message, path, fraction, keep_place, false);
+            return self.promote_previous(chat, message, path, fraction, keep_place);
         }
         if self
             .held
             .as_ref()
             .is_some_and(|held| held.chat == chat && held.message == message)
         {
-            return self.load_clip(chat, message, path, fraction, keep_place, true);
+            let resume = match self.pending_resume_previous(chat, message) {
+                Some(previous) => ResumeStart::WithPrevious(previous),
+                None => ResumeStart::CaptureActive,
+            };
+            return self.load_clip(chat, message, path, fraction, keep_place, Some(resume));
         }
-        self.load_clip(chat, message, path, fraction, keep_place, false)
+        self.load_clip(chat, message, path, fraction, keep_place, None)
     }
 
     /// Clears the loaded clip, the output device and any saved place.
@@ -573,6 +587,13 @@ impl Player {
     /// Drops a chat's saved places and stops any clip that belongs to that
     /// chat, e.g. when the chat is removed.
     pub fn forget_chat(&mut self, chat: &str) {
+        let preserved = self
+            .decoding
+            .as_ref()
+            .and_then(|decoding| decoding.resume.as_ref())
+            .and_then(|resume| resume.previous.as_ref())
+            .filter(|previous| previous.chat != chat)
+            .cloned();
         let active_in_chat = self
             .loaded
             .as_ref()
@@ -583,6 +604,11 @@ impl Player {
                 .is_some_and(|decoding| decoding.chat == chat);
         if active_in_chat {
             self.clear_active();
+            if let Some(previous) = preserved
+                && self.held.as_ref().is_none_or(|held| held.chat == chat)
+            {
+                self.held = Some(previous);
+            }
         }
         if self.held.as_ref().is_some_and(|held| held.chat == chat) {
             self.held = None;
@@ -601,6 +627,33 @@ impl Player {
         }
     }
 
+    /// Drops a deleted message's saved place.
+    pub fn forget_message(&mut self, chat: &str, message: &str) {
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|held| held.chat == chat && held.message == message)
+        {
+            self.held = None;
+        }
+        if let Some(decoding) = self.decoding.as_mut()
+            && let Some(resume) = decoding.resume.as_mut()
+            && resume
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous.chat == chat && previous.message == message)
+        {
+            resume.previous = None;
+        }
+        if self
+            .ended
+            .as_ref()
+            .is_some_and(|ended| ended.chat == chat && ended.message == message)
+        {
+            self.ended = None;
+        }
+    }
+
     fn drop_held(&mut self, chat: &str, message: &str) {
         if self
             .held
@@ -609,6 +662,37 @@ impl Player {
         {
             self.held = None;
         }
+    }
+
+    fn pending_resume_previous(&self, chat: &str, message: &str) -> Option<Option<Held>> {
+        self.decoding
+            .as_ref()
+            .filter(|decoding| decoding.chat == chat && decoding.message == message)
+            .and_then(|decoding| decoding.resume.as_ref())
+            .map(|resume| resume.previous.clone())
+    }
+
+    fn promote_previous(
+        &mut self,
+        chat: &str,
+        message: &str,
+        path: &Path,
+        fraction: f32,
+        keep_place: bool,
+    ) -> Result<(), String> {
+        let Some(previous) = self.previous_in_decoding(chat, message) else {
+            return Ok(());
+        };
+        let old_target = self.held.take();
+        self.held = Some(previous);
+        self.load_clip(
+            chat,
+            message,
+            path,
+            fraction,
+            keep_place,
+            Some(ResumeStart::WithPrevious(old_target)),
+        )
     }
 
     fn previous_in_decoding(&self, chat: &str, message: &str) -> Option<Held> {
@@ -976,21 +1060,21 @@ impl Player {
         path: &Path,
         start: f32,
         keep_place: bool,
-        resuming: bool,
+        resume_start: Option<ResumeStart>,
     ) -> Result<(), String> {
         let captured = self.capture_loaded();
-        let had_loaded = self.loaded.is_some();
         self.clear_active();
-        let previous = if resuming {
-            // The saved place stays in `held` until the resume plays; the
-            // captured active clip waits as its pending previous.
-            captured
-        } else {
-            if had_loaded {
-                // Switching clips replaces the one previous slot immediately.
-                self.held = captured;
+        let resume = match resume_start {
+            Some(ResumeStart::CaptureActive) => Some(Resume { previous: captured }),
+            Some(ResumeStart::WithPrevious(previous)) => Some(Resume { previous }),
+            None => {
+                // A switch replaces the previous place only with a valid
+                // captured position; an older place survives an invalid one.
+                if let Some(place) = captured {
+                    self.held = Some(place);
+                }
+                None
             }
-            None
         };
         let slot: Decoded = Default::default();
         let path = path.to_owned();
@@ -1012,7 +1096,7 @@ impl Player {
             start,
             slot,
             keep_place,
-            resume: resuming.then_some(Resume { previous }),
+            resume,
         });
         Ok(())
     }
@@ -3024,6 +3108,118 @@ mod tests {
         player.forget_chat("chat-one");
         assert_eq!(player.current(), Some("second"));
         assert_eq!(player.status_for("chat-two", "second").state, State::Paused);
+    }
+
+    #[test]
+    fn a_switch_without_a_valid_place_keeps_the_older_saved_place() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "first");
+        player
+            .toggle_in("chat-two", "second", Path::new("missing-second.ogg"), true)
+            .expect("switches from the first clip");
+        player.stop_active();
+        player.hold_paused_in("chat-two", "second");
+        player.loaded.as_mut().expect("loaded").base = Duration::ZERO;
+        player
+            .toggle_in("chat-one", "third", Path::new("missing-third.ogg"), true)
+            .expect("switches from the unadvanced clip");
+        let kept = player.status_for("chat-one", "first");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(player.status_for("chat-two", "second").state, State::Idle);
+        assert_eq!(player.status_for("chat-one", "third").state, State::Loading);
+    }
+
+    #[test]
+    fn choosing_the_pending_previous_clip_protects_its_place() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "a");
+        player
+            .toggle_in("chat-two", "b", Path::new("missing-b.ogg"), true)
+            .expect("switches from a");
+        player.stop_active();
+        player.hold_paused_in("chat-two", "b");
+        player
+            .toggle_in("chat-one", "a", Path::new("missing-a.ogg"), true)
+            .expect("starts resuming a");
+        assert_eq!(player.paused_previous(), Some(("chat-two", "b", false)));
+        player
+            .toggle_in("chat-two", "b", Path::new("missing-b-again.ogg"), true)
+            .expect("starts resuming b");
+        assert_eq!(player.status_for("chat-two", "b").state, State::Loading);
+        let previous = player.status_for("chat-one", "a");
+        assert_eq!(previous.state, State::Paused);
+        assert_eq!(previous.position, Duration::from_secs(1));
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(3) {
+            match player.poll() {
+                Ok(()) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => break,
+            }
+        }
+        let kept = player.status_for("chat-two", "b");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(player.status_for("chat-one", "a").state, State::Idle);
+    }
+
+    #[test]
+    fn seeking_the_pending_target_again_keeps_its_previous_clip() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "a");
+        player
+            .toggle_in("chat-two", "b", Path::new("missing-b.ogg"), true)
+            .expect("switches from a");
+        player.stop_active();
+        player.hold_paused_in("chat-two", "b");
+        player
+            .toggle_in("chat-one", "a", Path::new("missing-a.ogg"), true)
+            .expect("starts resuming a");
+        player
+            .seek_in("chat-one", "a", Path::new("missing-a-again.ogg"), 0.5, true)
+            .expect("seeks the pending target again");
+        assert_eq!(player.decoding_start(), Some(0.5));
+        assert_eq!(player.status_for("chat-one", "a").state, State::Loading);
+        let kept = player.status_for("chat-two", "b");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+    }
+
+    #[test]
+    fn forgetting_a_chat_keeps_another_chats_pending_previous() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "a");
+        player
+            .toggle_in("chat-two", "b", Path::new("missing-b.ogg"), true)
+            .expect("switches from a");
+        player.stop_active();
+        player.hold_paused_in("chat-two", "b");
+        player
+            .toggle_in("chat-one", "a", Path::new("missing-a.ogg"), true)
+            .expect("starts resuming a");
+        player.forget_chat("chat-one");
+        assert_eq!(player.status_for("chat-one", "a").state, State::Idle);
+        let kept = player.status_for("chat-two", "b");
+        assert_eq!(kept.state, State::Paused);
+        assert_eq!(kept.position, Duration::from_secs(1));
+        assert_eq!(kept.total, Duration::from_secs(4));
+        assert_eq!(player.paused_previous(), Some(("chat-two", "b", false)));
+    }
+
+    #[test]
+    fn forgetting_a_message_drops_its_saved_place() {
+        let mut player = Player::new(Waker::default());
+        player.hold_paused_in("chat-one", "a");
+        player
+            .toggle_in("chat-two", "b", Path::new("missing-b.ogg"), true)
+            .expect("switches from a");
+        player.stop_active();
+        player.forget_message("chat-one", "a");
+        assert_eq!(player.status_for("chat-one", "a").state, State::Idle);
+        assert_eq!(player.paused_previous(), None);
     }
 
     #[test]

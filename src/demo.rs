@@ -5426,6 +5426,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.sticker_view = app.stickers_received.first().map(|path| {
                     let mut view = crate::image_preview::StickerPreview::new(path.clone());
                     view.sound = Some("ada-audio-sticker".to_owned());
+                    view.sound_chat = Some(SAMPLES[0].id.to_owned());
                     view
                 });
             }

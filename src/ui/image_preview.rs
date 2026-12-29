@@ -2102,9 +2102,10 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::splat(side), egui::Sense::CLICK);
                 if let Some(message) = &preview.sound {
-                    let state = app
-                        .open_chat
+                    let state = preview
+                        .sound_chat
                         .as_deref()
+                        .or(app.open_chat.as_deref())
                         .map_or(crate::audio::State::Idle, |chat| {
                             app.player.status_for(chat, message).state
                         });
@@ -2117,7 +2118,8 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
                 }
                 paint_sticker(ui, &preview, rect, &palette);
                 if let Some(message) = &preview.sound {
-                    sticker_sound_badge(ui, app, message, rect);
+                    let sound_chat = preview.sound_chat.clone().or_else(|| app.open_chat.clone());
+                    sticker_sound_badge(ui, app, message, sound_chat.as_deref(), rect);
                 }
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2170,23 +2172,29 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
 }
 
 /// The speaker over an audio sticker's large view, as on its bubble.
-fn sticker_sound_badge(ui: &mut egui::Ui, app: &mut App, message: &str, rect: egui::Rect) {
-    let Some(chat) = app.open_chat.clone() else {
+fn sticker_sound_badge(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    message: &str,
+    chat: Option<&str>,
+    rect: egui::Rect,
+) {
+    let Some(chat) = chat else {
         return;
     };
     let Some(audio) = app
         .conversations
-        .get(&chat)
+        .get(chat)
         .and_then(|conversation| conversation.message(message))
         .and_then(|row| row.content.sticker_audio())
     else {
         return;
     };
-    let state = app.player.status_for(&chat, message).state;
+    let state = app.player.status_for(chat, message).state;
     let id = sticker_modal_id().with("sound");
     let badge = super::conversation::sound_badge(ui, id, rect, state, audio, app.locale);
     if badge.clicked() {
-        let action = super::conversation::sound_action(&chat, message, audio, state);
+        let action = super::conversation::sound_action(chat, message, audio, state);
         app.actions.push(action);
     }
 }
