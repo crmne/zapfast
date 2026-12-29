@@ -2447,8 +2447,14 @@ struct AlbumCleanup {
     dispatched: bool,
     #[serde(default)]
     recover: bool,
+    /// A send attempt was durably recorded before dispatch. This proves only
+    /// that the child may have started, not that WhatsApp accepted it.
     #[serde(default)]
     running: bool,
+    /// The send result confirmed WhatsApp accepted the child, even if its
+    /// delivery status could not be written yet.
+    #[serde(default)]
+    accepted: bool,
 }
 
 enum AlbumRowDiscard {
@@ -12520,6 +12526,7 @@ impl Worker {
                             dispatched: false,
                             recover: false,
                             running: false,
+                            accepted: false,
                         })
                         .collect();
                     let staging_ids: Vec<String> =
@@ -12649,6 +12656,7 @@ impl Worker {
                             dispatched: false,
                             recover: false,
                             running: false,
+                            accepted: false,
                         });
                     }
                 }
@@ -12831,13 +12839,15 @@ impl Worker {
         }
     }
 
+    /// Keeps a confirmed send in the journal after its status write failed,
+    /// so recovery can mark it Sent without treating an attempt as accepted.
     fn mark_album_journal_recover(&mut self, id: &str) {
         let mut changed = false;
         for entry in &mut self.pending_album_cleanup {
             if !entry.mark_failed && entry.dispatched && entry.id == id {
                 entry.dispatched = false;
                 entry.recover = true;
-                entry.running = true;
+                entry.accepted = true;
                 changed = true;
             }
         }
@@ -12877,15 +12887,17 @@ impl Worker {
         }
     }
 
-    /// Reconciles an album child left Pending by an interrupted process: it
-    /// may have reached WhatsApp, so mark it Sent to keep receipt progress and
-    /// never delete it. Returns whether the journal entry is finished.
+    /// Reconciles an album child left Pending by an interrupted process:
+    /// never delete it, and mark it Sent only when the journal recorded a
+    /// confirmed send result. An interrupted attempt without acceptance
+    /// evidence is marked Failed rather than showing a false sent checkmark.
+    /// Returns whether the journal entry is finished.
     fn reconcile_interrupted_album_entry(&mut self, entry: &mut AlbumCleanup) -> bool {
         let canonical = self.canonical_str(&entry.chat);
         entry.chat = canonical.clone();
         match self.archive.message(&canonical, &entry.id) {
             Ok(Some(row)) if row.status == Delivery::Pending => {
-                let status = if entry.running {
+                let status = if entry.accepted {
                     Delivery::Sent
                 } else {
                     Delivery::Failed
@@ -12976,6 +12988,7 @@ impl Worker {
             dispatched: false,
             recover: false,
             running: false,
+            accepted: false,
         });
         self.write_pending_album_cleanup();
     }
@@ -27917,6 +27930,7 @@ mod tests {
             dispatched: false,
             recover: false,
             running: false,
+            accepted: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27943,25 +27957,26 @@ mod tests {
     }
 
     #[test]
-    fn startup_reconciles_a_dispatched_album_child_instead_of_dropping_it() {
+    fn startup_marks_an_interrupted_album_attempt_failed_not_sent() {
         let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
         let chat = "15550009984@s.whatsapp.net";
         worker.archive.ensure_chat(chat, "Destination").unwrap();
         worker
             .archive
             .insert_message(
-                &crate::archive::tests::message(chat, "sent-child", 300, true),
+                &crate::archive::tests::message(chat, "attempted-child", 300, true),
                 None,
             )
             .unwrap();
         worker.pending_album_cleanup.push(AlbumCleanup {
             chat: chat.into(),
-            id: "sent-child".into(),
+            id: "attempted-child".into(),
             activity: Some(50),
             mark_failed: false,
             dispatched: true,
             recover: false,
             running: true,
+            accepted: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.pending_album_cleanup.clear();
@@ -27969,11 +27984,15 @@ mod tests {
         worker.pending_album_cleanup_loaded = false;
 
         worker.load_state();
-        let row = worker.archive.message(chat, "sent-child").unwrap().unwrap();
+        let row = worker
+            .archive
+            .message(chat, "attempted-child")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             row.status,
-            Delivery::Sent,
-            "the running child left Pending is reconciled as Sent, not deleted or resent"
+            Delivery::Failed,
+            "the running marker proves only that the attempt started, not that WhatsApp accepted it"
         );
         assert!(worker.pending_album_cleanup.is_empty());
     }
@@ -27998,6 +28017,7 @@ mod tests {
             dispatched: true,
             recover: false,
             running: false,
+            accepted: false,
         });
         // queued child: recovery keeps stronger evidence and marks Pending Failed
         worker
@@ -28019,6 +28039,7 @@ mod tests {
             dispatched: true,
             recover: false,
             running: false,
+            accepted: false,
         });
         assert!(worker.write_pending_album_cleanup());
         worker.recover_dispatched_album_jobs();
@@ -28065,6 +28086,7 @@ mod tests {
             dispatched: true,
             recover: false,
             running: true,
+            accepted: true,
         });
         assert!(worker.write_pending_album_cleanup());
         worker
@@ -28166,6 +28188,7 @@ mod tests {
             dispatched: false,
             recover: false,
             running: false,
+            accepted: false,
         });
         for trigger in ["insert", "update"] {
             worker.archive.execute_for_tests(&format!(
@@ -28240,6 +28263,7 @@ mod tests {
             dispatched: false,
             recover: false,
             running: false,
+            accepted: false,
         });
         assert!(worker.write_pending_album_cleanup());
 
@@ -28407,6 +28431,68 @@ mod tests {
         assert_eq!(
             worker.archive.message(pn, "child").unwrap().unwrap().status,
             Delivery::Failed
+        );
+        assert!(worker.pending_album_cleanup.is_empty());
+    }
+
+    /// A confirmed send whose status write failed stays accepted in the
+    /// journal and becomes Sent once the archive accepts writes again.
+    #[tokio::test]
+    async fn a_confirmed_album_child_survives_a_failed_status_write() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let pn = "200@s.whatsapp.net";
+        worker.archive.ensure_chat(pn, "Phone").unwrap();
+        worker
+            .archive
+            .insert_message(
+                &Message {
+                    chat: pn.into(),
+                    status: Delivery::Pending,
+                    ..receipt_tests::own_message("child", 100)
+                },
+                None,
+            )
+            .unwrap();
+        worker.pending_album_cleanup.push(AlbumCleanup {
+            chat: pn.into(),
+            id: "child".into(),
+            activity: None,
+            mark_failed: false,
+            dispatched: true,
+            recover: false,
+            running: true,
+            accepted: false,
+        });
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER reject_sent_status BEFORE UPDATE OF status ON messages
+             WHEN OLD.id = 'child'
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+        );
+        worker
+            .handle_command(Command::Sent {
+                chat: pn.into(),
+                id: "child".into(),
+                error: None,
+            })
+            .await;
+        assert_eq!(
+            worker.archive.message(pn, "child").unwrap().unwrap().status,
+            Delivery::Pending
+        );
+        assert!(
+            worker
+                .pending_album_cleanup
+                .iter()
+                .any(|entry| entry.accepted && entry.recover && !entry.dispatched),
+            "the confirmed send result is kept in the journal"
+        );
+        worker
+            .archive
+            .execute_for_tests("DROP TRIGGER reject_sent_status");
+        worker.retry_pending_album_cleanup();
+        assert_eq!(
+            worker.archive.message(pn, "child").unwrap().unwrap().status,
+            Delivery::Sent
         );
         assert!(worker.pending_album_cleanup.is_empty());
     }
