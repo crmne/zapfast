@@ -3576,10 +3576,17 @@ impl App {
         // Colour emoji in labels, menus, tooltips and text fields; message
         // bodies paint their own over placeholders, which it leaves alone.
         ctx.add_plugin(crate::emoji::plugin());
-        if let Some(name) = self.settings.custom_font.as_deref()
-            && let Some(bytes) = crate::theme::load_custom_font_bytes(&self.dirs.config, name)
-        {
-            crate::theme::set_custom_font(ctx, name, bytes);
+        if let Some(name) = self.settings.custom_font.as_deref() {
+            if let Some(bytes) = crate::theme::load_custom_font_bytes(&self.dirs.config, name) {
+                crate::theme::set_custom_font(ctx, name, bytes);
+            } else {
+                log::warn!(
+                    "custom font {name:?} could not be loaded; falling back to built-in font"
+                );
+                self.settings.custom_font = None;
+                self.mark_settings_dirty();
+                crate::theme::set_font(ctx, self.settings.font);
+            }
         } else {
             crate::theme::set_font(ctx, self.settings.font);
         }
@@ -12390,13 +12397,18 @@ impl App {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("Font files", &["ttf", "otf"])
                         .pick_file()
-                        && let Some(picked) = crate::theme::import_custom_font(&config_dir, &path)
-                        && let Ok(mut slot) = PENDING_CUSTOM_FONT
-                            .get_or_init(|| std::sync::Mutex::new(None))
-                            .lock()
                     {
-                        *slot = Some(picked);
-                        ctx_clone.request_repaint();
+                        if let Some(picked) = crate::theme::import_custom_font(&config_dir, &path) {
+                            if let Ok(mut slot) = PENDING_CUSTOM_FONT
+                                .get_or_init(|| std::sync::Mutex::new(None))
+                                .lock()
+                            {
+                                *slot = Some(picked);
+                                ctx_clone.request_repaint();
+                            }
+                        } else {
+                            log::warn!("failed to import custom font from {}", path.display());
+                        }
                     }
                 });
             }

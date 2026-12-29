@@ -929,9 +929,10 @@ fn install_fonts(ctx: &egui::Context) {
         .cloned()
     {
         const KEY: &str = "zapfast-custom-font";
-        fonts
-            .font_data
-            .insert(KEY.to_owned(), std::sync::Arc::new(egui::FontData::from_owned((*bytes).clone())));
+        fonts.font_data.insert(
+            KEY.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned((*bytes).clone())),
+        );
         for weight in fastframe_fonts::Weight::ALL {
             fonts
                 .families

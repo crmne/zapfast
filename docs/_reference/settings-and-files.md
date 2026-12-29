@@ -167,6 +167,12 @@ name or description, in the interface language or in English.
   the window is opaque in the theme's colours; it turns translucent from
   the next window. On macOS, changing between an opaque and translucent
   theme replaces the window while keeping the current chat and connection.
+- **Font**: **System** (the desktop's interface font), **Inter** (bundled),
+  or a custom `.ttf` / `.otf` font file. Use **Choose font file…** to copy a
+  font into the `fonts` folder inside the ZapFast configuration directory
+  (for example `~/.config/zapfast/fonts/` on Linux). Any valid `.ttf` or
+  `.otf` file placed there appears in the Font menu; missing or invalid files
+  fall back to the selected built-in font.
 - **Wallpaper**: WhatsApp's light and dark chat wallpaper colours, with or
   without doodles. With a picture of your own, a reopened window shows the
   colour until the picture loads, and keeps it if the file cannot be read.
