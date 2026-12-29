@@ -1739,15 +1739,66 @@ impl Archive {
     /// Stores a privacy id mapping and reconciles history already filed under
     /// the privacy id with the canonical phone-number chat.
     pub fn put_lid(&self, lid: &str, pn: &str) -> Result<bool> {
+        self.merge_alias(
+            format!("{lid}@lid"),
+            format!("{pn}@s.whatsapp.net"),
+            Some((lid, pn)),
+        )
+    }
+
+    /// Includes stale contact and favorite rows with known mappings, without
+    /// requesting numbers for the entire address book.
+    pub fn privacy_chats(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM chats WHERE id LIKE '%@lid' OR id LIKE '%@hosted.lid' OR id LIKE '%@hosted'
+             UNION
+             SELECT id FROM (
+                SELECT id FROM contacts
+                UNION SELECT chat FROM favorites
+                UNION SELECT chat FROM favorite_changes
+             ) WHERE id LIKE '%@hosted' OR id LIKE '%@hosted.lid' OR id IN (
+                SELECT lid || '@lid' FROM lids
+             )",
+        )?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        rows.collect()
+    }
+
+    /// Hosted device addresses can move to their account id before we know
+    /// a number. Only an actual privacy-id pair belongs in the mapping table.
+    pub fn merge_alias(
+        &self,
+        lid_chat: String,
+        phone_chat: String,
+        pair: Option<(&str, &str)>,
+    ) -> Result<bool> {
+        if lid_chat == phone_chat {
+            return Ok(false);
+        }
+        let pn = phone_chat.split('@').next().unwrap_or_default();
         let transaction = Batch::begin(&self.connection)?;
-        let lid_chat = format!("{lid}@lid");
-        let phone_chat = format!("{pn}@s.whatsapp.net");
         Self::merge_group_recipient(&transaction, &lid_chat, &phone_chat)?;
         let favorite = Self::move_favorite(&transaction, &lid_chat, &phone_chat)?;
-        self.connection.execute(
+        if let Some((lid, pn)) = pair {
+            self.connection.execute(
             "INSERT INTO lids (lid, pn) VALUES (?1, ?2) ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
             params![lid, pn],
         )?;
+        }
+        // A saved name on the canonical contact wins. Never resurrect a
+        // contact explicitly removed on the phone.
+        transaction.execute(
+            "INSERT INTO contacts (id, full_name, first_name, push_name, saved, removed)
+             SELECT ?2, full_name, first_name, push_name, saved, removed FROM contacts WHERE id = ?1
+             ON CONFLICT(id) DO UPDATE SET
+                full_name = CASE WHEN NOT contacts.removed THEN COALESCE(contacts.full_name, excluded.full_name) END,
+                first_name = CASE WHEN NOT contacts.removed THEN COALESCE(contacts.first_name, excluded.first_name) END,
+                push_name = COALESCE(contacts.push_name, excluded.push_name),
+                saved = CASE WHEN contacts.removed THEN 0 ELSE MAX(contacts.saved, excluded.saved) END",
+            params![lid_chat, phone_chat],
+        )?;
+        let contact =
+            transaction.execute("DELETE FROM contacts WHERE id = ?1", params![lid_chat])? > 0;
         self.connection.execute(
             "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
              SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
@@ -1982,7 +2033,7 @@ impl Archive {
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
+        Ok(changed > 0 || contact || favorite || removed > 0 || had_lid_chat || restored > 0)
     }
 
     /// How many distinct messages the unread counts of `from` and `to` cover,

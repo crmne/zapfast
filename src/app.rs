@@ -369,6 +369,49 @@ pub(crate) struct RowHeight {
 }
 
 impl Conversation {
+    pub(crate) fn absorb(&mut self, mut other: Conversation, from: &str, to: &str) {
+        self.requested = false;
+        let existing: HashMap<_, _> = self
+            .messages
+            .iter()
+            .map(|message| (message.id.as_str(), message))
+            .collect();
+        for message in &mut other.messages {
+            message.rename_chat(from, to);
+            if let Some(known) = existing.get(message.id.as_str()) {
+                // Keep a newer edit and the furthest delivery state even
+                // for older pages outside the first archive refresh.
+                if known.edited || !message.edited {
+                    message.content = known.content.clone();
+                    message.edited = known.edited;
+                    message.mentions.clone_from(&known.mentions);
+                }
+                message.status = known.status.max(message.status);
+                message.history_order = known.history_order.or(message.history_order);
+                message.delivered_at = known.delivered_at.or(message.delivered_at);
+                message.read_at = known.read_at.or(message.read_at);
+            }
+        }
+        self.merge(other.messages, false);
+        // Older history exists in either half, so the merged chat is only
+        // complete when both were.
+        self.complete &= other.complete;
+        self.loading_older |= other.loading_older;
+        self.fetching_phone |= other.fetching_phone;
+        self.phone_explicit |= other.phone_explicit;
+        self.phone_exhausted &= other.phone_exhausted;
+        self.phone_answered = match (self.phone_answered, other.phone_answered) {
+            (Some(latest), Some(other)) => Some(latest.max(other)),
+            (latest, other) => latest.or(other),
+        };
+        self.phone_misses = self.phone_misses.max(other.phone_misses);
+        self.phone_delivered |= other.phone_delivered;
+        self.rows.extend(other.rows);
+        if self.key_scroll.is_none() {
+            self.key_scroll = other.key_scroll;
+        }
+    }
+
     fn merge(&mut self, incoming: Vec<Message>, older: bool) {
         // Prepend new older rows, but refresh duplicates too: on-demand
         // history can supply edits and phone ordering absent from our archive.
@@ -1326,6 +1369,17 @@ pub(crate) struct AttachmentDraft {
     quoting: Option<crate::model::ReplyTarget>,
     /// A voice recording left unsent, paused.
     recording: Option<Recorder>,
+}
+
+impl AttachmentDraft {
+    /// Moves a quote taken in a privacy-id chat to the chat it merged into.
+    pub(crate) fn rename_chat(&mut self, from: &str, to: &str) {
+        if let Some(quoting) = &mut self.quoting
+            && quoting.chat.as_deref() == Some(from)
+        {
+            quoting.chat = Some(to.to_owned());
+        }
+    }
 }
 
 /// The unsent message an edit takes the composer from.
@@ -3126,7 +3180,11 @@ impl App {
             self.switch_account(&target.account);
             match target.message {
                 Some(message) => self.actions.push(Action::OpenMessage {
-                    chat: target.chat,
+                    chat: self
+                        .merged_chats
+                        .get(&target.chat)
+                        .cloned()
+                        .unwrap_or(target.chat),
                     message,
                 }),
                 // A call's notification brings the window up, where the call
@@ -4999,6 +5057,153 @@ impl App {
         }
     }
 
+    fn handle_chat_merged(&mut self, from: &str, to: &str, live: bool) {
+        if from == to {
+            return;
+        }
+        let account = self.account().id.clone();
+        self.rekey_typing(from, to);
+        self.rekey_pending_notifications(from, to);
+        self.notifications.rename(&account, from, to);
+        self.account_mut().merge_chat_state(from, to);
+        if !live {
+            return;
+        }
+        if self.settings.last_chat.as_deref() == Some(from) {
+            self.settings.last_chat = Some(to.to_owned());
+            self.mark_settings_dirty();
+        }
+        self.nav_history.rename(from, to);
+        let rename = |chat: &mut String| {
+            if chat == from {
+                *chat = to.to_owned();
+            }
+        };
+        if let Some((chat, _)) = &mut self.selection {
+            rename(chat);
+        }
+        if let Some(sweep) = &mut self.sweep {
+            rename(&mut sweep.chat);
+        }
+        if let Some(jump) = &mut self.jump_highlight {
+            rename(&mut jump.chat);
+        }
+        if let Some(divider) = &mut self.unread_divider {
+            rename(&mut divider.chat);
+        }
+        if let Some(follow) = &mut self.pending_follow {
+            rename(&mut follow.chat);
+        }
+        if let Some((chat, _)) = &mut self.receipts_watch {
+            rename(chat);
+        }
+        if let Some(receipts) = &mut self.message_receipts {
+            rename(&mut receipts.chat);
+        }
+        if let Some(info) = &mut self.info {
+            rename(&mut info.chat);
+        }
+        if let Some((chat, _)) = &mut self.info_invite {
+            rename(chat);
+        }
+        if let Some(media) = &mut self.info_media {
+            media.rename_chat(from, to);
+        }
+        if let Some(preview) = &mut self.image_preview {
+            preview.rename_chat(from, to);
+        }
+        for (chat, _) in [
+            &mut self.motion_playing,
+            &mut self.video_wanted,
+            &mut self.reaction_target,
+            &mut self.open_message_menu,
+            &mut self.cursor_followed,
+            &mut self.prefilled,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            rename(chat);
+        }
+        for chat in [
+            &mut self.viewer_media_chat,
+            &mut self.video_chat,
+            &mut self.voice_chat,
+            &mut self.voice_clip_chat,
+            &mut self.list_focus_deferred,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            rename(chat);
+        }
+        if let Some((chat, _, _)) = &mut self.voice_wanted {
+            rename(chat);
+        }
+        if let Some((chat, _)) = &mut self.unsent_voice {
+            rename(chat);
+        }
+        #[cfg(any(test, feature = "demo"))]
+        {
+            for menu in [
+                &mut self.open_chat_menu,
+                &mut self.open_header_menu,
+                &mut self.open_member_menu,
+            ] {
+                if menu.as_deref() == Some(from) {
+                    *menu = Some(to.to_owned());
+                }
+            }
+            if let Some((chat, message)) = self.open_list_menu.take() {
+                self.open_list_menu =
+                    Some((if chat == from { to.to_owned() } else { chat }, message));
+            }
+        }
+        if let Some(dialog) = &mut self.dialog {
+            dialog.rename_chat(from, to);
+        }
+        for recipient in &mut self.forward_recipients {
+            if recipient == from {
+                *recipient = to.to_owned();
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.forward_recipients
+            .retain(|recipient| seen.insert(recipient.clone()));
+        if self.unread_kept.remove(from) {
+            self.unread_kept.insert(to.to_owned());
+        }
+        if let Some(cursor) = self.message_cursor.remove(from) {
+            self.message_cursor.insert(to.to_owned(), cursor);
+        }
+        if let Some(chat) = self.reply_to.as_mut().and_then(|reply| reply.chat.as_mut()) {
+            rename(chat);
+        }
+        for message in &mut self.chat_search_hits {
+            message.rename_chat(from, to);
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.chat_search_hits
+            .retain(|message| seen.insert((message.chat.clone(), message.id.clone())));
+        if self.call_account.as_ref() == Some(&account)
+            && let Some(call) = &mut self.call
+        {
+            if call.chat == from {
+                call.chat = to.to_owned();
+            }
+            if let Some(group) = &mut call.group {
+                if group.caller.as_deref() == Some(from) {
+                    group.caller = Some(to.to_owned());
+                }
+                for participant in &mut group.participants {
+                    if participant.id == from {
+                        participant.id = to.to_owned();
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn apply_backend_event(&mut self, event: Event, live: bool) {
         match event {
             Event::StorageStats {
@@ -5039,20 +5244,25 @@ impl App {
                     self.toast_error(error.message(self.locale).into_owned());
                 }
             }
+            Event::ChatMerged { from, to, snapshot } => {
+                self.handle_chat_merged(&from, &to, live);
+                if let Some(chat) = snapshot {
+                    self.handle_chat_updated(*chat, live);
+                    if live && self.open_chat.as_deref() == Some(&to) {
+                        self.backend.send(Command::LoadChat {
+                            chat: to,
+                            before: None,
+                        });
+                    }
+                }
+            }
             Event::BlocklistMapped {
                 from,
                 to,
                 chats,
                 state,
             } => {
-                self.rekey_typing(&from, &to);
-                self.rekey_pending_notifications(&from, &to);
-                if !self.events_hidden
-                    && let Some(Dialog::ConfirmBlock { chat, .. }) = &mut self.dialog
-                    && chat == &from
-                {
-                    *chat = to;
-                }
+                self.handle_chat_merged(&from, &to, live);
                 self.blocklist = state;
                 self.apply_backend_event(Event::Chats(chats), live);
             }
@@ -6877,6 +7087,7 @@ impl App {
                 self.poll_draft = Default::default();
                 self.clear_account_notifications(&account);
                 self.chats.clear();
+                self.merged_chats.clear();
                 self.forward_titles.borrow_mut().clear();
                 self.conversations.clear();
                 self.contacts.clear();
@@ -8066,13 +8277,13 @@ impl App {
         if conversation.loading_older {
             return;
         }
-        let Some(oldest) = conversation.messages.first() else {
-            return;
-        };
         if conversation.complete {
             self.fetch_older(chat, explicit);
             return;
         }
+        let Some(oldest) = conversation.messages.first() else {
+            return;
+        };
         conversation.loading_older = true;
         let before = (oldest.timestamp, oldest.id.clone());
         conversation.keep_place = Some(oldest.id.clone());
@@ -8098,6 +8309,9 @@ impl App {
         let Some(conversation) = account.conversations.get_mut(chat) else {
             return false;
         };
+        if !explicit && conversation.messages.is_empty() && crate::model::is_lid_chat(chat) {
+            return false;
+        }
         if conversation.phone_exhausted || (!explicit && conversation.phone_quiet) {
             return false;
         }
@@ -13666,7 +13880,13 @@ impl App {
                 // account is all it asked for.
                 if let Some(message) = target.message {
                     self.actions.push(Action::OpenMessage {
-                        chat: target.chat,
+                        chat: self
+                            .accounts
+                            .iter()
+                            .find(|account| account.id == target.account)
+                            .and_then(|account| account.merged_chats.get(&target.chat))
+                            .cloned()
+                            .unwrap_or(target.chat),
                         message,
                     });
                 }
@@ -16769,6 +16989,85 @@ mod tests {
     fn app() -> App {
         let root = std::env::temp_dir().join(format!("zapfast-app-{}", std::process::id()));
         App::headless(AppDirs::under(&root), Settings::default()).0
+    }
+
+    #[test]
+    fn a_locked_merge_closes_the_alias_before_loading_the_canonical_page() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let (from, to) = ("9@lid", "1@s.whatsapp.net");
+        app.open_chat = Some(from.into());
+        app.chats.push(Chat::new(from.into(), "Fixture".into()));
+        let mut chat = Chat::new(to.into(), "Fixture".into());
+        chat.locked = true;
+        chat.unread = 3;
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: to.into(),
+                snapshot: Some(Box::new(chat)),
+            },
+            true,
+        );
+        assert!(app.open_chat.is_none());
+        assert!(app.chat(to).unwrap().locked);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|cmd| matches!(cmd, Command::MarkRead { .. } | Command::LoadChat { .. }))
+        );
+    }
+
+    #[test]
+    fn an_empty_privacy_chat_only_fetches_history_on_an_explicit_request() {
+        for chat in ["9@lid", "9@hosted.lid"] {
+            let mut app = app();
+            let (backend, mut commands) = Backend::recording();
+            app.backend = backend;
+            app.account_mut().settings.history_prefetch = true;
+            app.link = LinkStatus::Connected;
+            app.conversations.entry(chat.into()).or_default().complete = true;
+            app.load_older(chat, false);
+            assert!(commands.try_recv().is_err());
+            app.load_older(chat, true);
+            assert!(
+                matches!(commands.try_recv(), Ok(Command::FetchOlder { chat: asked, explicit: true }) if asked == chat)
+            );
+        }
+    }
+
+    #[test]
+    fn a_merge_follows_the_open_chat_and_retains_both_histories() {
+        let mut app = app();
+        let (from, to) = ("9@lid", "1@s.whatsapp.net");
+        app.open_chat = Some(from.into());
+        app.settings.last_chat = Some(from.into());
+        app.account_mut().settings.last_chat = Some(from.into());
+        app.drafts.insert(from.into(), "unfinished".into());
+        app.dialog = Some(Dialog::ConfirmDeleteChat(from.into()));
+        for (chat, id, at) in [(from, "old", 1), (to, "new", 2), (from, "new", 2)] {
+            app.conversations
+                .entry(chat.into())
+                .or_default()
+                .messages
+                .push(crate::archive::tests::message(chat, id, at, false));
+        }
+        app.apply_backend_event(
+            Event::ChatMerged {
+                from: from.into(),
+                to: to.into(),
+                snapshot: Some(Box::new(Chat::new(to.into(), "Ada".into()))),
+            },
+            true,
+        );
+        assert_eq!(app.open_chat.as_deref(), Some(to));
+        assert_eq!(app.settings.last_chat.as_deref(), Some(to));
+        assert_eq!(app.account().settings.last_chat.as_deref(), Some(to));
+        assert_eq!(app.drafts[to], "unfinished");
+        assert!(matches!(&app.dialog, Some(Dialog::ConfirmDeleteChat(chat)) if chat == to));
+        assert!(!app.conversations.contains_key(from));
+        assert_eq!(app.conversations[to].messages.len(), 2);
+        assert!(app.conversations[to].messages.iter().all(|m| m.chat == to));
     }
 
     #[test]

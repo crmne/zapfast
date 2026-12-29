@@ -195,6 +195,31 @@ pub struct Shown {
 }
 
 impl Notifications {
+    /// Moves a merged chat's waiting notifications and its quiet period to
+    /// the chat the privacy id resolved to, so a click still opens a chat
+    /// that exists and the merged chat is not notified twice.
+    pub fn rename(&mut self, account: &crate::model::AccountId, from: &str, to: &str) {
+        let account = account.as_str().to_owned();
+        for (source, target) in [
+            (from.to_owned(), to.to_owned()),
+            (call_key(from), call_key(to)),
+        ] {
+            if let Some(entries) = self.pending.remove(&(account.clone(), source)) {
+                self.pending
+                    .entry((account.clone(), target))
+                    .or_default()
+                    .extend(entries);
+            }
+        }
+        let mut throttle = self.throttle.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(at) = throttle.remove(&(account.clone(), from.to_owned())) {
+            throttle
+                .entry((account, to.to_owned()))
+                .and_modify(|latest| *latest = (*latest).max(at))
+                .or_insert(at);
+        }
+    }
+
     fn register(
         &mut self,
         account: &crate::model::AccountId,
@@ -727,6 +752,34 @@ mod tests {
         for shortcut in shortcuts {
             assert!(shortcut.contains("AppUserModelID: \"me.paolino.zapfast\""));
         }
+    }
+
+    /// A privacy-id chat that merges takes its waiting notifications and its
+    /// quiet period to the chat that remains, so a click opens a chat that
+    /// exists and the merged chat is not notified twice.
+    #[test]
+    fn renaming_a_merged_chat_moves_its_waiting_notifications() {
+        let mut notifications = Notifications::default();
+        let one = account("1");
+        let _message = notifications.register(&one, "9@lid");
+        let _call = notifications.register(&one, &call_key("9@lid"));
+        let now = Instant::now();
+        assert!(notifications.allow(&one, "9@lid", now, Quiet::Limited));
+
+        notifications.rename(&one, "9@lid", "1@s.whatsapp.net");
+
+        let mut keys: Vec<_> = notifications.pending.keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                ("1".to_owned(), "1@s.whatsapp.net".to_owned()),
+                ("1".to_owned(), call_key("1@s.whatsapp.net")),
+            ]
+        );
+        let throttle = notifications.throttle.lock().unwrap();
+        assert!(throttle.contains_key(&("1".to_owned(), "1@s.whatsapp.net".to_owned())));
+        assert!(!throttle.contains_key(&("1".to_owned(), "9@lid".to_owned())));
     }
 
     /// Answering a call takes back its own notification and leaves a

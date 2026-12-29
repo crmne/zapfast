@@ -111,6 +111,41 @@ impl Requests {
             *due = now;
         }
     }
+
+    /// Moves a merged chat's vote-snapshot requests to the chat it joined, so
+    /// a poll asked for under the privacy id is neither forgotten nor asked
+    /// for a second time under the phone number.
+    pub fn merge_chat(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let mut queue: VecDeque<(Key, Instant)> = VecDeque::with_capacity(self.queue.len());
+        for (key, due) in self.queue.drain(..) {
+            let key = renamed(key, from, to);
+            match queue.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, known_due)) => *known_due = (*known_due).min(due),
+                None => queue.push_back((key, due)),
+            }
+        }
+        self.queue = queue;
+        if let Some((key, _)) = &mut self.active {
+            *key = renamed(key.clone(), from, to);
+            self.queue.retain(|(queued, _)| queued != key);
+        }
+        self.tried = std::mem::take(&mut self.tried)
+            .into_iter()
+            .map(|(key, failures)| (renamed(key, from, to), failures))
+            .fold(HashMap::new(), |mut tried, (key, failures)| {
+                let known = tried.entry(key).or_insert(0_u32);
+                *known = (*known).max(failures);
+                tried
+            });
+    }
+}
+
+/// The same key under the chat a privacy id merged into.
+fn renamed((chat, poll): Key, from: &str, to: &str) -> Key {
+    (if chat == from { to.to_owned() } else { chat }, poll)
 }
 
 #[cfg(test)]
@@ -187,5 +222,28 @@ mod tests {
         requests.finish("chat", "one");
         assert_eq!(requests.state("chat", "one"), (false, true, false));
         assert!(requests.next(now + Duration::from_secs(1000)).is_none());
+    }
+
+    /// A privacy-id chat merged after a vote snapshot was asked for leaves
+    /// the request with the phone-number chat instead of asking again.
+    #[test]
+    fn merging_a_chat_moves_its_pending_requests_and_failures() {
+        let mut requests = Requests::default();
+        let now = Instant::now();
+        requests.request("9@lid", "poll", now);
+        requests.request("1@s.whatsapp.net", "poll", now);
+        assert_eq!(requests.next(now), Some(("9@lid".into(), "poll".into())));
+        requests.merge_chat("9@lid", "1@s.whatsapp.net");
+        assert_eq!(requests.state("9@lid", "poll"), (false, false, false));
+        assert_eq!(
+            requests.state("1@s.whatsapp.net", "poll"),
+            (true, true, false),
+            "one pending request, not two"
+        );
+        requests.finish("1@s.whatsapp.net", "poll");
+        assert_eq!(
+            requests.state("1@s.whatsapp.net", "poll"),
+            (false, true, false)
+        );
     }
 }

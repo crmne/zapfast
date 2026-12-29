@@ -1509,6 +1509,13 @@ pub enum Event {
         state: crate::blocking::Blocklist,
         error: Option<crate::blocking::Failure>,
     },
+    /// Drop the former id and install the canonical chat, including its lock,
+    /// in the same turn, without reloading every conversation.
+    ChatMerged {
+        from: ChatId,
+        to: ChatId,
+        snapshot: Option<Box<Chat>>,
+    },
     /// Apply a privacy-id mapping together with its chat locks and blocklist.
     BlocklistMapped {
         from: ChatId,
