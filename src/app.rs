@@ -8424,9 +8424,16 @@ impl App {
             {
                 self.reply_when_loaded = None;
             }
-            // A run of voice messages belongs to the chat it started in.
+            // A run of voice messages belongs to the chat it started in; a
+            // saved clip being fetched keeps its own chat-bound resume.
+            let saved_wait = self
+                .voice_wanted
+                .as_ref()
+                .is_some_and(|(chat, message, _)| self.player.has_saved_place(chat, message));
             self.voice_chat = None;
-            self.voice_wanted = None;
+            if !saved_wait {
+                self.voice_wanted = None;
+            }
             // So does a replied message still loading.
             self.pending_follow = None;
             // A page request belongs to the chat it was pressed in.
@@ -11136,6 +11143,15 @@ impl App {
                         // bar and keep its place, leaving the active clip on
                         // screen untouched.
                         self.player.hide_paused_previous(&chat, &message);
+                        if self
+                            .voice_wanted
+                            .as_ref()
+                            .is_some_and(|(wanted_chat, wanted, _)| {
+                                wanted_chat == &chat && wanted == &message
+                            })
+                        {
+                            self.voice_wanted = None;
+                        }
                     }
                     _ => {
                         self.player.stop_preserving_place();
@@ -27884,6 +27900,13 @@ mod tests {
             app.voice_wanted.as_ref(),
             Some((chat, message, _)) if chat == ada && message == "first"
         ));
+        app.open_chat(ada.into());
+        assert!(app.voice_wanted.is_some());
+        app.open_chat(bob.into());
+        assert!(
+            app.voice_wanted.is_some(),
+            "changing chats keeps a saved clip's pending resume"
+        );
         app.actions.clear();
         app.handle_media(ada, "first", None, Ok(PathBuf::from("first.ogg")));
         assert!(app.actions.iter().any(|action| matches!(
@@ -27897,6 +27920,41 @@ mod tests {
             "the downloaded clip resumes in its own chat"
         );
         assert_eq!(app.voice_clip_chat.as_deref(), Some(ada));
+    }
+
+    #[test]
+    fn dismissing_a_saved_clips_bar_cancels_its_pending_download_resume() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(bob.into());
+        if let Some(Content::Audio { media, .. }) = app
+            .conversations
+            .get_mut(ada)
+            .unwrap()
+            .message_mut("first")
+            .map(|row| &mut row.content)
+        {
+            media.path = None;
+        }
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("saves the first clip's place");
+        app.player.stop_active();
+        app.apply(Action::ToggleVoice, &ctx);
+        assert!(app.voice_wanted.is_some());
+        app.apply(Action::StopVoice, &ctx);
+        assert!(app.voice_wanted.is_none());
+        app.actions.clear();
+        app.handle_media(ada, "first", None, Ok(PathBuf::from("first.ogg")));
+        assert!(!app.actions.iter().any(|action| matches!(
+            action,
+            Action::ResumeVoice { chat, message } if chat == ada && message == "first"
+        )));
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Paused
+        );
     }
 
     #[test]
