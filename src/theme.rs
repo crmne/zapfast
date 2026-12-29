@@ -63,6 +63,18 @@ pub struct Palette {
     /// Unset, it follows `accent`; read it through [`Palette::focus`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color32>,
+    /// Colour for hovered links. Unset, it follows `accent_hover`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_hover: Option<Color32>,
+    /// Background fill for active filter chips. Unset, it follows `accent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_active: Option<Color32>,
+    /// Text colour on active filter chips. Unset, it follows `on_accent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_active_text: Option<Color32>,
+    /// Outline colour for message bubbles. Unset, it follows `outline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bubble_outline: Option<Color32>,
     /// How message bubbles are shaped. Neither palette files nor the copy
     /// of a palette cached in settings can set it, so custom themes keep
     /// WhatsApp's: only the built-in Messages palettes choose another.
@@ -110,6 +122,10 @@ impl Palette {
             link: Color32::from_rgb(0x53, 0xbd, 0xeb),
             read: Color32::from_rgb(0x53, 0xbd, 0xeb),
             focus: None,
+            link_hover: None,
+            chip_active: None,
+            chip_active_text: None,
+            bubble_outline: None,
             bubbles: BubbleStyle::WhatsApp,
         }
     }
@@ -145,6 +161,10 @@ impl Palette {
             link: Color32::from_rgb(0x64, 0xd2, 0xff),
             read: Color32::from_rgb(0x64, 0xd2, 0xff),
             focus: None,
+            link_hover: None,
+            chip_active: None,
+            chip_active_text: None,
+            bubble_outline: None,
             bubbles: BubbleStyle::Messages,
         }
     }
@@ -178,6 +198,10 @@ impl Palette {
             link: Color32::from_rgb(0x00, 0x66, 0xcc),
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
             focus: None,
+            link_hover: None,
+            chip_active: None,
+            chip_active_text: None,
+            bubble_outline: None,
             bubbles: BubbleStyle::Messages,
         }
     }
@@ -212,6 +236,10 @@ impl Palette {
             // The lighter blue vanished on the green outgoing bubble.
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
             focus: None,
+            link_hover: None,
+            chip_active: None,
+            chip_active_text: None,
+            bubble_outline: None,
             bubbles: BubbleStyle::WhatsApp,
         }
     }
@@ -321,6 +349,26 @@ impl Palette {
     /// The colour of focus outlines: the theme's `focus`, or its accent.
     pub fn focus(&self) -> Color32 {
         self.focus.unwrap_or(self.accent)
+    }
+
+    /// The colour of hovered links: the theme's `link_hover`, or `accent_hover`.
+    pub fn link_hover(&self) -> Color32 {
+        self.link_hover.unwrap_or(self.accent_hover)
+    }
+
+    /// The fill of active filter chips: the theme's `chip_active`, or `accent`.
+    pub fn chip_active(&self) -> Color32 {
+        self.chip_active.unwrap_or(self.accent)
+    }
+
+    /// The text on active filter chips: the theme's `chip_active_text`, or `on_accent`.
+    pub fn chip_active_text(&self) -> Color32 {
+        self.chip_active_text.unwrap_or(self.on_accent)
+    }
+
+    /// The outline around message bubbles: the theme's `bubble_outline`, or `outline`.
+    pub fn bubble_outline(&self) -> Color32 {
+        self.bubble_outline.unwrap_or(self.outline)
     }
 
     /// The ring around a focused control filled with `fill`. On an accent
@@ -498,7 +546,11 @@ impl fastframe_theme::Palette for Palette {
             "bubble_out" => self.bubble_out = color,
             "link" => self.link = color,
             "read" => self.read = color,
-            "focus" => self.focus = Some(color),
+            "focus" | "focus_ring" => self.focus = Some(color),
+            "link_hover" => self.link_hover = Some(color),
+            "chip_active" => self.chip_active = Some(color),
+            "chip_active_text" => self.chip_active_text = Some(color),
+            "bubble_outline" => self.bubble_outline = Some(color),
             _ => return false,
         }
         true
@@ -1946,6 +1998,11 @@ mod tests {
             "link",
             "read",
             "focus",
+            "focus_ring",
+            "link_hover",
+            "chip_active",
+            "chip_active_text",
+            "bubble_outline",
         ] {
             let mut palette = Palette::dark();
             assert!(
@@ -1982,6 +2039,65 @@ mod tests {
         let round_trip: Palette =
             serde_json::from_value(serde_json::to_value(own).unwrap()).unwrap();
         assert_eq!(round_trip.focus(), own.focus());
+    }
+
+    /// Optional granular theme keys fall back to their shared base tokens
+    /// when omitted, stay omitted when serializing defaults, and round-trip
+    /// when explicitly set (including the `focus_ring` alias for `focus`).
+    #[test]
+    fn granular_theme_keys_fall_back_and_round_trip() {
+        let base: Palette = fastframe_theme::parse_palette(
+            r##"{"colors":{"accent":"#203040","accent_hover":"#304050","on_accent":"#f0f1f2","outline":"#112233"}}"##,
+        )
+        .unwrap();
+        assert_eq!(base.focus(), Color32::from_rgb(0x20, 0x30, 0x40));
+        assert_eq!(base.link, Color32::from_rgb(0x20, 0x30, 0x40));
+        assert_eq!(base.link_hover(), Color32::from_rgb(0x30, 0x40, 0x50));
+        assert_eq!(base.chip_active(), Color32::from_rgb(0x20, 0x30, 0x40));
+        assert_eq!(base.chip_active_text(), Color32::from_rgb(0xf0, 0xf1, 0xf2));
+        assert_eq!(base.bubble_outline(), Color32::from_rgb(0x11, 0x22, 0x33));
+
+        let stored = serde_json::to_value(Palette::dark()).unwrap();
+        for key in [
+            "focus",
+            "link_hover",
+            "chip_active",
+            "chip_active_text",
+            "bubble_outline",
+        ] {
+            assert!(stored.get(key).is_none(), "{key} should be omitted when None");
+        }
+
+        let custom: Palette = fastframe_theme::parse_palette(
+            r##"{"colors":{
+                "accent":"#203040",
+                "accent_hover":"#304050",
+                "on_accent":"#f0f1f2",
+                "outline":"#112233",
+                "focus_ring":"#aa1122",
+                "link":"#bb2233",
+                "link_hover":"#cc3344",
+                "chip_active":"#dd4455",
+                "chip_active_text":"#ee5566",
+                "bubble_outline":"#ff6677"
+            }}"##,
+        )
+        .unwrap();
+        assert_eq!(custom.focus(), Color32::from_rgb(0xaa, 0x11, 0x22));
+        assert_eq!(custom.link, Color32::from_rgb(0xbb, 0x22, 0x33));
+        assert_eq!(custom.link_hover(), Color32::from_rgb(0xcc, 0x33, 0x44));
+        assert_eq!(custom.chip_active(), Color32::from_rgb(0xdd, 0x44, 0x55));
+        assert_eq!(custom.chip_active_text(), Color32::from_rgb(0xee, 0x55, 0x66));
+        assert_eq!(custom.bubble_outline(), Color32::from_rgb(0xff, 0x66, 0x77));
+
+        let round_trip: Palette =
+            serde_json::from_value(serde_json::to_value(custom).unwrap()).unwrap();
+        assert_eq!(round_trip.focus(), custom.focus());
+        assert_eq!(round_trip.link, custom.link);
+        assert_eq!(round_trip.link_hover(), custom.link_hover());
+        assert_eq!(round_trip.chip_active(), custom.chip_active());
+        assert_eq!(round_trip.chip_active_text(), custom.chip_active_text());
+        assert_eq!(round_trip.bubble_outline(), custom.bubble_outline());
     }
 
     /// ZapFast's Omarchy template adds the chat colours to the base ones and
