@@ -1460,6 +1460,7 @@ pub async fn run(
         archive_sequence: 0,
         account_session: 0,
         communities_refresh_generation: 0,
+        communities_refresh_asked: false,
         early_acks: HashMap::new(),
         pin_generation: HashMap::new(),
         reactions_sending: HashMap::new(),
@@ -2208,6 +2209,10 @@ struct Worker {
     /// Bumped on every `refresh_communities` call so older snapshots cannot
     /// overwrite a newer refresh within the same account session.
     communities_refresh_generation: u64,
+    /// Whether the person asked for the communities refresh now in flight, or
+    /// for one it replaced. Every connection starts one unasked and the next
+    /// tries again, so only an asked one reports its failure.
+    communities_refresh_asked: bool,
     /// Description notices must outlive metadata requested before they arrived.
     description_generation: HashMap<String, u64>,
     /// Superseded metadata operations cannot update the archive or retry queue.
@@ -3056,9 +3061,9 @@ impl Worker {
     /// Fetches participating WhatsApp Communities and their linked subgroups.
     fn refresh_communities(&mut self) {
         let Some(client) = self.client.clone() else {
-            self.emit(Event::CommunitiesRefreshFailed(
+            self.communities_refresh_failed(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
-            ));
+            );
             return;
         };
         let commands = self.commands.clone();
@@ -3175,6 +3180,13 @@ impl Worker {
                 communities,
             });
         });
+    }
+
+    /// Reports a failed communities refresh to the person who asked for it.
+    fn communities_refresh_failed(&mut self, error: String) {
+        if std::mem::take(&mut self.communities_refresh_asked) {
+            self.emit(Event::CommunitiesRefreshFailed(error));
+        }
     }
 
     /// Joins a subgroup inside a WhatsApp Community.
@@ -5934,6 +5946,7 @@ impl Worker {
         self.awaiting_ack.clear();
         self.early_acks.clear();
         self.account_session = self.account_session.wrapping_add(1);
+        self.communities_refresh_asked = false;
         self.group_pictures_sent.clear();
         self.me_pn = None;
         self.me_lid = None;
@@ -11084,7 +11097,10 @@ impl Worker {
                 let saved = self.save_group_recipients(&chat, &id, &recipients);
                 let _ = stored.send(saved);
             }
-            Command::RefreshCommunities => self.refresh_communities(),
+            Command::RefreshCommunities => {
+                self.communities_refresh_asked = true;
+                self.refresh_communities();
+            }
             Command::GroupCommunityMeta {
                 chat,
                 request_generation,
@@ -11113,6 +11129,7 @@ impl Worker {
                 {
                     return;
                 }
+                self.communities_refresh_asked = false;
                 if let Err(error) = self.archive.save_communities(&communities) {
                     log::warn!("could not save communities: {error}");
                 }
@@ -11128,7 +11145,7 @@ impl Worker {
                 {
                     return;
                 }
-                self.emit(Event::CommunitiesRefreshFailed(error));
+                self.communities_refresh_failed(error);
             }
             Command::JoinCommunitySubgroup {
                 community,
@@ -18909,6 +18926,55 @@ mod tests {
         }
     }
 
+    /// A link that drops again right after a wake fails the refresh every
+    /// connection starts. Only a refresh somebody asked for reports that, also
+    /// when the saved list was shown meanwhile or a new connection's refresh
+    /// replaced it.
+    #[tokio::test]
+    async fn only_an_asked_communities_refresh_reports_its_failure() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        let failures = || {
+            events
+                .try_iter()
+                .filter(|event| matches!(event, Event::CommunitiesRefreshFailed(_)))
+                .count()
+        };
+        let failed = |worker: &Worker| Command::CommunitiesRefreshFailed {
+            session: worker.account_session,
+            generation: worker.communities_refresh_generation,
+            error: "client is not connected".into(),
+        };
+
+        worker.refresh_communities();
+        let failure = failed(&worker);
+        worker.handle_command(failure).await;
+        assert_eq!(failures(), 0, "nobody asked for a connection's refresh");
+
+        worker.handle_command(Command::RefreshCommunities).await;
+        assert_eq!(failures(), 1, "asked for while there is no client");
+
+        worker.communities_refresh_asked = true;
+        let replaced = failed(&worker);
+        worker.communities_refresh_generation += 1;
+        worker.emit_communities();
+        worker.handle_command(replaced).await;
+        assert_eq!(failures(), 0, "the refresh that replaced it answers");
+        let failure = failed(&worker);
+        worker.handle_command(failure).await;
+        assert_eq!(failures(), 1);
+
+        worker.communities_refresh_asked = true;
+        let loaded = Command::CommunitiesLoaded {
+            session: worker.account_session,
+            generation: worker.communities_refresh_generation,
+            communities: Vec::new(),
+        };
+        worker.handle_command(loaded).await;
+        let failure = failed(&worker);
+        worker.handle_command(failure).await;
+        assert_eq!(failures(), 0, "the asked refresh was already answered");
+    }
+
     /// A contact saved here, or removed on the phone, joins or leaves the
     /// saved contacts a status audience is made of at once.
     #[tokio::test]
@@ -26206,6 +26272,7 @@ mod receipt_tests {
             archive_sequence: 0,
             account_session: 0,
             communities_refresh_generation: 0,
+            communities_refresh_asked: false,
             early_acks: HashMap::new(),
             pin_generation: HashMap::new(),
             reactions_sending: HashMap::new(),

@@ -5196,11 +5196,8 @@ impl App {
                 }
             }
             Event::CommunitiesRefreshFailed(error) => {
-                // Every connection refreshes the communities unasked, and the
-                // next one tries again: only a refresh somebody asked for
-                // reports its failure.
-                let asked = std::mem::take(&mut self.communities_loading);
-                if live && asked {
+                self.communities_loading = false;
+                if live {
                     let message =
                         crate::i18n::gettext(self.locale, "Could not refresh communities: {error}")
                             .replace("{error}", &error);
@@ -16620,25 +16617,6 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("Back online"))
         );
-    }
-
-    /// A link that drops again right after a wake fails the refresh every
-    /// connection starts. Nobody asked for that one, so it stays quiet.
-    #[test]
-    fn only_an_asked_communities_refresh_reports_its_failure() {
-        let mut app = app();
-        let failure = || Event::CommunitiesRefreshFailed("client is not connected".into());
-        app.apply_backend_event(Event::Link(LinkStatus::Connected), true);
-        app.apply_backend_event(failure(), true);
-        assert!(error_toasts(&app).is_empty());
-
-        app.apply(Action::RefreshCommunities, &egui::Context::default());
-        app.apply_backend_event(failure(), true);
-        assert_eq!(
-            error_toasts(&app),
-            ["Could not refresh communities: client is not connected"]
-        );
-        assert!(!app.communities_loading);
     }
 
     #[test]
