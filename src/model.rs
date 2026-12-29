@@ -407,6 +407,14 @@ pub struct GroupMemberIdentity {
     pub phone_visible: bool,
 }
 
+fn replace_member_id(ids: &mut Vec<ChatId>, old: &str, phone: &str) {
+    if ids.iter().any(|id| id == phone) {
+        ids.retain(|id| id != old);
+    } else if let Some(id) = ids.iter_mut().find(|id| *id == old) {
+        *id = phone.to_owned();
+    }
+}
+
 impl GroupSettings {
     fn has_member_details(&self, id: &str) -> bool {
         self.member_tags
@@ -420,13 +428,26 @@ impl GroupSettings {
 
     /// Moves cached details with a privacy id. A snapshot already naming
     /// the destination takes precedence over details on an older number.
-    pub(crate) fn rekey_member(&mut self, lid: &str, phone: &str, previous: Option<&str>) -> bool {
-        let previous = previous.filter(|old| {
-            self.member_id(lid) == *old
-                && !self.has_member_details(phone)
-                && !self.has_member_details(lid)
-        });
-        let source = previous.unwrap_or(lid);
+    pub(crate) fn rekey_member(
+        &mut self,
+        lid: &str,
+        phone: &str,
+        replacement_roster: Option<&mut Vec<ChatId>>,
+    ) -> bool {
+        // Several privacy ids may have followed an earlier number change.
+        // Only a genuine replacement may move the current owner's details.
+        let previous = self
+            .member_aliases
+            .get(lid)
+            .filter(|old| {
+                replacement_roster.is_some()
+                    && *old != phone
+                    && self.has_member_details(old)
+                    && !self.has_member_details(phone)
+                    && !self.has_member_details(lid)
+            })
+            .cloned();
+        let source = previous.as_deref().unwrap_or(lid);
         let tag = move_member_detail(self.member_tags.as_mut(), source, phone);
         let identity = move_member_detail(self.member_identities.as_mut(), source, phone);
         if previous.is_some()
@@ -441,9 +462,14 @@ impl GroupSettings {
         if !tag && !identity && (!self.has_member_details(phone) || self.member_id(lid) == phone) {
             return false;
         }
+        if let (Some(old), Some(roster)) = (&previous, replacement_roster) {
+            for ids in [roster, &mut self.admins, &mut self.super_admins] {
+                replace_member_id(ids, old, phone);
+            }
+        }
         self.member_aliases.remove(phone);
         for target in self.member_aliases.values_mut() {
-            if target == lid || previous == Some(target.as_str()) {
+            if target == lid || previous.as_ref() == Some(target) {
                 *target = phone.to_owned();
             }
         }

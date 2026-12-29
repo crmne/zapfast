@@ -5083,7 +5083,7 @@ impl Worker {
                     let (participants, admin) =
                         new_group::group_members(&metadata.participants, &me, &lids);
                     let settings = group_admin::settings_of(&metadata, &lids);
-                    let numbers = new_group::known_numbers(&metadata.participants);
+                    let numbers = new_group::known_numbers(&metadata.participants, &lids);
                     if !numbers.is_empty() {
                         let _ = commands.send(Command::LearnNumbers(numbers));
                     }
@@ -11129,8 +11129,11 @@ impl Worker {
                 }
             }
             Command::LearnNumbers(numbers) => {
-                for (lid, pn) in numbers {
-                    self.learn_lid(&lid, &pn);
+                for (lid, pn, previous) in numbers {
+                    // A newer mapping learned during this fetch wins.
+                    if self.lid_to_pn.get(&lid) == previous.as_ref() {
+                        self.learn_lid(&lid, &pn);
+                    }
                 }
             }
             Command::GroupRecipients {
@@ -11298,6 +11301,12 @@ impl Worker {
                 let current = settings_generation
                     >= self.settings_generation.get(&chat).copied().unwrap_or(0);
                 let participants = if current {
+                    let mut participants = participants;
+                    group_admin::reconcile_members(
+                        &mut settings,
+                        &mut participants,
+                        &self.lid_to_pn,
+                    );
                     participants
                 } else {
                     self.archive
@@ -11313,7 +11322,6 @@ impl Worker {
                     .unwrap_or(false);
                 if current {
                     let _ = self.archive.set_group_rights(&chat, info_locked, admin);
-                    group_admin::add_member_aliases(&mut settings, &self.lid_to_pn);
                     let _ = self.archive.set_group_settings(&chat, &settings);
                 } else {
                     // Keep our accepted changes, then recover peer updates

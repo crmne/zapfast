@@ -1359,8 +1359,8 @@ pub enum Command {
         turn: SendTurn,
         error: String,
     },
-    /// Phone numbers a group's metadata named, as (privacy id, number).
-    LearnNumbers(Vec<(String, String)>),
+    /// (Privacy id, reported number, number known when the fetch began).
+    LearnNumbers(Vec<(String, String, Option<String>)>),
     /// Internal send audience. The sender waits for it to be archived.
     GroupRecipients {
         chat: ChatId,

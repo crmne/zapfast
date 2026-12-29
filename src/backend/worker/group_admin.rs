@@ -502,8 +502,25 @@ pub(super) fn settings_of(
     settings
 }
 
-/// Includes privacy IDs learned by the time the snapshot is filed.
-pub(super) fn add_member_aliases(settings: &mut GroupSettings, lids: &HashMap<String, String>) {
+/// Reconcile the aliases reported by this snapshot before adding historical
+/// privacy ids, which may still map to an earlier number.
+pub(super) fn reconcile_members(
+    settings: &mut GroupSettings,
+    participants: &mut Vec<ChatId>,
+    lids: &HashMap<String, String>,
+) {
+    let replacements: Vec<_> = settings
+        .member_aliases
+        .iter()
+        .filter_map(|(lid, old)| {
+            let pn = lids.get(lid.strip_suffix("@lid")?)?;
+            (old.strip_suffix("@s.whatsapp.net")? != pn)
+                .then(|| (lid.clone(), format!("{pn}@s.whatsapp.net")))
+        })
+        .collect();
+    for (lid, phone) in replacements {
+        settings.rekey_member(&lid, &phone, Some(participants));
+    }
     let member_numbers: HashSet<&str> = settings
         .member_identities
         .iter()
