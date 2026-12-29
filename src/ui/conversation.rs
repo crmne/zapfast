@@ -1,5 +1,6 @@
 //! The open chat: its header, the messages, and the composer.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -248,7 +249,11 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     let text_width = (bar.right() - PIN_ROW_INSET - text_left).max(1.0);
     let label = widgets::line(
         ui,
-        &crate::markup::plain(&app.resolve_mention_tokens(&row.text), &[]),
+        &crate::markup::plain_by(
+            &app.resolve_mention_tokens(&row.text),
+            crate::model::author(row.from_me, &chat.id),
+            &[],
+        ),
         theme::regular(13.0),
         palette.text,
         text_width,
@@ -2808,7 +2813,11 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
     let heading = crate::i18n::gettext(app.locale, "Replying to {who}").replace("{who}", &who);
-    let summary = markup::plain(&quoted.summary_in(app.locale), &app.mention_list(quoted));
+    let summary = markup::plain_by(
+        &quoted.summary_in(app.locale),
+        quoted.author(),
+        &app.mention_list(quoted),
+    );
     let rtl = app.locale.rtl();
     let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         let (row, _) = ui.allocate_exact_size(
@@ -3188,9 +3197,11 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
             .map_or(0.0, |caption| text_rows(caption) * 19.0)
     };
     let body = match &message.content {
-        Content::Text { text, preview } => {
-            text_rows(text) * 19.0 + if preview.is_some() { 60.0 } else { 0.0 }
-        }
+        Content::Text { text, .. } => match message.link_card() {
+            Some(Cow::Owned(_)) => 60.0,
+            Some(Cow::Borrowed(_)) => text_rows(text) * 19.0 + 60.0,
+            None => text_rows(text) * 19.0,
+        },
         Content::Interactive { text, .. } => text_rows(text) * 19.0 + 60.0,
         Content::Image { caption, .. } | Content::Video { caption, .. } => {
             200.0 + caption_rows(caption)
@@ -4481,7 +4492,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 _ => None,
                             };
                             let text = text.map_or_else(String::new, |text| {
-                                markup::plain(text, &mentions_of(&view, message))
+                                markup::plain_by(
+                                    text,
+                                    message.author(),
+                                    &mentions_of(&view, message),
+                                )
                             });
                             // An album row reads as its bubble draws it: the
                             // items, every member's quote and reactions, and the
@@ -4525,8 +4540,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         quoted,
                                         &crate::i18n::gettext(view.locale, "You"),
                                     ),
-                                    markup::plain(
+                                    markup::plain_by(
                                         &quoted.summary_in(view.locale),
+                                        quoted.author(),
                                         &quote_mentions(&view, quoted),
                                     ),
                                 )
@@ -6052,7 +6068,7 @@ fn message_copy_row(
                 name: mention_names(&mention.id),
             })
             .collect();
-        let summary = markup::plain(&quoted.summary, &mentions);
+        let summary = markup::plain_by(&quoted.summary, quoted.author(), &mentions);
         let short: String = summary.chars().take(48).collect();
         let cut = if summary.chars().count() > 48 {
             "…"
@@ -6420,7 +6436,7 @@ fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Ma
 fn opens_with_box(message: &Message) -> bool {
     message.quoted.is_some()
         || match &message.content {
-            Content::Text { preview, .. } => preview.is_some(),
+            Content::Text { .. } => message.link_card().is_some(),
             Content::Document { .. }
             | Content::Contact { .. }
             | Content::Location { .. }
@@ -7125,7 +7141,7 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     }
     let card = message.quoted.is_some()
         || match &message.content {
-            Content::Text { preview, .. } => preview.is_some(),
+            Content::Text { .. } => message.link_card().is_some(),
             Content::Document { .. } | Content::Audio { .. } | Content::Poll { .. } => true,
             Content::Interactive { card, .. } => card.is_some(),
             // Videos without a poster use the file-row layout, except the
@@ -7165,7 +7181,14 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
         link: palette.link,
         mention: palette.accent,
     };
-    let laid = markup::layout(ui, text, &mentions_of(view, message), &style, cap);
+    let laid = markup::layout_by(
+        ui,
+        text,
+        message.author(),
+        &mentions_of(view, message),
+        &style,
+        cap,
+    );
     let widest = laid
         .galley
         .rows
@@ -7220,8 +7243,9 @@ fn reply_card_width(
     cap: f32,
 ) -> f32 {
     let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
-    let summary = markup::plain(
+    let summary = markup::plain_by(
         &quoted.summary_in(view.locale),
+        quoted.author(),
         &quote_mentions(view, quoted),
     );
     let line = |text: &str, font| {
@@ -7366,8 +7390,9 @@ fn quote_block(
     let palette = view.palette;
     let mine = quotes_me(view, quoted);
     let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
-    let summary = markup::plain(
+    let summary = markup::plain_by(
         &quoted.summary_in(view.locale),
+        quoted.author(),
         &quote_mentions(view, quoted),
     );
     // As in WhatsApp, the bar and name take the quoted sender's colour, the
@@ -9007,7 +9032,7 @@ fn context_menu(
         )
     {
         let mentions = mentions_of(view, message);
-        let shown = markup::plain(&text, &mentions);
+        let shown = markup::plain_by(&text, message.author(), &mentions);
         // Words selected in this message before the right-click are what the
         // reader means to copy (#1462).
         let selected = ui
@@ -9860,11 +9885,16 @@ fn content(
                 actions,
             )
         }
-        Content::Text { text, preview } => {
-            if let Some(preview) = preview {
+        Content::Text { text, .. } => {
+            let card = message.link_card();
+            if let Some(preview) = &card {
                 preview_card(ui, view, message, preview, width, actions);
             }
-            let span = (message.quoted.is_some() || preview.is_some()).then_some(width);
+            // A card made from the text already says all of it.
+            if matches!(card, Some(Cow::Owned(_))) {
+                return None;
+            }
+            let span = (message.quoted.is_some() || card.is_some()).then_some(width);
             rich_body(ui, view, message, text, width, Some(reserve), span, actions)
         }
         Content::Image {
@@ -11322,7 +11352,7 @@ fn rich_body(
         link: palette.link,
         mention: palette.accent,
     };
-    let laid = markup::layout(ui, text, &mentions, &style, width);
+    let laid = markup::layout_by(ui, text, message.author(), &mentions, &style, width);
     let rtl = crate::bidi::message_rtl(text);
     let last_row = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
     // Right-aligned text ends at the block's edge. Like official WhatsApp,
@@ -11634,6 +11664,17 @@ fn rich_body(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         if !url.starts_with("tel:") && response.clicked() {
             actions.push(Action::OpenUrl(url.to_owned()));
+        }
+        // A bot's label does not say where it leads.
+        if message.author() == markup::Author::Bot && !laid.galley.text().contains(url) {
+            egui::Tooltip::for_enabled(&response)
+                .at_pointer()
+                .show(|ui| {
+                    let color = ui.visuals().text_color();
+                    let line = widgets::line(ui, url, theme::regular(13.0), color, CARD_WIDTH, 4);
+                    let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
+                    line.paint(ui, rect.min, color);
+                });
         }
     }
     if ui.input(|input| input.pointer.secondary_clicked())
@@ -16189,6 +16230,57 @@ END:VCARD"
         assert_eq!(copy(&first).as_deref(), Some("today"));
         select(&second);
         assert_eq!(copy(&second).as_deref(), Some("today"));
+    }
+
+    #[test]
+    fn a_bots_reply_that_is_one_link_is_a_card() {
+        let url = "https://app.example.com/threads/1";
+        let text = format!("[Your thread]({url})\n\n[{url}]({url})");
+        let rect_of = |ctx: &egui::Context, msg: &Message, part: &str| {
+            ctx.data(|data| {
+                data.get_temp::<Rect>(bubble_id("1@s.whatsapp.net", &msg.id).with(part))
+            })
+        };
+        let mut msg = message(Content::text(&text));
+        msg.from_me = false;
+        msg.sender = "1807000000000001@bot".into();
+
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        run_bubble(&ctx, &msg, Vec::new());
+        let card = rect_of(&ctx, &msg, "preview").expect("a card");
+        assert_eq!(rect_of(&ctx, &msg, "body"), None, "the card says it all");
+        assert_eq!(
+            msg.link_card().unwrap().title.as_deref(),
+            Some("Your thread")
+        );
+        let mut actions = Vec::new();
+        // Pressed in one frame and let go in a later one, as a hand does.
+        let mut events = click_events(card.center(), egui::PointerButton::Primary);
+        let release = events.split_off(2);
+        for events in [Vec::new(), events, release] {
+            actions.extend(run_bubble(&ctx, &msg, events).1);
+        }
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::OpenUrl(opened) if opened == url)),
+            "{actions:?}"
+        );
+
+        // With words around it the link stays in the text, and a person's
+        // message shows what they typed.
+        let mut worded = msg.clone();
+        worded.content = Content::text(format!("Opened: [Your thread]({url})"));
+        let mut person = msg.clone();
+        person.sender = "15550100001@s.whatsapp.net".into();
+        for msg in [worded, person] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            run_bubble(&ctx, &msg, Vec::new());
+            assert!(rect_of(&ctx, &msg, "preview").is_none());
+            assert!(rect_of(&ctx, &msg, "body").is_some());
+        }
     }
 
     #[test]

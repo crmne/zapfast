@@ -1068,6 +1068,14 @@ Web does, and downloads the picture from the address given there, through your
 proxy if one is set. When that profile has not arrived yet, Muse's chat keeps
 its earlier name and picture, and they are asked for again later.
 
+AI bots write links as `[label](address)`. In their messages ZapFast shows the
+label as the link, and the address when you point at it. A reply that is only
+such a link shows as a card with the label and the site, as on the phone, and a
+link repeated under its own name shows once. A label that names another site than
+the one it opens is left as it was written. **Copy text** copies the message as
+the bot sent it. In messages from people the text stays as they typed it, as in
+WhatsApp.
+
 The contact or group details, opened from the chat header or by right-clicking
 a chat in the list, show a chat's disappearing-messages timer, or **Off** once
 it has been turned off. Click the timer to choose **Off**, **24 hours**,

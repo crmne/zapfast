@@ -4264,7 +4264,7 @@ impl App {
                 message.summary_in(self.locale)
             }
             Content::Text { text, .. } | Content::Interactive { text, .. } => {
-                crate::markup::plain(text, &self.mention_list(message))
+                crate::markup::plain_by(text, message.author(), &self.mention_list(message))
             }
             _ => self.preview_line(&message.summary_in(self.locale), message),
         }
@@ -4275,7 +4275,11 @@ impl App {
     /// mentions the contact list cannot resolve on its own; any other
     /// `@number` token of a known person is named too.
     pub fn preview_line(&self, text: &str, message: &Message) -> String {
-        self.resolve_mention_tokens(&crate::markup::plain(text, &self.mention_list(message)))
+        self.resolve_mention_tokens(&crate::markup::plain_by(
+            text,
+            message.author(),
+            &self.mention_list(message),
+        ))
     }
 
     /// Whether a direct chat uses a saved address-book name.
@@ -4666,8 +4670,9 @@ impl App {
                 .collect();
             for chat in listed {
                 let preview = chat.last.as_ref().map(|last| {
-                    let text = crate::markup::plain(
+                    let text = crate::markup::plain_by(
                         &self.resolve_mention_tokens(&last.full_in(locale)),
+                        last.author(),
                         &[],
                     );
                     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

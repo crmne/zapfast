@@ -87,7 +87,9 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
         Content::Text { .. }
         | Content::Interactive { .. }
         | Content::Image { .. }
-        | Content::Video { .. } => crate::markup::plain(&summary, &app.mention_list(message)),
+        | Content::Video { .. } => {
+            crate::markup::plain_by(&summary, message.author(), &app.mention_list(message))
+        }
         _ => summary,
     };
     preview(ui, &palette, message, &text, delivery);

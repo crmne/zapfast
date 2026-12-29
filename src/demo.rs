@@ -1628,6 +1628,51 @@ fn meta_ai_sample(app: &mut App) {
     app.open_chat = Some(id.into());
 }
 
+/// A chat with an AI agent that writes links as `[label](address)`: one amid
+/// words, and a reply that is a link alone, repeated as agents send it.
+fn bot_links_sample(app: &mut App) {
+    let id = "1807000000000001@bot";
+    let now = crate::util::now();
+    let url = "https://app.example.com/threads/00000000-0000-4000-8000-000000000001";
+    let rows = [
+        (true, "Open a thread to look into it".to_owned()),
+        (
+            false,
+            format!("Done. The steps are in [the *guide*]({url}/guide), and I will report back."),
+        ),
+        (false, format!("[Your thread]({url})\n\n[{url}]({url})")),
+    ];
+    let messages: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, (own, text))| {
+            message(
+                id,
+                &format!("bot-links-{index}"),
+                own,
+                now - 60 * (2 - index as i64),
+                Content::text(text),
+            )
+        })
+        .collect();
+    let reply = messages.last().expect("a reply");
+    let mut chat = Chat::new(id.into(), "AI agent".into());
+    chat.last_activity = now;
+    chat.last = Some(crate::model::LastMessage {
+        labelled: reply.content.labelled(),
+        missed_call: false,
+        from_me: false,
+        sender: reply.sender.clone(),
+        sender_name: None,
+        summary: reply.summary(),
+        full: reply.content.full_summary(),
+        status: reply.status,
+    });
+    app.chats.insert(0, chat);
+    app.conversations.entry(id.into()).or_default().messages = messages;
+    app.open_chat = Some(id.into());
+}
+
 /// A Recent shelf of animated stickers, more frames than the animation cache
 /// holds at once, for the picker's paused tiles (#165).
 fn animated_sticker_sample(app: &mut App) {
@@ -3156,6 +3201,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.open_chat = Some(id.into());
             }
             "meta-ai" => meta_ai_sample(app),
+            "bot-links" => bot_links_sample(app),
             "locked" => {
                 app.chats[0].locked = true;
                 app.open_chat = None;
@@ -12434,6 +12480,7 @@ mod tests {
             "chat-header-menu",
             "channel",
             "meta-ai",
+            "bot-links",
             "locked",
             "locked-open",
             "locked-prompt",

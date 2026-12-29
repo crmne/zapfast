@@ -2,7 +2,8 @@
 //!
 //! `*bold*`, `_italic_`, `~struck~`, `` `mono` ``, fenced blocks, `> `
 //! quotes, `* ` lists, links, phone numbers, email addresses, and named
-//! `@mentions`. Emoji go through [`crate::emoji`].
+//! `@mentions`. An AI bot's replies also write links as `[label](address)`.
+//! Emoji go through [`crate::emoji`].
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -32,6 +33,16 @@ pub struct Style {
     pub secondary: Color32,
     pub link: Color32,
     pub mention: Color32,
+}
+
+/// Whose text it is, which decides the markup it is read with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Author {
+    /// WhatsApp shows a person's `[label](address)` as it was typed.
+    #[default]
+    Person,
+    /// An AI bot, whose `[label](address)` WhatsApp shows as a link.
+    Bot,
 }
 
 /// Message text prepared for painting.
@@ -96,7 +107,19 @@ pub fn layout(
     style: &Style,
     max_width: f32,
 ) -> Text {
-    let prepared = prepared(ui, text, mentions, style);
+    layout_by(ui, text, Author::Person, mentions, style, max_width)
+}
+
+/// Lays `author`'s text out within `max_width`.
+pub fn layout_by(
+    ui: &egui::Ui,
+    text: &str,
+    author: Author,
+    mentions: &[Mention],
+    style: &Style,
+    max_width: f32,
+) -> Text {
+    let prepared = prepared(ui, text, author, mentions, style);
     let mut job = prepared.job.clone();
     job.wrap.max_width = max_width;
     // egui keeps the galley for a job it laid out last frame, and lays it out
@@ -153,10 +176,17 @@ pub fn fonts_changed(ctx: &egui::Context) {
 }
 
 /// What a parse depends on: everything but the width it is wrapped to.
-fn cache_key(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> u64 {
+fn cache_key(
+    ui: &egui::Ui,
+    text: &str,
+    author: Author,
+    mentions: &[Mention],
+    style: &Style,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
+    author.hash(&mut hasher);
     for mention in mentions {
         mention.user.hash(&mut hasher);
         mention.name.hash(&mut hasher);
@@ -170,8 +200,14 @@ fn cache_key(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> 
     hasher.finish()
 }
 
-fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Arc<Prepared> {
-    let key = cache_key(ui, text, mentions, style);
+fn prepared(
+    ui: &egui::Ui,
+    text: &str,
+    author: Author,
+    mentions: &[Mention],
+    style: &Style,
+) -> Arc<Prepared> {
+    let key = cache_key(ui, text, author, mentions, style);
     let frame = ui.ctx().cumulative_frame_nr();
     let cache = cache(ui.ctx());
     if let Some((prepared, used)) = cache
@@ -183,7 +219,7 @@ fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> A
         *used = frame;
         return Arc::clone(prepared);
     }
-    let prepared = Arc::new(prepare(ui, text, mentions, style));
+    let prepared = Arc::new(prepare(ui, text, author, mentions, style));
     let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
     if cache.entries.len() >= CACHE_ENTRIES {
         cache
@@ -194,7 +230,13 @@ fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> A
     prepared
 }
 
-fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Prepared {
+fn prepare(
+    ui: &egui::Ui,
+    text: &str,
+    author: Author,
+    mentions: &[Mention],
+    style: &Style,
+) -> Prepared {
     let big = emoji::only_emoji(text).is_some_and(|count| count <= 3);
     let size = if big { style.size * 2.4 } else { style.size };
     let mut job = LayoutJob::default();
@@ -202,7 +244,7 @@ fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Pr
     let mut links = Vec::new();
     let mut mention_ranges = Vec::new();
     let mut characters = 0;
-    for span in parse(text, mentions) {
+    for span in parse_by(text, author, mentions) {
         let font_id = if span.mono {
             FontId::monospace(size * 0.95)
         } else if span.bold || span.mention.is_some() {
@@ -260,7 +302,7 @@ fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Pr
         links,
         mentions: mention_ranges,
         big,
-        accessible_text: plain(text, mentions),
+        accessible_text: plain_by(text, author, mentions),
     }
 }
 
@@ -370,9 +412,33 @@ pub fn link_ranges(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// The label and address of a bot's reply that is one named link and nothing
+/// else, which the phone shows as a card.
+pub fn lone_link(text: &str) -> Option<(String, String)> {
+    // Most replies are told apart by their first character.
+    if !text.trim_start().starts_with('[') {
+        return None;
+    }
+    let text = without_repeated_links(text);
+    let text = text.trim();
+    if text.contains('\n') {
+        return None;
+    }
+    let link = named_links(text).pop()?;
+    if link.range != (0..text.len()) || link.is_bare() {
+        return None;
+    }
+    Some((plain(link.label, &[]), link.url.to_owned()))
+}
+
 /// Plain text with resolved mentions, used in previews.
 pub fn plain(text: &str, mentions: &[Mention]) -> String {
-    parse(text, mentions)
+    plain_by(text, Author::Person, mentions)
+}
+
+/// `author`'s text as [`plain`] gives a person's.
+pub fn plain_by(text: &str, author: Author, mentions: &[Mention]) -> String {
+    parse_by(text, author, mentions)
         .into_iter()
         .map(|span| span.text)
         .collect()
@@ -537,16 +603,23 @@ fn draft_format(base: &TextFormat, look: Look, markers: Color32, mono: &FontId) 
 }
 
 fn parse(text: &str, mentions: &[Mention]) -> Vec<Span> {
-    spans(text, mentions, false)
+    parse_by(text, Author::Person, mentions)
+}
+
+fn parse_by(text: &str, author: Author, mentions: &[Mention]) -> Vec<Span> {
+    match author {
+        Author::Person => spans(text, author, mentions, false),
+        Author::Bot => spans(&without_repeated_links(text), author, mentions, false),
+    }
 }
 
 /// A draft as typed: its spans hold every character of `text`, markers
 /// included, and quote and list markers stay as they were typed.
 fn draft(text: &str) -> Vec<Span> {
-    spans(text, &[], true)
+    spans(text, Author::Person, &[], true)
 }
 
-fn spans(text: &str, mentions: &[Mention], typed: bool) -> Vec<Span> {
+fn spans(text: &str, author: Author, mentions: &[Mention], typed: bool) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut in_block = false;
     let mut first = true;
@@ -604,12 +677,16 @@ fn spans(text: &str, mentions: &[Mention], typed: bool) -> Vec<Span> {
             });
             content = rest;
         }
-        for mut span in inline(content) {
+        let named = match author {
+            Author::Person => Vec::new(),
+            Author::Bot => named_links(content),
+        };
+        for mut span in inline(content, &named) {
             span.quote = quote;
             if span.marker && !typed {
                 continue;
             }
-            if typed || span.mono {
+            if typed || span.mono || span.link.is_some() {
                 spans.push(span);
             } else {
                 spans.extend(link_and_mention(span, mentions));
@@ -619,8 +696,147 @@ fn spans(text: &str, mentions: &[Mention], typed: bool) -> Vec<Span> {
     spans
 }
 
-/// Inline markers within one line.
-fn inline(line: &str) -> Vec<Span> {
+/// A link written as `[label](address)`, the way AI bots write them.
+#[derive(Debug, PartialEq)]
+struct NamedLink<'t> {
+    /// The bytes it takes, brackets included.
+    range: Range<usize>,
+    label: &'t str,
+    url: &'t str,
+}
+
+impl NamedLink<'_> {
+    /// Whether its label is only its address again.
+    fn is_bare(&self) -> bool {
+        self.label == self.url
+    }
+}
+
+/// The `[label](address)` links in `line`, in order. Only web addresses
+/// count, and a label that names another site than the address is left as it
+/// was written: hiding where such a link leads would mislead the reader.
+fn named_links(line: &str) -> Vec<NamedLink<'_>> {
+    let bytes = line.as_bytes();
+    let mut found = Vec::new();
+    // Brackets still open: a label may hold a pair of its own, as in `[[1]]`.
+    let mut open = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' => open.push(i),
+            b']' => {
+                if let Some(start) = open.pop()
+                    && bytes.get(i + 1) == Some(&b'(')
+                    && let Some(end) = named_address_end(line, i + 2)
+                {
+                    let label = line[start + 1..i].trim();
+                    let url = &line[i + 2..end];
+                    if names_its_address(label, url) {
+                        found.push(NamedLink {
+                            range: start..end + 1,
+                            label,
+                            url,
+                        });
+                        open.clear();
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Where the bracket after the web address at `at` closes. The address may
+/// hold brackets in pairs, but no spaces. It stops at the next link's `](`, so
+/// a line of links that never close is not read again from each of them.
+fn named_address_end(line: &str, at: usize) -> Option<usize> {
+    let address = &line[at..];
+    let starts = |scheme: &str| {
+        address
+            .get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    };
+    if !starts("https://") && !starts("http://") {
+        return None;
+    }
+    let mut depth = 0_usize;
+    for (offset, c) in address.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(at + offset),
+            ')' => depth -= 1,
+            ']' if address[offset + 1..].starts_with('(') => return None,
+            c if c.is_whitespace() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `label` can stand for `url`: it says something, and any address in
+/// it is on the site the link opens. An address with a user in it, as
+/// `https://bank.com@other.org`, passes for another site by itself.
+fn names_its_address(label: &str, url: &str) -> bool {
+    let host = |address: &str| {
+        let address = reqwest::Url::parse(&crate::safety::preview_url(address)?).ok()?;
+        if !address.username().is_empty() || address.password().is_some() {
+            return None;
+        }
+        address.host_str().map(str::to_owned)
+    };
+    let Some(site) = host(url) else {
+        return false;
+    };
+    !label.is_empty()
+        && links(label)
+            .iter()
+            .all(|address| host(address).as_ref() == Some(&site))
+}
+
+/// A bot's text without the lines that only repeat, as `[address](address)`, a
+/// link named above them: the phone shows such a link once.
+fn without_repeated_links(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("](") {
+        return text.into();
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut named: Vec<&str> = Vec::new();
+    let mut in_block = false;
+    let mut dropped = false;
+    for line in text.split('\n') {
+        if line.trim() == "```" {
+            in_block = !in_block;
+        } else if !in_block {
+            let content = line.trim();
+            let links = named_links(content);
+            if let [link] = links.as_slice()
+                && link.is_bare()
+                && link.range == (0..content.len())
+                && named.contains(&link.url)
+            {
+                while kept.last().is_some_and(|line| line.trim().is_empty()) {
+                    kept.pop();
+                }
+                dropped = true;
+                continue;
+            }
+            named.extend(links.iter().map(|link| link.url));
+        }
+        kept.push(line);
+    }
+    if dropped {
+        kept.join("\n").into()
+    } else {
+        text.into()
+    }
+}
+
+/// Inline markers within one line, and the `named` links in it.
+fn inline(line: &str, named: &[NamedLink<'_>]) -> Vec<Span> {
     let chars: Vec<char> = line.chars().collect();
     let mut spans = Vec::new();
     let mut run = String::new();
@@ -637,7 +853,24 @@ fn inline(line: &str) -> Vec<Span> {
             });
         }
     };
-    let literal = in_links(line);
+    let mut literal = in_links(line);
+    // Character ranges, as this scan counts them.
+    let mut at = (0, 0);
+    let mut named = named
+        .iter()
+        .map(|link| {
+            let mut character = |byte: usize| {
+                at = (byte, at.1 + line[at.0..byte].chars().count());
+                at.1
+            };
+            let range = character(link.range.start)..character(link.range.end);
+            // Markers inside a link neither open nor close outside it.
+            literal[range.clone()].fill(true);
+            (range, link)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .peekable();
     let last_closer = last_closers(&chars, &literal);
     let mut i = 0;
     let triple = |at: usize| {
@@ -645,6 +878,23 @@ fn inline(line: &str) -> Vec<Span> {
     };
     while i < chars.len() {
         let c = chars[i];
+        // Links inside monospace were stepped over with it.
+        while named.next_if(|(range, _)| range.start < i).is_some() {}
+        if let Some((range, link)) = named.next_if(|(range, _)| range.start == i) {
+            flush(&mut run, &mut spans, flags);
+            for mut span in inline(link.label, &[]) {
+                if span.marker {
+                    continue;
+                }
+                span.bold |= flags[0];
+                span.italic |= flags[1];
+                span.strike |= flags[2];
+                span.link = Some(link.url.to_owned());
+                spans.push(span);
+            }
+            i = range.end;
+            continue;
+        }
         // WhatsApp inline monospace: ```text```.
         if triple(i)
             && let Some(close) = (i + 3..chars.len()).find(|&at| triple(at))
@@ -2455,6 +2705,115 @@ mod monospace_tests {
         assert!(spans.iter().any(|(text, mono)| text == "after" && !*mono));
     }
 
+    /// What a bot's text shows, each piece with the address it opens.
+    fn bot(text: &str) -> Vec<(String, Option<String>)> {
+        parse_by(text, Author::Bot, &[])
+            .into_iter()
+            .map(|span| (span.text, span.link))
+            .collect()
+    }
+
+    #[test]
+    fn a_bots_named_link_shows_its_label() {
+        let url = "https://app.example.com/threads/a_b_c/mcp%3Alaunch";
+        assert_eq!(
+            bot(&format!("Open: [the *thread*]({url}).")),
+            vec![
+                ("Open: ".into(), None),
+                ("the ".into(), Some(url.into())),
+                ("thread".into(), Some(url.into())),
+                (".".into(), None),
+            ]
+        );
+        // Brackets in pairs belong to the label or the address.
+        assert_eq!(
+            bot("[[1]](https://en.example.org/wiki/Rust_(language))"),
+            vec![(
+                "[1]".into(),
+                Some("https://en.example.org/wiki/Rust_(language)".into())
+            )]
+        );
+        // Bold around a link reaches its label.
+        let spans = parse_by("*see [docs](https://a.example/b) now*", Author::Bot, &[]);
+        assert!(spans.iter().all(|span| span.bold), "{spans:?}");
+        assert_eq!(
+            plain_by("📎 [Ação](https://a.example/b) *já*", Author::Bot, &[]),
+            "📎 Ação já"
+        );
+    }
+
+    #[test]
+    fn a_persons_named_link_stays_as_typed() {
+        let text = "[docs](https://a.example/b)";
+        assert_eq!(plain(text, &[]), text);
+        assert_eq!(links(text), vec!["https://a.example/b"]);
+    }
+
+    #[test]
+    fn a_label_never_hides_another_site() {
+        for text in [
+            "[https://example.com](https://example.org/login)",
+            "[example.com](https://example.org/login)",
+            "[Pay](https://example.com@example.org/)",
+            "[Pay](javascript:alert)",
+            "[Pay](file:///etc/passwd)",
+            "[](https://a.example)",
+            "[a](https://a.example/with space)",
+            "[a](https://a.example/unclosed",
+        ] {
+            assert_eq!(plain_by(text, Author::Bot, &[]), text);
+        }
+        assert_eq!(
+            plain_by("[example.com](https://example.com/long)", Author::Bot, &[]),
+            "example.com"
+        );
+    }
+
+    #[test]
+    fn a_named_link_in_code_stays_as_written() {
+        let link = "[a](https://a.example)";
+        assert_eq!(plain_by(&format!("`{link}`"), Author::Bot, &[]), link);
+        assert_eq!(
+            bot(&format!("`{link}` {link}")).last(),
+            Some(&("a".into(), Some("https://a.example".into())))
+        );
+        assert!(plain_by(&format!("```\n{link}\n```"), Author::Bot, &[]).contains(link));
+    }
+
+    #[test]
+    fn a_link_repeated_under_its_name_shows_once() {
+        let url = "https://app.example.com/threads/1";
+        let text = format!("[Thread]({url})\n\n[{url}]({url})");
+        assert_eq!(plain_by(&text, Author::Bot, &[]), "Thread");
+        assert_eq!(lone_link(&text), Some(("Thread".into(), url.into())));
+        // An address nothing named, and one with words beside it, stay.
+        let bare = format!("[{url}]({url})");
+        assert_eq!(plain_by(&bare, Author::Bot, &[]), url);
+        assert_eq!(lone_link(&bare), None);
+        let text = format!("[Thread]({url})\nor {bare}");
+        assert_eq!(
+            plain_by(&text, Author::Bot, &[]),
+            format!("Thread\nor {url}")
+        );
+        assert_eq!(lone_link(&text), None);
+        assert_eq!(lone_link(&format!("See [Thread]({url})")), None);
+    }
+
+    #[test]
+    fn a_long_line_of_named_links_that_never_close_parses_quickly() {
+        for piece in [
+            "[a](https://a.example/",
+            "[",
+            "[a](",
+            "[a](https://a.example/(",
+        ] {
+            let text = piece.repeat(20_000);
+            let start = std::time::Instant::now();
+            parse_by(&text, Author::Bot, &[]);
+            assert!(start.elapsed().as_secs() < 5, "{piece}");
+        }
+    }
+
     #[test]
     fn web_links_are_listed_once_without_mail_addresses_or_numbers() {
         assert_eq!(
@@ -2514,7 +2873,7 @@ mod monospace_tests {
         let fresh = {
             let mut fresh = None;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let prepared = prepare(ui, text, &mentions, &style());
+                let prepared = prepare(ui, text, Author::Person, &mentions, &style());
                 fresh = Some((prepared.job.text, prepared.links, prepared.placements));
             });
             output.textures_delta.clear();

@@ -418,6 +418,11 @@ pub enum PreviewKind {
 }
 
 impl LastMessage {
+    /// Whose markup the text is read with.
+    pub fn author(&self) -> crate::markup::Author {
+        author(self.from_me, &self.sender)
+    }
+
     /// `full` with its content label in `locale`.
     pub fn full_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
         self.localized(locale, &self.full)
@@ -690,6 +695,15 @@ pub fn is_bot(id: &str) -> bool {
         .is_some_and(|(_, server)| server == "bot")
 }
 
+/// Whose markup a text from `sender` is read with.
+pub fn author(from_me: bool, sender: &str) -> crate::markup::Author {
+    if !from_me && is_bot(sender) {
+        crate::markup::Author::Bot
+    } else {
+        crate::markup::Author::Person
+    }
+}
+
 /// Extracts digits from a `<phone>@s.whatsapp.net` id.
 pub fn phone_of(id: &str) -> Option<&str> {
     let (user, server) = id.split_once('@')?;
@@ -818,6 +832,33 @@ impl Message {
         self.content.summary()
     }
 
+    /// Whose markup the text is read with.
+    pub fn author(&self) -> crate::markup::Author {
+        author(self.from_me, &self.sender)
+    }
+
+    /// The link card over the text: the one WhatsApp attached, borrowed, or one
+    /// made here that takes the text's place, for a bot's reply that is only a
+    /// named link. The phone shows such a reply as a card too.
+    pub fn link_card(&self) -> Option<std::borrow::Cow<'_, LinkPreview>> {
+        use std::borrow::Cow;
+        let Content::Text { text, preview } = &self.content else {
+            return None;
+        };
+        if let Some(preview) = preview {
+            return Some(Cow::Borrowed(preview));
+        }
+        if self.author() != crate::markup::Author::Bot {
+            return None;
+        }
+        let (label, url) = crate::markup::lone_link(text)?;
+        Some(Cow::Owned(LinkPreview {
+            url,
+            title: Some(label),
+            description: None,
+        }))
+    }
+
     /// [`Self::summary`] with its content label in `locale`.
     pub fn summary_in(&self, locale: crate::i18n::Locale) -> String {
         self.content.summary_in(locale)
@@ -926,6 +967,11 @@ pub struct Quoted {
 }
 
 impl Quoted {
+    /// Whose markup the quoted text is read with.
+    pub fn author(&self) -> crate::markup::Author {
+        author(false, &self.sender)
+    }
+
     /// `summary` with its content label in `locale`. A quote archived before
     /// `labelled` was kept translates a label it starts with.
     pub fn summary_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {

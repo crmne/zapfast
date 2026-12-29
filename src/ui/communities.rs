@@ -727,7 +727,11 @@ fn community_rows_ltr(
 }
 
 fn last_message_preview(app: &App, last: &crate::model::LastMessage) -> String {
-    let text = crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
+    let text = crate::markup::plain_by(
+        &app.resolve_mention_tokens(&last.full_in(app.locale)),
+        last.author(),
+        &[],
+    );
     super::chats::preview_words(app.locale, &text)
 }
 
