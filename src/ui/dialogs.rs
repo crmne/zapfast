@@ -1859,7 +1859,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
 
-    let max_body = (ui.available_height() - 52.0).max(140.0);
+    let max_body = (ui.available_height() - 52.0).max(0.0);
     egui::ScrollArea::vertical()
         .id_salt("sticker-maker-body")
         .max_height(max_body)
