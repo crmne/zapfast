@@ -18246,6 +18246,11 @@ mod tests {
             app.pending[0].id, original,
             "removing the selected document keeps the other files"
         );
+        assert!(
+            app.composer.is_empty(),
+            "each remaining file has its own caption"
+        );
+        click_review_button(&mut app, &ctx, "Photo 1");
         assert_eq!(app.composer, "Look at these");
         click_review_button(&mut app, &ctx, "Discard attachments");
         assert!(app.pending.is_empty());
@@ -18438,9 +18443,20 @@ mod tests {
         app.backend.record_demo_commands();
         render(&mut app, &ctx);
         app.backend.take_demo_commands();
+        let file = match &app.pending[1].item {
+            crate::app::Pending::File(path) => {
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            }
+            _ => unreachable!(),
+        };
+        click_review_button(&mut app, &ctx, &format!("Attachment 2: {file}"));
+        assert!(app.composer.is_empty());
+        app.composer = "Second file caption".into();
+        render(&mut app, &ctx);
         click_review_button(&mut app, &ctx, "Send");
         let commands = app.backend.take_demo_commands();
         assert!(commands.iter().any(|command| matches!(command, Command::SendImage { caption: Some(caption), .. } if caption == "Look at these")));
+        assert!(commands.iter().any(|command| matches!(command, Command::SendFiles { caption: Some(caption), .. } if caption == "Second file caption")));
         assert!(
             commands
                 .iter()

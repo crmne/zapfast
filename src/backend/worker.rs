@@ -2005,10 +2005,10 @@ struct EditGenerations {
     applied: u64,
 }
 
-#[derive(Clone, Copy)]
 struct FileSendOptions {
     documents: bool,
     view_once: bool,
+    draft_caption: Option<crate::app::CaptionDraft>,
 }
 
 /// What a server ack settles.
@@ -9280,6 +9280,7 @@ impl Worker {
                 caption,
                 mentions,
                 quoting,
+                draft_caption,
             } => {
                 self.send_files(
                     chat,
@@ -9287,6 +9288,7 @@ impl Worker {
                     FileSendOptions {
                         documents,
                         view_once,
+                        draft_caption,
                     },
                     caption,
                     mentions,
@@ -9302,8 +9304,17 @@ impl Worker {
                 caption,
                 mentions,
                 quoting,
+                draft_caption,
             } => self.send_pasted_image(
-                chat, width, height, rgba, view_once, caption, mentions, quoting,
+                chat,
+                width,
+                height,
+                rgba,
+                view_once,
+                caption,
+                mentions,
+                quoting,
+                draft_caption,
             ),
             Command::Outbound {
                 chat,
@@ -14317,12 +14328,14 @@ impl Worker {
         let FileSendOptions {
             documents,
             view_once,
+            draft_caption,
         } = options;
         let unsent = |paths, caption| Unsent::Files {
             paths,
             documents,
             view_once,
             caption,
+            draft_caption: draft_caption.clone(),
         };
         if view_once
             && (documents
@@ -14474,6 +14487,7 @@ impl Worker {
         caption: Option<String>,
         mentions: Vec<String>,
         quoting: Option<crate::model::ReplyTarget>,
+        draft_caption: Option<crate::app::CaptionDraft>,
     ) {
         let unsent = |rgba, caption| Unsent::Image {
             width,
@@ -14481,6 +14495,7 @@ impl Worker {
             rgba,
             view_once,
             caption,
+            draft_caption: draft_caption.clone(),
         };
         let quote = match self.quote_target(&chat, quoting.as_ref()) {
             Ok(quote) => quote,
@@ -31442,6 +31457,7 @@ mod receipt_tests {
                     caption: caption.clone(),
                     mentions: vec![],
                     quoting: None,
+                    draft_caption: None,
                 })
                 .await;
             let refused: Vec<_> = events
@@ -31453,6 +31469,7 @@ mod receipt_tests {
                 documents,
                 view_once: true,
                 caption,
+                draft_caption: None,
             };
             assert!(matches!(refused.as_slice(),
                 [Event::SendRefused { unsent, reason: actual, .. }]
@@ -31468,6 +31485,7 @@ mod receipt_tests {
                 caption: Some("Pasted fixture".into()),
                 mentions: vec![],
                 quoting: None,
+                draft_caption: None,
             })
             .await;
         assert!(events.try_iter().any(|event| matches!(event,
@@ -31516,12 +31534,20 @@ mod receipt_tests {
                     caption: Some("Caption fixture".into()),
                     mentions: Vec::new(),
                     quoting: quoting.clone(),
+                    draft_caption: Some(crate::app::CaptionDraft {
+                        text: "Display Caption fixture".into(),
+                        mentions: Vec::new(),
+                    }),
                 },
                 Unsent::Files {
                     paths: vec!["/fixture/a.pdf".into(), "/fixture/b.png".into()],
                     documents: false,
                     view_once: false,
                     caption: Some("Caption fixture".into()),
+                    draft_caption: Some(crate::app::CaptionDraft {
+                        text: "Display Caption fixture".into(),
+                        mentions: Vec::new(),
+                    }),
                 },
             ),
             (
@@ -31533,12 +31559,14 @@ mod receipt_tests {
                     caption: None,
                     mentions: Vec::new(),
                     quoting: quoting.clone(),
+                    draft_caption: None,
                 },
                 Unsent::Files {
                     paths: vec!["/fixture/c.png".into()],
                     documents: true,
                     view_once: false,
                     caption: None,
+                    draft_caption: None,
                 },
             ),
             (
@@ -31551,6 +31579,10 @@ mod receipt_tests {
                     caption: Some("Picture fixture".into()),
                     mentions: Vec::new(),
                     quoting: quoting.clone(),
+                    draft_caption: Some(crate::app::CaptionDraft {
+                        text: "Display Picture fixture".into(),
+                        mentions: Vec::new(),
+                    }),
                 },
                 Unsent::Image {
                     width: 1,
@@ -31558,6 +31590,10 @@ mod receipt_tests {
                     rgba: vec![1, 2, 3, 4],
                     view_once: false,
                     caption: Some("Picture fixture".into()),
+                    draft_caption: Some(crate::app::CaptionDraft {
+                        text: "Display Picture fixture".into(),
+                        mentions: Vec::new(),
+                    }),
                 },
             ),
             (

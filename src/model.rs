@@ -4788,7 +4788,7 @@ pub enum Action {
     SetMuted(ChatId, Option<i64>),
     /// Moves a chat into or out of the locked folder.
     SetLocked(ChatId, bool),
-    /// Sends pending attachments with the composer text as caption.
+    /// Sends pending attachments with the selected attachment's caption.
     SendPending {
         /// Account and mentions captured when the composer queues the send.
         account: AccountId,
@@ -4796,6 +4796,8 @@ pub enum Action {
         caption: String,
         mentions: Vec<crate::app::ComposerMention>,
     },
+    /// Switches the composer to the selected attachment.
+    SelectPending(crate::app::AttachmentId),
     /// Removes one pending attachment.
     RemovePending(usize),
     /// Sends the one eligible staged photo as a WhatsApp view-once message.
