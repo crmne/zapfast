@@ -47,12 +47,19 @@ impl Enhancements {
 // words. A fixed boost avoids pumping in pauses. Limit automatic gain to 20 dB.
 pub(super) fn auto_gain(samples: &[f32]) -> f32 {
     const WINDOW: usize = voice::RATE as usize / 10;
-    let power = samples
-        .chunks(WINDOW)
-        .map(|chunk| chunk.iter().map(|x| x * x).sum::<f32>() / WINDOW.min(samples.len()) as f32)
-        .fold(0.0, f32::max);
-    if power > 0.0 {
-        (0.126 / power.sqrt()).clamp(1.0, 10.0)
+    let (first, rest) = samples.split_at(WINDOW.min(samples.len()));
+    let square = |&x: &f32| f64::from(x).powi(2);
+    let mut energy: f64 = first.iter().map(square).sum();
+    let mut loudest = energy;
+    // Slide by one sample so a burst straddling two blocks counts in full.
+    // Accumulate in double precision to limit drift on long recordings.
+    for (outgoing, incoming) in samples.iter().zip(rest) {
+        energy += square(incoming) - square(outgoing);
+        loudest = loudest.max(energy);
+    }
+    if loudest > 0.0 {
+        let rms = (loudest / first.len() as f64).sqrt();
+        (0.126 / rms).clamp(1.0, 10.0) as f32
     } else {
         1.0
     }
@@ -180,6 +187,17 @@ mod tests {
         let tail = source.collect::<Vec<_>>();
         assert_eq!(tail.len(), samples.len() - 3 - 2 * FRAME - 1);
         assert_eq!(tail.last(), Some(&0.0));
+    }
+
+    #[test]
+    fn auto_boost_is_independent_of_where_a_burst_starts() {
+        let window = voice::RATE as usize / 10;
+        for start in [0, 1, window / 2, window - 1, window] {
+            let mut samples = vec![0.0; 2 * window];
+            samples[start..start + window].fill(0.05);
+            let gain = auto_gain(&samples);
+            assert!((gain - 2.52).abs() < 0.001, "offset {start} gave {gain}");
+        }
     }
 
     #[test]
