@@ -5739,19 +5739,18 @@ impl App {
             Event::MessageUpdated(message) => {
                 let message = *message;
                 self.update_pending_notification(&message);
-                // Changed since, by the phone say: a new text for the old one
-                // is out of date.
-                if self
-                    .conversations
-                    .get(&message.chat)
-                    .and_then(|conversation| conversation.message(&message.id))
-                    .is_some_and(|known| known.content != message.content)
+                if let Some(conversation) = self.conversations.get_mut(&message.chat)
+                    && let Some(known) = conversation.message(&message.id)
                 {
-                    if let Some(conversation) = self.conversations.get_mut(&message.chat) {
+                    let edited = known.content != message.content;
+                    if edited || known.mentions != message.mentions {
                         conversation.translations.forget(&message.id);
                     }
-                    self.unsent_edits
-                        .remove(&(message.chat.clone(), message.id.clone()));
+                    // Resolving a mention alone leaves the unsent edit valid.
+                    if edited {
+                        self.unsent_edits
+                            .remove(&(message.chat.clone(), message.id.clone()));
+                    }
                 }
                 // The starred panel holds its own copy. An edit has to
                 // replace that row, or the open list keeps the old text.
@@ -13465,9 +13464,13 @@ impl App {
             return;
         };
         let restore = !conversation.translations.initialized;
-        let rows = conversation
-            .translations
-            .poll(&conversation.messages, &waker);
+        // Name resolution reads the active account, including its contacts
+        // and chats. Keep the mutable work queue separate during that read.
+        let mut translations = std::mem::take(&mut conversation.translations);
+        let rows = translations.poll(&self.conversations[&chat].messages, &waker, &|id| {
+            self.mention_name(id)
+        });
+        self.conversations.get_mut(&chat).unwrap().translations = translations;
         if !rows.is_empty() {
             self.backend.send(Command::CacheTranslations {
                 chat: chat.clone(),
@@ -13540,7 +13543,7 @@ impl App {
                 let message = conversation.message(id)?;
                 conversation
                     .translations
-                    .input(message, once.as_ref(), || self.message_text(message))
+                    .input(message, once.as_ref(), || self.mention_list(message))
             })
             .collect();
         if let Some(conversation) = self.conversations.get_mut(chat)
@@ -25074,6 +25077,26 @@ mod tests {
         app.apply(Action::SetChatFilter(ChatFilter::Groups), &ctx);
         assert!(app.label_filter.is_none());
         assert_eq!(app.chat_filter, ChatFilter::Groups);
+    }
+
+    #[test]
+    fn translation_mention_update_drops_the_old_result_but_keeps_an_unsent_edit() {
+        let mut app = app();
+        crate::demo::populate(&mut app);
+        crate::demo::apply_flags(&mut app, Some("translation"));
+        let chat = app.open_chat.clone().unwrap();
+        let before = app.conversations[&chat].message("coffee").unwrap().clone();
+        let key = (chat.clone(), before.id.clone());
+        app.unsent_edits.insert(key.clone(), "Correction".into());
+        assert!(app.conversations[&chat].translations.row(&before).is_some());
+        let mut updated = before.clone();
+        updated.mentions.push(crate::model::MentionRef {
+            user: "12345".into(),
+            id: "fixture".into(),
+        });
+        app.apply_backend_event(Event::MessageUpdated(Box::new(updated)), true);
+        assert!(app.conversations[&chat].translations.row(&before).is_none());
+        assert_eq!(app.unsent_edits[&key], "Correction");
     }
 
     #[test]

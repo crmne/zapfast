@@ -168,6 +168,26 @@ mod tests {
     }
 
     #[test]
+    fn translation_draft_keeps_bullets_indentation_and_quotes() {
+        let draft = "* Hello\n  - Hello\n• Hello\n> ◦ Hello";
+        let result = translate(draft, &[], |parts| {
+            assert_eq!(parts, ["Hello"; 4]);
+            Some(
+                parts
+                    .iter()
+                    .map(|_| Outcome::Translated {
+                        text: "Olá".into()
+                    })
+                    .collect(),
+            )
+        });
+        let Outcome::Translated { text } = result else {
+            panic!("no translation")
+        };
+        assert_eq!(text, "* Olá\n  - Olá\n• Olá\n> ◦ Olá");
+    }
+
+    #[test]
     fn translation_draft_keeps_mentions_links_emoji_formatting_and_code() {
         let draft = "  Hello @Ada Lovelace 👋🏾\n*Read* https://example.com/a?b=c\n`let x = 1`  ";
         let result = translate(draft, &["Ada Lovelace".into()], |parts| {

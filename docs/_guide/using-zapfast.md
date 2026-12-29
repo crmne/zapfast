@@ -255,16 +255,18 @@ other people see all keep the originals. Only text messages up to 16 KiB
 with at least one letter are eligible. Captions, quoted previews and voice
 messages stay as they are.
 
-On macOS 26 or later, ZapFast uses Apple's Translation framework. When
-you open the language picker, your Mac checks the selected message or
-up to six recent incoming texts in the chat to identify the original
-language. Short messages can be ambiguous. If a pair is unavailable,
+On macOS 26 or later, builds with Apple translation support use Apple's
+Translation framework. When you open the language picker, your Mac
+checks the selected message or up to six recent incoming texts in the
+chat to identify the original language. Short messages can be ambiguous.
+If a pair is unavailable,
 check **System Settings > General >
 Language & Region > Translation Languages** and download both languages
 if available. On macOS 26.4 or later ZapFast prefers Apple Intelligence
 when available.
 
-On Windows, Linux and older Macs, install
+On Windows, Linux, older Macs or Mac builds without Apple translation
+support, install
 [TranslateLocally](https://translatelocally.com/). Download a language pair
 in TranslateLocally, then reopen the translation dialog in ZapFast to see it.
 ZapFast looks for `translateLocally.exe` in the `translateLocally` folder in

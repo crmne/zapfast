@@ -33,8 +33,10 @@ binary it just installed, so the entry works even when `~/.local/bin` is not on
 the session's `PATH`. `install-user.sh` is Linux-only; on macOS and Windows a
 source build has no launcher integration.
 
-On macOS the build uses `xcrun swiftc` from the Xcode command line tools.
-Build with the macOS 26 SDK or newer for Apple's on-device translator.
+For Apple's on-device translator, build with the macOS 26 SDK or newer
+and `xcrun swiftc` from the Xcode command line tools. Builds without
+that toolchain, including the Darwin Nix package, can use a separately
+installed TranslateLocally.
 
 The build needs a C/C++ toolchain, CMake, and Perl (for the bundled
 OpenSSL); `rust-toolchain.toml` pins the Rust version. On Linux it also needs

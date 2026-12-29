@@ -3,6 +3,7 @@
 
 fn main() {
     fastframe_i18n::build::compile_catalogs("assets/i18n");
+    println!("cargo:rustc-check-cfg=cfg(zapfast_apple_translation)");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         apple_translation();
     }
@@ -34,14 +35,22 @@ fn apple_translation() {
         "x86_64" => "x86_64-apple-macosx11.0",
         arch => panic!("unsupported Mac architecture {arch}"),
     };
-    let compiler = Command::new("xcrun")
-        .args(["--find", "swiftc"])
-        .output()
-        .unwrap();
-    assert!(
-        compiler.status.success(),
-        "Xcode command line tools required"
-    );
+    // Sandboxed builds such as Nix on Darwin don't have Xcode. Use the
+    // same optional local provider as other platforms in that case.
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    let compiler = Command::new("xcrun").args(["--find", "swiftc"]).output();
+    let compiler = match compiler {
+        Ok(output) if output.status.success() => output,
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            panic!("looking up swiftc: {error}")
+        }
+        _ => {
+            println!(
+                "cargo:warning=Apple Translation disabled because xcrun could not locate swiftc"
+            );
+            return;
+        }
+    };
     let swift = PathBuf::from(String::from_utf8(compiler.stdout).unwrap().trim());
     let status = Command::new("xcrun")
         .args(["--sdk", "macosx", "swiftc"])
@@ -61,6 +70,7 @@ fn apple_translation() {
         .status()
         .unwrap();
     assert!(status.success(), "building the Apple translation bridge");
+    println!("cargo:rustc-cfg=zapfast_apple_translation");
     let libraries = swift.parent().unwrap().join("../lib/swift/macosx");
     println!("cargo:rustc-link-search=native={}", libraries.display());
     println!("cargo:rustc-link-search=native={}", out.display());

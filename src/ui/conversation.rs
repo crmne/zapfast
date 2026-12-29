@@ -9944,6 +9944,8 @@ fn translation_status(
                 gettext(locale, "Show original")
             };
             let link = theme::link(ui, label, theme::regular(12.0), view.palette.secondary);
+            theme::reveal_focus(&link);
+            let link = focus::message_link(link);
             if link.clicked() {
                 actions.push(Action::ToggleOriginal {
                     chat: message.chat.clone(),
@@ -10066,23 +10068,7 @@ fn content(
             if row.is_none() && !view.translations.is_some_and(|t| t.pending(message)) {
                 return rich_body(ui, view, message, text, width, Some(reserve), span, actions);
             }
-            if let Some(translated) = row.and_then(|row| row.shown()) {
-                ui.scope(|ui| {
-                    ui.set_max_width(width);
-                    ui.add(
-                        crate::bidi::label_widget(
-                            ui,
-                            egui::RichText::new(translated)
-                                .font(theme::regular(BODY_SIZE))
-                                .color(view.palette.text),
-                            egui::TextWrapMode::Wrap,
-                        )
-                        .selectable(true),
-                    );
-                });
-            } else {
-                rich_body(ui, view, message, text, width, None, span, actions);
-            }
+            rich_body(ui, view, message, text, width, None, span, actions);
             translation_status(ui, view, message, row, reserve, actions)
         }
         Content::Image {
@@ -11540,8 +11526,17 @@ fn rich_body(
         link: palette.link,
         mention: palette.accent,
     };
-    let laid = markup::layout(ui, text, &mentions, &style, width);
-    let rtl = crate::bidi::message_rtl(text);
+    // Keep the original as the copy source, even when the displayed galley
+    // and its selection coordinates belong to a translation.
+    let translation = view
+        .translations
+        .and_then(|t| t.row(message))
+        .and_then(|row| row.shown());
+    let laid = match translation {
+        Some(translated) => markup::layout_translation(ui, translated, &style, width),
+        None => markup::layout(ui, text, &mentions, &style, width),
+    };
+    let rtl = crate::bidi::message_rtl(translation.unwrap_or(text));
     let last_row = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
     // Right-aligned text ends at the block's edge. Like official WhatsApp,
     // only a single line keeps the time beside it; otherwise it gets a row.

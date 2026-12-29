@@ -1,15 +1,15 @@
 //! Display-only translations. Each conversation owns both its
 //! results and the receiving end of its work, so nothing can land in another
 //! account, a different chat, or a previous choice of language.
-#[cfg(target_os = "macos")]
+#[cfg(zapfast_apple_translation)]
 mod apple;
 pub(crate) mod draft;
 mod local;
 
 use crate::backend::{Command, Waker};
-use crate::model::{CachedTranslation, ChatTranslation, Content, Message};
+use crate::model::{CachedTranslation, ChatTranslation, Content, MentionRef, Message};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -88,15 +88,15 @@ impl Target {
         if let Some(exe) = &self.executable {
             return local::translate(exe, &self.id, texts);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(zapfast_apple_translation)]
         return apple::translate(self.from.as_deref(), &self.id, texts);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(zapfast_apple_translation))]
         None
     }
 }
 
 fn targets() -> Option<Vec<Target>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(zapfast_apple_translation)]
     if let Some(targets) = apple::targets().filter(|languages| !languages.is_empty()) {
         return Some(targets);
     }
@@ -304,9 +304,9 @@ impl Detection {
             let text = sample().collect::<Vec<_>>().join("\n");
             self.pending = (!text.is_empty()).then(|| {
                 run(waker, move || {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(zapfast_apple_translation)]
                     return apple::detect(&text);
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(not(zapfast_apple_translation))]
                     None
                 })
             });
@@ -342,12 +342,26 @@ pub(crate) struct Input {
 struct Source {
     id: String,
     body: String,
+    /// Both the token's identity and the name the translator saw can change.
+    mentions: Vec<(MentionRef, String)>,
     key: [u8; 32],
 }
 
 impl Source {
     fn matches(&self, message: &Message) -> bool {
-        self.id == message.id && body(message) == Some(self.body.as_str())
+        self.id == message.id
+            && body(message) == Some(self.body.as_str())
+            && self
+                .mentions
+                .iter()
+                .map(|(mention, _)| mention)
+                .eq(&message.mentions)
+    }
+
+    fn names_match(&self, name: &dyn Fn(&str) -> String) -> bool {
+        self.mentions
+            .iter()
+            .all(|(mention, seen)| name(&mention.id) == *seen)
     }
 }
 
@@ -406,6 +420,8 @@ pub(crate) struct Translations {
     /// snapshot from before that change must not restore the old choice.
     pub initialized: bool,
     rows: VecDeque<Row>,
+    /// A reader's choice survives row eviction for the same input and target.
+    originals: HashMap<String, [u8; 32]>,
     lookup: Option<Lookup>,
     batch: Option<Batch>,
 }
@@ -443,10 +459,16 @@ impl Translations {
     pub fn toggle(&mut self, id: &str) {
         if let Some(row) = self.rows.iter_mut().find(|row| row.source.id == id) {
             row.original = !row.original;
+            if row.original {
+                self.originals.insert(id.to_owned(), row.source.key);
+            } else {
+                self.originals.remove(id);
+            }
         }
     }
 
     pub fn forget(&mut self, id: &str) {
+        self.originals.remove(id);
         self.rows.retain(|row| row.source.id != id);
     }
 
@@ -462,14 +484,15 @@ impl Translations {
         &self,
         message: &Message,
         once: Option<&Target>,
-        plain: impl FnOnce() -> String,
+        mentions: impl FnOnce() -> Vec<crate::markup::Mention>,
     ) -> Option<Input> {
         if once.is_none() && !self.needs(message) {
             return None;
         }
         let target = once.or(self.automatic.as_ref())?;
         let body = body(message)?;
-        let plain = plain();
+        let mentions = mentions();
+        let plain = crate::markup::plain(body, &mentions);
         // Include both the original and the text the translator sees, so a
         // change to a resolved mention also misses the cache. Bump the version
         // if the input format changes.
@@ -477,6 +500,12 @@ impl Translations {
         let source = Source {
             id: message.id.clone(),
             body: body.to_owned(),
+            mentions: message
+                .mentions
+                .iter()
+                .cloned()
+                .zip(mentions.into_iter().map(|m| m.name))
+                .collect(),
             key: Sha256::digest(bytes).into(),
         };
         Some(Input { source, plain })
@@ -498,7 +527,11 @@ impl Translations {
         let keys = inputs
             .iter()
             .map(|input| {
-                self.forget(&input.source.id);
+                // Automatic lookups only request missing rows. An explicit
+                // Translate action replaces any previous display choice.
+                if manual {
+                    self.forget(&input.source.id);
+                }
                 (input.source.id.clone(), input.source.key)
             })
             .collect();
@@ -525,7 +558,12 @@ impl Translations {
         }
     }
 
-    fn finish_lookup(&mut self, messages: &[Message], waker: &Waker) {
+    fn finish_lookup(
+        &mut self,
+        messages: &[Message],
+        waker: &Waker,
+        name: &dyn Fn(&str) -> String,
+    ) {
         let Some(hits) = self.lookup.as_mut().and_then(|lookup| lookup.hits.take()) else {
             return;
         };
@@ -541,7 +579,7 @@ impl Translations {
         let mut sources = Vec::new();
         let mut texts = Vec::new();
         for Input { source, plain } in inputs {
-            if !messages.iter().any(|m| source.matches(m)) {
+            if !source.names_match(name) || !messages.iter().any(|m| source.matches(m)) {
                 continue;
             }
             if let Some((_, text)) = hits.iter().find(|(id, _)| *id == source.id) {
@@ -570,16 +608,25 @@ impl Translations {
         if self.rows.len() == MAX_RESULTS {
             self.rows.pop_front();
         }
+        let original = self.originals.get(&source.id) == Some(&source.key);
         self.rows.push_back(Row {
             source,
             outcome,
-            original: false,
+            original,
             manual,
         });
     }
 
-    pub fn poll(&mut self, messages: &[Message], waker: &Waker) -> Vec<CachedTranslation> {
-        self.finish_lookup(messages, waker);
+    pub fn poll(
+        &mut self,
+        messages: &[Message],
+        waker: &Waker,
+        name: &dyn Fn(&str) -> String,
+    ) -> Vec<CachedTranslation> {
+        // A contact can be renamed without a message update. Check only
+        // resolved names, never reparse or hash the message on each frame.
+        self.rows.retain(|row| row.source.names_match(name));
+        self.finish_lookup(messages, waker, name);
         let mut cache = Vec::new();
         let Some(batch) = &self.batch else {
             return cache;
@@ -596,7 +643,8 @@ impl Translations {
         for source in batch.sources {
             let outcome = results.next().unwrap_or(Outcome::Failed);
             // An edit, expiry or deletion while the job was running wins.
-            if !messages.iter().any(|message| source.matches(message)) {
+            if !source.names_match(name) || !messages.iter().any(|message| source.matches(message))
+            {
                 continue;
             }
             let outcome = match outcome {
@@ -661,6 +709,7 @@ impl Translations {
             source: Source {
                 id: message.id.clone(),
                 body: body(message).unwrap().to_owned(),
+                mentions: Vec::new(),
                 key: [0; 32],
             },
             outcome: if text.is_empty() {
@@ -750,25 +799,38 @@ mod tests {
         crate::demo::message("sample", id, false, 1, Content::text(body))
     }
 
+    fn mentioned(text: &str) -> Message {
+        let mut m = message("a", text);
+        m.mentions.push(MentionRef {
+            user: "12345".into(),
+            id: "first".into(),
+        });
+        m
+    }
+
+    fn names(m: &Message, name: &str) -> Vec<crate::markup::Mention> {
+        m.mentions
+            .iter()
+            .map(|mention| crate::markup::Mention {
+                user: mention.user.clone(),
+                name: name.into(),
+            })
+            .collect()
+    }
+
     fn queued(messages: &[Message]) -> (Translations, mpsc::Sender<Option<Vec<Outcome>>>) {
         let (send, results) = mpsc::channel();
+        let mut state = Translations::default();
+        state.set_target(sample_targets().into_iter().next());
         let sources = messages
             .iter()
-            .map(|message| Source {
-                id: message.id.clone(),
-                body: body(message).unwrap().to_owned(),
-                key: [0; 32],
-            })
+            .map(|m| state.input(m, None, || names(m, "Ada")).unwrap().source)
             .collect();
-        let state = Translations {
-            automatic: sample_targets().into_iter().next(),
-            batch: Some(Batch {
-                sources,
-                manual: false,
-                results,
-            }),
-            ..Default::default()
-        };
+        state.batch = Some(Batch {
+            sources,
+            manual: false,
+            results,
+        });
         (state, send)
     }
 
@@ -777,24 +839,97 @@ mod tests {
         let state = Translations::default();
         let languages = sample_targets();
         let pt = languages.iter().find(|t| t.id == "pt-PT").unwrap();
-        let key = |target: &Target, original: &str, plain: &str| {
+        let key = |target: &Target, original: &str, name: &str| {
+            let m = mentioned(original);
             state
-                .input(&message("id", original), Some(target), || plain.into())
+                .input(&m, Some(target), || names(&m, name))
                 .unwrap()
                 .source
                 .key
         };
-        let saved = key(pt, "Hi @123", "Hi Ada");
-        assert_eq!(saved, key(pt, "Hi @123", "Hi Ada"));
-        assert_ne!(saved, key(pt, "Hi @123", "Hi Grace"));
-        assert_ne!(saved, key(pt, "*Hi* @123", "Hi Ada"));
-        assert_ne!(saved, key(&languages[4], "Hi @123", "Hi Ada"));
+        let saved = key(pt, "Hi @12345", "Ada");
+        assert_eq!(saved, key(pt, "Hi @12345", "Ada"));
+        assert_ne!(saved, key(pt, "Hi @12345", "Grace"));
+        assert_ne!(saved, key(pt, "*Hi* @12345", "Ada"));
+        assert_ne!(saved, key(&languages[4], "Hi @12345", "Ada"));
         let mut fixed = pt.clone();
         fixed.from = Some("en".into());
-        assert_ne!(saved, key(&fixed, "Hi @123", "Hi Ada"));
+        assert_ne!(saved, key(&fixed, "Hi @12345", "Ada"));
         let mut local = pt.clone();
         local.executable = Some("translateLocally".into());
-        assert_ne!(saved, key(&local, "Hi @123", "Hi Ada"));
+        assert_ne!(saved, key(&local, "Hi @12345", "Ada"));
+    }
+
+    fn cache_hit(state: &mut Translations, m: &Message) {
+        let input = state.input(m, None, || names(m, "Ada")).unwrap();
+        let Some(Command::LoadTranslations { request, .. }) =
+            state.start("sample", vec![input], None)
+        else {
+            panic!("no cache lookup")
+        };
+        state.cached(request, vec![(m.id.clone(), Some("Hello".into()))]);
+    }
+
+    #[test]
+    fn translation_rechecks_mention_identity_and_names_in_flight_and_on_screen() {
+        let waker = Waker::default();
+        let mut m = mentioned("Bonjour @12345");
+        let mut state = Translations::default();
+        state.set_target(sample_targets().into_iter().next());
+        let poll = |state: &mut Translations, m: &Message, name: &str| {
+            state.poll(std::slice::from_ref(m), &waker, &|_| name.into())
+        };
+        cache_hit(&mut state, &m);
+        poll(&mut state, &m, "Grace");
+        assert!(state.needs(&m));
+        cache_hit(&mut state, &m);
+        poll(&mut state, &m, "Ada");
+        assert!(state.row(&m).is_some());
+        poll(&mut state, &m, "Grace");
+        assert!(state.needs(&m));
+
+        for name in ["Grace", "Ada"] {
+            let (mut state, send) = queued(std::slice::from_ref(&m));
+            if name == "Ada" {
+                m.mentions[0].id = "second".into();
+            }
+            assert!(
+                send.send(Some(vec![Outcome::Translated {
+                    text: "Hello @Ada".into()
+                }]))
+                .is_ok()
+            );
+            assert!(poll(&mut state, &m, name).is_empty());
+            assert!(state.needs(&m));
+        }
+    }
+
+    #[test]
+    fn translation_original_choice_survives_eviction_until_an_edit_or_language_change() {
+        let mut state = Translations::default();
+        state.set_target(sample_targets().into_iter().next());
+        let m = message("first", "Bonjour");
+        let load = |state: &mut Translations, msg: &Message| {
+            cache_hit(state, msg);
+            state.poll(std::slice::from_ref(msg), &Waker::default(), &str::to_owned);
+        };
+        load(&mut state, &m);
+        state.toggle(&m.id);
+        for id in 0..MAX_RESULTS {
+            load(&mut state, &message(&id.to_string(), "Salut"));
+        }
+        assert!(state.row(&m).is_none());
+        load(&mut state, &m);
+        assert!(state.row(&m).unwrap().original);
+        state.toggle(&m.id);
+        assert!(state.originals.is_empty());
+        state.toggle(&m.id);
+        state.forget(&m.id);
+        load(&mut state, &m);
+        assert!(!state.row(&m).unwrap().original);
+        state.toggle(&m.id);
+        state.set_target(sample_targets().pop());
+        assert!(state.originals.is_empty());
     }
 
     #[test]
@@ -810,7 +945,7 @@ mod tests {
         let lookup = |state: &mut Translations| {
             let inputs = messages
                 .iter()
-                .filter_map(|m| state.input(m, None, || "Bonjour".into()))
+                .filter_map(|m| state.input(m, None, Vec::new))
                 .collect();
             let Some(Command::LoadTranslations { request, .. }) =
                 state.start("sample", inputs, None)
@@ -823,14 +958,14 @@ mod tests {
         state.set_target(state.automatic.clone());
         let current = lookup(&mut state);
         state.cached(old, vec![("0".into(), Some("Stale".into()))]);
-        state.finish_lookup(&messages, &Waker::default());
+        state.finish_lookup(&messages, &Waker::default(), &str::to_owned);
         assert!(state.row(&messages[0]).is_none());
         let last = messages.last().unwrap();
         state.cached(
             current,
             vec![("0".into(), None), (last.id.clone(), Some("Hello".into()))],
         );
-        state.finish_lookup(&messages, &Waker::default());
+        state.finish_lookup(&messages, &Waker::default(), &str::to_owned);
         assert!(state.row(&messages[0]).unwrap().silent());
         assert_eq!(state.row(last).unwrap().shown(), Some("Hello"));
         let batch = state.batch.as_ref().unwrap();
@@ -880,7 +1015,7 @@ mod tests {
         ))
         .ok()
         .unwrap();
-        let cached = state.poll(&messages, &Waker::default());
+        let cached = state.poll(&messages, &Waker::default(), &str::to_owned);
         assert_eq!(cached.len(), 1);
         assert_eq!(cached[0].id, "c");
         assert!(state.needs(&messages[0]));
@@ -915,7 +1050,11 @@ mod tests {
             send.send(Some(vec![Outcome::Translated { text: "Hi".into() }]))
                 .is_ok()
         );
-        assert!(state.poll(&messages, &Waker::default()).is_empty());
+        assert!(
+            state
+                .poll(&messages, &Waker::default(), &str::to_owned)
+                .is_empty()
+        );
         for message in &messages {
             assert!(matches!(
                 state.row(message).unwrap().outcome,

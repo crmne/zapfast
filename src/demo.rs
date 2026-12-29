@@ -23784,6 +23784,73 @@ mod tests {
     }
 
     #[test]
+    fn translation_selection_copies_originals_and_transcript_headers() {
+        use egui::{Event, Modifiers, PointerButton, Rect};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("translation"));
+        render(&mut app, &ctx);
+        let body = |id| {
+            let key = crate::ui::conversation::bubble_id(SAMPLES[0].id, id).with("body");
+            ctx.data(|data| data.get_temp::<Rect>(key)).unwrap()
+        };
+        let first = body("train");
+        let copy_to = |app: &mut App, last: Rect| {
+            let from = first.left_center() + egui::vec2(1.0, 0.0);
+            let to = last.right_center() - egui::vec2(1.0, 0.0);
+            let press = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            render_events(
+                app,
+                &ctx,
+                vec![Event::PointerMoved(from), press(from, true)],
+            );
+            render_events(app, &ctx, vec![Event::PointerMoved(to)]);
+            render_events(app, &ctx, vec![press(to, false)]);
+            copied_text(app, &ctx, Event::Copy)
+        };
+        let original = "O comboio já está a chegar à estação.";
+        assert_eq!(copy_to(&mut app, first), [original]);
+        let transcript = copy_to(&mut app, body("table"));
+        assert_eq!(transcript.len(), 1);
+        assert_eq!(transcript[0].matches("] ").count(), 3);
+        assert!(transcript[0].contains(original));
+        assert!(transcript[0].ends_with("Podemos sentar-nos lá fora?"));
+    }
+
+    #[test]
+    fn translation_toggles_are_keyboard_accessible() {
+        use crate::ui::focus::{Stop, control};
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("translation"));
+        render(&mut app, &ctx);
+        let emoji = control(&ctx, Stop::Emoji).unwrap();
+        ctx.memory_mut(|m| m.request_focus(emoji));
+        press_key(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+        let link = control(&ctx, Stop::MessageLink(0)).unwrap();
+        assert!(ctx.memory(|m| m.has_focus(link)));
+        let original = |app: &App| {
+            let chat = &app.conversations[SAMPLES[0].id];
+            chat.translations.row(&chat.messages[0]).unwrap().original
+        };
+        press_key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+        assert!(original(&app));
+        press_key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+        assert!(!original(&app));
+        press_key(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+        let next = control(&ctx, Stop::MessageLink(1)).unwrap();
+        assert!(ctx.memory(|m| m.has_focus(next)));
+    }
+
+    #[test]
     fn translation_controls_stay_in_the_menus_and_message_bubbles() {
         use egui::accesskit::Role;
         let mut app = app();
