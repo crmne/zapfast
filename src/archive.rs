@@ -3842,31 +3842,23 @@ impl Archive {
         let rank = status_rank(status);
         let sent = status_rank(Delivery::Sent);
         let mut statement = self.connection.prepare(
-            "SELECT id FROM messages
-             WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2
-               AND ((status >= ?4 AND status < ?3) OR status = ?5)",
+            "SELECT id FROM messages WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2 AND status >= ?4 AND status < ?3",
         )?;
         let ids: Vec<String> = statement
-            .query_map(
-                params![chat, up_to, rank, sent, UNCERTAIN_FAILURE_RANK],
-                |row| row.get(0),
-            )?
+            .query_map(params![chat, up_to, rank, sent], |row| row.get(0))?
             .collect::<Result<_>>()?;
         if let Some(column) = stamp_column(status) {
             self.connection.execute(
                 &format!(
                     "UPDATE messages SET status = ?3, {column} = COALESCE({column}, ?4)
-                     WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2
-                       AND ((status >= ?5 AND status < ?3) OR status = ?6)"
+                     WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2 AND status >= ?5 AND status < ?3"
                 ),
-                params![chat, up_to, rank, at, sent, UNCERTAIN_FAILURE_RANK],
+                params![chat, up_to, rank, at, sent],
             )?;
         } else {
             self.connection.execute(
-                "UPDATE messages SET status = ?3
-                 WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2
-                   AND ((status >= ?4 AND status < ?3) OR status = ?5)",
-                params![chat, up_to, rank, sent, UNCERTAIN_FAILURE_RANK],
+                "UPDATE messages SET status = ?3 WHERE chat = ?1 AND from_me = 1 AND timestamp <= ?2 AND status >= ?4 AND status < ?3",
+                params![chat, up_to, rank, sent],
             )?;
         }
         Ok(ids)
@@ -7227,6 +7219,7 @@ pub(crate) mod tests {
         let chat = "1@s.whatsapp.net";
         archive.ensure_chat(chat, "A").expect("chat");
         for (id, timestamp, status) in [
+            ("uncertain-earlier", 50, Delivery::Pending),
             ("uncertain-receipt", 100, Delivery::Pending),
             ("uncertain-history", 200, Delivery::Pending),
             ("confirmed-failure", 300, Delivery::Failed),
@@ -7235,16 +7228,17 @@ pub(crate) mod tests {
             row.status = status;
             archive.insert_message(&row, None).expect("insert");
         }
-        assert!(
-            archive
-                .set_status_uncertain_failure(chat, "uncertain-receipt")
-                .expect("uncertain")
-        );
-        assert!(
-            archive
-                .set_status_uncertain_failure(chat, "uncertain-history")
-                .expect("uncertain")
-        );
+        for id in [
+            "uncertain-earlier",
+            "uncertain-receipt",
+            "uncertain-history",
+        ] {
+            assert!(
+                archive
+                    .set_status_uncertain_failure(chat, id)
+                    .expect("uncertain")
+            );
+        }
         assert_eq!(
             archive
                 .message(chat, "uncertain-receipt")
@@ -7252,6 +7246,13 @@ pub(crate) mod tests {
                 .unwrap()
                 .status,
             Delivery::Failed
+        );
+        assert!(
+            archive
+                .advance_statuses(chat, 400, Delivery::Read, 350)
+                .expect("advance")
+                .is_empty(),
+            "a later message's read receipt must not advance uncertain album rows"
         );
         assert!(
             archive
