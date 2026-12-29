@@ -13734,7 +13734,7 @@ fn audio_controls(
             ui.set_width(224.0);
             ui.spacing_mut().item_spacing.y = 5.0;
             ui.vertical(|ui| {
-                let label = ui.label(crate::bidi::atom(&*gettext(locale, "Volume")));
+                let label = crate::bidi::label(ui, gettext(locale, "Volume"));
                 ui.spacing_mut().slider_width = 154.0;
                 ui.add(
                     egui::Slider::new(&mut controls.db, Enhancements::MUTE..=Enhancements::MAX)
