@@ -425,6 +425,22 @@ fn wake_all(wakers: &mut Vec<Weak<dyn Fn() + Send + Sync>>) {
     });
 }
 
+/// A connected sink on an in-memory mixer, so tests can play without a device.
+#[cfg(test)]
+pub(crate) fn synthetic_output() -> (Output, rodio::Player) {
+    let (mut mix, slot) = Mix::new(None);
+    mix.configure(48_000, 2);
+    let mixer = slot.take().expect("configuring makes a mixer");
+    let sink = rodio::Player::connect_new(&mixer);
+    let output = Output {
+        mixer,
+        generation: 0,
+        current: Arc::new(AtomicU64::new(0)),
+        _wake: None,
+    };
+    (output, sink)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

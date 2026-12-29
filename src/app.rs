@@ -11082,6 +11082,7 @@ impl App {
                 self.voice_wanted = None;
                 self.cancel_sticker_sound();
                 let keep_place = !self.is_sticker_sound(&chat, &message);
+                let previous_speed = self.player.speed();
                 let speed = self.clip_speed_for(&chat, &message);
                 self.player.set_speed(speed);
                 match self
@@ -11095,7 +11096,10 @@ impl App {
                             self.tell_played(&chat, message);
                         }
                     }
-                    Err(error) => self.toast_error(error),
+                    Err(error) => {
+                        self.player.set_speed(previous_speed);
+                        self.toast_error(error);
+                    }
                 }
             }
             Action::ToggleVoice => {
@@ -14140,10 +14144,12 @@ impl App {
         self.hold_recording_playback();
         self.voice_wanted = None;
         self.cancel_sticker_sound();
+        let previous_speed = self.player.speed();
         let speed = self.clip_speed_for(&chat, &message);
         self.player.set_speed(speed);
         let keep_place = !self.is_sticker_sound(&chat, &message);
         if let Err(error) = self.player.toggle_in(&chat, &message, &path, keep_place) {
+            self.player.set_speed(previous_speed);
             self.toast_error(error);
             return;
         }
@@ -14175,16 +14181,27 @@ impl App {
             return;
         }
         let Some(path) = row.content.media().and_then(|media| media.path.clone()) else {
+            if self.open_chat.as_deref() == Some(chat) {
+                self.voice_wanted = Some((chat.to_owned(), message.to_owned(), Instant::now()));
+            }
+            self.actions.push(Action::Download {
+                manual: true,
+                card: None,
+                chat: chat.to_owned(),
+                message: message.to_owned(),
+            });
             return;
         };
         self.video.stop();
         self.hold_recording_playback();
         self.voice_wanted = None;
         self.cancel_sticker_sound();
+        let previous_speed = self.player.speed();
         let speed = self.clip_speed_for(chat, message);
         self.player.set_speed(speed);
         let keep_place = !self.is_sticker_sound(chat, message);
         if let Err(error) = self.player.toggle_in(chat, message, &path, keep_place) {
+            self.player.set_speed(previous_speed);
             self.toast_error(error);
             return;
         }
@@ -14308,7 +14325,8 @@ impl App {
     }
 
     fn tell_played(&mut self, chat: &str, message: String) {
-        if self.played_told.contains(&message) {
+        let key = (chat.to_owned(), message.clone());
+        if self.played_told.contains(&key) {
             return;
         }
         let Some(row) = self
@@ -14323,7 +14341,7 @@ impl App {
             return;
         }
         let sender = row.sender.clone();
-        self.played_told.insert(message.clone());
+        self.played_told.insert(key);
         self.backend.send(Command::MarkPlayed {
             chat: chat.to_owned(),
             message,
@@ -14402,7 +14420,9 @@ impl App {
             .find(|message| {
                 !message.from_me
                     && message.status != Delivery::Played
-                    && !self.played_told.contains(&message.id)
+                    && !self
+                        .played_told
+                        .contains(&(chat.to_owned(), message.id.clone()))
             })
             .map(|message| message.id.clone())
     }
@@ -27228,7 +27248,7 @@ mod tests {
             ],
             false,
         );
-        app.played_told.insert("first".into());
+        app.played_told.insert((chat.into(), "first".into()));
         app.voice_chat = Some(chat.into());
 
         app.continue_voice("first");
@@ -27287,7 +27307,7 @@ mod tests {
             ],
             false,
         );
-        app.played_told.insert("played".into());
+        app.played_told.insert((chat.into(), "played".into()));
 
         assert_eq!(
             app.next_voice_after(chat, "played").as_deref(),
@@ -27820,6 +27840,61 @@ mod tests {
             crate::audio::State::Idle
         );
         assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    #[test]
+    fn playing_a_saved_clip_without_a_cached_file_downloads_it() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let ctx = egui::Context::default();
+        app.open_chat = Some(bob.into());
+        if let Some(Content::Audio { media, .. }) = app
+            .conversations
+            .get_mut(ada)
+            .unwrap()
+            .message_mut("first")
+            .map(|row| &mut row.content)
+        {
+            media.path = None;
+        }
+        app.player.hold_paused_in(ada, "first");
+        app.player
+            .toggle_in(bob, "second", Path::new("missing-second.ogg"), true)
+            .expect("saves the first clip's place");
+        app.player.stop_active();
+        app.actions.clear();
+        app.apply(Action::ToggleVoice, &ctx);
+        assert!(app.actions.iter().any(|action| matches!(
+            action,
+            Action::Download {
+                manual: true,
+                chat,
+                message,
+                ..
+            } if chat == ada && message == "first"
+        )));
+        assert_eq!(
+            app.player.status_for(ada, "first").state,
+            crate::audio::State::Paused
+        );
+    }
+
+    #[test]
+    fn played_receipts_are_kept_per_chat() {
+        let (mut app, ada, bob) = two_voice_chats();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.tell_played(ada, "shared".into());
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::MarkPlayed { ref chat, ref message, .. })
+                if chat == ada && message == "shared"
+        ));
+        app.tell_played(bob, "shared".into());
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::MarkPlayed { ref chat, ref message, .. })
+                if chat == bob && message == "shared"
+        ));
     }
 
     #[test]

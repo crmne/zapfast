@@ -739,7 +739,13 @@ impl Player {
         let Some(previous) = self.previous_in_decoding(chat, message) else {
             return Ok(());
         };
-        let old_target = self.held.take();
+        let from_loaded = self
+            .loaded
+            .as_ref()
+            .and_then(|loaded| loaded.pending_previous.as_ref())
+            .is_some_and(|previous| previous.chat == chat && previous.message == message);
+        let captured_target = from_loaded.then(|| self.capture_loaded()).flatten();
+        let old_target = captured_target.or_else(|| self.held.take());
         self.held = Some(previous);
         self.load_clip(
             chat,
@@ -1198,8 +1204,16 @@ impl Player {
         loaded.base =
             Duration::from_secs_f64(fraction.clamp(0.0, 1.0) as f64 * total.as_secs_f64());
         loaded.paused = false;
-        if let Some(previous) = loaded.pending_previous.take() {
+        let pending = loaded.pending_previous.take();
+        let (clip_chat, clip_message) = (loaded.chat.clone(), loaded.message.clone());
+        if let Some(previous) = pending {
             self.held = Some(previous);
+        } else if self
+            .held
+            .as_ref()
+            .is_some_and(|held| held.chat == clip_chat && held.message == clip_message)
+        {
+            self.held = None;
         }
         Ok(())
     }
@@ -3252,7 +3266,8 @@ mod tests {
                 .map(|previous| previous.message.as_str()),
             Some("b")
         );
-        player.restart(0.25).expect("retry opens the output");
+        player.output = Some(output::synthetic_output());
+        player.restart(0.25).expect("retry starts the clip");
         let kept = player.status_for("chat-two", "b");
         assert_eq!(kept.state, State::Paused);
         assert_eq!(kept.position, Duration::from_secs(2));
@@ -3262,6 +3277,70 @@ mod tests {
                 .as_ref()
                 .is_some_and(|loaded| loaded.pending_previous.is_none())
         );
+    }
+
+    #[test]
+    fn promoting_from_a_loaded_previous_keeps_the_loaded_target() {
+        let mut player = Player::new(Waker::default());
+        let samples = Arc::new(vec![0.0; 48_000 * 4]);
+        player.loaded = Some(Loaded {
+            chat: "chat-one".into(),
+            message: "a".into(),
+            buffer: Arc::clone(&samples),
+            samples,
+            factor: 1.0,
+            base: Duration::from_secs(1),
+            paused: true,
+            keep_place: true,
+            pending_previous: Some(Held {
+                chat: "chat-two".into(),
+                message: "b".into(),
+                position: Duration::from_secs(2),
+                total: Duration::from_secs(4),
+                bar_hidden: false,
+            }),
+        });
+        player
+            .toggle_in("chat-two", "b", Path::new("missing-b.ogg"), true)
+            .expect("starts resuming b");
+        let previous = player
+            .decoding
+            .as_ref()
+            .and_then(|decoding| decoding.resume.as_ref())
+            .and_then(|resume| resume.previous.as_ref())
+            .expect("the loaded target is kept");
+        assert_eq!(previous.chat, "chat-one");
+        assert_eq!(previous.message, "a");
+        assert_eq!(previous.position, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_restart_clears_the_loaded_clips_stale_held_place() {
+        let mut player = Player::new(Waker::default());
+        let samples = Arc::new(vec![0.0; 48_000 * 4]);
+        player.held = Some(Held {
+            chat: "chat-one".into(),
+            message: "a".into(),
+            position: Duration::from_secs(1),
+            total: Duration::from_secs(4),
+            bar_hidden: false,
+        });
+        player.loaded = Some(Loaded {
+            chat: "chat-one".into(),
+            message: "a".into(),
+            buffer: Arc::clone(&samples),
+            samples,
+            factor: 1.0,
+            base: Duration::from_secs(1),
+            paused: true,
+            keep_place: true,
+            pending_previous: None,
+        });
+        player.output = Some(output::synthetic_output());
+        player.restart(0.0).expect("starts the clip");
+        assert!(player.held.is_none());
+        assert_eq!(player.paused_previous(), None);
+        assert_eq!(player.status_for("chat-one", "a").state, State::Playing);
     }
 
     #[test]
