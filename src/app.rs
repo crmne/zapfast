@@ -24,6 +24,9 @@ use crate::settings::{AccountRoster, NotificationSound, Settings, ThemeChoice};
 use crate::single_instance::{ControlCommand, Guard};
 use crate::theme::{self, Palette};
 
+static PENDING_CUSTOM_FONT: std::sync::OnceLock<std::sync::Mutex<Option<(String, Vec<u8>)>>> =
+    std::sync::OnceLock::new();
+
 /// The notice a failed attachment download shows, in the chat bubble and in
 /// the viewer alike: an expired file has a name of its own.
 fn download_notice(locale: crate::i18n::Locale, error: String) -> String {
@@ -9539,6 +9542,17 @@ impl App {
     }
 
     fn apply_actions(&mut self, ctx: &egui::Context) {
+        if let Some((filename, bytes)) = PENDING_CUSTOM_FONT
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            self.settings.custom_font = Some(filename.clone());
+            self.mark_settings_dirty();
+            crate::theme::set_custom_font(ctx, &filename, bytes);
+            ctx.request_repaint();
+        }
         let deferred = std::mem::take(&mut self.deferred_account_actions);
         for (id, action) in deferred {
             let Some(index) = self.accounts.iter().position(|account| account.id == id) else {
@@ -12370,17 +12384,21 @@ impl App {
                 }
             }
             Action::PickCustomFont => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Font files", &["ttf", "otf"])
-                    .pick_file()
-                    && let Some((filename, bytes)) =
-                        crate::theme::import_custom_font(&self.dirs.config, &path)
-                {
-                    self.settings.custom_font = Some(filename.clone());
-                    self.mark_settings_dirty();
-                    crate::theme::set_custom_font(ctx, &filename, bytes);
-                    ctx.request_repaint();
-                }
+                let config_dir = self.dirs.config.clone();
+                let ctx_clone = ctx.clone();
+                std::thread::spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Font files", &["ttf", "otf"])
+                        .pick_file()
+                        && let Some(picked) = crate::theme::import_custom_font(&config_dir, &path)
+                        && let Ok(mut slot) = PENDING_CUSTOM_FONT
+                            .get_or_init(|| std::sync::Mutex::new(None))
+                            .lock()
+                    {
+                        *slot = Some(picked);
+                        ctx_clone.request_repaint();
+                    }
+                });
             }
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {
