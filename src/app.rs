@@ -19085,6 +19085,96 @@ mod tests {
     }
 
     #[test]
+    fn sticker_video_preview_events_only_apply_to_the_matching_source() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        app.dialog = Some(Dialog::StickerMaker);
+        app.sticker_pick_generation = 7;
+        let source_a = PathBuf::from("a.mp4");
+        let source_b = PathBuf::from("b.mp4");
+        app.sticker_draft = Some(crate::model::StickerDraft {
+            source: source_b.clone(),
+            preview: PathBuf::from("old-preview.png"),
+            kind: crate::model::StickerSourceKind::Video,
+            width: 100,
+            height: 100,
+            duration_secs: Some(10.0),
+            trim_start: 2.0,
+            preview_start: 0.0,
+            trim_duration: 4.0,
+            audio_duration: 4.0,
+            use_full_video: false,
+            no_loop: false,
+            has_audio: true,
+            include_audio: false,
+            transparent: false,
+            crop: crate::model::StickerCrop::centered(100, 100),
+            keep_transparent: false,
+            emojis: String::new(),
+            converting: false,
+            create_generation: 0,
+            error: Some("old error".into()),
+            created: None,
+        });
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewReady {
+                generation: 7,
+                source: source_a.clone(),
+                start: 2.0,
+                path: PathBuf::from("a-frame.png"),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.source, source_b);
+        assert_eq!(draft.preview, PathBuf::from("old-preview.png"));
+        assert_eq!(draft.preview_start, 0.0);
+        assert_eq!(draft.error.as_deref(), Some("old error"));
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewFailed {
+                generation: 7,
+                source: source_a,
+                start: 2.0,
+                error: "boom".into(),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.preview, PathBuf::from("old-preview.png"));
+        assert_eq!(draft.preview_start, 0.0);
+        assert_eq!(draft.error.as_deref(), Some("old error"));
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewFailed {
+                generation: 7,
+                source: source_b.clone(),
+                start: 2.0,
+                error: "render failed".into(),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.error.as_deref(), Some("render failed"));
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewReady {
+                generation: 7,
+                source: source_b,
+                start: 2.0,
+                path: PathBuf::from("b-frame.png"),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.preview, PathBuf::from("b-frame.png"));
+        assert_eq!(draft.preview_start, 2.0);
+        assert_eq!(draft.error, None);
+    }
+
+    #[test]
     fn cancelling_a_completed_sticker_discards_it_but_save_close_keeps_it_for_retry() {
         let mut app = app();
         let (backend, _commands) = Backend::recording();
