@@ -779,7 +779,7 @@ msgstr "Nenhum grupo"
 
 #: src/ui/chats.rs:1346
 msgid "Choose All to see every chat."
-msgstr "Escolha Tudo para ver todas as conversas."
+msgstr "Escolha Todas para ver todas as conversas."
 
 #: src/ui/chats.rs:1350
 msgid "Loading your chats"
