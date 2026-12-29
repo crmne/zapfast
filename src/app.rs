@@ -764,6 +764,9 @@ pub struct App {
     pub reply_to: Option<crate::model::ReplyTarget>,
     /// Additional reply quotes preserved when two drafts merge.
     pub(crate) extra_quotes: Vec<crate::model::ReplyTarget>,
+    /// Reply quote promoted automatically after sending another quote, so a
+    /// refusal can put the failed quote back without replacing an explicit pick.
+    promoted_reply: Option<(ChatId, crate::model::ReplyTarget)>,
     /// Outgoing message being edited.
     pub editing: Option<String>,
     /// What the composer held, set aside while it holds the message being
@@ -2129,6 +2132,7 @@ impl App {
             mention_selected: 0,
             reply_to: None,
             extra_quotes: Vec::new(),
+            promoted_reply: None,
             editing: None,
             edit_draft: None,
             composing: false,
@@ -2488,6 +2492,7 @@ impl App {
         self.editing = Some(id);
         self.composer_tools_open = false;
         self.reply_to = None;
+        self.promoted_reply = None;
         self.composer = text;
         self.composer_mentions.clear();
         self.emoji_start = None;
@@ -2525,6 +2530,7 @@ impl App {
         self.composer = draft.text;
         self.composer_mentions = draft.mentions;
         self.reply_to = draft.reply;
+        self.promoted_reply = None;
         self.emoji_start = None;
         self.mention_start = None;
         true
@@ -2567,6 +2573,7 @@ impl App {
         self.forget_unstaged_pictures();
         self.reply_to = None;
         self.extra_quotes.clear();
+        self.promoted_reply = None;
         self.extra_recordings.clear();
         self.editing = None;
         self.camera = None;
@@ -2587,6 +2594,7 @@ impl App {
             self.pending_view_once = attachments.view_once;
             self.reply_to = attachments.quoting;
             self.extra_quotes = attachments.extra_quotes;
+            self.promoted_reply = None;
             self.recording = attachments.recording;
             self.extra_recordings = attachments.extra_recordings;
         } else {
@@ -2594,6 +2602,7 @@ impl App {
             self.composer_mentions.clear();
             self.pending_view_once = false;
             self.extra_quotes.clear();
+            self.promoted_reply = None;
             self.recording = None;
             self.extra_recordings.clear();
         }
@@ -2713,6 +2722,7 @@ impl App {
         self.sweep = None;
         self.reply_to = None;
         self.extra_quotes.clear();
+        self.promoted_reply = None;
         self.extra_recordings.clear();
         self.editing = None;
         self.reaction_target = None;
@@ -3859,6 +3869,7 @@ impl App {
             self.forget_unstaged_pictures();
             self.reply_to = None;
             self.extra_quotes.clear();
+            self.promoted_reply = None;
             self.editing = None;
             self.edit_draft = None;
             self.picker = None;
@@ -5153,9 +5164,13 @@ impl App {
         }
     }
 
-    fn promote_next_reply(&mut self) {
+    fn promote_next_reply(&mut self, auto_chat: Option<&str>) {
         if self.reply_to.is_none() && !self.extra_quotes.is_empty() {
-            self.reply_to = Some(self.extra_quotes.remove(0));
+            let next = self.extra_quotes.remove(0);
+            self.promoted_reply = auto_chat.map(|chat| (chat.to_owned(), next.clone()));
+            self.reply_to = Some(next);
+        } else {
+            self.promoted_reply = None;
         }
     }
 
@@ -5292,6 +5307,12 @@ impl App {
         }
         for quote in &mut self.extra_quotes {
             if let Some(chat) = quote.chat.as_mut() {
+                rename(chat);
+            }
+        }
+        if let Some((promoted_chat, promoted)) = &mut self.promoted_reply {
+            rename(promoted_chat);
+            if let Some(chat) = promoted.chat.as_mut() {
                 rename(chat);
             }
         }
@@ -8018,20 +8039,55 @@ impl App {
             return;
         }
         let open = !self.events_hidden && self.open_chat.as_deref() == Some(chat.as_str());
-        // Re-arm the reply banner, unless the user has moved on to another
-        // reply or an edit since.
+        // Re-arm the reply banner, preserving both quotes when another quote
+        // was auto-promoted after sending or chosen explicitly since.
         if let Some(target) = quoting.clone() {
-            if open && self.reply_to.is_none() && self.editing.is_none() {
-                self.reply_to = Some(target);
-                self.focus_composer = true;
-            } else if !open && target.chat.is_some() {
+            let auto_promoted =
+                self.promoted_reply
+                    .as_ref()
+                    .is_some_and(|(promoted_chat, promoted)| {
+                        promoted_chat == &chat && self.reply_to.as_ref() == Some(promoted)
+                    });
+            if open && self.editing.is_none() {
+                if self.reply_to.is_none() {
+                    self.reply_to = Some(target);
+                    self.promoted_reply = None;
+                    self.focus_composer = true;
+                } else if auto_promoted {
+                    if let Some(promoted) = self.reply_to.replace(target.clone())
+                        && promoted != target
+                    {
+                        self.extra_quotes.retain(|quote| quote != &target);
+                        self.extra_quotes.insert(0, promoted);
+                    }
+                    self.promoted_reply = None;
+                    self.focus_composer = true;
+                } else if self.reply_to.as_ref() != Some(&target)
+                    && !self.extra_quotes.contains(&target)
+                {
+                    self.extra_quotes.push(target);
+                }
+            } else if open {
+                let active = self
+                    .edit_draft
+                    .as_ref()
+                    .and_then(|draft| draft.reply.as_ref());
+                if active != Some(&target) && !self.extra_quotes.contains(&target) {
+                    self.extra_quotes.push(target);
+                }
+            } else if target.chat.is_some() {
                 // The private quote waits in the chat's draft, like a
                 // refused attachment's reply.
-                self.attachment_drafts
-                    .entry(chat.clone())
-                    .or_default()
-                    .quoting
-                    .get_or_insert(target);
+                let draft = self.attachment_drafts.entry(chat.clone()).or_default();
+                match &draft.quoting {
+                    None => draft.quoting = Some(target),
+                    Some(current)
+                        if current != &target && !draft.extra_quotes.contains(&target) =>
+                    {
+                        draft.extra_quotes.push(target);
+                    }
+                    Some(_) => {}
+                }
             }
         }
         match unsent {
@@ -8750,6 +8806,7 @@ impl App {
             self.close_info();
             self.reply_to = attachments.quoting;
             self.extra_quotes = attachments.extra_quotes;
+            self.promoted_reply = None;
             self.recording = attachments.recording;
             self.extra_recordings = attachments.extra_recordings;
             self.editing = None;
@@ -9362,7 +9419,7 @@ impl App {
         self.composer_mentions = selected;
         // The reply travels with the first attachment, like the caption.
         let mut quoting = self.reply_to.take();
-        self.promote_next_reply();
+        self.promote_next_reply(Some(&chat));
         let caption = caption.trim().to_owned();
         let (caption, mentions) = self.encode_composer_mentions(&chat, caption);
         let caption = Some(caption).filter(|text| !text.is_empty());
@@ -10362,13 +10419,14 @@ impl App {
                 quoting,
             } => {
                 let editing = self.editing.is_some();
+                let sent_chat = chat.clone();
                 self.send_text(chat, text, quoting);
                 if editing {
                     // The reply on screen is the unsent message's again.
                     self.set_composer_cursor(ctx, self.composer.chars().count());
                 } else {
                     self.reply_to = None;
-                    self.promote_next_reply();
+                    self.promote_next_reply(Some(&sent_chat));
                 }
             }
             Action::SendLocation {
@@ -10377,9 +10435,10 @@ impl App {
                 longitude,
                 quoting,
             } => {
+                let sent_chat = chat.clone();
                 self.send_location(chat, latitude, longitude, quoting);
                 self.reply_to = None;
-                self.promote_next_reply();
+                self.promote_next_reply(Some(&sent_chat));
                 self.location_draft.clear();
                 self.dialog = None;
             }
@@ -10894,6 +10953,7 @@ impl App {
                     self.set_composer_cursor(ctx, self.composer.chars().count());
                 }
                 self.reply_to = Some(id.clone().into());
+                self.promoted_reply = None;
                 self.focus_composer = true;
                 let loaded = self.open_chat.as_deref().is_some_and(|chat| {
                     self.conversations
@@ -10946,15 +11006,17 @@ impl App {
                         id: message,
                         chat: Some(chat),
                     });
+                    self.promoted_reply = None;
                     self.focus_composer = true;
                 }
             }
             Action::CancelReply => {
                 self.reply_to = None;
                 self.reply_when_loaded = None;
-                self.promote_next_reply();
+                self.promote_next_reply(None);
             }
             Action::NextReplyDraft => {
+                self.promoted_reply = None;
                 if !self.extra_quotes.is_empty() {
                     let next = self.extra_quotes.remove(0);
                     if let Some(current) = self.reply_to.replace(next) {
@@ -11808,7 +11870,7 @@ impl App {
             Action::SendSticker(path) => {
                 if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
-                    self.promote_next_reply();
+                    self.promote_next_reply(Some(&chat));
                     self.backend.send(Command::SendSticker {
                         chat,
                         path,
@@ -11856,7 +11918,7 @@ impl App {
                 if let Some(chat) = self.open_chat.clone() {
                     self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
                     let quoting = self.reply_to.take();
-                    self.promote_next_reply();
+                    self.promote_next_reply(Some(&chat));
                     self.backend.send(Command::SendGif { chat, gif, quoting });
                     self.picker = None;
                     self.follow_outgoing();
@@ -14897,7 +14959,7 @@ impl App {
                     return;
                 };
                 let quoting = self.reply_to.take();
-                self.promote_next_reply();
+                self.promote_next_reply(Some(&chat));
                 self.backend.send(Command::SendVoice {
                     chat,
                     samples,
@@ -14930,7 +14992,7 @@ impl App {
                     return;
                 }
                 let quoting = self.reply_to.take();
-                self.promote_next_reply();
+                self.promote_next_reply(Some(&chat));
                 self.backend.send(Command::SendVoice {
                     chat,
                     samples,
@@ -14939,7 +15001,10 @@ impl App {
                 self.promote_next_recording();
                 self.follow_sent_chat();
             }
-            Err(error) => self.recording_failed(&error),
+            Err(error) => {
+                self.recording_failed(&error);
+                self.promote_next_recording();
+            }
         }
     }
 
@@ -17551,6 +17616,100 @@ mod tests {
             dialog,
             Dialog::ConfirmCallWithoutProxy { chat, video: true, .. } if chat == to
         ));
+    }
+
+    #[test]
+    fn send_refused_restores_failed_quote_and_preserves_explicit_or_parked_quotes() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let (chat, other, group) = ("1@s.whatsapp.net", "2@s.whatsapp.net", "group@g.us");
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.chats.push(Chat::new(other.into(), "Grace".into()));
+        app.chats.push(Chat::new(group.into(), "Club".into()));
+        app.conversations
+            .entry(group.into())
+            .or_default()
+            .messages
+            .extend([
+                crate::archive::tests::message(group, "a", 1, false),
+                crate::archive::tests::message(group, "b", 2, false),
+            ]);
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .messages
+            .push(crate::archive::tests::message(chat, "c", 3, false));
+        let quote_a = crate::model::ReplyTarget {
+            id: "a".into(),
+            chat: Some(group.into()),
+        };
+        let quote_b = crate::model::ReplyTarget {
+            id: "b".into(),
+            chat: Some(group.into()),
+        };
+        let quote_c = crate::model::ReplyTarget::from("c".to_owned());
+
+        // Refusing A after B was auto-promoted restores A and puts B back.
+        app.open_chat = Some(chat.into());
+        app.reply_to = Some(quote_a.clone());
+        app.extra_quotes = vec![quote_b.clone()];
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "hello".into(),
+                quoting: Some(quote_a.clone()),
+            },
+            &ctx,
+        );
+        assert_eq!(app.reply_to.as_ref(), Some(&quote_b));
+        assert!(app.extra_quotes.is_empty());
+        app.send_refused(
+            chat.into(),
+            Some(quote_a.clone()),
+            Unsent::Text("hello".into()),
+            Refusal::Offline,
+        );
+        assert_eq!(app.reply_to.as_ref(), Some(&quote_a));
+        assert_eq!(app.extra_quotes, vec![quote_b.clone()]);
+        assert_eq!(app.composer, "hello");
+
+        // An explicit reply chosen after sending stays active; refused A is kept.
+        app.composer.clear();
+        app.apply(
+            Action::SendText {
+                chat: chat.into(),
+                text: "second".into(),
+                quoting: Some(quote_a.clone()),
+            },
+            &ctx,
+        );
+        app.apply(Action::Reply("c".into()), &ctx);
+        app.send_refused(
+            chat.into(),
+            Some(quote_a.clone()),
+            Unsent::Text("second".into()),
+            Refusal::Offline,
+        );
+        assert_eq!(app.reply_to.as_ref(), Some(&quote_c));
+        assert_eq!(app.extra_quotes, vec![quote_a.clone()]);
+
+        // Leaving the chat before a private quote refusal keeps both parked.
+        app.open_chat(other.into());
+        app.attachment_drafts.insert(
+            chat.into(),
+            AttachmentDraft {
+                quoting: Some(quote_b.clone()),
+                ..Default::default()
+            },
+        );
+        app.send_refused(
+            chat.into(),
+            Some(quote_a.clone()),
+            Unsent::Text("parked".into()),
+            Refusal::Offline,
+        );
+        assert_eq!(app.attachment_drafts[chat].quoting.as_ref(), Some(&quote_b));
+        assert_eq!(app.attachment_drafts[chat].extra_quotes, vec![quote_a]);
     }
 
     #[test]

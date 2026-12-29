@@ -14253,14 +14253,8 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 0.0
             };
-            let switch_width = if has_other_recording {
-                button + spacing
-            } else {
-                0.0
-            };
             let wave_width =
-                (ui.available_width() - 2.0 * (button + spacing) - time_width - switch_width)
-                    .max(0.0);
+                (ui.available_width() - 2.0 * (button + spacing) - time_width).max(0.0);
             let sense = if paused {
                 Sense::click()
             } else {
