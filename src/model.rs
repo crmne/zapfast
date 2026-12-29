@@ -392,6 +392,10 @@ pub struct GroupSettings {
 }
 
 impl GroupSettings {
+    pub(crate) fn member_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.member_tag_aliases.get(id).map_or(id, String::as_str)
+    }
+
     /// Moves a tag to a newly learned phone-number id, keeping older ids
     /// usable by messages and by the cached member list.
     pub(crate) fn rekey_member_tag(&mut self, lid: &str, phone: &str) -> bool {
@@ -602,7 +606,7 @@ impl Chat {
         let settings = self.group_settings.as_ref()?;
         let tags = settings.member_tags.as_ref()?;
         tags.get(member)
-            .or_else(|| tags.get(settings.member_tag_aliases.get(member)?))
+            .or_else(|| tags.get(settings.member_id(member)))
             .map(String::as_str)
     }
 

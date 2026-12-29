@@ -1489,7 +1489,8 @@ pub async fn run(
         qr: None,
         syncing: false,
         sync_deadline: None,
-        group_info_requested: HashSet::new(),
+        group_info_requested: HashMap::new(),
+        group_info_opened: HashSet::new(),
         group_info_inflight: HashMap::new(),
         leave_generation: HashMap::new(),
         subject_generation: HashMap::new(),
@@ -2042,6 +2043,14 @@ struct PendingAvatar {
     force: bool,
 }
 
+#[derive(PartialEq, Eq)]
+enum GroupInfoRequest {
+    Pending,
+    Complete,
+    RetriesExhausted,
+    PermanentFailure,
+}
+
 /// Our own reaction to one message while it is on its way out.
 struct SendingReaction {
     /// The reaction WhatsApp has from us, empty for none.
@@ -2182,8 +2191,11 @@ struct Worker {
     qr: Option<String>,
     syncing: bool,
     sync_deadline: Option<Instant>,
-    /// Groups queued or already requested. Queries are rate-limited.
-    group_info_requested: HashSet<String>,
+    /// Requests made this session. The first open can refresh completed or
+    /// exhausted background requests.
+    group_info_requested: HashMap<String, GroupInfoRequest>,
+    /// Groups whose first opening already requested or reused a refresh.
+    group_info_opened: HashSet<String>,
     /// Queries that have not returned yet, including superseded generations.
     /// A forced refresh waits for these so the library cannot coalesce it
     /// with a query that predates the change.
@@ -2911,6 +2923,7 @@ impl Worker {
         self.group_info_queue.retain(|id| id != chat);
         self.group_info_retry.retain(|(_, id)| id != chat);
         self.group_info_requested.remove(chat);
+        self.group_info_opened.remove(chat);
         self.group_info_tries.remove(chat);
         self.cancel_chat_export_for(chat);
         match self.archive.remove_chat_through(chat, through, true) {
@@ -4946,8 +4959,7 @@ impl Worker {
                     // edit a group's info; a group we left has nothing to ask.
                     && (chat.info_locked.is_some() || chat.left)
                     && (chat.group_description.is_some() || chat.left)
-                    // Older metadata may have permissions and admins but no
-                    // member tags. An empty tag map is a complete snapshot.
+                    // An empty tag map is still a complete snapshot.
                     && (chat.group_settings.is_some_and(|settings| settings.member_tags.is_some()
                         && settings.member_tags_enabled.is_some())
                         || chat.left)
@@ -4956,9 +4968,11 @@ impl Worker {
                 return;
             }
         }
-        if !self.group_info_requested.insert(id.to_owned()) {
+        if self.group_info_requested.contains_key(id) {
             return;
         }
+        self.group_info_requested
+            .insert(id.to_owned(), GroupInfoRequest::Pending);
         if force {
             self.group_info_queue.push_front(id.to_owned());
         } else {
@@ -4983,7 +4997,10 @@ impl Worker {
             due.into_iter().map(|(_, id)| id).collect()
         };
         for id in due {
-            if self.group_info_requested.insert(id.clone()) {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.group_info_requested.entry(id.clone())
+            {
+                entry.insert(GroupInfoRequest::Pending);
                 self.group_info_queue.push_back(id);
             }
         }
@@ -5012,7 +5029,8 @@ impl Worker {
         self.group_info_requested.remove(&chat);
         if permanent {
             self.group_info_tries.remove(&chat);
-            self.group_info_requested.insert(chat);
+            self.group_info_requested
+                .insert(chat, GroupInfoRequest::PermanentFailure);
         } else {
             let tries = self.group_info_tries.entry(chat.clone()).or_insert(0);
             *tries += 1;
@@ -5020,7 +5038,8 @@ impl Worker {
                 self.group_info_retry
                     .push((Instant::now() + Self::group_retry_delay(*tries), chat));
             } else {
-                self.group_info_requested.insert(chat);
+                self.group_info_requested
+                    .insert(chat, GroupInfoRequest::RetriesExhausted);
             }
         }
     }
@@ -5900,6 +5919,7 @@ impl Worker {
         self.lid_to_pn.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
+        self.group_info_opened.clear();
         self.group_info_inflight.clear();
         self.group_info_queue.clear();
         self.group_info_tries.clear();
@@ -11235,7 +11255,7 @@ impl Worker {
                 info_locked,
                 admin,
                 subject_generation,
-                settings,
+                mut settings,
                 settings_generation,
             } => {
                 if self.group_info_inflight.get(&chat) == Some(&request_generation) {
@@ -11266,6 +11286,9 @@ impl Worker {
                 if name.as_deref().is_none_or(|name| name.trim().is_empty()) {
                     self.handle_failed_group(chat.clone(), false);
                 } else {
+                    if let Some(state) = self.group_info_requested.get_mut(&chat) {
+                        *state = GroupInfoRequest::Complete;
+                    }
                     self.group_info_tries.remove(&chat);
                     self.group_info_retry.retain(|(_, id)| id != &chat);
                 }
@@ -11289,6 +11312,7 @@ impl Worker {
                     .unwrap_or(false);
                 if current {
                     let _ = self.archive.set_group_rights(&chat, info_locked, admin);
+                    group_admin::add_member_aliases(&mut settings, &self.lid_to_pn);
                     let _ = self.archive.set_group_settings(&chat, &settings);
                 } else {
                     // Keep our accepted changes, then recover peer updates
@@ -12514,9 +12538,27 @@ impl Worker {
         if before.is_none() {
             self.emit_pins(&chat);
         }
-        if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Group {
-            // Fill in missing group metadata when opening a group.
-            self.request_group_info(&chat, false);
+        if before.is_none()
+            && ChatKind::from_id(&chat) == ChatKind::Group
+            && !self.group_info_opened.contains(&chat)
+            && self
+                .archive
+                .chat(&chat)
+                .ok()
+                .flatten()
+                .is_some_and(|row| !row.left)
+        {
+            // The first open refreshes member tags after a background fetch or
+            // starts a new retry budget if that fetch exhausted its attempts.
+            // Preserve outstanding requests, backoff, and permanent failures.
+            self.group_info_opened.insert(chat.clone());
+            if matches!(
+                self.group_info_requested.get(&chat),
+                None | Some(GroupInfoRequest::Complete | GroupInfoRequest::RetriesExhausted)
+            ) && !self.group_info_retry.iter().any(|(_, id)| id == &chat)
+            {
+                self.request_group_info(&chat, true);
+            }
         }
         if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Direct && chat != self.me() {
             self.subscribe_presence(chat);
@@ -24938,6 +24980,86 @@ mod receipt_tests {
         assert!(worker.group_info_queue.is_empty(), "nothing left to ask");
     }
 
+    #[tokio::test]
+    async fn opening_a_group_refreshes_metadata_once_after_a_background_fetch() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let chat = "fixture@g.us";
+        worker.archive.ensure_chat(chat, "Club").unwrap();
+        let snapshot = |request_generation| Command::GroupInfo {
+            chat: chat.into(),
+            name: Some("Club".into()),
+            description: String::new(),
+            description_generation: 0,
+            request_generation,
+            participants: vec![PEER.into()],
+            read_only: false,
+            ephemeral_expiration: None,
+            ephemeral_setting_timestamp: None,
+            leave_generation: 0,
+            info_locked: false,
+            admin: false,
+            subject_generation: 0,
+            settings: crate::model::GroupSettings {
+                member_tags: Some(Default::default()),
+                member_tags_enabled: Some(false),
+                ..Default::default()
+            },
+            settings_generation: 0,
+        };
+        worker.request_group_info(chat, false);
+        assert_eq!(worker.group_info_queue.pop_front().as_deref(), Some(chat));
+        worker.handle_command(snapshot(0)).await;
+        worker.request_group_info(chat, false);
+        assert!(
+            worker.group_info_queue.is_empty(),
+            "the background snapshot is complete"
+        );
+
+        worker.load_chat(chat.into(), None);
+        assert_eq!(worker.group_info_queue.pop_front().as_deref(), Some(chat));
+        worker
+            .handle_command(snapshot(worker.group_info_generation[chat]))
+            .await;
+        worker.load_chat(chat.into(), None);
+        assert!(
+            worker.group_info_queue.is_empty(),
+            "reopening does not queue another refresh"
+        );
+    }
+
+    #[test]
+    fn first_group_open_restarts_exhausted_metadata_retries() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let chat = "fixture@g.us";
+        worker.archive.ensure_chat(chat, "Club").unwrap();
+        for _ in 0..8 {
+            worker.handle_failed_group(chat.into(), false);
+        }
+        assert!(worker.group_info_retry.is_empty());
+        worker.request_group_info(chat, false);
+        assert!(worker.group_info_queue.is_empty());
+
+        worker.load_chat(chat.into(), None);
+        assert_eq!(worker.group_info_queue.pop_front().as_deref(), Some(chat));
+        assert!(!worker.group_info_tries.contains_key(chat));
+        for _ in 0..8 {
+            worker.handle_failed_group(chat.into(), false);
+        }
+        worker.load_chat(chat.into(), None);
+        assert!(worker.group_info_queue.is_empty());
+    }
+
+    #[test]
+    fn first_group_open_preserves_permanent_metadata_failure() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let chat = "fixture@g.us";
+        worker.archive.ensure_chat(chat, "Club").unwrap();
+        worker.handle_failed_group(chat.into(), true);
+
+        worker.load_chat(chat.into(), None);
+        assert!(worker.group_info_queue.is_empty());
+    }
+
     /// WhatsApp's lock and unlock notices change who may edit at once.
     #[tokio::test]
     async fn group_lock_notices_apply_before_the_refresh() {
@@ -25502,7 +25624,7 @@ mod receipt_tests {
                     permanent,
                 })
                 .await;
-            assert!(worker.group_info_requested.contains(group));
+            assert!(worker.group_info_requested.contains_key(group));
             assert!(
                 worker.group_info_retry.is_empty(),
                 "only the current operation may schedule a retry"
@@ -26388,7 +26510,8 @@ mod receipt_tests {
             qr: None,
             syncing: false,
             sync_deadline: None,
-            group_info_requested: HashSet::new(),
+            group_info_requested: HashMap::new(),
+            group_info_opened: HashSet::new(),
             group_info_inflight: HashMap::new(),
             leave_generation: HashMap::new(),
             subject_generation: HashMap::new(),
@@ -28765,7 +28888,9 @@ mod receipt_tests {
                 },
             )
             .unwrap();
-        worker.group_info_requested.insert(group.into());
+        worker
+            .group_info_requested
+            .insert(group.into(), GroupInfoRequest::Complete);
         for label in ["Treasurer", ""] {
             worker.group_info_queue.clear();
             let raw = whatsapp_rust::wacore::send::build_member_label_message(label.into(), 200);
@@ -34374,7 +34499,7 @@ mod chat_removal_tests {
 
         worker.remove_chat(group, 100, false);
         assert!(worker.group_info_queue.is_empty());
-        assert!(!worker.group_info_requested.contains(group));
+        assert!(!worker.group_info_requested.contains_key(group));
 
         // A request already out fails afterwards and schedules a retry; once
         // due, the group is gone and nothing is asked again.

@@ -407,16 +407,23 @@ impl Worker {
             }
             MemberChange::Demote => settings.admins.retain(|id| id != member),
             MemberChange::Remove => {
-                settings.admins.retain(|id| id != member);
+                // An identity mapping can arrive while the request is in
+                // flight. The archived roster may still name the old ID.
+                let removed = self.canonical_id(settings.member_id(member));
+                let aliases = &settings.member_tag_aliases;
+                let keep = |id: &str| {
+                    id != member
+                        && self.canonical_id(aliases.get(id).map_or(id, String::as_str)) != removed
+                };
+                settings.admins.retain(|id| keep(id));
                 if let Some(tags) = &mut settings.member_tags {
-                    tags.remove(member);
+                    tags.retain(|id, _| keep(id));
                 }
-                settings.member_tag_aliases.retain(|_, id| id != member);
-                let participants: Vec<String> = row
-                    .participants
-                    .into_iter()
-                    .filter(|id| id != member)
-                    .collect();
+                let participants: Vec<String> =
+                    row.participants.into_iter().filter(|id| keep(id)).collect();
+                settings
+                    .member_tag_aliases
+                    .retain(|alias, id| alias != member && self.canonical_id(id) != removed);
                 let _ = self.archive.set_participants(chat, &participants);
             }
         }
@@ -473,15 +480,21 @@ pub(super) fn settings_of(
             settings.admins.push(id);
         }
     }
-    // A PN-only metadata entry can also have older messages under a LID
-    // we learned from another conversation or the phone's history.
-    let tagged_numbers: HashSet<&str> = tags
-        .keys()
+    settings.member_tags = Some(tags);
+    settings
+}
+
+/// Includes privacy IDs learned by the time the snapshot is filed.
+pub(super) fn add_member_aliases(settings: &mut GroupSettings, lids: &HashMap<String, String>) {
+    let member_numbers: HashSet<&str> = settings
+        .member_tags
+        .iter()
+        .flat_map(|members| members.keys())
         .filter_map(|id| id.strip_suffix("@s.whatsapp.net"))
         .collect();
-    if !tagged_numbers.is_empty() {
+    if !member_numbers.is_empty() {
         for (lid, pn) in lids {
-            if tagged_numbers.contains(pn.as_str()) {
+            if member_numbers.contains(pn.as_str()) {
                 settings
                     .member_tag_aliases
                     .entry(format!("{lid}@lid"))
@@ -489,8 +502,6 @@ pub(super) fn settings_of(
             }
         }
     }
-    settings.member_tags = Some(tags);
-    settings
 }
 
 /// WhatsApp's per-person answers, under canonical chat ids.
@@ -650,20 +661,18 @@ mod tests {
 
         let snapshot = |chat: &str, request_generation, tag: &str| {
             let mut metadata = GroupMetadata::new(chat.parse().unwrap());
-            let (mut member, lids) = if chat == OTHER {
-                (
-                    GroupParticipant::new(ADA.parse().unwrap()),
-                    HashMap::from([("200".to_owned(), "15550000001".to_owned())]),
-                )
+            let mut member = if chat == OTHER {
+                GroupParticipant::new(ADA.parse().unwrap())
             } else {
                 let mut member = GroupParticipant::new("200@lid".parse().unwrap());
                 member.phone_number = Some(ADA.parse().unwrap());
-                (member, HashMap::new())
+                member
             };
             let mut details = Box::<GroupParticipantDetails>::default();
             details.participant_label = Some(tag.into());
             member.details = Some(details);
             metadata.participants = vec![member, GroupParticipant::new(GRACE.parse().unwrap())];
+            let lids = HashMap::new();
             let (participants, admin) =
                 new_group::group_members(&metadata.participants, &[], &lids);
             Command::GroupInfo {
@@ -696,9 +705,11 @@ mod tests {
                 .unwrap()
         };
         worker.handle_command(snapshot(GROUP, 0, "Treasurer")).await;
-        worker
-            .handle_command(snapshot(OTHER, 0, "Goalkeeper"))
-            .await;
+        // The group's phone-keyed snapshot can be in flight when another
+        // conversation gives us the member's privacy ID.
+        let pending = snapshot(OTHER, 0, "Goalkeeper");
+        worker.learn_lid("200", "15550000001");
+        worker.handle_command(pending).await;
         assert_eq!(
             tags(&worker, GROUP),
             std::collections::BTreeMap::from([(ADA.into(), "Treasurer".into())])
@@ -936,6 +947,47 @@ mod tests {
         );
         assert!(filed.group_settings.unwrap().announce);
         assert_eq!(filed.participants, [ME, ADA], "and so are its members");
+    }
+
+    #[tokio::test]
+    async fn removing_a_member_clears_both_ids_when_a_mapping_arrives_during_the_request() {
+        const LID: &str = "200@lid";
+        let (mut worker, _) = group_worker(true);
+        worker
+            .archive
+            .set_participants(GROUP, &[ME.into(), LID.into(), GRACE.into()])
+            .unwrap();
+        let mut settings = row(&worker).group_settings.unwrap();
+        settings.admins.push(ADA.into());
+        settings.member_tags = Some(
+            [
+                (ADA.into(), "Treasurer".into()),
+                (GRACE.into(), "Coach".into()),
+            ]
+            .into(),
+        );
+        worker.archive.set_group_settings(GROUP, &settings).unwrap();
+
+        let removal = Command::GroupManaged {
+            chat: GROUP.into(),
+            answer: GroupAnswer::Member {
+                member: LID.into(),
+                change: MemberChange::Remove,
+                result: Ok(vec![answer(LID, None)]),
+            },
+        };
+        worker.learn_lid("200", "15550000001");
+        assert_eq!(row(&worker).member_tag(LID), Some("Treasurer"));
+        worker.handle_command(removal).await;
+
+        let filed = row(&worker);
+        assert_eq!(filed.participants, [ME, GRACE]);
+        assert_eq!(filed.member_tag(ADA), None);
+        assert_eq!(filed.member_tag(LID), None);
+        assert_eq!(filed.member_tag(GRACE), Some("Coach"));
+        let settings = filed.group_settings.unwrap();
+        assert_eq!(settings.admins, [ME]);
+        assert!(settings.member_tag_aliases.is_empty());
     }
 
     #[tokio::test]
