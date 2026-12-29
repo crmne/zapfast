@@ -1863,6 +1863,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .id_salt("sticker-maker-body")
         .max_height(max_body)
+        .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let maker_view = MAKER_VIEW.min((ui.available_height() - 120.0).max(180.0));
