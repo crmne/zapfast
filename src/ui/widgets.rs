@@ -1931,11 +1931,7 @@ pub fn bubble_shape(
             egui::StrokeKind::Outside,
         ));
         if let Some(points) = &tail_points {
-            shapes.push(egui::Shape::convex_polygon(
-                points.clone(),
-                outline,
-                stroke,
-            ));
+            shapes.push(egui::Shape::convex_polygon(points.clone(), outline, stroke));
         }
         shapes.push(egui::Shape::rect_filled(rect, corners, fill));
         if let Some(points) = tail_points {

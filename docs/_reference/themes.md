@@ -71,11 +71,17 @@ from that base, so a theme can be as short as one accent colour. Colours are
 | `bubble_out` | Your messages |
 | `link` | Links in messages |
 | `read` | The ticks of read messages |
-| `focus` | The outline around focused controls and the field you are typing in |
+| `focus` | The outline around focused controls and the field you are typing in (`focus_ring` is accepted as an alias) |
+| `link_hover` | Links under the pointer (optional; falls back to `accent_hover`) |
+| `chip_active` | Background fill of active filter chips (optional; falls back to `accent`) |
+| `chip_active_text` | Text colour on active filter chips (optional; falls back to `on_accent`) |
+| `bubble_outline` | Outline around message bubbles (optional; falls back to `outline`) |
 
 When a theme sets some colours but not the chat ones, ZapFast works them out:
 `chat` follows `window`, `bubble_in` follows `surface`, `bubble_out` is
-`surface` tinted with `accent`, `link`, `read` and `focus` follow `accent`, and
+`surface` tinted with `accent`, `link`, `read`, `focus`/`focus_ring` and
+`chip_active` follow `accent`, `link_hover` follows `accent_hover`,
+`chip_active_text` follows `on_accent`, `bubble_outline` follows `outline`, and
 `overlay` follows `panel`. That is why Spotifast palettes work as they are.
 
 ## Trying it out
