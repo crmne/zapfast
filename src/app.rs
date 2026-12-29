@@ -6157,6 +6157,12 @@ impl App {
                     // reading what the page just filed, and the page stays
                     // out of sight until the chat is opened again.
                     conversation.complete = false;
+                    // An empty chat that was already requested has nothing to
+                    // scroll up from, so page the archive now instead of
+                    // leaving it empty until restart.
+                    if conversation.messages.is_empty() && conversation.requested && more {
+                        self.backend.send(Command::LoadChat { chat, before: None });
+                    }
                     return;
                 }
                 conversation.fetching_phone = false;
@@ -8042,7 +8048,9 @@ impl App {
     fn ensure_loaded(&mut self, chat: &str) {
         let request = {
             let conversation = self.conversations.entry(chat.to_owned()).or_default();
-            if conversation.requested {
+            if conversation.requested
+                && !(conversation.messages.is_empty() && !conversation.complete)
+            {
                 false
             } else {
                 conversation.requested = true;
@@ -20799,6 +20807,54 @@ mod tests {
         assert!(
             conversation.phone_waiting(),
             "the retry waits out the phone's cooldown"
+        );
+    }
+
+    /// A silent background page that fills an already-requested empty chat
+    /// must reload the archive, because an empty chat has nothing to scroll
+    /// up from.
+    #[test]
+    fn a_silent_phone_page_fills_an_empty_chat() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "silent@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.complete = true;
+        conversation.requested = true;
+        events
+            .send(Event::OlderFetched {
+                chat: chat.into(),
+                more: true,
+                silent: true,
+            })
+            .unwrap();
+        app.handle_events();
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::LoadChat { chat: read, before: None } if read == chat
+            ))
+        );
+    }
+
+    /// Re-opening an empty, incomplete chat re-requests its first page from
+    /// the archive instead of staying stuck on `requested = true`.
+    #[test]
+    fn ensure_loaded_retries_empty_incomplete_chat() {
+        let mut app = app();
+        let (backend, mut commands, _events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "empty-incomplete@s.whatsapp.net";
+        let conversation = app.conversations.entry(chat.into()).or_default();
+        conversation.requested = true;
+        conversation.complete = false;
+        app.ensure_loaded(chat);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+                command,
+                Command::LoadChat { chat: read, before: None } if read == chat
+            ))
         );
     }
 
