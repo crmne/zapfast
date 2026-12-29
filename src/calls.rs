@@ -172,6 +172,8 @@ pub struct CallUpdate {
     pub started: Option<Instant>,
     pub muted: bool,
     pub camera_on: bool,
+    /// Whether the person silenced the speaker here; the peer is not told.
+    pub speaker_muted: bool,
     /// Whether the peer's picture has started arriving.
     pub remote_video: bool,
     /// Whether the peer asked to turn a voice call into a video call and waits for an answer.
@@ -238,6 +240,7 @@ impl CallUpdate {
             started: None,
             muted: false,
             camera_on: false,
+            speaker_muted: false,
             remote_video: false,
             video_requested: false,
             outcome: None,
@@ -285,6 +288,22 @@ pub struct DeviceList {
     pub cameras: Vec<CameraDevice>,
 }
 
+impl DeviceList {
+    /// The name the machine lists a device under, if it lists it.
+    pub fn label(&self, kind: DeviceKind, id: &str) -> Option<&str> {
+        match kind {
+            DeviceKind::Microphone => self
+                .microphones
+                .iter()
+                .find(|d| d.id == id)
+                .map(|d| &d.label),
+            DeviceKind::Speaker => self.speakers.iter().find(|d| d.id == id).map(|d| &d.label),
+            DeviceKind::Camera => self.cameras.iter().find(|d| d.id == id).map(|d| &d.label),
+        }
+        .map(String::as_str)
+    }
+}
+
 /// Which of the three kinds of call device a selection belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
@@ -316,24 +335,7 @@ pub struct LostDevice {
 
 /// The friendliest name for `id` in `list`: the description the picker showed, or the node itself.
 pub fn device_name(list: &DeviceList, kind: DeviceKind, id: &str) -> String {
-    let label = match kind {
-        DeviceKind::Microphone => list
-            .microphones
-            .iter()
-            .find(|device| device.id == id)
-            .map(|device| device.label.clone()),
-        DeviceKind::Speaker => list
-            .speakers
-            .iter()
-            .find(|device| device.id == id)
-            .map(|device| device.label.clone()),
-        DeviceKind::Camera => list
-            .cameras
-            .iter()
-            .find(|device| device.id == id)
-            .map(|device| device.label.clone()),
-    };
-    label.unwrap_or_else(|| id.to_owned())
+    list.label(kind, id).unwrap_or(id).to_owned()
 }
 
 /// Checks selections against what the machine has, falling back to the system default.
@@ -405,6 +407,19 @@ pub fn default_camera(list: &DeviceList, camera: Option<String>) -> Option<Strin
         // A camera the machine no longer has, or no choice at all: the first one it does have.
         _ => list.cameras.first().map(|camera| camera.id.clone()),
     }
+}
+
+/// The camera picked that the machine no longer reports, which [`default_camera`] replaces with
+/// the first one it has. An empty list says nothing about what is plugged in, so it loses nothing.
+pub fn lost_camera(list: &DeviceList, camera: Option<&str>) -> Option<LostDevice> {
+    let id = camera.filter(|id| !id.is_empty())?;
+    if list.cameras.is_empty() || list.cameras.iter().any(|c| c.id == id) {
+        return None;
+    }
+    Some(LostDevice {
+        kind: DeviceKind::Camera,
+        name: device_name(list, DeviceKind::Camera, id),
+    })
 }
 
 /// The corner preview's size for a capture of `capture`, in the capture's own orientation.
@@ -480,6 +495,26 @@ pub use crate::call_audio::{AudioInput, AudioOutput, RATE};
 /// the check follows the same selections the streams will.
 fn missing_audio_device(microphone: Option<&str>, speaker: Option<&str>) -> Option<&'static str> {
     crate::call_audio::unavailable(microphone, speaker)
+}
+
+/// How long a call waits for WhatsApp to name its peer's privacy id.
+const PRIVACY_ID_WAIT: Duration = Duration::from_secs(10);
+
+/// Asks WhatsApp for the privacy id of someone to call when none is known, as for a contact no
+/// message was exchanged with since linking: the call's media keys are made from it, and without
+/// it the offer fails (#1090). A lookup that fails leaves the refusal to the offer itself.
+async fn learn_privacy_id(client: &Client, peer: &Jid) {
+    if peer.is_lid() || !matches!(client.get_lid_pn_entry(peer).await, Ok(None)) {
+        return;
+    }
+    let contacts = client.contacts();
+    let asked = contacts.get_user_info(std::slice::from_ref(peer));
+    match tokio::time::timeout(PRIVACY_ID_WAIT, asked).await {
+        Ok(Ok(_)) => {}
+        // The error can name the peer, and this log ships.
+        Ok(Err(_)) => log::warn!("[CALL] the peer's privacy id could not be asked for"),
+        Err(_) => log::warn!("[CALL] WhatsApp did not name the peer's privacy id in time"),
+    }
 }
 
 /// The same check, run where it cannot stall the caller.
@@ -1998,6 +2033,10 @@ impl Call {
             // The camera, if one started, is released as the pipeline drops.
             return Err(Cancelled.into());
         }
+        learn_privacy_id(client, &peer).await;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled.into());
+        }
         let far_end = crate::call_audio::FarEnd::new();
         let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
         let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
@@ -2065,7 +2104,8 @@ impl Call {
     }
 
     /// Records an incoming offer so the UI can ask the user. No media exists until they answer,
-    /// and answering opens the system's default devices unless others are picked meanwhile.
+    /// and answering opens the system's default devices unless others are picked meanwhile
+    /// ([`Call::prefer_devices`] starts them from Settings).
     pub fn ringing(chat: String, incoming: Box<IncomingCall>, video: bool) -> Self {
         let call_id = incoming.action.call_id().to_owned();
         let group = GroupRoster::of_offer(&incoming);
@@ -2114,11 +2154,19 @@ impl Call {
         generation: u64,
         token: String,
         video: bool,
-        camera: Option<String>,
+        devices: ResolvedDevices,
         cancel: &AtomicBool,
         done: async_channel::Sender<std::result::Result<CallHandle, String>>,
     ) -> Result<(Self, Option<async_channel::Receiver<VideoTick>>)> {
-        if let Some(missing) = missing_audio_device_off_thread(None, None).await {
+        let ResolvedDevices {
+            microphone,
+            speaker,
+            camera,
+            lost_devices,
+        } = devices;
+        if let Some(missing) =
+            missing_audio_device_off_thread(microphone.clone(), speaker.clone()).await
+        {
             return Err(anyhow!("no {missing} is available; a call needs one"));
         }
         let mut pipe = None;
@@ -2135,8 +2183,8 @@ impl Call {
             return Err(Cancelled.into());
         }
         let far_end = crate::call_audio::FarEnd::new();
-        let (mic, mic_rx) = AudioInput::spawn(None, &far_end);
-        let (output, output_tx) = AudioOutput::spawn(None, &far_end);
+        let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
+        let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
         let endpoints = pipe
             .as_ref()
             .map(|(pipeline, _)| (pipeline.source(), pipeline.sink()));
@@ -2184,10 +2232,10 @@ impl Call {
                 rang: std::time::Instant::now(),
                 video_pipe,
                 remote_video: false,
-                microphone: None,
-                speaker_device: None,
+                microphone,
+                speaker_device: speaker,
                 camera,
-                lost_devices: Vec::new(),
+                lost_devices,
                 group: Some(GroupRoster {
                     link: true,
                     ..GroupRoster::default()
@@ -2210,14 +2258,22 @@ impl Call {
         generation: u64,
         chat: String,
         video: bool,
-        camera: Option<String>,
+        devices: ResolvedDevices,
         cancel: &AtomicBool,
         done: async_channel::Sender<std::result::Result<CallHandle, GroupRefusal>>,
     ) -> Result<(Self, Option<async_channel::Receiver<VideoTick>>)> {
         let group: Jid = chat
             .parse()
             .map_err(|error| anyhow!("not a WhatsApp JID: {error}"))?;
-        if let Some(missing) = missing_audio_device_off_thread(None, None).await {
+        let ResolvedDevices {
+            microphone,
+            speaker,
+            camera,
+            lost_devices,
+        } = devices;
+        if let Some(missing) =
+            missing_audio_device_off_thread(microphone.clone(), speaker.clone()).await
+        {
             return Err(anyhow!("no {missing} is available; a call needs one"));
         }
         let mut pipe = None;
@@ -2232,8 +2288,8 @@ impl Call {
             return Err(Cancelled.into());
         }
         let far_end = crate::call_audio::FarEnd::new();
-        let (mic, mic_rx) = AudioInput::spawn(None, &far_end);
-        let (output, output_tx) = AudioOutput::spawn(None, &far_end);
+        let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
+        let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
         let endpoints = pipe
             .as_ref()
             .map(|(pipeline, _)| (pipeline.source(), pipeline.sink()));
@@ -2298,10 +2354,10 @@ impl Call {
                 rang: std::time::Instant::now(),
                 video_pipe,
                 remote_video: false,
-                microphone: None,
-                speaker_device: None,
+                microphone,
+                speaker_device: speaker,
                 camera,
-                lost_devices: Vec::new(),
+                lost_devices,
                 group: Some(GroupRoster {
                     own,
                     ..GroupRoster::default()
@@ -2480,6 +2536,7 @@ impl Call {
                 .video_pipe
                 .as_ref()
                 .is_some_and(VideoPipeline::camera_running),
+            speaker_muted: self.speaker.as_ref().is_some_and(AudioOutput::is_muted),
             remote_video: self.remote_video,
             video_requested: self.peer_video_request.is_some(),
             outcome: self.outcome,
@@ -2531,6 +2588,13 @@ impl Call {
     /// Says which picked devices are not the ones in use, for the call screen to word.
     pub fn set_lost_devices(&mut self, lost: Vec<LostDevice>) {
         self.lost_devices = lost;
+    }
+
+    /// Adds one device the machine no longer has, replacing an older warning of its kind and
+    /// keeping the others.
+    pub fn note_lost_device(&mut self, lost: LostDevice) {
+        self.lost_devices.retain(|known| known.kind != lost.kind);
+        self.lost_devices.push(lost);
     }
 
     /// Picks up streams that had to reopen on the system default, and forgets the selections they
@@ -2616,6 +2680,21 @@ impl Call {
                 .video_pipe
                 .as_ref()
                 .is_some_and(|pipe| !pipe.camera_running())
+    }
+
+    /// Starts a ringing call's selections from the devices picked in Settings, so answering opens
+    /// those, and turning video on in an answered voice call opens the picked camera. A call whose
+    /// media is up keeps its own.
+    pub fn prefer_devices(&mut self, preferred: &crate::settings::DevicePreferences) {
+        if self.mic.is_some() || self.speaker.is_some() || self.video_pipe.is_some() {
+            return;
+        }
+        self.microphone.clone_from(&preferred.microphone);
+        self.speaker_device.clone_from(&preferred.speaker);
+        // A voice call takes the camera too: answering resolves an unset camera to the first one
+        // the machine reports and keeps it, so turning video on later would open that one rather
+        // than the camera picked in Settings.
+        self.camera.clone_from(&preferred.camera);
     }
 
     /// The devices picked so far: what a call that has not started media yet should bind to, so a
@@ -3576,6 +3655,16 @@ impl Call {
         self.update()
     }
 
+    /// Silences the speaker here, or lets it play again. The peer is not told: this is not the
+    /// call's mute, which is the microphone's, only what this computer plays.
+    pub fn set_speaker_muted(&mut self, muted: bool) -> CallUpdate {
+        if let Some(speaker) = &self.speaker {
+            speaker.set_muted(muted);
+        }
+        log::info!("[CALL] speaker muted={muted}");
+        self.update()
+    }
+
     /// Rebinds the speaker. The engine's channel is untouched.
     pub fn set_speaker(&mut self, device: Option<String>) -> CallUpdate {
         self.speaker_device = device.clone();
@@ -4200,6 +4289,7 @@ mod tests {
             started: None,
             muted: false,
             camera_on,
+            speaker_muted: false,
             remote_video: false,
             video_requested: false,
             outcome: None,

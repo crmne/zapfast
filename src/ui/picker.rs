@@ -11,6 +11,7 @@ use egui::{
 };
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::emoji;
 use crate::i18n::gettext;
 use crate::model::{Action, Dialog, PickerTab, StickerPack, StickerShelf};
@@ -21,10 +22,15 @@ use super::widgets;
 
 const WIDTH: f32 = 420.0;
 const HEIGHT: f32 = 400.0;
+/// Room between the picker and the composer beneath it.
+const GAP: f32 = 16.0;
 /// Frame inner margin on each side. Placement uses the outer size.
 const FRAME_MARGIN: i8 = 10;
 /// Minimum emoji cell width. Columns expand to fill the grid.
 const CELL: f32 = 40.0;
+/// The text sizes of the category tabs and of the emoji in the grid.
+const TAB_EMOJI: f32 = 16.0;
+const GRID_EMOJI: f32 = 24.0;
 
 /// An emoji-grid heading or row.
 enum Row {
@@ -66,6 +72,15 @@ pub fn release_gif_animations(app: &App, ctx: &egui::Context) {
     }
 }
 
+/// The picker's content height in `room` points above the composer: its
+/// full height where it fits, never so short that the tabs lose their grid.
+fn picker_height(room: f32) -> f32 {
+    room.clamp(MIN_HEIGHT, HEIGHT)
+}
+
+/// The shortest the picker gets in a short window.
+const MIN_HEIGHT: f32 = 160.0;
+
 pub fn show(app: &mut App, ctx: &egui::Context) {
     if app.picker == Some(PickerTab::Emoji) && app.reaction_target.is_none() {
         if app.picker_recent.is_none() {
@@ -89,7 +104,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let x = anchor
         .left()
         .clamp(screen.left() + 8.0, (screen.right() - WIDTH - 8.0).max(8.0));
-    let y = (anchor.top() - HEIGHT - 10.0).max(screen.top() + 8.0);
+    // Clear of the whole composer panel (its reply or edit bar included),
+    // with some room between, so the picker never sits on it.
+    let composer_top = ctx
+        .data(|data| data.get_temp::<egui::Rect>(super::composer_rect_id()))
+        .map_or(anchor.top(), |composer| composer.top().min(anchor.top()));
+    // The frame adds its margin above and below the content's height. A
+    // short window gets a shorter picker, its contents scrolling, rather
+    // than one reaching over the composer.
+    let margins = 2.0 * f32::from(FRAME_MARGIN);
+    let height = picker_height(composer_top - GAP - margins - (screen.top() + 8.0));
+    let y = (composer_top - height - margins - GAP).max(screen.top() + 8.0);
     let area = egui::Area::new(area_id())
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
@@ -98,13 +123,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .fill(palette.overlay)
                 .stroke(Stroke::new(1.0, palette.outline))
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-                .inner_margin(Margin::same(10))
+                .inner_margin(Margin::same(FRAME_MARGIN))
                 .shadow(palette.float_shadow())
                 .show(ui, |ui| {
                     ui.set_width(WIDTH);
-                    ui.set_height(HEIGHT);
+                    ui.set_height(height);
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    let body_height = HEIGHT - 44.0;
+                    let body_height = height - 44.0;
                     ui.allocate_ui_with_layout(
                         vec2(WIDTH, body_height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -227,20 +252,21 @@ fn usable_recent(recent: &[String]) -> Vec<&'static str> {
 /// rows, with a row to spare.
 const FIRST_PAGE: usize = 90;
 
-/// What an emoji picker shows as it opens: its category tabs, the recent
-/// emoji, then the first group, up to a page. Their pictures are queued
-/// before the first frame asks for them.
-pub fn first_page(recent: &[String]) -> Vec<&'static str> {
-    CATEGORIES
-        .iter()
-        .map(|(_, icon, _)| *icon)
-        .chain(
-            usable_recent(recent)
-                .into_iter()
-                .chain(emoji::catalogue().map(|emoji| emoji.as_str()))
-                .take(FIRST_PAGE),
-        )
-        .collect()
+/// Queues the pictures of what an emoji picker shows as it opens, before the
+/// first frame asks for them: its category tabs, then the recent emoji and
+/// the first group, up to a page, each at the size it is drawn.
+pub fn prewarm(ctx: &egui::Context, recent: &[String]) {
+    let tabs = CATEGORIES.iter().map(|(_, icon, _)| *icon);
+    crate::emoji::prewarm(ctx, tabs, &theme::regular(TAB_EMOJI));
+    crate::emoji::prewarm(ctx, first_page(recent), &theme::regular(GRID_EMOJI));
+}
+
+/// The grid's first page: the recent emoji, then the first group.
+fn first_page(recent: &[String]) -> impl Iterator<Item = &'static str> {
+    usable_recent(recent)
+        .into_iter()
+        .chain(emoji::catalogue().map(|emoji| emoji.as_str()))
+        .take(FIRST_PAGE)
 }
 
 /// An emoji's English search keywords from Unicode CLDR, lower case and
@@ -540,7 +566,7 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                                     theme::semibold(13.0),
                                     palette.text,
                                 );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                                     if theme::icon_button(
                                         ui,
                                         Icon::X,
@@ -666,7 +692,7 @@ fn category_tabs(
                             .rect_filled(rect.shrink(2.0), 6.0, palette.surface_hover);
                     }
                     let line =
-                        widgets::line(ui, glyph, theme::regular(16.0), palette.text, cell, 1);
+                        widgets::line(ui, glyph, theme::regular(TAB_EMOJI), palette.text, cell, 1);
                     line.paint(ui, rect.center() - line.size() / 2.0, palette.text);
                     if selected {
                         ui.painter().hline(
@@ -678,7 +704,7 @@ fn category_tabs(
                 }
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(section_name(app.locale, label))
+                    .bidi_hover_text(section_name(app.locale, label))
                     .clicked()
                 {
                     app.picker_search.clear();
@@ -849,9 +875,14 @@ fn emoji_grid(
                         vec2(ui.available_width(), row_height),
                         Sense::hover(),
                     );
-                    ui.painter().text(
-                        pos2(rect.left() + 4.0, rect.bottom() - 8.0),
-                        Align2::LEFT_BOTTOM,
+                    let (x, anchor) = if app.locale.rtl() {
+                        (rect.right() - 10.0, Align2::RIGHT_BOTTOM)
+                    } else {
+                        (rect.left() + 4.0, Align2::LEFT_BOTTOM)
+                    };
+                    ui.painter().bidi_text(
+                        pos2(x, rect.bottom() - 8.0),
+                        anchor,
                         section_name(app.locale, label).as_ref(),
                         theme::semibold(12.5),
                         palette.secondary,
@@ -887,7 +918,7 @@ fn emoji_grid(
                                 let line = widgets::line(
                                     ui,
                                     emoji,
-                                    theme::regular(24.0),
+                                    theme::regular(GRID_EMOJI),
                                     palette.text,
                                     cell,
                                     1,
@@ -914,18 +945,14 @@ fn emoji_grid(
 mod emoji_tests {
     use super::*;
 
-    /// The pictures queued as a picker opens are what its first frame shows:
-    /// the category tabs, then the recent emoji, then the first group.
+    /// The pictures queued as a picker opens are what its grid's first frame
+    /// shows: the recent emoji, then the first group.
     #[test]
-    fn the_first_page_is_the_tabs_the_recent_emoji_then_the_first_group() {
+    fn the_first_page_is_the_recent_emoji_then_the_first_group() {
         let recent = vec!["🎉".to_owned(), "not an emoji".to_owned()];
-        let page = first_page(&recent);
-        let tabs = CATEGORIES.len();
-        let icons: Vec<&str> = CATEGORIES.iter().map(|(_, icon, _)| *icon).collect();
-        assert_eq!(page[..tabs], icons[..]);
-        assert_eq!(page[tabs], "🎉");
-        assert_eq!(page[tabs + 1], "😀");
-        assert_eq!(page.len(), tabs + FIRST_PAGE);
+        let page: Vec<&str> = first_page(&recent).collect();
+        assert_eq!(page[..2], ["🎉", "😀"]);
+        assert_eq!(page.len(), FIRST_PAGE);
     }
 
     #[test]
@@ -1132,11 +1159,13 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 let response = ui.add(
-                    egui::TextEdit::singleline(&mut app.settings.giphy_key)
-                        .hint_text(
+                    widgets::one_line(&mut app.settings.giphy_key)
+                        .bidi_hint_text(
+                            ui,
                             egui::RichText::new("GIPHY API key")
                                 .color(palette.dim)
                                 .font(theme::regular(13.5)),
+                            theme::regular(13.5),
                         )
                         .font(theme::regular(13.5))
                         .text_color(palette.text)
@@ -1146,10 +1175,14 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 if response.changed() {
                     app.actions.push(Action::SettingsChanged);
                 }
-                if response.lost_focus()
-                    && !app.settings.giphy_key.trim().is_empty()
-                    && app.gif_results.is_empty()
-                {
+                // A key changed since GIPHY rejected the old one, here or in
+                // Settings, is tried at once instead of showing that error.
+                let replaced = bad_key
+                    && !response.has_focus()
+                    && !app.gif_pending
+                    && app.settings.effective_giphy_key() != app.gif_key;
+                let entered = response.lost_focus() && !app.settings.giphy_key.trim().is_empty();
+                if (replaced || entered) && app.gif_results.is_empty() {
                     app.actions.push(Action::SearchGifs(app.gif_query.clone()));
                 }
                 response
@@ -1413,7 +1446,7 @@ fn shelf_strip(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     };
                     if response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(tip.as_ref())
+                        .bidi_hover_text(tip.as_ref())
                         .clicked()
                     {
                         picked = Some(shelf);
@@ -1521,7 +1554,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 };
                 ui.horizontal(|ui| {
                     theme::text(ui, &pack.name, theme::semibold(13.0), palette.text);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                         let remove = theme::icon_button(
                             ui,
                             Icon::Trash,
@@ -1693,19 +1726,23 @@ fn new_pack_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
+                let hint = gettext(locale, "New pack…");
                 ui.add(
-                    egui::TextEdit::singleline(&mut app.sticker_pack_name)
+                    widgets::one_line(&mut app.sticker_pack_name)
                         .id(egui::Id::unique("sticker-pack-name"))
-                        .hint_text(
-                            egui::RichText::new(gettext(locale, "New pack…"))
+                        .bidi_hint_text(
+                            ui,
+                            egui::RichText::new(&*hint)
                                 .color(palette.dim)
                                 .font(theme::regular(13.0)),
+                            theme::regular(13.0),
                         )
                         .font(theme::regular(13.0))
                         .text_color(palette.text)
                         .frame(Frame::NONE)
                         .desired_width(ui.available_width() - button - 26.0),
                 )
+                .bidi_hint(&hint)
             });
         theme::focus_outline(
             ui,
@@ -1742,19 +1779,23 @@ fn import_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
+                let hint = gettext(locale, "Paste a signal.art link");
                 ui.add(
-                    egui::TextEdit::singleline(&mut app.sticker_link)
+                    widgets::one_line(&mut app.sticker_link)
                         .id(egui::Id::unique("sticker-link"))
-                        .hint_text(
-                            egui::RichText::new(gettext(locale, "Paste a signal.art link"))
+                        .bidi_hint_text(
+                            ui,
+                            egui::RichText::new(&*hint)
                                 .color(palette.dim)
                                 .font(theme::regular(13.0)),
+                            theme::regular(13.0),
                         )
                         .font(theme::regular(13.0))
                         .text_color(palette.text)
                         .frame(Frame::NONE)
                         .desired_width(ui.available_width() - buttons - 26.0),
                 )
+                .bidi_hint(&hint)
             });
         theme::focus_outline(
             ui,
@@ -1774,7 +1815,7 @@ fn import_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         }
         // Open the gallery where users can copy signal.art pack links.
         if theme::soft_button(ui, palette, Some(Icon::ExternalLink), &find, false)
-            .on_hover_text(gettext(locale, "Browse signalstickers.org").as_ref())
+            .bidi_hover_text(gettext(locale, "Browse signalstickers.org").as_ref())
             .clicked()
         {
             app.actions
@@ -2306,5 +2347,19 @@ mod pack_tests {
             .expect("a result is drawn");
         frame(&mut app, &ctx, click(tile.center()));
         assert!(app.actions.contains(&Action::SendSticker(sticker)));
+    }
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::*;
+
+    /// The picker keeps its full height where it fits above the composer and
+    /// shrinks in a short window, down to a grid's worth.
+    #[test]
+    fn a_short_window_gets_a_shorter_picker() {
+        assert_eq!(picker_height(1000.0), HEIGHT);
+        assert_eq!(picker_height(250.0), 250.0);
+        assert_eq!(picker_height(40.0), MIN_HEIGHT);
     }
 }

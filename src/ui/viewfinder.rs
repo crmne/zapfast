@@ -4,6 +4,7 @@
 use egui::{Align, Align2, Color32, Layout, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::model::Action;
 use crate::theme::{self, Icon};
 
@@ -55,12 +56,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.painter().rect_filled(rect, 0.0, palette.window);
             let room = rect.shrink(MARGIN);
             let top = Rect::from_min_size(room.min, vec2(room.width(), SHUTTER));
+            let controls = super::cover_row(ui, rect, top);
             let bottom = Rect::from_min_size(
                 pos2(room.min.x, room.max.y - SHUTTER),
                 vec2(room.width(), SHUTTER),
             );
             let note = |ui: &egui::Ui, text: &str| {
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     text,
@@ -97,7 +99,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
             ui.scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(top)
+                    .max_rect(controls)
                     .layout(Layout::right_to_left(Align::Center)),
                 |ui| {
                     if theme::icon_button(

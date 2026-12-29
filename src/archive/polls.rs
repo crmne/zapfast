@@ -65,8 +65,12 @@ impl Archive {
         let next = self
             .connection
             .query_row(
-                "SELECT id, from_me, timestamp FROM messages WHERE chat = ?1
-             AND (timestamp, id) > (?2, ?3) ORDER BY timestamp, id LIMIT 1",
+                "SELECT id, from_me, timestamp FROM messages
+                 WHERE chat = ?1 AND (timestamp > ?2 OR (timestamp = ?2
+                    AND (COALESCE(history_order, 9223372036854775807), rowid) >
+                        (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                         FROM messages WHERE chat = ?1 AND id = ?3)))
+                 ORDER BY timestamp, COALESCE(history_order, 9223372036854775807), rowid LIMIT 1",
                 params![row.chat, row.timestamp, row.id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -225,6 +229,35 @@ mod tests {
         assert!(archive.has_poll_history("chat", "poll").unwrap());
         archive.delete_message("chat", "poll").unwrap();
         assert!(!archive.has_poll_history("chat", "poll").unwrap());
+    }
+
+    /// Ids say nothing about the order of messages sharing a second.
+    #[test]
+    fn poll_recovery_anchors_in_the_transcripts_order() {
+        let archive = Archive::in_memory().unwrap();
+        let row = |id: &str, order| {
+            let mut row = super::super::tests::message("chat", id, 100, false);
+            row.history_order = order;
+            row
+        };
+        let poll = row("m-poll", Some(2));
+        for row in [
+            row("z-before", Some(1)),
+            poll.clone(),
+            row("b-live", None),
+            row("a-after", Some(3)),
+        ] {
+            archive.insert_message(&row, None).unwrap();
+        }
+        assert_eq!(archive.poll_history_anchor(&poll).unwrap().0, "a-after");
+        let live = archive.message("chat", "b-live").unwrap().unwrap();
+        archive.insert_message(&row("a-live", None), None).unwrap();
+        assert_eq!(archive.poll_history_anchor(&live).unwrap().0, "a-live");
+        let last = archive.message("chat", "a-live").unwrap().unwrap();
+        assert_eq!(
+            archive.poll_history_anchor(&last).unwrap(),
+            (String::new(), false, 101)
+        );
     }
 
     #[test]

@@ -1,10 +1,18 @@
-# ZapFast built from its release source, for Fedora COPR (paolino/zapfast) and
-# openSUSE OBS. Cargo fetches the locked dependencies while building, so the
-# COPR project and the OBS package need network access during builds.
+# ZapFast built from its release source, for openSUSE OBS. Cargo fetches the
+# locked dependencies while building, so the OBS package needs network access
+# during builds. On Fedora it makes the last build of the retired COPR
+# (paolino/zapfast), which moves its users to pkgs.plenty.is: see the bridge
+# below and PACKAGING.md.
 
 Name:           zapfast
 Version:        @VERSION@
+%if 0%{?fedora}
+# Below the pkgs.plenty.is build of the same version (release 1), so dnf
+# replaces this one with it as soon as that repository has it.
+Release:        0.1%{?dist}
+%else
 Release:        1%{?dist}
+%endif
 Summary:        Fast native WhatsApp client
 License:        MIT
 URL:            https://zapfast.rocks
@@ -48,6 +56,11 @@ Recommends:     google-noto-color-emoji-fonts
 Recommends:     xdg-desktop-portal
 Provides:       fastsapp = %{version}-%{release}
 Obsoletes:      fastsapp < %{version}-%{release}
+%if 0%{?fedora}
+Requires(post): coreutils
+Requires(post): grep
+Requires(post): sed
+%endif
 
 %description
 ZapFast is a native WhatsApp client for the desktop, written in Rust with
@@ -69,6 +82,12 @@ install -Dm644 packaging/applications/zapfast.desktop %{buildroot}%{_datadir}/ap
 install -Dm644 packaging/icons/zapfast.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/zapfast.svg
 install -Dm644 contrib/omarchy/zapfast.json.tpl %{buildroot}%{_datadir}/zapfast/omarchy/zapfast.json.tpl
 install -Dm755 contrib/omarchy/zapfast-theme %{buildroot}%{_datadir}/zapfast/omarchy/zapfast-theme
+
+%if 0%{?fedora}
+# The COPR bridge: adds the pkgs.plenty.is repository and its key, unowned,
+# and turns the COPR off. The script is the file the tests run.
+%post -f packaging/rpm/copr-bridge.sh
+%endif
 
 %files
 %license LICENSE THIRD-PARTY-NOTICES.md

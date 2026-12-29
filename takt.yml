@@ -14,7 +14,7 @@ windows:
     winget install --id LLVM.LLVM -e --silent --accept-package-agreements --accept-source-agreements
     [Environment]::SetEnvironmentVariable('PATH', [Environment]::GetEnvironmentVariable('PATH', 'Machine') + ';C:\Program Files\NASM;C:\cargo\bin', 'Machine')
     rustup default stable
-    rustup toolchain install 1.98.0 --profile minimal --component rustfmt --component clippy
+    rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
     $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
     cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object { if ($_ -match '^(PATH|INCLUDE|LIB|LIBPATH)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Machine') } }
   env:

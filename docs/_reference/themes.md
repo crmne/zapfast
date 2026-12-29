@@ -16,7 +16,9 @@ A theme is a small JSON file in the `themes` folder beside `settings.json`:
 
 The quickest way there is **Settings → Appearance → Open themes folder**,
 which creates the folder if needed. Each file shows up in the Theme picker
-under its name: `gruvbox.json` becomes **Gruvbox**.
+under its name: `gruvbox.json` becomes **Gruvbox**. With several numbers
+linked, each keeps its own theme, so a different one for each tells them apart
+at a glance.
 
 The built-in palettes (Catppuccin, Nord, Rose Pine, and the others in the
 picker) are there too, as ordinary files written the first time ZapFast
@@ -69,10 +71,11 @@ from that base, so a theme can be as short as one accent colour. Colours are
 | `bubble_out` | Your messages |
 | `link` | Links in messages |
 | `read` | The ticks of read messages |
+| `focus` | The outline around focused controls and the field you are typing in |
 
 When a theme sets some colours but not the chat ones, ZapFast works them out:
 `chat` follows `window`, `bubble_in` follows `surface`, `bubble_out` is
-`surface` tinted with `accent`, `link` and `read` follow `accent`, and
+`surface` tinted with `accent`, `link`, `read` and `focus` follow `accent`, and
 `overlay` follows `panel`. That is why Spotifast palettes work as they are.
 
 ## Trying it out
@@ -87,6 +90,9 @@ appearance.
 
 On Omarchy, **Follow system** already uses your current Omarchy colours, and
 ZapFast follows each theme change as it happens.
-Elsewhere on Linux it takes the light or dark preference your desktop
-publishes through its settings portal (GNOME, KDE, and Flatpak), and
-switches as soon as you change it.
+
+On other Linux desktops, **Follow system** picks up changes to the light or
+dark appearance and accent colour through the desktop settings portal.
+ZapFast adjusts the shade if needed to keep labels readable against the panel.
+If the desktop provides no accent or you clear it, ZapFast uses its usual
+green. Light, Dark, Messages and custom themes keep their own colours.

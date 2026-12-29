@@ -68,6 +68,10 @@ ZapFast links as a companion device, like WhatsApp Web. Start it and either:
 - click **Link with phone number** and enter the eight-character code on your
   phone.
 
+If your network blocks WhatsApp, no code appears. Click the gear in the corner
+of the linking screen (or press `Ctrl+,`) and set a proxy under **Settings >
+System > Proxy** first.
+
 The link survives restarts. Your phone does not need to stay on the same
 network or be online to read messages already stored in ZapFast.
 
@@ -96,7 +100,8 @@ any other rail button but Settings leaves the list.
 After linking, the phone sends recent history. The chat list appears within
 seconds, and messages can take a few minutes to finish loading. ZapFast stores
 new messages in its own archive. When you scroll past the stored history,
-ZapFast asks your phone for older messages. The phone must be online. When an
+ZapFast asks your phone for older messages. The phone must be online. If it
+does not answer, ZapFast says so, and takes the warning back once it does. When an
 older page arrives, the message you are reading stays where it is, so you can
 keep scrolling up from the same spot.
 
