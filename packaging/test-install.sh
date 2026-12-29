@@ -35,7 +35,9 @@ docker run --rm \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$1"
       dpkg-query -W zapfast
     elif [ "$INSTALLER" = zypper ]; then
-      # Release packages are not signed with a key zypper knows.
+      # Signed packages need the repository key first, as the download page says.
+      # A pull request from a fork has no signing key and builds unsigned ones.
+      rpm --import https://pkgs.plenty.is/rpm/plenty.asc
       zypper --non-interactive install --no-recommends --allow-unsigned-rpm "$1"
       rpm -q zapfast
     else

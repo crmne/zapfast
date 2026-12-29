@@ -324,8 +324,8 @@ fn sound_decoder(path: &Path, from: Duration) -> Option<AacTrack> {
     // A video without a sound track stays quiet without a word. A sound
     // track that does not open, such as HE-AAC, is worth naming when a
     // video plays silently.
-    let codec = sound_codec(path)?;
-    match AacTrack::open(path, from) {
+    let (mp4, track, codec) = sound_track(path)?;
+    match AacTrack::open(mp4, track, from) {
         Ok(track) => Some(track),
         Err(error) => {
             log::debug!("video plays without sound: its {codec} track did not open: {error}");
@@ -334,12 +334,14 @@ fn sound_decoder(path: &Path, from: Duration) -> Option<AacTrack> {
     }
 }
 
+type Mp4File = mp4::Mp4Reader<std::io::BufReader<std::fs::File>>;
+
 /// The MP4's AAC sound track, read with `mp4` and decoded with symphonia's
 /// AAC decoder. rodio's own MP4 reader (symphonia 0.5's isomp4) refuses the
 /// sound of the videos WhatsApp sends, whose `esds` carries a custom
 /// SLConfigDescriptor (#265), so the track is read the way the picture is.
 struct AacTrack {
-    mp4: mp4::Mp4Reader<std::io::BufReader<std::fs::File>>,
+    mp4: Mp4File,
     track: u32,
     /// The next sample to decode, numbered from 1.
     next: u32,
@@ -357,18 +359,10 @@ struct AacTrack {
 }
 
 impl AacTrack {
-    fn open(path: &Path, from: Duration) -> Result<Self, String> {
+    fn open(mp4: Mp4File, track: u32, from: Duration) -> Result<Self, String> {
         use symphonia::core::codecs::{CODEC_TYPE_AAC, CodecParameters, Decoder, DecoderOptions};
 
-        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-        let size = file.metadata().map_err(|error| error.to_string())?.len();
-        let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size)
-            .map_err(|error| error.to_string())?;
-        let track = mp4
-            .tracks()
-            .values()
-            .find(|track| track.track_type().ok() == Some(mp4::TrackType::Audio))
-            .ok_or("no sound track")?;
+        let track = mp4.tracks().get(&track).ok_or("no sound track")?;
         if track.media_type().ok() != Some(mp4::MediaType::AAC) {
             return Err("not AAC".to_owned());
         }
@@ -535,9 +529,9 @@ impl rodio::Source for AacTrack {
     }
 }
 
-/// The codec and profile of the MP4's sound track, such as "aac (SBR)", or
-/// `None` when there is no sound track.
-fn sound_codec(path: &Path) -> Option<String> {
+/// The MP4, its sound track's id, and that track's codec and profile, such as
+/// "aac (SBR)". `None` when there is no sound track.
+fn sound_track(path: &Path) -> Option<(Mp4File, u32, String)> {
     let file = std::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).ok()?;
@@ -548,10 +542,12 @@ fn sound_codec(path: &Path) -> Option<String> {
     let codec = track
         .media_type()
         .map_or_else(|_| "unknown".to_owned(), |media| media.to_string());
-    Some(match track.audio_profile() {
+    let codec = match track.audio_profile() {
         Ok(profile) => format!("{codec} ({profile})"),
         Err(_) => codec,
-    })
+    };
+    let id = track.track_id();
+    Some((mp4, id, codec))
 }
 
 struct Session {
@@ -1061,13 +1057,19 @@ impl Player {
             ctx.request_repaint();
             return None;
         }
-        let next = session
-            .queue
-            .front()
-            .map_or(TICK, |(at, _)| at.saturating_sub(position));
-        ctx.request_repaint_after(next.clamp(Duration::from_millis(4), TICK));
+        let rate = session.clock.rate();
+        let wait = session.queue.front().map_or(TICK, |(at, _)| {
+            repaint_delay(at.saturating_sub(position), rate)
+        });
+        ctx.request_repaint_after(wait);
         None
     }
+}
+
+/// How long to sleep before a frame that is `until` of video time away, at
+/// `rate` times speed.
+fn repaint_delay(until: Duration, rate: f64) -> Duration {
+    until.div_f64(rate).clamp(Duration::from_millis(4), TICK)
 }
 
 /// Starts decoding `path` from `from` on its own thread. Dropping the
@@ -1773,11 +1775,22 @@ mod tests {
     /// What a silent video's log line names about its sound track.
     #[test]
     fn the_sound_track_is_named_by_codec_and_profile() {
-        assert_eq!(sound_codec(Path::new(SAMPLE)).as_deref(), Some("aac (LC)"));
+        let codec = |path: &Path| sound_track(path).map(|(_, _, codec)| codec);
+        assert_eq!(codec(Path::new(SAMPLE)).as_deref(), Some("aac (LC)"));
         let directory = tempfile::tempdir().unwrap();
         let unreadable = directory.path().join("clip.mp4");
         std::fs::write(&unreadable, b"not a video").unwrap();
-        assert_eq!(sound_codec(&unreadable), None);
+        assert_eq!(codec(&unreadable), None);
+    }
+
+    #[test]
+    fn a_faster_video_sleeps_less_before_the_next_frame() {
+        let due = Duration::from_millis(30);
+        assert_eq!(repaint_delay(due, 1.0), due);
+        assert_eq!(repaint_delay(due, 1.5), Duration::from_millis(20));
+        assert_eq!(repaint_delay(due, 2.0), Duration::from_millis(15));
+        assert_eq!(repaint_delay(Duration::ZERO, 2.0), Duration::from_millis(4));
+        assert_eq!(repaint_delay(TICK * 4, 2.0), TICK);
     }
 
     #[test]

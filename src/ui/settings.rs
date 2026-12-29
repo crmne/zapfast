@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
+use crate::calls::DeviceKind;
 use crate::i18n::Locale;
 use crate::model::{Action, Dialog, Page};
 use crate::privacy::{PrivacyChoice, PrivacyKind};
@@ -48,6 +50,29 @@ fn translated(locale: Locale, source: &'static str) -> Text {
     Text {
         shown: crate::i18n::gettext(locale, source),
         source: source.into(),
+    }
+}
+
+/// How the last check for a newer release went, in a sentence.
+fn update_status(app: &App) -> Text {
+    use crate::updates::CheckState;
+    let locale = app.locale;
+    let filled = |source, value: &str| {
+        let text = translated(locale, source);
+        Text {
+            shown: text.shown.replace("{}", value).into(),
+            source: text.source.replace("{}", value).into(),
+        }
+    };
+    match (&app.update_check, &app.update) {
+        (CheckState::Checking, _) => translated(locale, "Checking…"),
+        (CheckState::Failed(error), _) => filled("Could not check: {}", error),
+        (_, Some(release)) => filled("ZapFast {} is available", &release.version),
+        (CheckState::Checked, None) => filled(
+            "ZapFast {} is the newest version",
+            env!("CARGO_PKG_VERSION"),
+        ),
+        (CheckState::Unchecked, None) => filled("You have ZapFast {}", env!("CARGO_PKG_VERSION")),
     }
 }
 
@@ -245,18 +270,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             ui.ctx()
                 .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+            // Mirrored, the page reads from the right: egui starts each row
+            // inside from the side the column aligns to.
+            let rtl = super::mirror::rtl(ui.ctx());
+            let align = if rtl { Align::Max } else { Align::Min };
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(column)
-                    .layout(Layout::top_down(Align::Min)),
+                    .layout(Layout::top_down(align)),
                 |ui| {
                     ui.set_width(width);
                     ui.add_space(room.top);
                     ui.horizontal(|ui| {
-                        ui.add_space(room.left);
+                        ui.add_space(if rtl { room.right } else { room.left });
                         if theme::icon_button(
                             ui,
-                            Icon::ArrowLeft,
+                            super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                             20.0,
                             palette.secondary,
                             palette.text,
@@ -335,6 +364,39 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// What the Theme row says: the themes' status or the Omarchy line, then,
+/// with several accounts linked, that each keeps its own theme.
+fn theme_detail(
+    locale: Locale,
+    status: Option<fastframe_theme::Status>,
+    omarchy: bool,
+    accounts: usize,
+) -> Text {
+    let detail = if let Some(status) = status {
+        theme_status(locale, status)
+    } else if omarchy {
+        translated(locale, "Follow system uses your Omarchy colours.")
+    } else {
+        Text::default()
+    };
+    if accounts < 2 {
+        return detail;
+    }
+    // Said after whatever else the row says, never instead of it.
+    let note = translated(locale, "Each account keeps its own theme.");
+    let join = |first: &str, note: &str| {
+        if first.is_empty() {
+            note.to_owned()
+        } else {
+            format!("{first} {note}")
+        }
+    };
+    Text {
+        shown: join(&detail.shown, &note.shown).into(),
+        source: join(&detail.source, &note.source).into(),
+    }
+}
+
 /// What the theme setting says under it while the catalogue loads or when
 /// something went wrong. Each message is asked for by itself, so every
 /// language can say it its own way, and through `translated`, so that the
@@ -379,13 +441,12 @@ fn sections(app: &App) -> Vec<Section> {
     let status = app
         .custom_themes
         .status(app.settings.custom_theme.as_deref());
-    let detail = if let Some(status) = status {
-        theme_status(locale, status)
-    } else if app.custom_themes.follows_omarchy() {
-        translated(locale, "Follow system uses your Omarchy colours.")
-    } else {
-        Text::default()
-    };
+    let detail = theme_detail(
+        locale,
+        status,
+        app.custom_themes.follows_omarchy(),
+        app.accounts.len(),
+    );
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
     appearance.row(
         translated(locale, "Font"),
@@ -404,7 +465,18 @@ fn sections(app: &App) -> Vec<Section> {
             } else {
                 wallpaper_label(app.locale, app.settings.wallpaper_color_for(palette.dark))
             };
-            if theme::soft_button(ui, &palette, Some(Icon::ChevronRight), &label, false).clicked() {
+            if theme::soft_button(
+                ui,
+                &palette,
+                Some(super::mirror::icon(
+                    Icon::ChevronRight,
+                    super::mirror::rtl(ui.ctx()),
+                )),
+                &label,
+                false,
+            )
+            .clicked()
+            {
                 app.actions.push(Action::Open(Page::Wallpaper));
             }
         },
@@ -526,14 +598,17 @@ fn sections(app: &App) -> Vec<Section> {
             // stored form, so there is nothing to read it back from.
             let code_id = egui::Id::unique("settings-chat-lock-code");
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut code)
-                    .font(theme::regular(13.0))
-                    .text_color(palette.text)
-                    .desired_width(220.0)
-                    .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
-                    .password(true),
-            );
+            let hint = crate::i18n::gettext(app.locale, "Secret code");
+            let response = ui
+                .add(
+                    widgets::one_line(&mut code)
+                        .font(theme::regular(13.0))
+                        .text_color(palette.text)
+                        .desired_width(220.0)
+                        .bidi_hint_text(ui, &*hint, theme::regular(13.0))
+                        .password(true),
+                )
+                .bidi_hint(&hint);
             if response.changed() {
                 let trimmed = code.trim().to_owned();
                 app.actions.push(Action::SetChatLockCode(Some(trimmed)));
@@ -577,10 +652,10 @@ fn sections(app: &App) -> Vec<Section> {
                 let palette = app.palette;
                 let locale = app.locale;
                 let selected = app.account().settings.limit_notifications;
-                let response = egui::ComboBox::from_id_salt("limit_notifications")
-                    .selected_text(selected.label(locale))
-                    .width(200.0_f32.min(ui.available_width()))
-                    .show_ui(ui, |ui| {
+                let shown = selected.label(locale);
+                let response = super::mirror::combo(ui, egui::ComboBox::from_id_salt("limit_notifications")
+                    .selected_text(crate::bidi::atom(&*shown))
+                    .width(200.0_f32.min(ui.available_width())), |ui| {
                         for limit in crate::settings::NotificationLimit::ALL {
                             if theme_option(
                                 ui,
@@ -593,7 +668,8 @@ fn sections(app: &App) -> Vec<Section> {
                             }
                         }
                     });
-                theme::reveal_focus(&response.response);
+                let response = response.bidi_selected(&shown);
+                theme::reveal_focus(&response);
             },
         );
         notifications.toggle(
@@ -607,6 +683,26 @@ fn sections(app: &App) -> Vec<Section> {
         let (title, description) = sound_text(locale, true);
         notifications.row(title, description, |ui, app| sound_control(ui, app, true));
     }
+
+    let mut devices = Section::new(translated(locale, "Audio and video"));
+    devices.row(
+        translated(locale, "Microphone"),
+        translated(locale, "For voice messages and calls."),
+        |ui, app| device_picker(ui, app, DeviceKind::Microphone),
+    );
+    devices.row(
+        translated(locale, "Speaker"),
+        translated(
+            locale,
+            "For voice messages, videos, sounds and calls. A sound already playing finishes where it started.",
+        ),
+        |ui, app| device_picker(ui, app, DeviceKind::Speaker),
+    );
+    devices.row(
+        translated(locale, "Camera"),
+        translated(locale, "For video calls."),
+        |ui, app| device_picker(ui, app, DeviceKind::Camera),
+    );
 
     let mut privacy = Section::new(translated(locale, "Privacy"));
     let receipts_note = if app.account_receipts_off {
@@ -625,27 +721,34 @@ fn sections(app: &App) -> Vec<Section> {
         |settings| &mut settings.send_typing,
     );
     app_lock_rows(app, &mut privacy);
-    privacy.row(
-        translated(locale, "Blocked contacts"),
-        "",
-        move |ui, app| {
-            if theme::pill_button(
-                ui,
-                &app.palette,
-                &crate::i18n::gettext(locale, "Manage"),
-                false,
-            )
-            .clicked()
-            {
-                app.actions
-                    .push(Action::ShowDialog(Dialog::BlockedContacts));
-            }
-        },
-    );
+    // Before linking there is no account to block contacts on, name or
+    // unlink; the linking screen itself switches and removes accounts.
+    let linked = app.is_linked();
+    if linked {
+        privacy.row(
+            translated(locale, "Blocked contacts"),
+            "",
+            move |ui, app| {
+                if theme::pill_button(
+                    ui,
+                    &app.palette,
+                    &crate::i18n::gettext(locale, "Manage"),
+                    false,
+                )
+                .clicked()
+                {
+                    app.actions
+                        .push(Action::ShowDialog(Dialog::BlockedContacts));
+                }
+            },
+        );
+    }
     // The account values live on the phone: they are shown once fetched and
     // edited only while connected with a fresh snapshot.
     let editable = app.is_connected() && app.account_privacy.editable();
-    let note = if app.account_privacy.fetch_failed {
+    let note = if !linked {
+        None
+    } else if app.account_privacy.fetch_failed {
         Some(crate::i18n::gettext(
             locale,
             "Could not load your account privacy. Trying again when ZapFast reconnects.",
@@ -719,6 +822,12 @@ fn sections(app: &App) -> Vec<Section> {
             keyed(translated(locale, "Quit from the tray or with Ctrl+Q.")),
             |settings| &mut settings.keep_running_in_background,
         );
+        // The macOS menu bar already draws its icon black or white to match.
+        system.row(
+            translated(locale, "Tray icon"),
+            translated(locale, "White or black can match your panel or taskbar."),
+            tray_icon_choice,
+        );
     }
     if app.start_with_system.is_some() {
         system.row(
@@ -753,6 +862,22 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.check_for_updates,
     );
+    system.row(
+        translated(locale, "Check for updates now"),
+        update_status(app),
+        move |ui, app| {
+            let checking = app.update_check == crate::updates::CheckState::Checking;
+            let label = crate::i18n::gettext(locale, "Check now");
+            let clicked = ui
+                .add_enabled_ui(!checking, |ui| {
+                    theme::pill_button(ui, &app.palette, &label, false).clicked()
+                })
+                .inner;
+            if clicked {
+                app.actions.push(Action::CheckForUpdates);
+            }
+        },
+    );
     system.toggle(
         translated(locale, "Download updates automatically"),
         translated(
@@ -767,19 +892,23 @@ fn sections(app: &App) -> Vec<Section> {
         .is_empty()
         .then(crate::proxy::for_whatsapp)
         .flatten();
-    let description = match environment {
-        Some(proxy) => {
-            let redacted = proxy.redacted();
-            let text = translated(locale, "Using {proxy} from the environment.");
-            Text {
-                shown: text.shown.replace("{proxy}", &redacted).into(),
-                source: text.source.replace("{proxy}", &redacted).into(),
-            }
+    let description = if crate::proxy::downloads_blocked() {
+        translated(
+            locale,
+            "This proxy address can't be used for downloads, so they are blocked. Check the user name and password.",
+        )
+    } else if let Some(proxy) = environment {
+        let redacted = proxy.redacted();
+        let text = translated(locale, "Using {proxy} from the environment.");
+        Text {
+            shown: text.shown.replace("{proxy}", &redacted).into(),
+            source: text.source.replace("{proxy}", &redacted).into(),
         }
-        None => translated(
+    } else {
+        translated(
             locale,
             "For WhatsApp, media, and updates. Empty uses ALL_PROXY or HTTPS_PROXY.",
-        ),
+        )
     };
     system.row(translated(locale, "Proxy"), description, move |ui, app| {
         let id = egui::Id::unique("settings-proxy-draft");
@@ -787,8 +916,8 @@ fn sections(app: &App) -> Vec<Section> {
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| app.settings.proxy.clone());
         let response = ui.add(
-            egui::TextEdit::singleline(&mut draft)
-                .hint_text("socks5h://127.0.0.1:9050")
+            widgets::one_line(&mut draft)
+                .bidi_hint_text(ui, "socks5h://127.0.0.1:9050", theme::regular(13.0))
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
                 .desired_width(220.0),
@@ -815,7 +944,7 @@ fn sections(app: &App) -> Vec<Section> {
         },
         move |ui, app| {
             let response = ui.add(
-                egui::TextEdit::singleline(&mut app.settings.giphy_key)
+                widgets::one_line(&mut app.settings.giphy_key)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
                     .desired_width(220.0),
@@ -827,20 +956,22 @@ fn sections(app: &App) -> Vec<Section> {
     );
 
     let mut account_section = Section::new(translated(locale, "Account"));
-    account_section.block(
-        vec![
-            translated(locale, "Your name"),
-            Text {
-                shown: crate::i18n::pgettext(locale, "profile", "About"),
-                source: "About".into(),
-            },
-            translated(locale, "Change profile picture"),
-            translated(locale, "Unlink this computer"),
-            translated(locale, "Add account"),
-            translated(locale, "Remove this account"),
-        ],
-        |ui, app| account(app, ui),
-    );
+    if linked {
+        account_section.block(
+            vec![
+                translated(locale, "Your name"),
+                Text {
+                    shown: crate::i18n::pgettext(locale, "profile", "About"),
+                    source: "About".into(),
+                },
+                translated(locale, "Change profile picture"),
+                translated(locale, "Unlink this computer"),
+                translated(locale, "Add account"),
+                translated(locale, "Remove this account"),
+            ],
+            |ui, app| account(app, ui),
+        );
+    }
 
     let mut files = Section::new(translated(locale, "Files"));
     // The account on screen: each number keeps its own archive and media.
@@ -944,6 +1075,7 @@ fn sections(app: &App) -> Vec<Section> {
         appearance,
         chats,
         notifications,
+        devices,
         privacy,
         system,
         account_section,
@@ -1002,10 +1134,10 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
             )),
             move |ui, app| {
                 let selected = app.settings.app_lock_after;
-                let response = egui::ComboBox::from_id_salt("app_lock_after")
-                    .selected_text(selected.label(app.locale))
-                    .width(200.0_f32.min(ui.available_width()))
-                    .show_ui(ui, |ui| {
+                let shown = selected.label(app.locale);
+                let response = super::mirror::combo(ui, egui::ComboBox::from_id_salt("app_lock_after")
+                    .selected_text(crate::bidi::atom(&*shown))
+                    .width(200.0_f32.min(ui.available_width())), |ui| {
                         for after in crate::settings::AutoLock::ALL {
                             if theme_option(
                                 ui,
@@ -1017,7 +1149,8 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
                             }
                         }
                     });
-                theme::reveal_focus(&response.response);
+                let response = response.bidi_selected(&shown);
+                theme::reveal_focus(&response);
             },
         );
     }
@@ -1074,15 +1207,17 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
         // TextEdit surrenders focus on Enter; take the key before drawing it.
         submit |= ui.memory(|memory| memory.has_focus(id))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let response = ui.add_enabled(
-            !busy,
-            egui::TextEdit::singleline(text)
-                .id(id)
-                .password(true)
-                .hint_text(hint)
-                .font(theme::regular(13.0))
-                .desired_width(320.0_f32.min(ui.available_width())),
-        );
+        let response = ui
+            .add_enabled(
+                !busy,
+                widgets::one_line(text)
+                    .id(id)
+                    .password(true)
+                    .bidi_hint_text(ui, &*hint, theme::regular(13.0))
+                    .font(theme::regular(13.0))
+                    .desired_width(320.0_f32.min(ui.available_width())),
+            )
+            .bidi_hint(&hint);
         if index == 0 && focus_first && !busy {
             response.request_focus();
         }
@@ -1130,18 +1265,20 @@ fn keyed(text: Text) -> Text {
 /// The theme menu and the button that opens the themes folder.
 fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;
-    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+    ui.with_layout(super::mirror::down_to_end(ui), |ui| {
         let selected = app
             .settings
             .custom_theme
             .as_deref()
             .map(|name| fastframe_theme::display_name(name).to_owned())
             .unwrap_or_else(|| app.settings.theme.said(app.locale).into_owned());
-        let response = egui::ComboBox::from_id_salt("appearance_theme")
-            .selected_text(" ")
-            .width(200.0_f32.min(ui.available_width()))
-            .height(320.0)
-            .show_ui(ui, |ui| {
+        let response = super::mirror::combo(
+            ui,
+            egui::ComboBox::from_id_salt("appearance_theme")
+                .selected_text(" ")
+                .width(200.0_f32.min(ui.available_width()))
+                .height(320.0),
+            |ui| {
                 for &choice in ThemeChoice::ALL {
                     if theme_option(
                         ui,
@@ -1166,9 +1303,10 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
                             .push(Action::SetCustomTheme(custom.filename.clone()));
                     }
                 }
-            });
-        theme::reveal_focus(&response.response);
-        let rect = response.response.rect;
+            },
+        );
+        theme::reveal_focus(&response);
+        let rect = response.rect;
         let text = widgets::line(
             ui,
             &selected,
@@ -1177,12 +1315,8 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             rect.width() - 36.0,
             1,
         );
-        text.paint(
-            ui,
-            egui::pos2(rect.left() + 8.0, rect.center().y - text.size().y / 2.0),
-            palette.text,
-        );
-        response.response.widget_info(|| {
+        text.paint(ui, combo_text_pos(ui, rect, text.size()), palette.text);
+        response.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(
                 egui::Role::ComboBox,
                 ui.is_enabled(),
@@ -1229,17 +1363,22 @@ fn font_picker(ui: &mut egui::Ui, app: &mut App) {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
         FontChoice::Inter => choice.label().to_owned(),
     };
-    let response = egui::ComboBox::from_id_salt("interface_font")
-        .selected_text(label(selected))
-        .width(200.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    let shown = label(selected);
+    let response = super::mirror::combo(
+        ui,
+        egui::ComboBox::from_id_salt("interface_font")
+            .selected_text(crate::bidi::atom(shown.as_str()))
+            .width(200.0_f32.min(ui.available_width())),
+        |ui| {
             for choice in FontChoice::ALL {
                 if theme_option(ui, &palette, &label(choice), selected == choice) {
                     app.actions.push(Action::SetFont(choice));
                 }
             }
-        });
-    theme::reveal_focus(&response.response);
+        },
+    );
+    let response = response.bidi_selected(&shown);
+    theme::reveal_focus(&response);
 }
 
 fn language_picker(ui: &mut egui::Ui, app: &mut App) {
@@ -1249,10 +1388,12 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
         Some(locale) => locale.label().to_owned(),
         None => crate::i18n::gettext(app.locale, "Auto").into_owned(),
     };
-    let response = egui::ComboBox::from_id_salt("interface_language")
-        .selected_text(label)
-        .width(200.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    let response = super::mirror::combo(
+        ui,
+        egui::ComboBox::from_id_salt("interface_language")
+            .selected_text(crate::bidi::atom(label.as_str()))
+            .width(200.0_f32.min(ui.available_width())),
+        |ui| {
             if theme_option(
                 ui,
                 &palette,
@@ -1266,8 +1407,10 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
                     app.actions.push(Action::SetInterfaceLanguage(Some(locale)));
                 }
             }
-        });
-    theme::reveal_focus(&response.response);
+        },
+    );
+    let response = response.bidi_selected(&label);
+    theme::reveal_focus(&response);
 }
 
 /// Wallpaper colour picker and live preview.
@@ -1275,8 +1418,11 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
     super::banner(app, ui);
     let palette = app.palette;
     let body_height = ui.available_height().max(0.0);
+    // Mirrored, the colours are on the right and the preview on the left.
+    let rtl = app.locale.rtl();
+    let start = if rtl { Align::Max } else { Align::Min };
     ui.with_layout(
-        Layout::left_to_right(Align::Min).with_main_align(Align::Min),
+        super::mirror::start_to_end(rtl, Align::Min).with_main_align(start),
         |ui| {
             const HEADER_HEIGHT: f32 = 52.0;
             const MIN_PREVIEW_WIDTH: f32 = 180.0;
@@ -1300,14 +1446,14 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         egui::UiBuilder::new()
                             .max_rect(header)
                             .layout(
-                                Layout::left_to_right(Align::Center)
-                                    .with_main_align(Align::Min),
+                                super::mirror::start_to_end(rtl, Align::Center)
+                                    .with_main_align(start),
                             ),
                         |ui| {
                             ui.add_space(24.0);
                             if theme::icon_button(
                                 ui,
-                                Icon::ArrowLeft,
+                                super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                                 20.0,
                                 palette.secondary,
                                 palette.text,
@@ -1344,11 +1490,10 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                         Layout::top_down(Align::Center),
                                         |ui| {
                                             let mut doodles = app.settings.show_wallpaper;
-                                            let checkbox = ui.checkbox(
-                                                &mut doodles,
-                                                crate::i18n::gettext(app.locale, "Add doodles"),
-                                            );
-                                            checkbox.on_hover_text(crate::i18n::gettext(
+                                            let add_doodles = crate::i18n::gettext(app.locale, "Add doodles");
+                                            let checkbox = super::mirror::in_place(ui, |ui| ui.checkbox(&mut doodles, crate::bidi::atom(&*add_doodles)))
+                                                .bidi_name(&add_doodles);
+                                            checkbox.bidi_hover_text(crate::i18n::gettext(
                                                 app.locale,
                                                 "Show the default doodles over the selected colour.",
                                             ));
@@ -1392,7 +1537,12 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                     );
                 },
             );
-            let divider_x = ui.cursor().left();
+            // Between the two: where the preview starts, after the colours.
+            let divider_x = if rtl {
+                ui.cursor().right()
+            } else {
+                ui.cursor().left()
+            };
             let divider_top = ui.cursor().top();
             ui.allocate_ui_with_layout(
                 vec2(preview_width, body_height),
@@ -1404,7 +1554,7 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         vec2(preview_width, HEADER_HEIGHT),
                     );
                     ui.painter().rect_filled(header, 0.0, palette.panel);
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         header.center(),
                         egui::Align2::CENTER_CENTER,
                         crate::i18n::gettext(app.locale, "Wallpaper preview").as_ref(),
@@ -1486,7 +1636,7 @@ fn wallpaper_color_button(
     } else {
         egui::RichText::new(" ")
     };
-    let button = egui::Button::new(text)
+    let button = egui::Button::new(crate::bidi::atom(text))
         .min_size(Vec2::splat(80.0))
         .fill(fill)
         .stroke(if color == selected {
@@ -1498,7 +1648,7 @@ fn wallpaper_color_button(
             Stroke::NONE
         })
         .corner_radius(CornerRadius::ZERO);
-    let response = ui.add(button).on_hover_text(label.as_str());
+    let response = ui.add(button).bidi_hover_text(label.as_str());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -1525,7 +1675,7 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
             theme::medium(14.0),
             palette.text,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let clearing = app.storage_clearing;
             let label = crate::i18n::gettext(locale, "Clear…");
             let clear = ui
@@ -1617,7 +1767,7 @@ fn storage_bar_row(
 ) {
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::medium(14.0), palette.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             theme::text(
                 ui,
                 format!("{count} · {}", crate::util::bytes(bytes)),
@@ -1759,12 +1909,12 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             &change_picture,
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(change_picture.as_ref())
+        .bidi_hover_text(change_picture.as_ref())
         .clicked()
         {
             app.actions.push(Action::PickProfilePicture);
         }
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             ui.set_width(name_width);
             if let Some((draft_name, draft_about)) = &mut draft {
                 submitted |= profile_field(
@@ -1816,7 +1966,7 @@ fn account(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         if beside {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                 // Right to left: the last button is the rightmost.
                 for (icon, label, action) in buttons.iter().rev() {
                     if theme::soft_button(ui, &palette, Some(*icon), label, false).clicked() {
@@ -1893,7 +2043,7 @@ fn profile_field(
 ) -> bool {
     theme::text(ui, label, theme::medium(12.5), palette.secondary);
     let response = ui.add(
-        egui::TextEdit::singleline(value)
+        widgets::one_line(value)
             .font(theme::regular(14.0))
             .text_color(palette.text)
             .char_limit(limit)
@@ -1909,7 +2059,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 14.0;
         let (logo, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
         theme::mark(ui, logo.center(), 44.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             theme::text(
                 ui,
                 format!("ZapFast {}", env!("CARGO_PKG_VERSION")),
@@ -1991,6 +2141,55 @@ fn custom_titlebar_switch(ui: &mut egui::Ui, app: &mut App) {
     });
     if response.changed() {
         app.actions.push(Action::SetCustomTitlebar(value));
+    }
+}
+
+/// The Tray icon setting's three buttons, side by side where they fit and
+/// one under another where long labels leave no room.
+fn tray_icon_choice(ui: &mut egui::Ui, app: &mut App) {
+    use crate::settings::TrayIcon;
+    const GAP: f32 = 6.0;
+    let palette = app.palette;
+    let locale = app.locale;
+    let choices = [
+        (
+            TrayIcon::Colour,
+            crate::i18n::pgettext(locale, "tray icon", "Colour"),
+        ),
+        (
+            TrayIcon::White,
+            crate::i18n::pgettext(locale, "tray icon", "White"),
+        ),
+        (
+            TrayIcon::Black,
+            crate::i18n::pgettext(locale, "tray icon", "Black"),
+        ),
+    ];
+    let width = choices
+        .iter()
+        .map(|(_, label)| theme::soft_button_width(ui, label, false))
+        .sum::<f32>()
+        + GAP * (choices.len() - 1) as f32;
+    let mut choose = |ui: &mut egui::Ui, icon: TrayIcon, label: &str| {
+        let chosen = app.settings.tray_icon == icon;
+        if theme::soft_button(ui, &palette, None, label, chosen).clicked() && !chosen {
+            app.settings.tray_icon = icon;
+            app.actions.push(Action::SettingsChanged);
+        }
+    };
+    if ui.available_width() >= width {
+        ui.spacing_mut().item_spacing.x = GAP;
+        // The row is laid out right to left, so the last choice goes first.
+        for (icon, label) in choices.iter().rev() {
+            choose(ui, *icon, label);
+        }
+    } else {
+        ui.with_layout(Layout::top_down(Align::Max), |ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            for (icon, label) in &choices {
+                choose(ui, *icon, label);
+            }
+        });
     }
 }
 
@@ -2098,24 +2297,34 @@ fn sound_control(ui: &mut egui::Ui, app: &mut App, mention: bool) {
     {
         app.actions.push(Action::PreviewSound(current.clone()));
     }
-    let response = egui::ComboBox::from_id_salt(("notification-sound", mention))
-        .selected_text(selected)
-        .width(170.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    let response = super::mirror::combo(
+        ui,
+        egui::ComboBox::from_id_salt(("notification-sound", mention))
+            .selected_text(crate::bidi::atom(selected.as_str()))
+            .width(170.0_f32.min(ui.available_width())),
+        |ui| {
             for (sound, name) in choices {
-                if ui.selectable_label(current == sound, name).clicked() {
+                if ui
+                    .selectable_label(current == sound, crate::bidi::atom(&*name))
+                    .bidi_name(&name)
+                    .clicked()
+                {
                     app.actions
                         .push(Action::SetNotificationSound { mention, sound });
                 }
             }
+            let choose = gettext(locale, "Choose a file…");
             if ui
-                .selectable_label(false, gettext(locale, "Choose a file…"))
+                .selectable_label(false, crate::bidi::atom(&*choose))
+                .bidi_name(&choose)
                 .clicked()
             {
                 app.actions.push(Action::PickNotificationSound { mention });
             }
-        });
-    theme::reveal_focus(&response.response);
+        },
+    );
+    let response = response.bidi_selected(&selected);
+    theme::reveal_focus(&response);
 }
 
 /// One account privacy category's picker: what the phone holds, and the
@@ -2128,12 +2337,14 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
     let selected = current.map_or(Cow::Borrowed("\u{2014}"), |choice| choice.label(locale));
     let pending = app.account_privacy.pending(kind);
     ui.add_enabled_ui(!pending, |ui| {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+        ui.with_layout(super::mirror::down_to_end(ui), |ui| {
             let salt = format!("privacy_{}", kind.wire_name());
-            let response = egui::ComboBox::from_id_salt(salt)
-                .selected_text(" ")
-                .width(220.0_f32.min(ui.available_width()))
-                .show_ui(ui, |ui| {
+            let response = super::mirror::combo(
+                ui,
+                egui::ComboBox::from_id_salt(salt)
+                    .selected_text(" ")
+                    .width(220.0_f32.min(ui.available_width())),
+                |ui| {
                     for choice in kind.choices() {
                         if theme_option(
                             ui,
@@ -2147,9 +2358,10 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
                             });
                         }
                     }
-                });
-            theme::reveal_focus(&response.response);
-            let rect = response.response.rect;
+                },
+            );
+            theme::reveal_focus(&response);
+            let rect = response.rect;
             let text = widgets::line(
                 ui,
                 &selected,
@@ -2158,12 +2370,8 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
                 rect.width() - 36.0,
                 1,
             );
-            text.paint(
-                ui,
-                egui::pos2(rect.left() + 8.0, rect.center().y - text.size().y / 2.0),
-                palette.text,
-            );
-            response.response.widget_info(|| {
+            text.paint(ui, combo_text_pos(ui, rect, text.size()), palette.text);
+            response.widget_info(|| {
                 let mut info = egui::WidgetInfo::labeled(
                     egui::Role::ComboBox,
                     ui.is_enabled(),
@@ -2174,6 +2382,113 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
             });
         });
     });
+}
+
+/// The devices of one kind the machine reports, as `(id, name)`.
+fn listed_devices(app: &App, kind: DeviceKind) -> Vec<(String, String)> {
+    let list = &app.call_devices;
+    match kind {
+        DeviceKind::Microphone => list
+            .microphones
+            .iter()
+            .map(|device| (device.id.clone(), device.label.clone()))
+            .collect(),
+        DeviceKind::Speaker => list
+            .speakers
+            .iter()
+            .map(|device| (device.id.clone(), device.label.clone()))
+            .collect(),
+        DeviceKind::Camera => list
+            .cameras
+            .iter()
+            .map(|device| (device.id.clone(), device.label.clone()))
+            .collect(),
+    }
+}
+
+/// What a device picker shows for the current choice: the device's name, the
+/// default, or, for a device that is not plugged in now, the name saved when
+/// it was picked or last seen (its id, for a choice saved before names were)
+/// and that it is not connected.
+fn device_label(
+    locale: Locale,
+    devices: &crate::settings::DevicePreferences,
+    kind: DeviceKind,
+    listed: &[(String, String)],
+) -> String {
+    let Some(id) = devices.get(kind) else {
+        return default_device_label(locale, kind);
+    };
+    if let Some((_, name)) = listed.iter().find(|(known, _)| known == id) {
+        return name.clone();
+    }
+    let saved = devices.name(kind).unwrap_or(id).to_owned();
+    // An empty list means discovery has not answered yet, not that nothing is
+    // plugged in.
+    if listed.is_empty() {
+        return saved;
+    }
+    format!(
+        "{saved} ({})",
+        crate::i18n::gettext(locale, "not connected")
+    )
+}
+
+/// The picker's first entry: the system default for sound, the first camera
+/// for video, since a camera has no system default.
+fn default_device_label(locale: Locale, kind: DeviceKind) -> String {
+    match kind {
+        DeviceKind::Camera => crate::i18n::gettext(locale, "First camera").into_owned(),
+        DeviceKind::Microphone | DeviceKind::Speaker => {
+            crate::i18n::gettext(locale, "System default").into_owned()
+        }
+    }
+}
+
+/// A picker for the microphone, speaker or camera every recording, sound and
+/// call uses, from the devices the machine reports.
+fn device_picker(ui: &mut egui::Ui, app: &mut App, kind: DeviceKind) {
+    let palette = app.palette;
+    let listed = listed_devices(app, kind);
+    let current = app.settings.devices.get(kind).map(str::to_owned);
+    let salt = match kind {
+        DeviceKind::Microphone => "settings-microphone",
+        DeviceKind::Speaker => "settings-speaker",
+        DeviceKind::Camera => "settings-camera",
+    };
+    let shown = device_label(app.locale, &app.settings.devices, kind, &listed);
+    let response = super::mirror::combo(
+        ui,
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(crate::bidi::atom(shown.as_str()))
+            .width(240.0_f32.min(ui.available_width()))
+            .truncate(),
+        |ui| {
+            let default = default_device_label(app.locale, kind);
+            if theme_option(ui, &palette, &default, current.is_none()) {
+                app.actions.push(Action::SetPreferredDevice(kind, None));
+            }
+            for (id, name) in &listed {
+                if theme_option(ui, &palette, name, current.as_deref() == Some(id.as_str())) {
+                    app.actions
+                        .push(Action::SetPreferredDevice(kind, Some(id.clone())));
+                }
+            }
+        },
+    );
+    let response = response.bidi_selected(&shown);
+    theme::reveal_focus(&response);
+}
+
+/// Where a combo box's own-painted choice goes: at the reading start of
+/// `rect`, clear of the arrow at the end.
+fn combo_text_pos(ui: &egui::Ui, rect: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
+    let x = if super::mirror::rtl(ui.ctx()) {
+        rect.right() - 8.0 - size.x
+    } else {
+        rect.left() + 8.0
+    };
+    egui::pos2(x, rect.center().y - size.y / 2.0)
 }
 
 /// Theme filenames can contain emoji, so paint them through the shared line renderer.
@@ -2206,6 +2521,39 @@ fn theme_option(ui: &mut egui::Ui, palette: &theme::Palette, text: &str, selecte
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picked device that is not plugged in shows the name saved for it,
+    /// or its id when it was picked before names were saved; one that is
+    /// listed shows its name now, and before the list arrives nothing is
+    /// called unplugged.
+    #[test]
+    fn an_unplugged_device_is_shown_by_its_saved_name() {
+        let locale = Locale::English;
+        let listed = vec![("0".to_owned(), "Integrated Camera".to_owned())];
+        let mut devices = crate::settings::DevicePreferences {
+            camera: Some("usb-webcam".into()),
+            camera_name: Some("USB Webcam".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &listed),
+            "USB Webcam (not connected)"
+        );
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &[]),
+            "USB Webcam"
+        );
+        devices.camera_name = None;
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &listed),
+            "usb-webcam (not connected)"
+        );
+        devices.camera = Some("0".into());
+        assert_eq!(
+            device_label(locale, &devices, DeviceKind::Camera, &listed),
+            "Integrated Camera"
+        );
+    }
 
     #[test]
     fn account_buttons_move_below_the_profile_when_they_leave_the_name_too_little() {
@@ -2293,6 +2641,36 @@ mod tests {
             text.shown,
             crate::i18n::gettext(Locale::German, "Loading local themes…")
         );
+    }
+
+    /// With several accounts linked the Theme row says each keeps its own
+    /// theme, after the themes' status or the Omarchy line rather than in
+    /// their place, and in English too for the search.
+    #[test]
+    fn the_theme_row_says_each_account_keeps_its_own_theme() {
+        use fastframe_theme::Status;
+        let note = "Each account keeps its own theme.";
+        let loading = "Loading local themes…";
+        let omarchy = "Follow system uses your Omarchy colours.";
+        let german =
+            |source: &'static str| crate::i18n::gettext(Locale::German, source).into_owned();
+
+        let one = theme_detail(Locale::German, None, false, 1);
+        assert!(one.shown.is_empty() && one.source.is_empty());
+        let one = theme_detail(Locale::German, Some(Status::Loading), false, 1);
+        assert_eq!(one.source, loading);
+
+        let two = theme_detail(Locale::German, None, false, 2);
+        assert_eq!(two.source, note);
+        assert_eq!(two.shown, german(note));
+
+        let two = theme_detail(Locale::German, Some(Status::Loading), false, 2);
+        assert_eq!(two.source, format!("{loading} {note}"));
+        assert_eq!(two.shown, format!("{} {}", german(loading), german(note)));
+
+        let two = theme_detail(Locale::German, None, true, 2);
+        assert_eq!(two.source, format!("{omarchy} {note}"));
+        assert_eq!(two.shown, format!("{} {}", german(omarchy), german(note)));
     }
 
     #[test]

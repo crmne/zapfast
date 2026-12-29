@@ -50,14 +50,7 @@ pub fn parse_signal_url(url: &str) -> Result<(String, [u8; 32]), String> {
 }
 
 fn hex_bytes(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 {
-        return None;
-    }
-    let mut bytes = [0u8; 32];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?;
-    }
-    Some(bytes)
+    crate::settings::unhex(hex)?.try_into().ok()
 }
 
 /// Whether pasted text contains a complete signal.art pack link.
@@ -231,11 +224,9 @@ fn signal_agent() -> Result<ureq::Agent, String> {
     let tls = TlsConfig::builder()
         .root_certs(RootCerts::new_with_certs(&[ca]))
         .build();
-    Ok(ureq::Agent::config_builder()
-        .tls_config(tls)
-        .proxy(crate::proxy::ureq_proxy())
-        .build()
-        .into())
+    Ok(crate::proxy::agent_from(
+        ureq::Agent::config_builder().tls_config(tls),
+    ))
 }
 
 fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
@@ -621,6 +612,22 @@ mod tests {
         assert!(looks_like_signal_url(&url));
         assert!(!looks_like_signal_url("https://signal.art/addstickers/"));
         assert!(!looks_like_signal_url("pack_id=zz&pack_key=short"));
+    }
+
+    #[test]
+    fn a_pack_key_with_letters_outside_hex_is_refused() {
+        // Each key is 64 bytes, as a real one is.
+        for key in [
+            format!("a{}a", "é".repeat(31)),
+            "é".repeat(32),
+            "+f".repeat(32),
+        ] {
+            assert_eq!(key.len(), 64);
+            let url = format!(
+                "https://signal.art/addstickers/#pack_id=0123456789abcdef0123456789abcdef&pack_key={key}"
+            );
+            assert!(!looks_like_signal_url(&url), "{key}");
+        }
     }
 
     #[test]

@@ -95,7 +95,13 @@ protocol. These notes are for coding agents and new contributors.
   chats' avatars fill it between the two (`chats::compact_list`); beside the
   list they would only repeat it. On macOS the traffic lights reach
   past it over the header beside it, which leaves `rail::lights_overhang`
-  free; a narrow window hides the rail with the list. The Calls tab keeps
+  free (their footprint already ends AppKit's gap after them, so headers do
+  not add their own margin again); beside the list, wherever the window's
+  buttons sit over the rail (the lights, or GNOME's drawn on the left), the
+  rail's top 60 points take the list's colour, one title bar with the
+  headers. The first plate sits as far under whatever is above it (that
+  bar, the lights' strip, the buttons' row, or the window's top) as from the
+  rail's side (`rail::buttons_row`); a narrow window hides the rail with the list. The Calls tab keeps
   the open chat beside its history (`App::chat_view`), and a picked call row
   opens its chat there. Our avatar opens the account switcher
   (`src/ui/accounts.rs`): only the accounts (picture, name or number, unread
@@ -107,7 +113,9 @@ protocol. These notes are for coding agents and new contributors.
   settings (download folder, proxy) go to every backend. `paths.rs` moves a
   single-account layout into `accounts/1/` at startup, after logging starts:
   it refuses when anything is in the way (a linked `accounts/1/` wins, and
-  files beside it stay untouched: only an older build makes them), copies and reads back the archive's
+  files beside it stay untouched: only an older build makes them, unless
+  they are an archive alone and the account has none, the rest of an
+  interrupted move), copies and reads back the archive's
   keyring key before moving it, and moves SQLite side files before their
   database. Removing an account deletes its folders after its backend has
   stopped, then its keyring entry.
@@ -133,6 +141,18 @@ protocol. These notes are for coding agents and new contributors.
   `catch_up_bench::catch_up_bench` (ignored) measures a catch-up.
 - `src/model.rs` holds the app's own types. Views never touch a protobuf;
   the worker translates in `classify()` and `parse_conversation()`.
+- The picture editor (`ui/image_editor.rs`) keeps marks (`model::Mark`) apart
+  from the pixels, in the source's own pixels before any turn, so they stay
+  undoable when it opens again. `backend/picture_edit.rs` draws them with
+  tiny-skia both in the file and in the preview's texture: what shows is what
+  is sent, so never draw a mark with egui's painter. It decodes through
+  `bounded_image::decode_photo`, which turns a photo as its EXIF says, like the
+  loader that shows it. The preview, the block colours and the written file all
+  come from the bytes the editor opened on (`model::PictureFile`), never from
+  the path again. While an edit is written (`App::picture_applying`) the
+  strip still holds the unmarked picture: `send_pending` refuses it, also after
+  a failed write (`App::picture_unsaved`), and the file reaches the attachment
+  even in a draft left meanwhile.
 - A motion photo is a photo plus a short clip sent as a second message in an
   `associatedChildMessage` wrapper. The clip is never a message: its bare
   video message goes to the archive's `motion_clips`, keyed by chat, photo id,
@@ -192,6 +212,8 @@ protocol. These notes are for coding agents and new contributors.
   `src/call_tones.rs` synthesises the ETSI ringback (while `Ringing`) and
   the incoming ringtone (while the call's notification may sound) on the
   default output, and only tracks them in tests and demos;
+  `src/keep_awake.rs` keeps the computer from sleeping while the call is up,
+  and the screen on while there is video (`App::call_awake`), the same way;
   `src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;
@@ -298,8 +320,22 @@ protocol. These notes are for coding agents and new contributors.
   A group's voice call cannot gain video. Call
   updates are withheld during privacy recovery like other private content,
   and a locked chat's call shows only "Locked chat" until its folder opens.
-  Calls open the system default devices; the call screen's pickers apply to
-  the running call only and are not saved. Video: `src/camera.rs` reads
+  Settings > Audio and video saves a microphone, speaker and camera by the
+  system's id, with the name each was listed under for showing one that is
+  unplugged (`settings::DevicePreferences`; matched by id only, names
+  refreshed from each device list; `None` is the system default, the first
+  camera for video). `audio::set_preferred` hands the sound pair
+  to voice recording and the shared output, which moves to a new speaker
+  only once nothing plays; `Command::SetPreferredDevices` hands all three to
+  every account's worker, which starts each call on them
+  (`preferred_call_devices`, checked with `calls::resolve_devices`, so an
+  unplugged one falls back and is named) and gives a ringing call them
+  (`Call::prefer_devices`); a voice call's camera is checked only when video
+  starts. The arrows on the call screen's mute, camera and speaker buttons
+  open one menu each (`ui::call::device_menu`) and move the running call
+  only, never Settings. The speaker button silences the call's playback here
+  (`AudioOutput::set_muted`, the peer is not told); it lives in that call's
+  `AudioOutput`, so the next call starts with sound. Video: `src/camera.rs` reads
   cameras through linuxvideo on Linux (pure Rust, no build-time bindings) and
   nokhwa on macOS and Windows, converts every layout to YUV 4:2:0, and the
   call's capture thread encodes it with openh264 (Constrained Baseline, 720p
@@ -365,6 +401,8 @@ protocol. These notes are for coding agents and new contributors.
   complete baseline request phone history automatically, anchored after the
   creation message so the response includes its vote snapshot. `poll_history.rs` serializes these
   requests and retries from 30 seconds to 15 minutes without an interface timer.
+  With Fetch older history off, a request that reached the phone is not
+  repeated: each poll is asked for once per run (#842).
   History request timestamps are Unix seconds: the library argument and wire
   field misleadingly end in `Ms`. Do not multiply archive timestamps by 1,000.
   A repeated poll question with no usable vote snapshot cannot finish recovery.
@@ -544,8 +582,10 @@ protocol. These notes are for coding agents and new contributors.
   `placements`.
 - History sync can bring a chat with a name and no messages at all; a
   history request for such a chat is anchored at the present with an
-  empty message id (`worker::fetch_older`), and the app asks the phone
-  as soon as such a chat loads or opens, instead of never.
+  empty message id (`worker::fetch_older`). With Fetch older history on,
+  the app asks the phone as soon as such a chat loads or opens; with it
+  off, the chat offers a link that asks explicitly, since every request
+  makes an iPhone show a "Finished syncing" notification (#842).
 - A Wayland compositor may stop sending frame callbacks to a window it isn't
   showing without saying so (Hyprland does for a window covered by a
   fullscreen or maximized one, #190), and a vsync swap there blocks the event
@@ -664,7 +704,9 @@ protocol. These notes are for coding agents and new contributors.
   stays macOS-only, and headers beside the rail measure their own room),
   and `ui::caption_room(ctx, rect, min_content)` gives any header reaching
   a top corner its room beside the buttons or under them
-  (`Footprint::reserve`). Every pane's top drags the window
+  (`Footprint::reserve`). In a mirrored interface
+  `fastframe_titlebar::set_mirrored` moves the drawn buttons to the opposite
+  ends, so they stay opposite the rail. Every pane's top drags the window
   (`ui::caption_drag` where macOS has no drag). Mica is unaffected: the crate
   leaves the frame alone. Layout tests preview the room per context with
   `theme::preview_titlebar`, never `set_enabled`, which is process-wide;
@@ -698,10 +740,13 @@ protocol. These notes are for coding agents and new contributors.
 - Older history comes from the phone on demand (`Command::FetchOlder` →
   `Client::fetch_message_history` → a `HistorySync` chunk with
   `sync_type == ON_DEMAND`); the archive is paged first, the phone only
-  when it is exhausted. Short and empty chats ask on their own, and a phone
-  with nothing to add often leaves that unanswered, so only an `explicit`
-  request (the reader scrolled to the top) reports a silent phone, once per
-  chat until it answers or the link reconnects. A chunk saying nothing more
+  when it is exhausted. With Fetch older history on, short and empty chats
+  ask on their own (`App::fetch_older` drops automatic requests while it is
+  off), and a phone with nothing to add often leaves that unanswered, so only
+  an `explicit` request (the reader scrolled to the top or clicked the chat's
+  link) reports a silent phone, once per chat until it answers or the link
+  reconnects. Poll vote recovery asks for history whatever the setting says,
+  but once per poll with it off (see the polls note). A chunk saying nothing more
   remains on the phone sets `chats.history_start`, and that chat is not
   asked again.
   `ReloadHistory` requests before a selected archived message to repair gaps

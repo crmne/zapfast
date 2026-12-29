@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 /// Decoded pixels kept resident, in bytes. Anything the current frame drew is
 /// always kept, so this only bounds what has scrolled away. A count would
 /// hold a hundred small thumbnails and a hundred full photos alike.
-const BUDGET: usize = 48 * 1024 * 1024;
+pub(crate) const BUDGET: usize = 48 * 1024 * 1024;
 
 /// What an image counts against [`BUDGET`] until its decoder reports its size
 /// ([`sized`]): one still loading, or one decoded by egui_extras' own loaders
@@ -26,15 +26,21 @@ struct Entry {
     /// them once the texture is uploaded, so this is what says a later draw
     /// has to register them again.
     registered: bool,
+    /// Whether this URI has been requested under
+    /// [`egui::TextureOptions::default()`]. Custom-options viewer draws and
+    /// prefetches leave this false so loading placeholders never kick off a
+    /// duplicate full-size default-options texture load for the current photo.
+    default_options: bool,
     /// Bytes of decoded pixels, once known.
     bytes: Option<usize>,
 }
 
 impl Entry {
-    fn new(frame: u64, registered: bool) -> Self {
+    fn new(frame: u64, registered: bool, default_options: bool) -> Self {
         Self {
             frame,
             registered,
+            default_options,
             bytes: None,
         }
     }
@@ -65,10 +71,11 @@ pub fn include(ctx: &egui::Context, uri: &str, bytes: &[u8]) {
     let fresh = match entries.get_mut(uri) {
         Some(entry) => {
             entry.frame = frame;
+            entry.default_options = true;
             !std::mem::replace(&mut entry.registered, true)
         }
         None => {
-            entries.insert(uri.to_owned(), Entry::new(frame, true));
+            entries.insert(uri.to_owned(), Entry::new(frame, true, true));
             true
         }
     };
@@ -78,15 +85,102 @@ pub fn include(ctx: &egui::Context, uri: &str, bytes: &[u8]) {
     }
 }
 
-/// Marks an image URI as drawn this frame.
+/// Marks an image URI as drawn this frame with [`egui::TextureOptions::default()`].
 pub fn touch(ctx: &egui::Context, uri: &str) {
+    touch_with_options(ctx, uri, egui::TextureOptions::default());
+}
+
+/// Marks an image URI as drawn this frame with `options`. Non-default texture
+/// options keep the URI resident without claiming a default-options texture
+/// already exists for it.
+pub(crate) fn touch_with_options(ctx: &egui::Context, uri: &str, options: egui::TextureOptions) {
     let frame = ctx.cumulative_frame_nr();
+    let is_default = options == egui::TextureOptions::default();
     let registry = registry(ctx);
     let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
     match entries.get_mut(uri) {
-        Some(entry) => entry.frame = frame,
+        Some(entry) => {
+            entry.frame = frame;
+            entry.default_options |= is_default;
+        }
         None => {
-            entries.insert(uri.to_owned(), Entry::new(frame, false));
+            entries.insert(uri.to_owned(), Entry::new(frame, false, is_default));
+        }
+    }
+}
+
+/// Whether `uri` is currently tracked as resident in the image cache, without
+/// updating its recency or triggering a load.
+pub(crate) fn is_resident(ctx: &egui::Context, uri: &str) -> bool {
+    ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))
+        .is_some_and(|registry| {
+            registry
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(uri)
+        })
+}
+
+/// Decoded bytes the image under `uri` is weighed at, if it is resident.
+pub(crate) fn resident_bytes(ctx: &egui::Context, uri: &str) -> Option<usize> {
+    let registry = ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))?;
+    let entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+    entries.get(uri).map(Entry::cost)
+}
+
+/// Whether `uri` is currently tracked as resident under
+/// [`egui::TextureOptions::default()`], without updating its recency or
+/// triggering a load.
+pub(crate) fn is_default_resident(ctx: &egui::Context, uri: &str) -> bool {
+    ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))
+        .is_some_and(|registry| {
+            registry
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(uri)
+                .is_some_and(|entry| entry.default_options)
+        })
+}
+
+/// Returns a resident scaled copy of `file_uri` (preferring the largest decoded
+/// copy, then the most recently drawn), without updating its recency or
+/// triggering a load.
+pub(crate) fn resident_scaled(ctx: &egui::Context, file_uri: &str) -> Option<String> {
+    ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))
+        .and_then(|registry| {
+            registry
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .filter(|(key, entry)| {
+                    entry.default_options
+                        && crate::bounded_image::file_of(key) == file_uri
+                        && key.as_str() != file_uri
+                })
+                .max_by_key(|(_, entry)| (entry.bytes.unwrap_or(0), entry.frame))
+                .map(|(key, _)| key.clone())
+        })
+}
+
+/// Drops `uri` from the residency table without clearing loader-side caches,
+/// so a failed prefetch is neither pinned nor retried against disk every frame.
+///
+/// If `uri` already has a default-options texture or registered bytes tracked
+/// (for example a still `.webp` bubble texture loaded earlier), the entry is
+/// preserved so [`sweep`] continues to account for that surviving texture.
+pub(crate) fn untrack(ctx: &egui::Context, uri: &str) {
+    if let Some(registry) =
+        ctx.data(|data| data.get_temp::<Registry>(egui::Id::unique("image-cache")))
+    {
+        let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+        if entries
+            .get(uri)
+            .is_some_and(|entry| !entry.default_options && !entry.registered)
+        {
+            entries.remove(uri);
         }
     }
 }
@@ -368,5 +462,93 @@ mod tests {
         );
         assert_eq!(allocated(&ctx), shown - 8);
         empty.textures_delta.clear();
+    }
+
+    #[test]
+    fn is_resident_and_untrack_reflect_cache_membership() {
+        let ctx = context();
+        let custom = egui::TextureOptions {
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+            ..egui::TextureOptions::LINEAR
+        };
+        let u = uri(42);
+        assert!(!is_resident(&ctx, &u));
+
+        // Custom-options-only entries (such as a failed viewer prefetch) are
+        // dropped by `untrack`.
+        touch_with_options(&ctx, &u, custom);
+        assert!(is_resident(&ctx, &u));
+        untrack(&ctx, &u);
+        assert!(
+            !is_resident(&ctx, &u),
+            "untrack removes custom-options-only residency"
+        );
+
+        // Entries with a surviving default-options texture or registered bytes
+        // stay tracked so `sweep` continues to account for and evict them.
+        include(&ctx, &u, b"image bytes");
+        assert!(is_resident(&ctx, &u));
+        assert!(is_default_resident(&ctx, &u));
+
+        untrack(&ctx, &u);
+        assert!(
+            is_resident(&ctx, &u),
+            "untrack preserves tracking when a default-options texture or bytes survive"
+        );
+        assert!(
+            registered(&ctx, &u),
+            "loader state remains intact after untrack"
+        );
+
+        forget(&ctx, &u);
+        assert!(!is_resident(&ctx, &u));
+        assert!(!registered(&ctx, &u));
+    }
+
+    #[test]
+    fn resident_scaled_finds_the_best_scaled_copy_for_a_file() {
+        let ctx = context();
+        let path = std::path::Path::new("/media/card.jpg");
+        let file = crate::util::image_uri(path);
+        assert_eq!(resident_scaled(&ctx, &file), None);
+
+        // Full file URI alone does not match as a scaled copy.
+        touch(&ctx, &file);
+        assert_eq!(resident_scaled(&ctx, &file), None);
+
+        let small = crate::bounded_image::scaled_uri(path, egui::vec2(140.0, 80.0), 1.0);
+        let carousel = crate::bounded_image::scaled_uri(path, egui::vec2(280.0, 156.8), 1.0);
+        touch(&ctx, &small);
+        sized(&ctx, &small, 140 * 80 * 4);
+        assert_eq!(resident_scaled(&ctx, &file), Some(small.clone()));
+
+        touch(&ctx, &carousel);
+        sized(&ctx, &carousel, 280 * 157 * 4);
+        assert_eq!(resident_scaled(&ctx, &file), Some(carousel));
+    }
+
+    #[test]
+    fn custom_options_touch_does_not_mark_default_residency() {
+        let ctx = context();
+        let custom = egui::TextureOptions {
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+            ..egui::TextureOptions::LINEAR
+        };
+        let u1 = uri(101);
+        touch_with_options(&ctx, &u1, custom);
+        assert!(is_resident(&ctx, &u1));
+        assert!(!is_default_resident(&ctx, &u1));
+
+        // A later default touch sets default residency, and subsequent custom
+        // touches preserve it.
+        touch(&ctx, &u1);
+        assert!(is_default_resident(&ctx, &u1));
+        touch_with_options(&ctx, &u1, custom);
+        assert!(is_default_resident(&ctx, &u1));
+
+        // Forgetting clears both flags.
+        forget(&ctx, &u1);
+        assert!(!is_resident(&ctx, &u1));
+        assert!(!is_default_resident(&ctx, &u1));
     }
 }

@@ -270,25 +270,25 @@ impl Worker {
             self.emit_call(placing.not_placed());
             return;
         };
-        // A call opens on the system's default devices; the call screen's pickers move it to
-        // others while it runs.
+        // A call opens on the devices picked in Settings, else the system's defaults; the call
+        // screen's pickers move it to others while it runs.
         let devices = self.emit_call_devices().await;
-        let camera = video
-            .then(|| calls::default_camera(&devices, None))
-            .flatten();
+        let resolved = self.preferred_call_devices(&devices, video);
+        let lost = resolved.lost_devices;
         let placed = Call::place(
             &client,
             generation,
             chat.to_string(),
             video,
-            None,
-            None,
-            camera,
+            resolved.microphone,
+            resolved.speaker,
+            resolved.camera,
             &cancel,
         )
         .await;
         match placed {
-            Ok((call, frames)) => {
+            Ok((mut call, frames)) => {
+                call.set_lost_devices(lost);
                 let mut runtime = CallRuntime::new(call, frames);
                 runtime.watch();
                 let update = runtime.call.update();
@@ -346,16 +346,14 @@ impl Worker {
             return;
         };
         let devices = self.emit_call_devices().await;
-        let camera = video
-            .then(|| calls::default_camera(&devices, None))
-            .flatten();
+        let resolved = self.preferred_call_devices(&devices, video);
         let (done, answers) = async_channel::bounded(1);
         let placed = Call::place_group(
             &client,
             generation,
             chat.to_string(),
             video,
-            camera,
+            resolved,
             &cancel,
             done,
         )
@@ -431,12 +429,10 @@ impl Worker {
             return;
         };
         let devices = self.emit_call_devices().await;
-        let camera = video
-            .then(|| calls::default_camera(&devices, None))
-            .flatten();
+        let resolved = self.preferred_call_devices(&devices, video);
         let (done, answers) = async_channel::bounded(1);
         let joined =
-            Call::join_link(&client, generation, token, video, camera, &cancel, done).await;
+            Call::join_link(&client, generation, token, video, resolved, &cancel, done).await;
         match joined {
             Ok((call, frames)) => {
                 let (tx, events) = async_channel::bounded(1);
@@ -489,8 +485,12 @@ impl Worker {
                 // checked against the machine so one that vanished falls back rather than opening a
                 // stream that can never deliver.
                 let (microphone, speaker, camera) = runtime.call.selections();
-                let resolved =
-                    calls::resolve_devices(&discover_devices().await, microphone, speaker, camera);
+                let mut resolved = answered_devices(
+                    &discover_devices().await,
+                    (microphone, speaker, camera),
+                    runtime.call.is_video(),
+                );
+                self.preferred_devices.name_lost(&mut resolved.lost_devices);
                 let answered = runtime
                     .call
                     .answer(
@@ -575,8 +575,20 @@ impl Worker {
             Some(runtime) => {
                 if on && !runtime.call.is_video() {
                     // A voice call: ask the peer for video, or answer the peer who asked, and start
-                    // draining the frames it brings, from the first camera the machine reports.
-                    let camera = calls::default_camera(&self.call_devices, None);
+                    // draining the frames it brings, from the camera picked on the call screen or
+                    // in Settings, else the first camera the machine reports.
+                    // The one picked on the call screen while it was a voice call comes first.
+                    let picked = runtime
+                        .call
+                        .selections()
+                        .2
+                        .or_else(|| self.preferred_devices.camera.clone());
+                    let mut lost = calls::lost_camera(&self.call_devices, picked.as_deref());
+                    self.preferred_devices.name_lost(lost.as_mut_slice());
+                    let camera = calls::default_camera(&self.call_devices, picked);
+                    if let Some(lost) = lost {
+                        runtime.call.note_lost_device(lost);
+                    }
                     match runtime.call.upgrade_to_video(camera).await {
                         Ok(frames) => {
                             if frames.is_some() {
@@ -601,11 +613,32 @@ impl Worker {
         }
     }
 
+    /// The devices a call starts on: those picked in Settings, checked against what the machine
+    /// has, so one that is unplugged falls back to the default and the call screen says so. A
+    /// voice call takes no camera.
+    fn preferred_call_devices(
+        &self,
+        devices: &calls::DeviceList,
+        video: bool,
+    ) -> calls::ResolvedDevices {
+        preferred_call_devices(devices, &self.preferred_devices, video)
+    }
+
     pub(super) fn set_call_microphone(&mut self, device: Option<String>) {
         let update = self
             .call
             .as_mut()
             .map(|runtime| runtime.call.set_microphone(device));
+        if let Some(update) = update {
+            self.emit_call(update);
+        }
+    }
+
+    pub(super) fn set_call_speaker_muted(&mut self, muted: bool) {
+        let update = self
+            .call
+            .as_mut()
+            .map(|runtime| runtime.call.set_speaker_muted(muted));
         if let Some(update) = update {
             self.emit_call(update);
         }
@@ -782,6 +815,17 @@ impl Worker {
         if !calls::is_offer(action) {
             return;
         }
+        // An offer for a call this account started on another device is not a call to answer here:
+        // starting a group call on the phone and inviting someone must not ring the laptop (#1163).
+        // An invitation someone else started names them as its creator and still rings below.
+        if self.is_me(&self.canonical(action.call_creator())) {
+            log::info!(
+                "[CALL] ignoring an offer for a call this account started call_id={} group={}",
+                action.call_id(),
+                calls::offer_is_group(incoming)
+            );
+            return;
+        }
         // A group call this device cannot join yet rings on the phone alone. Nothing goes back to
         // WhatsApp, not even while another call is up here, since a refusal could stop the phone
         // ringing; the window only says who is calling and to answer there.
@@ -833,7 +877,8 @@ impl Worker {
             return;
         }
         let video = calls::offer_is_video(action);
-        let call = Call::ringing(chat, Box::new(incoming.clone()), video);
+        let mut call = Call::ringing(chat, Box::new(incoming.clone()), video);
+        call.prefer_devices(&self.preferred_devices);
         let update = call.update();
         self.call = Some(CallRuntime::new(call, None));
         self.emit_call_devices().await;
@@ -1047,6 +1092,10 @@ impl Worker {
     /// message). The entry is local: an id of ZapFast's own, never sent, never
     /// unread.
     pub(super) fn file_call_entry(&mut self, entry: CallEntry) {
+        self.file_call_entry_with_source(entry, false);
+    }
+
+    fn file_call_entry_with_source(&mut self, entry: CallEntry, backfill: bool) {
         if entry.chat.is_empty() || entry.call_id.is_empty() || entry.timestamp <= 0 {
             return;
         }
@@ -1057,10 +1106,29 @@ impl Worker {
             return;
         }
         let id = format!("{}{}", crate::model::CALL_ENTRY_PREFIX, entry.call_id);
-        match self
-            .archive
-            .call_entry_near(&entry.chat, entry.timestamp, entry.from_me, &id)
-        {
+        if self.settle_group_call_entry(&entry, &id) {
+            return;
+        }
+        // The call log also lists calls from before a chat was deleted, on the
+        // phone or here: filing one would bring the chat back (#896).
+        // A group's call has left its caller's own chat by now all the same.
+        if self.predates_removal(&entry.chat, entry.timestamp) {
+            log::debug!("[CALL] not filing a call from before its chat was deleted");
+            // Its notice may still come, naming only who rang.
+            if entry.group
+                && let Err(error) = self.archive.remember_unfiled_group_call(&entry.chat, &id)
+            {
+                log::warn!("[CALL] a deleted group's call may be listed as its caller's: {error}");
+            }
+            return;
+        }
+        match self.archive.call_entry_near(
+            &entry.chat,
+            entry.timestamp,
+            entry.from_me,
+            &id,
+            backfill,
+        ) {
             Ok(true) => return,
             Ok(false) => {}
             Err(error) => {
@@ -1102,7 +1170,10 @@ impl Worker {
             forwarded: false,
             thumbnail: None,
         };
-        if let Err(error) = self.archive.insert_message(&message, None) {
+        if let Err(error) = self
+            .archive
+            .insert_with_call_log_state(&message, None, backfill)
+        {
             log::warn!("[CALL] a call entry could not be filed: {error}");
             return;
         }
@@ -1118,6 +1189,51 @@ impl Worker {
             complete: false,
         });
         self.emit_chat(&entry.chat);
+    }
+
+    /// Keeps a group's call out of its caller's own chat. A missed call's
+    /// notice names only who rang, so it is filed as that person's call; the
+    /// phone's call log names the group for the same call id (#1471). The
+    /// group's entry takes the notice back, whichever comes first. Whether
+    /// `entry` is such a notice for a call its group already has, or had
+    /// before the call or the group was deleted.
+    fn settle_group_call_entry(&mut self, entry: &CallEntry, id: &str) -> bool {
+        let elsewhere = match self.archive.call_entry_elsewhere(id, &entry.chat) {
+            Ok(elsewhere) => elsewhere,
+            Err(error) => {
+                log::warn!("[CALL] the call's other entries could not be read: {error}");
+                return false;
+            }
+        };
+        if !entry.group {
+            return elsewhere.iter().any(|(_, group)| *group)
+                || self.archive.group_call_removed(id).unwrap_or_else(|error| {
+                    log::warn!("[CALL] the deleted group calls could not be read: {error}");
+                    false
+                });
+        }
+        let mut moved = false;
+        for (chat, _) in elsewhere.into_iter().filter(|(_, group)| !group) {
+            if let Err(error) = self.archive.keep_call_cleared(id, &chat, &entry.chat) {
+                log::warn!("[CALL] a cleared call may be listed again: {error}");
+            }
+            match self.archive.delete_message(&chat, id) {
+                Ok(_) => {
+                    self.emit(Event::MessageDeleted {
+                        chat: chat.clone(),
+                        id: id.to_owned(),
+                    });
+                    self.emit_chat(&chat);
+                    moved = true;
+                }
+                Err(error) => log::warn!("[CALL] a group call's notice stays: {error}"),
+            }
+        }
+        // The Calls page may be open, and a deleted group's entry is not filed.
+        if moved {
+            self.emit_call_log();
+        }
+        false
     }
 
     /// Removes the call entries earlier versions filed under our own chat,
@@ -1163,17 +1279,18 @@ impl Worker {
         {
             return;
         }
-        let twins =
-            match self
-                .archive
-                .local_call_twins(&message.chat, message.timestamp, message.from_me)
-            {
-                Ok(twins) => twins,
-                Err(error) => {
-                    log::warn!("[CALL] the chat's call entries could not be read: {error}");
-                    return;
-                }
-            };
+        let twins = match self.archive.local_call_twins(
+            &message.chat,
+            message.timestamp,
+            message.from_me,
+            &message.id,
+        ) {
+            Ok(twins) => twins,
+            Err(error) => {
+                log::warn!("[CALL] the chat's call entries could not be read: {error}");
+                return;
+            }
+        };
         for id in twins {
             match self.archive.delete_message(&message.chat, &id) {
                 Ok(_) => self.emit(Event::MessageDeleted {
@@ -1266,6 +1383,7 @@ impl Worker {
         creator: Option<&Jid>,
         from_me: Option<bool>,
         record: &wa::CallLogRecord,
+        backfill: bool,
     ) {
         use wa::call_log_record::CallResult;
         let Some(from_me) = from_me else {
@@ -1313,7 +1431,7 @@ impl Worker {
                 account_was_on_call(status),
             )
         });
-        self.file_call_entry(CallEntry {
+        let entry = CallEntry {
             chat,
             caller,
             call_id: call_id.to_owned(),
@@ -1324,13 +1442,32 @@ impl Worker {
             duration: record.duration.unwrap_or(0).max(0) as u64,
             group: group.is_some(),
             participants: participants.flatten(),
-        });
+        };
+        self.file_call_entry_with_source(entry, backfill);
+    }
+
+    pub(super) fn clear_call_log(&mut self, through: i64) {
+        match self.archive.clear_call_log(through) {
+            // The transaction marks every stored call. No separate read can
+            // fail between persistence and telling the UI what just happened.
+            Ok(()) => self.emit(Event::CallLog {
+                entries: Vec::new(),
+                session: self.account_session,
+            }),
+            Err(error) => {
+                log::warn!("[CALL] the call log could not be cleared: {error}");
+                self.emit(Event::CallLogClearFailed);
+            }
+        }
     }
 
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
-            Ok(entries) => self.emit(Event::CallLog(entries)),
+            Ok(entries) => self.emit(Event::CallLog {
+                entries,
+                session: self.account_session,
+            }),
             Err(error) => log::warn!("[CALL] the call log could not be read: {error}"),
         }
     }
@@ -1465,6 +1602,45 @@ fn group_refusal_text(locale: crate::i18n::Locale, refusal: &calls::GroupRefusal
     }
 }
 
+/// The devices answering a ringing call opens, from its selections checked against the machine.
+/// A voice call opens no camera, so its camera stays as picked, unchecked: resolving it would
+/// replace a camera picked in Settings with the first one listed, which turning video on would
+/// then open, and an unplugged one would be named lost on a call that never uses it. Turning video
+/// on checks it then.
+fn answered_devices(
+    devices: &calls::DeviceList,
+    (microphone, speaker, camera): (Option<String>, Option<String>, Option<String>),
+    video: bool,
+) -> calls::ResolvedDevices {
+    if video {
+        return calls::resolve_devices(devices, microphone, speaker, camera);
+    }
+    let mut resolved = calls::resolve_devices(devices, microphone, speaker, None);
+    resolved.camera = camera;
+    resolved
+}
+
+/// The devices a call starts on, from those picked in Settings: checked against the machine's
+/// list so one that is unplugged falls back to the default and is named as lost. A voice call
+/// takes no camera; a video call with no camera picked takes the first one listed.
+fn preferred_call_devices(
+    devices: &calls::DeviceList,
+    preferred: &crate::settings::DevicePreferences,
+    video: bool,
+) -> calls::ResolvedDevices {
+    let mut resolved = calls::resolve_devices(
+        devices,
+        preferred.microphone.clone(),
+        preferred.speaker.clone(),
+        video.then(|| preferred.camera.clone()).flatten(),
+    );
+    if !video {
+        resolved.camera = None;
+    }
+    preferred.name_lost(&mut resolved.lost_devices);
+    resolved
+}
+
 /// Whether a chat can take a one-to-one call.
 ///
 /// The interface only draws the call buttons on a person's chat or a group's (which goes to
@@ -1491,6 +1667,163 @@ fn rings_in(chat: &str, group: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn machine() -> calls::DeviceList {
+        calls::DeviceList {
+            microphones: vec![calls::AudioDevice {
+                id: "usb-mic".into(),
+                label: "USB Microphone".into(),
+            }],
+            speakers: vec![calls::AudioDevice {
+                id: "headset".into(),
+                label: "Headset".into(),
+            }],
+            cameras: vec![
+                calls::CameraDevice {
+                    id: "0".into(),
+                    label: "Integrated Camera".into(),
+                },
+                calls::CameraDevice {
+                    id: "1".into(),
+                    label: "USB Webcam".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_call_starts_on_the_devices_picked_in_settings() {
+        let picked = crate::settings::DevicePreferences {
+            microphone: Some("usb-mic".into()),
+            speaker: Some("headset".into()),
+            camera: Some("1".into()),
+            ..Default::default()
+        };
+        let video = preferred_call_devices(&machine(), &picked, true);
+        assert_eq!(video.microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(video.speaker.as_deref(), Some("headset"));
+        assert_eq!(video.camera.as_deref(), Some("1"));
+        assert!(video.lost_devices.is_empty());
+
+        let voice = preferred_call_devices(&machine(), &picked, false);
+        assert_eq!(voice.microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(voice.camera, None, "a voice call opens no camera");
+    }
+
+    #[test]
+    fn nothing_picked_is_the_default_sound_and_the_first_camera() {
+        let none = crate::settings::DevicePreferences::default();
+        let resolved = preferred_call_devices(&machine(), &none, true);
+        assert_eq!(resolved.microphone, None);
+        assert_eq!(resolved.speaker, None);
+        assert_eq!(resolved.camera.as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn an_unplugged_pick_falls_back_and_is_named() {
+        let picked = crate::settings::DevicePreferences {
+            microphone: Some("gone-mic".into()),
+            speaker: None,
+            camera: Some("gone-camera".into()),
+            ..Default::default()
+        };
+        let resolved = preferred_call_devices(&machine(), &picked, true);
+        assert_eq!(resolved.microphone, None);
+        assert_eq!(resolved.camera.as_deref(), Some("0"));
+        let kinds: Vec<_> = resolved.lost_devices.iter().map(|lost| lost.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![calls::DeviceKind::Microphone, calls::DeviceKind::Camera]
+        );
+    }
+
+    /// Turning a voice call into video with a camera that is gone names it, and a camera that is
+    /// still there names nothing.
+    #[test]
+    fn an_unplugged_camera_is_named_when_a_voice_call_gains_video() {
+        let lost = calls::lost_camera(&machine(), Some("gone-camera")).expect("named");
+        assert_eq!(lost.kind, calls::DeviceKind::Camera);
+        assert_eq!(calls::lost_camera(&machine(), Some("1")), None);
+        assert_eq!(calls::lost_camera(&machine(), None), None);
+        assert_eq!(
+            calls::lost_camera(&calls::DeviceList::default(), Some("gone-camera")),
+            None,
+            "an empty list knows nothing about what is plugged in"
+        );
+
+        let mut call = Call::test_snapshot("5511999999999@s.whatsapp.net");
+        call.set_lost_devices(vec![calls::LostDevice {
+            kind: calls::DeviceKind::Microphone,
+            name: "USB mic".into(),
+        }]);
+        call.note_lost_device(lost);
+        let kinds: Vec<_> = call
+            .update()
+            .lost_devices
+            .iter()
+            .map(|lost| lost.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![calls::DeviceKind::Microphone, calls::DeviceKind::Camera],
+            "the microphone's warning stays"
+        );
+    }
+
+    /// Answering a voice call keeps the camera picked in Settings for a later turn to video, even
+    /// one unplugged now, and names nothing lost; a video call checks it and falls back.
+    #[test]
+    fn answering_a_voice_call_leaves_its_camera_for_video_later() {
+        let picked = || {
+            (
+                Some("usb-mic".to_owned()),
+                None,
+                Some("gone-camera".to_owned()),
+            )
+        };
+        let voice = answered_devices(&machine(), picked(), false);
+        assert_eq!(voice.microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(voice.camera.as_deref(), Some("gone-camera"));
+        assert!(voice.lost_devices.is_empty(), "{:?}", voice.lost_devices);
+
+        let settings_camera = answered_devices(&machine(), (None, None, Some("1".into())), false);
+        assert_eq!(settings_camera.camera.as_deref(), Some("1"));
+        assert_eq!(
+            answered_devices(&machine(), (None, None, None), false).camera,
+            None,
+            "nothing picked stays the first camera, read when video starts"
+        );
+
+        let video = answered_devices(&machine(), picked(), true);
+        assert_eq!(video.camera.as_deref(), Some("0"));
+        assert_eq!(
+            video
+                .lost_devices
+                .iter()
+                .map(|lost| lost.kind)
+                .collect::<Vec<_>>(),
+            vec![calls::DeviceKind::Camera]
+        );
+    }
+
+    #[test]
+    fn a_ringing_call_starts_on_the_picked_devices() {
+        let mut call = Call::test_snapshot("5511999999999@s.whatsapp.net");
+        call.prefer_devices(&crate::settings::DevicePreferences {
+            microphone: Some("usb-mic".into()),
+            speaker: Some("headset".into()),
+            camera: Some("1".into()),
+            ..Default::default()
+        });
+        let (microphone, speaker, camera) = call.selections();
+        assert_eq!(microphone.as_deref(), Some("usb-mic"));
+        assert_eq!(speaker.as_deref(), Some("headset"));
+        assert_eq!(
+            camera.as_deref(),
+            Some("1"),
+            "a voice call keeps the picked camera, which turning video on opens"
+        );
+    }
 
     /// A call that rang here and whose end never arrived must not keep the account busy: the next
     /// offer would be refused at once, and the caller would hear one ring and the call drop.
@@ -1682,6 +2015,60 @@ mod tests {
         )));
     }
 
+    /// An offer for a group call this account started on the phone does not ring here: starting
+    /// the call and inviting someone must not prompt the laptop to join its own call (#1163).
+    /// The creator arrives as the privacy id, resolved through the learned pair.
+    #[tokio::test]
+    async fn a_group_call_offer_this_account_started_does_not_ring_here() {
+        use crate::calls::test_offers::{CREATOR, group_offer, member};
+        let _on = calls::override_group_calls(true);
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.me_pn = Some("15550002222@s.whatsapp.net".to_owned());
+        worker
+            .lid_to_pn
+            .insert("200000000000001".to_owned(), "15550002222".to_owned());
+        assert_eq!(CREATOR, "200000000000001@lid");
+        let incoming = group_offer(vec![
+            member("200000000000001", true),
+            member("200000000000002", true),
+        ]);
+        worker.call_signaling(&incoming).await;
+        assert!(
+            worker.call.is_none(),
+            "the group call we started on the phone does not ring"
+        );
+        assert!(worker.phone_only_calls.is_empty());
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::PhoneOnlyCall(_))),
+            "no call prompt reaches the window"
+        );
+    }
+
+    /// With group calls off, our own started group call is not a phone-only prompt either: it
+    /// names us as its creator, so it is no invitation for this device to answer.
+    #[tokio::test]
+    async fn with_group_calls_off_our_own_group_call_offer_is_ignored() {
+        use crate::calls::test_offers::{CREATOR, group_offer, member};
+        let _off = calls::override_group_calls(false);
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.me_lid = Some(CREATOR.to_owned());
+        let incoming = group_offer(vec![
+            member("200000000000001", true),
+            member("200000000000002", false),
+        ]);
+        worker.call_signaling(&incoming).await;
+        assert!(worker.call.is_none());
+        assert!(worker.phone_only_calls.is_empty());
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Call(_) | Event::PhoneOnlyCall(_)))
+        );
+    }
+
     /// With group calls off, a group call or a call link cannot be started here even if asked:
     /// the window hears it was not placed, and a link says why.
     #[tokio::test]
@@ -1748,7 +2135,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(event, Event::CallLog(_)))
+                .any(|event| matches!(event, Event::CallLog { .. }))
         );
         assert!(
             !events
@@ -1780,6 +2167,133 @@ mod tests {
         assert!(!callable_chat("12345-67890@g.us"));
         assert!(!callable_chat("1234567890@broadcast"));
         assert!(!callable_chat("1234567890@newsletter"));
+    }
+
+    #[tokio::test]
+    async fn clear_call_log_command_refreshes_the_view_without_changing_the_chat() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        worker.file_call_entry(CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "old-call".into(),
+            from_me: false,
+            timestamp: 90,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let mut calls = worker.archive.call_log(10).unwrap();
+        assert_eq!(calls.len(), 1);
+        let id = calls.pop().unwrap().id;
+        let _ = events.try_iter().count();
+
+        worker
+            .handle_command(Command::ClearCallLog {
+                through: 100,
+                session: 0,
+            })
+            .await;
+
+        let events = events.try_iter().collect::<Vec<_>>();
+        assert!(
+            matches!(events.as_slice(), [Event::CallLog { entries, session: 0 }] if entries.is_empty())
+        );
+        assert!(worker.archive.message(chat, &id).unwrap().is_some());
+
+        worker.file_call_entry(CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "different-call".into(),
+            from_me: false,
+            timestamp: 101,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let calls = worker.archive.call_log(10).unwrap();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the nearby cleared call cannot suppress the new one"
+        );
+
+        // The phone later sends the *old* call. Its archived copy stays
+        // hidden, and retirement must not delete the distinct newer call.
+        let mut phone = worker.archive.message(chat, &id).unwrap().unwrap();
+        phone.chat = chat.into();
+        phone.id = "old-call".into();
+        worker
+            .archive
+            .insert_with_call_log_state(&phone, None, true)
+            .unwrap();
+        worker.retire_local_call_twins(&phone);
+        let log = worker.archive.call_log(10).unwrap();
+        let new_id = format!("{}different-call", crate::model::CALL_ENTRY_PREFIX);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].id, new_id);
+        assert!(worker.archive.message(chat, &new_id).unwrap().is_some());
+        assert!(worker.archive.message(chat, "old-call").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn queued_clear_does_not_apply_to_a_successor_phone_link() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        worker.account_session = 1;
+        worker
+            .handle_command(Command::ClearCallLog {
+                through: 100,
+                session: 0,
+            })
+            .await;
+        let entry = CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: "fresh-link-history".into(),
+            from_me: false,
+            timestamp: 90,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry_with_source(entry, true);
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_call_from_phone_history_is_not_a_twin_of_a_cleared_call() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        let entry = |id: &str, timestamp| CallEntry {
+            chat: chat.into(),
+            caller: None,
+            call_id: id.into(),
+            from_me: false,
+            timestamp,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        };
+        worker.file_call_entry(entry("old-call", 90));
+        worker.clear_call_log(100);
+
+        // The phone history may be the desktop's first copy of a newer call.
+        worker.file_call_entry_with_source(entry("same-second", 100), true);
+        let log = worker.archive.call_log(10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0].id,
+            format!("{}same-second", crate::model::CALL_ENTRY_PREFIX)
+        );
     }
 
     #[test]
@@ -1997,7 +2511,7 @@ mod tests {
             person("4917000000001:9@s.whatsapp.net", CallResult::CONNECTED),
             person("4917000000002@s.whatsapp.net", CallResult::REJECTED),
         ];
-        worker.call_log_entry("CALLGROUP1", None, Some(true), &record);
+        worker.call_log_entry("CALLGROUP1", None, Some(true), &record, false);
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0].chat, group);
@@ -2052,17 +2566,153 @@ mod tests {
             None,
             Some(true),
             &record(&["4917000000001:9@s.whatsapp.net", peer]),
+            false,
         );
         worker.call_log_entry(
             "CALLOWN2",
             None,
             Some(true),
             &record(&["200000000000009@lid", me]),
+            false,
         );
         let filed = worker.archive.call_log(10).unwrap();
         assert_eq!(filed.len(), 1, "{filed:?}");
         assert_eq!(filed[0].chat, peer);
         assert!(filed[0].from_me);
+    }
+
+    /// A missed group call's notice names only who rang; once the phone's log
+    /// names the group, the call is there and not in the caller's own chat,
+    /// in either order (#1471).
+    #[tokio::test]
+    async fn a_missed_group_call_leaves_its_callers_own_chat() {
+        use wa::call_log_record::CallResult;
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let missed = |id: &str| {
+            whatsapp_rust::types::call::MissedCall::new(
+                caller.clone(),
+                id.to_owned(),
+                whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+                whatsapp_rust::types::call::MissedReason::Offline,
+            )
+        };
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        for notice_first in [true, false] {
+            let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+            worker.me_pn = Some("4917000000001@s.whatsapp.net".to_owned());
+            if notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+            }
+            worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+            if !notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+            }
+            // A call from the same person alone stays theirs.
+            worker.missed_call_entry(&missed("CALLALONE"));
+            let mut chats: Vec<_> = worker
+                .archive
+                .call_log(10)
+                .unwrap()
+                .into_iter()
+                .map(|entry| (entry.id, entry.chat))
+                .collect();
+            chats.sort();
+            let id = |call: &str| format!("{}{call}", crate::model::CALL_ENTRY_PREFIX);
+            assert_eq!(
+                chats,
+                [
+                    (id("CALLALONE"), caller.to_string()),
+                    (id("CALLGROUP"), group.to_owned()),
+                ],
+                "notice first: {notice_first}"
+            );
+        }
+    }
+
+    /// The phone's record of a call in a group deleted since keeps the call
+    /// out of its caller's own chat and off an open Calls page, in either
+    /// order, without bringing the group back (#896).
+    #[tokio::test]
+    async fn a_deleted_groups_call_still_leaves_its_callers_own_chat() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let missed = |id: &str| {
+            whatsapp_rust::types::call::MissedCall::new(
+                caller.clone(),
+                id.to_owned(),
+                whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+                whatsapp_rust::types::call::MissedReason::Offline,
+            )
+        };
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        for notice_first in [true, false] {
+            let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+            worker.ensure_chat(group, None);
+            worker
+                .archive
+                .remove_chat_through(group, at + 10, true)
+                .unwrap();
+            if notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+                assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+            }
+            let _ = events.try_iter().count();
+            worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+            let listed = events.try_iter().filter_map(|event| match event {
+                Event::CallLog { entries, .. } => Some(entries.len()),
+                _ => None,
+            });
+            // Only a call that was listed has to leave the page.
+            let expected: &[usize] = if notice_first { &[0] } else { &[] };
+            assert_eq!(listed.collect::<Vec<_>>(), expected);
+            if !notice_first {
+                worker.missed_call_entry(&missed("CALLGROUP"));
+            }
+            assert!(
+                worker.archive.call_log(10).unwrap().is_empty(),
+                "notice first: {notice_first}"
+            );
+            assert!(worker.archive.chat(group).unwrap().is_none());
+            // A call from the same person alone is still theirs.
+            worker.missed_call_entry(&missed("CALLALONE"));
+            assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+        }
+    }
+
+    /// A missed group call cleared from the Calls page while it stood in its
+    /// caller's chat does not come back when it moves to its group.
+    #[tokio::test]
+    async fn a_cleared_group_call_stays_cleared_when_it_moves_to_its_group() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        worker.missed_call_entry(&whatsapp_rust::types::call::MissedCall::new(
+            caller.clone(),
+            "CALLGROUP".to_owned(),
+            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            whatsapp_rust::types::call::MissedReason::Offline,
+        ));
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+        worker.clear_call_log(at + 10);
+
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+        assert!(worker.archive.call_log(10).unwrap().is_empty());
+        let id = format!("{}CALLGROUP", crate::model::CALL_ENTRY_PREFIX);
+        assert!(worker.archive.message(group, &id).unwrap().is_some());
     }
 
     /// Call entries an earlier version filed under our own chat are removed
