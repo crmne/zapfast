@@ -4012,6 +4012,7 @@ fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
         })?,
         background: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
         viewed: row.get::<_, i64>(7)? != 0,
+        muted: false,
         download_failed: row.get::<_, i64>(8)? != 0,
     })
 }
@@ -8074,6 +8075,7 @@ pub(crate) mod tests {
             },
             background: None,
             viewed: false,
+            muted: false,
             download_failed: false,
         };
         archive.put_status(&status).expect("stored");
@@ -8131,6 +8133,7 @@ pub(crate) mod tests {
             },
             background: None,
             viewed: false,
+            muted: false,
             download_failed: false,
         };
         archive.put_status(&status).expect("stored");
@@ -8167,6 +8170,7 @@ pub(crate) mod tests {
                 content: Content::text("hello"),
                 background: None,
                 viewed: false,
+                muted: false,
                 download_failed: false,
             })
             .expect("stored");
@@ -8189,6 +8193,7 @@ pub(crate) mod tests {
                 content: Content::text("hello"),
                 background: None,
                 viewed: false,
+                muted: false,
                 download_failed: false,
             })
             .expect("stored");

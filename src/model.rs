@@ -2602,6 +2602,9 @@ pub struct StatusUpdate {
     pub background: Option<u32>,
     /// Whether this device has already shown the post.
     pub viewed: bool,
+    /// Whether the account has silenced this poster's Status updates.
+    #[serde(default)]
+    pub muted: bool,
     /// Whether the post's picture could not be downloaded; the viewer offers
     /// a retry while the post is live.
     #[serde(default)]

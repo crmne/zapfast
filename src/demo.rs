@@ -2156,6 +2156,7 @@ fn statuses_sample(app: &mut App) {
             content,
             background: Some(BACKGROUNDS[(minutes as usize) % BACKGROUNDS.len()]),
             viewed,
+            muted: false,
             download_failed: false,
         }
     };
@@ -2249,6 +2250,7 @@ fn rtl_statuses_sample(app: &mut App) {
         content,
         background: Some(crate::ui::updates::BACKGROUNDS[2]),
         viewed: false,
+        muted: false,
         download_failed: false,
     };
     app.statuses.retain(|status| status.sender != SAMPLES[3].id);
@@ -3831,7 +3833,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // post, a picture, a picture that failed to download and a video,
             // and the composer for a new status.
             "updates" | "updates-viewer" | "updates-picture" | "updates-retry"
-            | "updates-video" | "updates-composer" | "updates-rtl" => {
+            | "updates-video" | "updates-composer" | "updates-rtl" | "updates-muted" => {
                 statuses_sample(app);
                 match part {
                     "updates-viewer" => {
@@ -3841,6 +3843,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     "updates-picture" => app.status_viewer = Some(SAMPLES[2].id.to_owned()),
                     "updates-retry" => app.status_viewer = Some(SAMPLES[3].id.to_owned()),
                     "updates-rtl" => rtl_statuses_sample(app),
+                    "updates-muted" => {
+                        for status in &mut app.statuses {
+                            status.muted = !status.from_me && status.sender == SAMPLES[0].id;
+                        }
+                    }
                     "updates-video" => {
                         app.status_viewer = Some(SAMPLES[7].id.to_owned());
                         // Screenshots and layout tests stay quiet.
@@ -14843,6 +14850,15 @@ mod tests {
         // Ours come first, as "My status".
         let mine = find("My status");
         assert!(mine.top() < name.top());
+    }
+
+    #[test]
+    fn muted_statuses_are_collapsed_by_default() {
+        let (ctx, drawn) = painted_texts("updates-muted");
+        let row = |sender| ctx.read_response(crate::ui::updates::row_id(sender));
+        assert!(row(SAMPLES[0].id).is_none());
+        assert!(row(SAMPLES[3].id).is_some());
+        assert!(drawn.iter().any(|(text, _)| text == "Muted updates"));
     }
 
     #[test]

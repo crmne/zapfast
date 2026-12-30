@@ -12,6 +12,14 @@ use super::*;
 use crate::archive::STATUS_CHAT;
 use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
 
+const STATUS_MUTES: &str = "status_mutes_v1";
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+struct StatusMute {
+    muted: bool,
+    at: i64,
+}
+
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
 enum NoAudience {
@@ -116,8 +124,66 @@ impl Worker {
         if let Err(error) = self.archive.prune_statuses(before) {
             log::warn!("could not prune old statuses: {error}");
         }
-        let statuses = self.archive.statuses().unwrap_or_default();
+        let mut statuses = self.archive.statuses().unwrap_or_default();
+        let mut by_sender = std::collections::HashMap::<String, StatusMute>::new();
+        for (sender, mute) in self.status_mutes() {
+            let known = by_sender.entry(self.canonical_str(&sender)).or_insert(mute);
+            if mute.at > known.at {
+                *known = mute;
+            }
+        }
+        for status in &mut statuses {
+            status.muted = !status.from_me
+                && by_sender
+                    .get(&self.canonical_str(&status.sender))
+                    .is_some_and(|mute| mute.muted);
+        }
         self.emit(Event::Statuses(statuses));
+    }
+
+    fn status_mutes(&self) -> std::collections::BTreeMap<String, StatusMute> {
+        self.archive
+            .meta(STATUS_MUTES)
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default()
+    }
+
+    /// Status mutes arrive independently of chat mutes, including at recovery.
+    pub(super) fn status_mute_update(&mut self, update: &wa_events::UserStatusMuteUpdate) {
+        let mut known = self.status_mutes();
+        let sender = update.jid.to_non_ad_string();
+        let at = update.action_timestamp.map_or_else(
+            || {
+                if update.sync_origin.is_full_sync() {
+                    i64::MIN
+                } else {
+                    update.timestamp.as_millis()
+                }
+            },
+            |timestamp| timestamp.as_millis(),
+        );
+        if known
+            .get(&sender)
+            .is_some_and(|mute| mute.at > at || (mute.at == at && mute.muted == update.muted))
+        {
+            return;
+        }
+        known.insert(
+            sender,
+            StatusMute {
+                muted: update.muted,
+                at,
+            },
+        );
+        let Ok(value) = serde_json::to_string(&known) else {
+            return;
+        };
+        match self.archive.set_meta(STATUS_MUTES, &value) {
+            Ok(()) => self.emit_statuses(),
+            Err(error) => log::warn!("could not store a status mute: {error}"),
+        }
     }
 
     /// Files one incoming (or phone-sent) status post.
@@ -182,6 +248,7 @@ impl Worker {
             content,
             background,
             viewed: from_me || seen_elsewhere,
+            muted: false,
             download_failed: false,
         };
         if let Err(error) = self.archive.put_status(&status) {
@@ -498,6 +565,7 @@ impl Worker {
             content,
             background,
             viewed: true,
+            muted: false,
             download_failed: false,
         };
         if let Err(error) = self.archive.put_status(&status) {
@@ -630,6 +698,7 @@ mod tests {
             },
             background: None,
             viewed: false,
+            muted: false,
             download_failed: false,
         };
         // Filed without its protobuf, so there is nothing to download from.
@@ -691,6 +760,57 @@ mod tests {
         // Someone else watching a status says nothing about ours.
         worker.on_receipt(&seen("unseen", ReceiptType::Read));
         assert!(!viewed(&worker, "unseen"));
+    }
+
+    #[test]
+    fn status_mute_updates_apply_to_existing_statuses_and_keep_the_newest_choice() {
+        use super::super::receipt_tests::{PEER, worker};
+
+        let (mut worker, events, _commands, _wa) = worker();
+        let sender = jid(PEER);
+        let mut info = MessageInfo {
+            id: "story".into(),
+            timestamp: whatsapp_rust::wacore::time::from_secs(crate::util::now()).unwrap(),
+            ..Default::default()
+        };
+        info.source.chat = Jid::status_broadcast();
+        info.source.sender = sender.clone();
+        let mut message = wa::Message::default();
+        message.conversation = Some("A status".into());
+        worker.ingest_status(&Arc::new(message), &info);
+
+        let update = |muted, seconds| {
+            let timestamp = whatsapp_rust::wacore::time::from_secs(seconds).unwrap();
+            wa_events::UserStatusMuteUpdate::builder()
+                .jid(sender.clone())
+                .muted(muted)
+                .timestamp(timestamp)
+                .action_timestamp(timestamp)
+                .action(Box::default())
+                .sync_origin(wa_events::AppStateSyncOrigin::from_full_sync(true))
+                .build()
+        };
+        let latest = || {
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Statuses(statuses) => {
+                        statuses.into_iter().find(|status| status.id == "story")
+                    }
+                    _ => None,
+                })
+                .last()
+                .unwrap()
+                .muted
+        };
+        assert!(!latest());
+        worker.status_mute_update(&update(true, 10));
+        assert!(latest());
+        worker.status_mute_update(&update(false, 20));
+        assert!(!latest());
+        worker.status_mute_update(&update(true, 10));
+        worker.emit_statuses();
+        assert!(!latest());
     }
 
     fn jid(id: &str) -> Jid {
