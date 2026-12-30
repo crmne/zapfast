@@ -6652,7 +6652,7 @@ fn bubble_frame(
                 ui,
                 &labels,
                 view.chat.member_tag(&message.sender),
-                palette.sender(crate::util::hue(&message.sender)),
+                palette.sender(sender_hue(view.chat, &message.sender, None)),
                 if fill == Color32::TRANSPARENT {
                     palette.chat
                 } else {
@@ -7479,6 +7479,18 @@ fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -
     }
 }
 
+/// Messages and quotes can name the same member by phone or privacy id.
+/// Only use this group's aliases for senders from this group.
+fn sender_hue(chat: &Chat, sender: &str, source_chat: Option<&str>) -> f32 {
+    if chat.is_group()
+        && source_chat.is_none_or(|id| id == chat.id)
+        && let Some(settings) = &chat.group_settings
+    {
+        return crate::util::hue(settings.member_id(sender));
+    }
+    crate::util::hue(sender)
+}
+
 /// Whether a quote is of one of our own messages.
 fn quotes_me(view: &View<'_>, quoted: &crate::model::Quoted) -> bool {
     view.me == Some(quoted.sender.as_str())
@@ -7541,7 +7553,11 @@ fn quote_block(
             if mine {
                 palette.accent
             } else {
-                palette.sender(crate::util::hue(&quoted.sender))
+                palette.sender(sender_hue(
+                    view.chat,
+                    &quoted.sender,
+                    quoted.chat.as_deref(),
+                ))
             },
             palette.text,
             3.0,
@@ -17478,6 +17494,27 @@ mod reaction_tests {
         // Another day starts another run, from the same sender too.
         assert!(last_of_run(&run, 2));
         assert!(last_of_run(&run, 3));
+    }
+
+    #[test]
+    fn group_quote_colour_follows_the_current_member_alias() {
+        let lid = "9@lid";
+        let mut group = Chat::new("club@g.us".into(), "Club".into());
+        assert_eq!(sender_hue(&group, lid, None), crate::util::hue(lid));
+        for phone in ["1@s.whatsapp.net", "2@s.whatsapp.net"] {
+            group.group_settings = Some(crate::model::GroupSettings {
+                member_aliases: [(lid.into(), phone.into())].into(),
+                ..Default::default()
+            });
+            let message = sender_hue(&group, phone, None);
+            assert_eq!(message, crate::util::hue(phone));
+            assert_eq!(sender_hue(&group, lid, None), message);
+            assert_eq!(sender_hue(&group, lid, Some(&group.id)), message);
+            assert_eq!(
+                sender_hue(&group, lid, Some("other@g.us")),
+                crate::util::hue(lid)
+            );
+        }
     }
 
     /// Messages draws a photo alone in its message without a bubble, with
