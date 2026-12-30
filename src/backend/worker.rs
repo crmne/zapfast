@@ -11127,14 +11127,7 @@ impl Worker {
                     self.start_waiting_avatars();
                 }
             }
-            Command::LearnNumbers(numbers) => {
-                for (lid, pn, previous) in numbers {
-                    // A newer mapping learned during this fetch wins.
-                    if self.lid_to_pn.get(&lid) == previous.as_ref() {
-                        self.learn_lid(&lid, &pn);
-                    }
-                }
-            }
+            Command::LearnNumbers(numbers) => self.learn_group_numbers(numbers),
             Command::GroupRecipients {
                 chat,
                 id,
