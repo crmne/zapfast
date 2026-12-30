@@ -782,6 +782,11 @@ so and the same button answers. A computer without a camera, or with one another
 program is using, still takes part in a video call: you see the other side, and
 your camera stays off.
 
+When you enlarge a one-to-one call, ZapFast can scale the other person's
+video locally to keep edges clearer. It enlarges by up to twice the original
+size, within 1280 × 720 pixels (720 × 1280 for portrait video). It skips
+this work when decoding falls behind. This uses no extra network data.
+
 Your picture follows the connection. A call starts at a moderate quality and
 rises to 720p at 25 frames a second while the other side reports a clean
 connection; when it reports loss, or receives much less than ZapFast sends, or

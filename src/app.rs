@@ -1171,6 +1171,8 @@ pub struct App {
     /// The newest camera preview and peer picture of a video call.
     pub call_local_frame: Option<std::sync::Arc<egui::ColorImage>>,
     pub call_remote_frame: Option<std::sync::Arc<egui::ColorImage>>,
+    /// Last area sent to the decoder, so a repaint need not send a command.
+    call_video_area: Option<(u64, [u16; 2])>,
     /// The textures those pictures are drawn through, updated in place rather
     /// than made afresh for every frame.
     pub call_local_texture: Option<CallTexture>,
@@ -2235,6 +2237,7 @@ impl App {
             call_placed: None,
             call_local_frame: None,
             call_remote_frame: None,
+            call_video_area: None,
             call_local_texture: None,
             call_remote_texture: None,
             call_member_frames: HashMap::new(),
@@ -13372,6 +13375,7 @@ impl App {
         self.tick_audio(ctx);
         self.tick_video(ctx);
         self.apply_actions(ctx);
+        self.sync_video_area(ctx);
         let focused_now = !self.window_hidden
             && !self.app_lock.is_locked()
             && (self.window_focused || ctx.input(|input| input.viewport().focused) == Some(true));

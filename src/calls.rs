@@ -14,7 +14,7 @@
 //! Frames cross to the UI through [`VideoTick`]; no decode work happens on the UI thread.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -814,6 +814,8 @@ impl VideoSink for RemoteVideoSink {
 
 /// Everything the video direction owns, plus what a device change or camera toggle needs.
 pub struct VideoPipeline {
+    /// Width and height in one atomic so the decoder never sees a torn resize.
+    area: Arc<AtomicU32>,
     ticks: async_channel::Sender<VideoTick>,
     remote_tx: async_channel::Sender<VideoFrame>,
     camera: Option<CameraCapture>,
@@ -857,7 +859,13 @@ impl VideoPipeline {
         // Room for a picture from each of several group members between two drains.
         let (ticks, tick_rx) = async_channel::bounded::<VideoTick>(8);
         let (remote_tx, remote_rx) = async_channel::bounded::<VideoFrame>(8);
-        decode_remote(remote_rx, ticks.clone(), Arc::clone(&diag));
+        let area = Arc::new(AtomicU32::default());
+        decode_remote(
+            remote_rx,
+            ticks.clone(),
+            Arc::clone(&diag),
+            Arc::clone(&area),
+        );
         let rate_share = Arc::new(RateShare::default());
         let rate = RateControl::new(Arc::clone(&rate_share));
         let line = FrameLine::new();
@@ -880,6 +888,7 @@ impl VideoPipeline {
         Ok((
             Self {
                 ticks,
+                area,
                 remote_tx,
                 camera,
                 line,
@@ -1435,12 +1444,15 @@ fn decode_remote(
     frames: async_channel::Receiver<VideoFrame>,
     ticks: async_channel::Sender<VideoTick>,
     diag: Arc<crate::call_diag::CallVideo>,
+    area: Arc<AtomicU32>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("zapfast-remote-video".to_owned())
         .spawn(move || {
             use openh264::formats::YUVSource as _;
 
+            let mut scaler = crate::video_scale::Scaler::default();
+            let mut retry = None;
             let mut streams: std::collections::HashMap<Option<Jid>, RemoteStream> =
                 std::collections::HashMap::new();
             // The order the senders began in, so the cap lets go of the oldest stream.
@@ -1534,15 +1546,39 @@ fn decode_remote(
                         } else {
                             (width, height)
                         };
-                        let image = Arc::new(crate::video::rgb_image(
-                            decoded.y(),
-                            decoded.u(),
-                            decoded.v(),
-                            decoded.strides(),
-                            (width, height),
-                            out,
-                            turns,
-                        ));
+                        // Never delay a queued access unit to improve a picture.
+                        let started = Instant::now();
+                        let scaled = if key.is_none() && frames.is_empty() && !ticks.is_full()
+                            && retry.is_none_or(|at| started >= at)
+                        {
+                            let pixels = area.load(Ordering::Relaxed);
+                            scaler.enlarge(
+                                [decoded.y(), decoded.u(), decoded.v()],
+                                decoded.strides(),
+                                (width, height),
+                                [(pixels >> 16) as u16, pixels as u16],
+                                turns,
+                            )
+                        } else {
+                            None
+                        };
+                        let image = Arc::new(if let Some(picture) = scaled {
+                            let [y, u, v] = picture.planes;
+                            let (w, _) = picture.size;
+                            let image = crate::video::rgb_image(
+                                y, u, v, (w, w / 2, w / 2), picture.size, picture.size, turns
+                            );
+                            // Include RGB conversion in the cost of a bigger texture.
+                            if started.elapsed() > Duration::from_millis(20) {
+                                retry = Some(Instant::now() + Duration::from_secs(2));
+                            }
+                            image
+                        } else {
+                            crate::video::rgb_image(
+                                decoded.y(), decoded.u(), decoded.v(), decoded.strides(),
+                                (width, height), out, turns
+                            )
+                        });
                         let tick = match key {
                             Some(sender) => VideoTick::RemoteFrom { sender, image },
                             None => VideoTick::Remote(image),
@@ -2583,6 +2619,15 @@ impl Call {
     /// The id that tells one call from the next, for a caller that keeps the last snapshot.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(crate) fn set_video_area(&self, [w, h]: [u16; 2]) {
+        if self.group.is_none()
+            && let Some(pipe) = &self.video_pipe
+        {
+            pipe.area
+                .store((u32::from(w) << 16) | u32::from(h), Ordering::Relaxed);
+        }
     }
 
     /// Says which picked devices are not the ones in use, for the call screen to word.
@@ -3916,6 +3961,7 @@ mod tests {
         let (_done, finished) = std::sync::mpsc::channel();
         let rate_share = Arc::new(RateShare::default());
         VideoPipeline {
+            area: Default::default(),
             ticks,
             remote_tx,
             camera: Some(CameraCapture {
@@ -4592,6 +4638,63 @@ mod tests {
             .filter(|(_, window)| window[..3] == [0, 0, 1])
             .filter_map(|(at, _)| unit.get(at + 3).map(|header| header & 0x1F))
             .collect()
+    }
+
+    #[test]
+    fn only_the_last_direct_picture_is_enlarged_and_rotation_is_preserved() {
+        let mut encoder = video_encoder(25.0, 700_000).unwrap();
+        let chroma = vec![128; 160 * 120];
+        let luma = vec![100; 320 * 240];
+        let data = encoder
+            .encode(&Yuv420 {
+                y: &luma,
+                u: &chroma,
+                v: &chroma,
+                size: (320, 240),
+            })
+            .unwrap()
+            .to_vec();
+        let frame = VideoFrame::builder()
+            .data(data)
+            .keyframe(true)
+            .orientation(1)
+            .timestamp(0)
+            .generation(1)
+            .build();
+        let mut member = frame.clone();
+        member.sender = Some("15550002222@s.whatsapp.net".parse().unwrap());
+        let (tx, rx) = async_channel::bounded(3);
+        let (ticks, pictures) = async_channel::bounded(3);
+        tx.try_send(frame.clone()).unwrap();
+        tx.try_send(frame).unwrap();
+        drop(tx);
+        let pipe = pipeline_with_a_running_camera();
+        let mut call = dialing();
+        call.video_pipe = Some(pipe);
+        call.set_video_area([480, 640]);
+        let pipe = call.video_pipe.as_ref().unwrap();
+        decode_remote(rx, ticks, Arc::clone(&pipe.diag), Arc::clone(&pipe.area));
+        let VideoTick::Remote(first) = pictures.recv_blocking().unwrap() else {
+            panic!("expected direct picture")
+        };
+        assert_eq!(first.resolution(), [240, 320]);
+        let VideoTick::Remote(last) = pictures.recv_blocking().unwrap() else {
+            panic!("expected direct picture")
+        };
+        assert_eq!(last.resolution(), [480, 640]);
+        assert_eq!(first.pixels()[0], last.pixels()[0]);
+
+        // A tile also bypasses scaling on an idle decoder.
+        let (tx, rx) = async_channel::bounded(1);
+        let (ticks, pictures) = async_channel::bounded(1);
+        tx.try_send(member).unwrap();
+        drop(tx);
+        decode_remote(rx, ticks, Arc::clone(&pipe.diag), Arc::clone(&pipe.area));
+        let VideoTick::RemoteFrom { image, .. } = pictures.recv_blocking().unwrap() else {
+            panic!("expected a group tile")
+        };
+        let (w, h) = tile_picture((320, 240));
+        assert_eq!(image.resolution(), [h, w]);
     }
 
     /// What the camera hands the engine is what WhatsApp decodes: Constrained Baseline access
