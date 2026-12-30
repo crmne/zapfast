@@ -5233,11 +5233,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     let ctx = egui::Context::default();
                     crate::theme::install_fonts(&ctx);
                     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        crate::ui::image_editor::finish_typing(
-                            ui.ctx(),
-                            &mut edit,
-                            app.picture_brush,
-                        );
+                        crate::ui::image_editor::settle(ui.ctx(), &mut edit, app.picture_brush);
                     });
                     output.textures_delta.clear();
                 }

@@ -1160,7 +1160,7 @@ fn editor_keys(app: &mut App, ctx: &egui::Context) {
             |ctx: &egui::Context| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if edit.typing.is_some() {
             if escape(ctx) {
-                super::image_editor::finish_typing(ctx, edit, app.picture_brush);
+                super::image_editor::settle(ctx, edit, app.picture_brush);
             }
             return;
         }

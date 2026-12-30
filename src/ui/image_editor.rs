@@ -201,7 +201,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     .layout(mirror::start_to_end(rtl, Align::Center)),
                 |ui| {
                     if let Some(tool) = tools(ui, palette, locale, brush.tool) {
-                        finish_typing(ui.ctx(), &mut edit, brush);
+                        settle(ui.ctx(), &mut edit, brush);
                         edit.pick_tool(&mut brush, tool);
                     }
                 },
@@ -351,7 +351,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
         });
     if change.is_some() {
-        finish_typing(ctx, &mut edit, brush);
+        settle(ctx, &mut edit, brush);
     }
     match change {
         Some(Change::Reset) => edit = edit.reset(),
@@ -495,9 +495,24 @@ fn start_typing(ctx: &egui::Context, edit: &mut PictureEdit, typing: Typing) {
     ctx.memory_mut(|memory| memory.request_focus(id));
 }
 
-/// Puts the text being typed on the picture, or takes away a text left
-/// empty.
-pub(crate) fn finish_typing(ctx: &egui::Context, edit: &mut PictureEdit, brush: Brush) {
+/// Lets go of the mark the pointer holds, drawing a text anew at the size it
+/// was given. The step Undo takes back is already kept by then.
+fn let_go(ctx: &egui::Context, edit: &mut PictureEdit) {
+    if edit.finish_grip()
+        && let Some(at) = edit.selected
+        && let Some(placed) = edit.selected_mark()
+        && let Some(lettering) = placed.lettering.clone()
+        && let Some(sharp) = super::lettering::place(ctx, lettering, placed.centre, placed.angle)
+    {
+        edit.marks[at] = Mark::Placed(sharp);
+    }
+}
+
+/// Finishes what is under way before anything else changes the picture: lets
+/// go of the mark being dragged, and puts the text being typed on the
+/// picture, or takes away a text left empty.
+pub(crate) fn settle(ctx: &egui::Context, edit: &mut PictureEdit, brush: Brush) {
+    let_go(ctx, edit);
     let Some(typing) = edit.typing.take() else {
         return;
     };
@@ -531,6 +546,7 @@ fn restyle(ctx: &egui::Context, edit: &mut PictureEdit, brush: Brush) {
     if edit.typing.is_some() {
         return;
     }
+    let_go(ctx, edit);
     let Some((at, placed)) = edit.selected.zip(edit.selected_mark()) else {
         return;
     };
@@ -594,17 +610,8 @@ fn place_marks(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: &mut Brush, pla
     {
         edit.drag_grip(place.to_source(at));
     }
-    if edit.grip.is_some()
-        && !response.dragged()
-        && edit.finish_grip()
-        && let Some(at) = edit.selected
-        && let Some(placed) = edit.selected_mark()
-        && let Some(lettering) = placed.lettering.clone()
-        && let Some(sharp) =
-            super::lettering::place(ui.ctx(), lettering, placed.centre, placed.angle)
-    {
-        // Drawn at its new size; the step Undo takes back is already kept.
-        edit.marks[at] = Mark::Placed(sharp);
+    if edit.grip.is_some() && !response.dragged() {
+        let_go(ui.ctx(), edit);
     }
     if response.contains_pointer()
         && ui.input(|input| {
@@ -660,7 +667,7 @@ fn press(
 ) {
     let source = place.to_source(at);
     if edit.typing.is_some() {
-        finish_typing(ctx, edit, *brush);
+        settle(ctx, edit, *brush);
         edit.selected = None;
         return;
     }
@@ -778,6 +785,7 @@ fn text_controls(
     if edit.selected.is_some() && edit.typing.is_none() {
         let label = crate::i18n::gettext(locale, "Delete");
         if tool_button(ui, palette, Icon::Trash, &label, false).clicked() {
+            let_go(ui.ctx(), edit);
             edit.remove_selected();
         }
     }
@@ -1509,6 +1517,76 @@ mod tests {
         assert!(app.picture_brush.background);
     }
 
+    /// Undo pressed from the keyboard while the pointer still sizes a text
+    /// takes the sizing back, and Redo brings it back as sharp as if the
+    /// pointer had let go.
+    #[test]
+    fn sizing_cut_short_by_undo_comes_back_sharp() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.picture_brush.tool = PictureTool::Text;
+        let mut edit = PictureEdit::new(
+            0,
+            PictureSource::File(std::path::PathBuf::from("photo.png")),
+            400,
+            200,
+        );
+        edit.typing = Some(Typing {
+            replaces: None,
+            text: "Hi".into(),
+            centre: [200.0, 100.0],
+            angle: 0.0,
+            tall: 20.0,
+        });
+        app.picture_edit = Some(edit);
+        let middle = frame(&mut app, &ctx, vec![]).center();
+        settle(&ctx, app.picture_edit.as_mut().unwrap(), Brush::default());
+        frame(&mut app, &ctx, vec![]);
+        let text = |app: &App| match app.picture_edit.as_ref().unwrap().marks.as_slice() {
+            [Mark::Placed(placed)] => placed.clone(),
+            other => panic!("not one text: {other:?}"),
+        };
+        let before = text(&app);
+
+        let picture = Rect::from_center_size(middle, vec2(1124.0, 562.0));
+        let edit = app.picture_edit.as_ref().unwrap();
+        let place = Placement::new(picture, Rect::EVERYTHING, edit);
+        let corner = place.to_screen(before.corners()[2]);
+        let to = middle + (corner - middle) * 3.0;
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(corner)]);
+        frame(&mut app, &ctx, vec![button(corner, true)]);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(to)]);
+        assert!(
+            text(&app).size[0] > before.size[0] * 2.5,
+            "it is being sized"
+        );
+
+        let undo = crate::ui::focus::named_button(&ctx, "Undo").expect("Undo");
+        ctx.memory_mut(|memory| memory.request_focus(undo));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![enter]);
+        assert_eq!(text(&app), before, "Undo takes the sizing back");
+        app.picture_edit.as_mut().unwrap().redo();
+        let after = text(&app);
+        assert!(after.size[0] > before.size[0] * 2.5);
+        assert!(
+            after.picture.height > before.picture.height * 2,
+            "drawn anew at its size, not stretched"
+        );
+    }
+
     /// Undo in a new text never brings back the words of another one.
     #[test]
     fn a_new_text_starts_without_the_last_one_s_undo() {
@@ -1589,7 +1667,7 @@ mod tests {
         assert!(app.picture_edit.as_ref().unwrap().typing.is_some());
         frame(&mut app, &ctx, vec![egui::Event::Text("Hi".into())]);
         let brush = app.picture_brush;
-        finish_typing(&ctx, app.picture_edit.as_mut().unwrap(), brush);
+        settle(&ctx, app.picture_edit.as_mut().unwrap(), brush);
         let placed = |app: &App| {
             let edit = app.picture_edit.as_ref().unwrap();
             edit.selected_mark().expect("the text is selected").clone()
