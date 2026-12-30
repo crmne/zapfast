@@ -8068,11 +8068,15 @@ impl App {
                     self.extra_quotes.push(target);
                 }
             } else if open {
-                let active = self
-                    .edit_draft
-                    .as_ref()
-                    .and_then(|draft| draft.reply.as_ref());
-                if active != Some(&target) && !self.extra_quotes.contains(&target) {
+                // Ending the edit restores this slot. A queued quote alone
+                // has no visible reply strip from which to select it.
+                let draft = self.edit_draft.get_or_insert_default();
+                if draft.reply.is_none() {
+                    self.extra_quotes.retain(|quote| quote != &target);
+                    draft.reply = Some(target);
+                } else if draft.reply.as_ref() != Some(&target)
+                    && !self.extra_quotes.contains(&target)
+                {
                     self.extra_quotes.push(target);
                 }
             } else if target.chat.is_some() {
@@ -11585,7 +11589,17 @@ impl App {
             }
             Action::PlayRecording => self.play_recording(None),
             Action::SeekRecording(fraction) => self.play_recording(Some(fraction)),
-            Action::DiscardUnsentVoice => self.unsent_voice = None,
+            Action::DiscardUnsentVoice => {
+                // Leave the refused clip available for retry until it is
+                // discarded. Only then expose the next take in this chat.
+                if self
+                    .unsent_voice
+                    .take()
+                    .is_some_and(|(chat, _)| self.open_chat.as_ref() == Some(&chat))
+                {
+                    self.promote_next_recording();
+                }
+            }
             Action::CancelUpload(id) => {
                 // Too late if the worker has committed the send: the strip
                 // stays until its message has gone, rather than leaving ahead
@@ -17616,6 +17630,63 @@ mod tests {
             dialog,
             Dialog::ConfirmCallWithoutProxy { chat, video: true, .. } if chat == to
         ));
+    }
+
+    #[test]
+    fn a_refusal_during_an_edit_restores_the_quote_without_replacing_a_saved_reply() {
+        let chat = "1@s.whatsapp.net";
+        let failed = crate::model::ReplyTarget::from("failed".to_owned());
+        let chosen = crate::model::ReplyTarget::from("chosen".to_owned());
+        for saved in [None, Some(chosen)] {
+            let mut app = app();
+            app.open_chat = Some(chat.into());
+            app.reply_to = saved.clone();
+            app.begin_edit("editing".into(), "keep this edit".into());
+            for _ in 0..2 {
+                app.send_refused(
+                    chat.into(),
+                    Some(failed.clone()),
+                    Unsent::Text("retry".into()),
+                    Refusal::Offline,
+                );
+            }
+            assert_eq!(app.composer, "keep this edit");
+            assert!(app.reply_to.is_none());
+            assert!(app.end_edit());
+            assert_eq!(
+                app.reply_to.as_ref(),
+                Some(saved.as_ref().unwrap_or(&failed))
+            );
+            if saved.is_some() {
+                assert_eq!(app.extra_quotes, vec![failed.clone()]);
+            } else {
+                assert!(app.extra_quotes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn discarding_a_voice_with_an_unavailable_quote_reveals_the_next_take() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        app.open_chat = Some(chat.into());
+        app.reply_to = Some(crate::model::ReplyTarget {
+            id: "missing".into(),
+            chat: Some("unavailable@g.us".into()),
+        });
+        app.recording = Some(crate::audio::Recorder::paused_rehearsal());
+        app.extra_recordings
+            .push(crate::audio::Recorder::paused_rehearsal());
+        app.apply(Action::SendRecording, &ctx);
+        assert!(app.unsent_voice.is_some());
+        assert!(app.recording.is_none());
+        assert_eq!(app.extra_recordings.len(), 1);
+        app.apply(Action::DiscardUnsentVoice, &ctx);
+        assert!(app.unsent_voice.is_none());
+        assert!(app.recording.is_some());
+        assert!(app.extra_recordings.is_empty());
     }
 
     #[test]
