@@ -12558,7 +12558,12 @@ impl Worker {
                 if let Some(name) = self.name_for(&sender) {
                     quoted.sender_name = Some(name);
                 }
-                quoted.sender = sender;
+                // An open page survives number changes. Keep the group's
+                // privacy id so the view can follow its latest alias, except
+                // for our own quotes which the view compares with our id.
+                if group_member.is_none() || self.is_me(&sender) {
+                    quoted.sender = sender;
+                }
                 quoted.summary = self.pn_tokens(&quoted.summary);
                 quoted.mentions =
                     self.quote_mentions(&quoted.summary, std::mem::take(&mut quoted.mentions));
@@ -19888,6 +19893,8 @@ mod tests {
         message.chat = group.into();
         message.quoted = worker.quoted_of(group, &reply);
         worker.archive.insert_message(&message, None).unwrap();
+        // This copy stays on screen throughout both number changes.
+        worker.polish(&mut message);
 
         worker.learn_lid("9", "2");
         worker.learn_lid("8", "3");
@@ -19899,8 +19906,6 @@ mod tests {
         cross_chat.quoted.as_mut().unwrap().chat = Some(other.chat.clone());
         let mut page = [archived, other, cross_chat, message_quoting(lid, None)];
         worker.polish_messages(&mut page);
-        let sender = &page[0].quoted.as_ref().unwrap().sender;
-        assert_eq!(sender, current);
         let settings = worker
             .archive
             .chat(group)
@@ -19908,12 +19913,43 @@ mod tests {
             .unwrap()
             .group_settings
             .unwrap();
-        let identities = settings.member_identities.unwrap();
-        assert_eq!(identities[sender].username.as_deref(), Some("@fixture"));
+        let identities = settings.member_identities.as_ref().unwrap();
+        for reply in [&message, &page[0]] {
+            let sender = settings.member_id(&reply.quoted.as_ref().unwrap().sender);
+            assert_eq!(sender, current);
+            assert_eq!(identities[sender].username.as_deref(), Some("@fixture"));
+        }
         assert!(!identities.contains_key(global));
         for message in &page[1..] {
             assert_eq!(message.quoted.as_ref().unwrap().sender, global);
         }
+    }
+
+    #[test]
+    fn group_quotes_of_our_privacy_id_still_use_our_account_id() {
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let group = "123-456@g.us";
+        let lid = "9@lid";
+        let phone = "1@s.whatsapp.net";
+        worker.me_pn = Some(phone.into());
+        worker.me_lid = Some(lid.into());
+        worker.archive.ensure_chat(group, "Club").unwrap();
+        worker.learn_lid("9", "1");
+        worker
+            .archive
+            .set_group_settings(
+                group,
+                &crate::model::GroupSettings {
+                    member_aliases: [(lid.into(), phone.into())].into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut message = message_quoting(lid, None);
+        message.chat = group.into();
+        worker.polish(&mut message);
+        assert_eq!(message.quoted.unwrap().sender, worker.me());
     }
 
     #[test]
