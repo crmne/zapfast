@@ -4644,7 +4644,14 @@ mod tests {
     fn only_the_last_direct_picture_is_enlarged_and_rotation_is_preserved() {
         let mut encoder = video_encoder(25.0, 700_000).unwrap();
         let chroma = vec![128; 160 * 120];
-        let luma = vec![100; 320 * 240];
+        // Four flat quadrants survive lossy encoding. Orientation 1 moves
+        // the top right to the top left (a counter-clockwise quarter turn).
+        let mut luma = vec![0; 320 * 240];
+        for (y, row) in luma.chunks_exact_mut(320).enumerate() {
+            let (left, right) = if y < 120 { (40, 90) } else { (150, 210) };
+            row[..160].fill(left);
+            row[160..].fill(right);
+        }
         let data = encoder
             .encode(&Yuv420 {
                 y: &luma,
@@ -4682,7 +4689,14 @@ mod tests {
             panic!("expected direct picture")
         };
         assert_eq!(last.resolution(), [480, 640]);
-        assert_eq!(first.pixels()[0], last.pixels()[0]);
+        for image in [&first, &last] {
+            let [w, h] = image.resolution();
+            let red = |x: usize, y: usize| image.pixels()[y * w + x].r();
+            // Limited-range luma becomes full-range RGB. Allow codec rounding.
+            for (x, y, expected) in [(1, 1, 86), (3, 1, 226), (1, 3, 28), (3, 3, 156)] {
+                assert!(red(w * x / 4, h * y / 4).abs_diff(expected) < 12);
+            }
+        }
 
         // A tile also bypasses scaling on an idle decoder.
         let (tx, rx) = async_channel::bounded(1);

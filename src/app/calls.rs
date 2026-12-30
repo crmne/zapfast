@@ -1570,15 +1570,30 @@ mod tests {
         call.remote_video = true;
         app.handle_call_update(call.clone());
         app.active = 0;
-        let size = [1280, 720];
-        app.report_video_area(call.generation, size);
-        app.report_video_area(call.generation, size);
-        app.window_hidden = true;
-        app.sync_video_area(&egui::Context::default());
+        app.link = LinkStatus::Connected;
+        app.call_surface_hidden = false;
         app.window_hidden = false;
-        app.report_video_area(call.generation, size);
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 360.0),
+            )),
+            ..Default::default()
+        };
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.native_pixels_per_point = Some(2.0);
+        viewport.fullscreen = Some(true);
+        ctx.begin_pass(input);
+        app.sync_video_area(&ctx);
+        app.sync_video_area(&ctx);
+        app.window_hidden = true;
+        app.sync_video_area(&ctx);
+        app.window_hidden = false;
+        app.sync_video_area(&ctx);
         call.generation += 1;
-        app.report_video_area(call.generation, size);
+        app.report_video_area(call.generation, [1280, 720]);
+        ctx.end_pass().drop_without_applying_deltas();
         let areas = |commands: Vec<Command>| {
             commands
                 .into_iter()
