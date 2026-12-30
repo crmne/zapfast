@@ -62,15 +62,16 @@ impl<T> RenderQueue<T> {
             }
             let step = Duration::from_nanos(u64::from(ticks) * 1_000_000_000 / u64::from(RTP_HZ));
             let due = at + step;
-            // Keep the old timeline through a network stall. Re-anchoring on
-            // the first late frame would schedule its entire backlog as future
-            // video. If the sender actually paused its clock, re-anchor only
-            // once two late frames have arrived at normal spacing again.
+            // Keep a backlog on its original timeline while frames arrive
+            // together. Once a new arrival is spaced out again, recover even
+            // if the previous burst ended just past its last deadline. A
+            // fresh outage is not evidence that the sender resumed cadence.
             if self.last_ready.is_some_and(|prev_ready| {
-                prev_ready.saturating_duration_since(at) >= Duration::from_secs(1)
-                    && ready.saturating_duration_since(due) >= Duration::from_secs(1)
+                prev_ready > at
                     && !step.is_zero()
-                    && ready.saturating_duration_since(prev_ready) >= step
+                    && ready.saturating_duration_since(due) >= step.min(Duration::from_millis(40))
+                    && (step..Duration::from_secs(1))
+                        .contains(&ready.saturating_duration_since(prev_ready))
             }) {
                 return None;
             }
@@ -260,6 +261,36 @@ mod tests {
                 let due = at + Duration::from_millis(u64::from(i) * 40);
                 assert_eq!(q.deadline(), Some(due));
                 assert_eq!(q.due(due), Some((first + i, 0)));
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_bursts_recover_beyond_the_render_window() {
+        for offset in [121, 200, 2000] {
+            let t = Instant::now();
+            let mut q = RenderQueue::default();
+            for i in 0..3 {
+                let now = t + Duration::from_millis(40 * u64::from(i));
+                q.push(1, i * 3600, now, i);
+                assert_eq!(q.due(now), Some((i, 0)));
+            }
+            for burst in 0..20 {
+                let at = t + Duration::from_millis(120 + offset + u64::from(burst) * 160);
+                let first = 3 + burst * 4;
+                for i in first..first + 4 {
+                    assert_eq!(q.push(1, i * 3600, at, i), 0);
+                }
+                if burst == 0 {
+                    // The initial backlog is stale. Don't schedule it into the future.
+                    assert_eq!(q.due(at), Some((first + 3, 3)));
+                    continue;
+                }
+                for i in 0..4 {
+                    let due = at + Duration::from_millis(u64::from(i) * 40);
+                    assert_eq!(q.deadline(), Some(due));
+                    assert_eq!(q.due(due), Some((first + i, 0)));
+                }
             }
         }
     }
