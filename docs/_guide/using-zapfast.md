@@ -275,10 +275,12 @@ downloaded, newest first, each once. Stickers already in Recent or
 Favorites, and stickers from locked chats, stay out of it.
 
 Right-click a sticker in a chat or the picker to add it to your
-**Favorites**. Favorites stay in sync with your phone: a sticker you favorite
-or unfavorite on either side follows on the other. Sending an audio sticker
-from Favorites includes its sound, which is kept with the favorite on this
-computer.
+**Favorites**. Adding or removing a favorite also updates your phone.
+A speaker on a favorite in the picker or search results means ZapFast has
+its sound on this computer and will include it when you send it. If an older
+favorite or one synced from your phone has no speaker, right-click the
+original audio sticker in the chat and choose **Add to favorites** again
+to save its sound here.
 
 Click a downloaded sticker in a chat to see it on its own, larger and playing
 if it is animated, with the name and publisher of its pack when the sticker

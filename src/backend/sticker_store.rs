@@ -8,6 +8,7 @@
 //! and moving the profile keeps every pack intact. Deleting a local pack
 //! removes its copies only.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -169,19 +170,30 @@ pub fn set_member(pack: &Path, sticker: &Path, member: bool) -> Result<(), Strin
     write_manifest(pack, &manifest)
 }
 
-/// Saved sticker files, newest first.
-pub fn saved(dir: &Path) -> Vec<PathBuf> {
+/// Saved stickers, newest first, and which pictures have a saved sound.
+/// Pick up the atomically written sounds in the same directory scan, without
+/// loading their bytes each time the picker refreshes.
+pub fn saved(dir: &Path) -> (Vec<PathBuf>, HashSet<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return Default::default();
     };
-    let mut saved: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| is_webp(path))
-        .map(|path| (modified(&path), path))
-        .collect();
+    let mut saved = Vec::new();
+    let mut with_sound = HashSet::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_webp(&path) {
+            saved.push((modified(&path), path));
+        } else if path.extension().is_some_and(|ext| ext == "audio")
+            && entry
+                .metadata()
+                .is_ok_and(|file| file.is_file() && file.len() > 0)
+        {
+            with_sound.insert(path.with_extension("webp"));
+        }
+    }
     saved.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
-    saved.into_iter().map(|(_, path)| path).collect()
+    let paths = saved.into_iter().map(|(_, path)| path).collect();
+    (paths, with_sound)
 }
 
 /// Saves a sticker under its content hash to deduplicate copies, and
@@ -369,7 +381,7 @@ mod tests {
         let saved_dir = root.path().join("saved");
         save(&saved_dir, &source).expect("saves");
         save(&saved_dir, &source).expect("saves");
-        assert_eq!(saved(&saved_dir).len(), 1);
+        assert_eq!(saved(&saved_dir).0.len(), 1);
     }
 
     #[test]

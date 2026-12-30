@@ -1222,6 +1222,7 @@ fn sticker_sample(app: &mut App, shelf: crate::model::StickerShelf, search: &str
     app.picker = Some(crate::model::PickerTab::Stickers);
     app.stickers = set("🤣🐸🚀🙅🥱🐶🦉🎉🔥");
     app.stickers_saved = set("❤😍🤣🐱");
+    app.stickers_with_sound = app.stickers_saved.last().cloned().into_iter().collect();
     app.stickers_received = set("🐶🌮🎈🦄");
     let ducks = set("🦆🐤🐣🐥🦢🪿");
     let local = set("☕🌅🌻");

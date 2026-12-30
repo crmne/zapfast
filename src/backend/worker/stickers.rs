@@ -392,7 +392,7 @@ impl Worker {
             .iter()
             .map(|(_, path, hash)| (path.clone(), hash.clone()))
             .collect();
-        let favorites = self.saved_stickers();
+        let (favorites, with_sound) = self.saved_stickers();
         let packs = self.sticker_packs();
         let recent: Vec<PathBuf> = list.into_iter().map(|(_, path, _)| path).collect();
         // Favorites are named after their content hash.
@@ -430,6 +430,7 @@ impl Worker {
         let emojis = self.sticker_emojis(&listed);
         self.emit(Event::Stickers {
             favorites,
+            with_sound,
             packs,
             recent,
             received,
@@ -502,6 +503,11 @@ impl Worker {
     /// and the favorite is saved only once it is here, so it never keeps a
     /// silent copy by mistake.
     pub(super) fn favorite_sticker(&mut self, path: &Path) {
+        // Search can return the favorite itself. That file has no source
+        // message, so saving it again as a silent picture would erase its sound.
+        if path.parent() == Some(self.dirs.saved_sticker_dir().as_path()) {
+            return;
+        }
         match self.archived_sticker_sound(path) {
             Err(error) => self.favorite_failed(None, &error),
             Ok(None) => self.save_favorite(path, None, None),
@@ -832,7 +838,7 @@ impl Worker {
         }
         let dir = self.dirs.saved_sticker_dir();
         // Saved files the sync table has never seen are favorites to send.
-        for path in super::super::sticker_store::saved(&dir) {
+        for path in super::super::sticker_store::saved(&dir).0 {
             let Some(hash) = path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
@@ -3303,6 +3309,34 @@ mod tests {
     }
 
     #[test]
+    fn saving_the_original_restores_sound_and_saving_the_favorite_keeps_it() {
+        use crate::backend::sticker_store;
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        worker.archive.ensure_chat(CHAT, "A").expect("chat");
+        let (original, _) = receive_audio_sticker(
+            &worker,
+            root.path(),
+            CHAT,
+            "original",
+            10,
+            &one_pixel_webp(),
+            b"its sound",
+        );
+        let dir = worker.dirs.saved_sticker_dir();
+        let hash = sticker_store::save(&dir, &original).expect("picture-only favorite");
+        let favorite = dir.join(format!("{hash}.webp"));
+
+        worker.favorite_sticker(&original);
+        worker.favorite_sticker(&favorite);
+        let sticker = prepare_sticker(&favorite, &root.path().join("send.webp"), &dir)
+            .expect("prepare for sending");
+        let sound = sticker.sound.expect("the favorite still sends with sound");
+        assert_eq!(sound.bytes, b"its sound");
+        assert_eq!(sound.mime, "audio/ogg; codecs=opus");
+        assert_eq!(sound.seconds, Some(2));
+    }
+
+    #[test]
     fn sending_a_favorite_takes_its_sound_along() {
         use crate::backend::sticker_store;
         let (mut worker, root, _events, _commands) = sticker_worker();
@@ -3339,7 +3373,17 @@ mod tests {
 
     #[test]
     fn a_favorite_forgets_a_sound_its_picture_no_longer_has() {
-        let (mut worker, root, _events, _commands) = sticker_worker();
+        let (mut worker, root, events, _commands) = sticker_worker();
+        let listed_with_sound = || {
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Stickers { with_sound, .. } => Some(with_sound),
+                    _ => None,
+                })
+                .last()
+                .expect("the picker is refreshed")
+        };
         let chat = "a@s.whatsapp.net";
         worker.archive.ensure_chat(chat, "A").expect("chat");
         let image = sticker_bytes("a picture used twice");
@@ -3349,6 +3393,7 @@ mod tests {
         worker.favorite_sticker(&image_path);
         let hash = crate::backend::sticker_store::content_hash(&image);
         let saved_image = worker.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
+        assert_eq!(listed_with_sound(), HashSet::from([saved_image.clone()]));
         assert!(
             worker
                 .dirs
@@ -3360,6 +3405,7 @@ mod tests {
         let silent = root.path().join("silent.webp");
         std::fs::write(&silent, &image).expect("writes");
         worker.favorite_sticker(&silent);
+        assert!(listed_with_sound().is_empty(), "the speaker goes away");
         assert!(
             !worker
                 .dirs

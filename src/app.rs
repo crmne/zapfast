@@ -5909,12 +5909,14 @@ impl App {
             }
             Event::Stickers {
                 favorites,
+                with_sound,
                 packs,
                 recent,
                 received,
                 emojis,
             } => {
                 self.stickers_saved = favorites;
+                self.stickers_with_sound = with_sound;
                 self.sticker_packs = packs;
                 self.stickers = recent;
                 self.stickers_received = received;
@@ -21438,6 +21440,7 @@ mod tests {
     fn stickers_event(packs: Vec<StickerPack>) -> Event {
         Event::Stickers {
             favorites: Vec::new(),
+            with_sound: Default::default(),
             packs,
             recent: Vec::new(),
             received: Vec::new(),

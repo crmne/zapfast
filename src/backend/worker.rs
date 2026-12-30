@@ -13160,8 +13160,8 @@ impl Worker {
         super::sticker_store::packs(&self.packs_dir())
     }
 
-    /// Returns saved sticker files, newest first.
-    fn saved_stickers(&self) -> Vec<PathBuf> {
+    /// Returns saved stickers, newest first, and the ones with sound.
+    fn saved_stickers(&self) -> (Vec<PathBuf>, HashSet<PathBuf>) {
         super::sticker_store::saved(&self.dirs.saved_sticker_dir())
     }
 

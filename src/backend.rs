@@ -1774,6 +1774,8 @@ pub enum Event {
     /// for the picker, with the emojis each sticker is tagged with.
     Stickers {
         favorites: Vec<PathBuf>,
+        /// Favorite picture paths that carry sound when sent.
+        with_sound: std::collections::HashSet<PathBuf>,
         packs: Vec<StickerPack>,
         recent: Vec<PathBuf>,
         received: Vec<PathBuf>,
