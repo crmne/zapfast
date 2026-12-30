@@ -76,7 +76,7 @@ pub enum Stop {
 
 #[derive(Clone, Copy, Debug)]
 struct Move {
-    from: Option<Stop>,
+    from: Option<(Stop, Id)>,
     steps: i32,
 }
 
@@ -219,7 +219,7 @@ pub fn begin(ctx: &Context, active: bool) {
                     .controls
                     .iter()
                     .find(|(_, id)| Some(*id) == focused)
-                    .map(|(stop, _)| *stop),
+                    .copied(),
                 steps,
             });
         }
@@ -281,18 +281,19 @@ fn next(controls: &[(Stop, Id)], movement: Move) -> Option<Id> {
     if controls.is_empty() {
         return None;
     }
-    let index = if let Some(index) = controls
-        .iter()
-        .position(|(stop, _)| Some(*stop) == movement.from)
+    // A reply count can change position while Tab is being handled. Follow
+    // the original widget, falling back to its stop if it disappeared.
+    let index = if let Some((_, id)) = movement.from
+        && let Some(index) = controls.iter().position(|(_, current)| *current == id)
     {
         index as i32 + movement.steps
     } else if movement.steps < 0 {
-        let before = movement.from.map_or(controls.len(), |from| {
+        let before = movement.from.map_or(controls.len(), |(from, _)| {
             controls.partition_point(|(stop, _)| *stop < from)
         });
         before as i32 + movement.steps
     } else {
-        let after = movement.from.map_or(0, |from| {
+        let after = movement.from.map_or(0, |(from, _)| {
             controls.partition_point(|(stop, _)| *stop <= from)
         });
         after as i32 + movement.steps.saturating_sub(1)
@@ -329,6 +330,7 @@ mod tests {
             (Some(Stop::Composer), 5, 2),
             (Some(Stop::Composer), -5, 1),
         ] {
+            let from = from.map(|stop| (stop, Id::unique(format!("{stop:?}"))));
             assert_eq!(
                 next(&controls, Move { from, steps }),
                 Some(controls[expected].1)

@@ -88,8 +88,10 @@ pub(super) fn replies_button(
     } else {
         count_label
     };
+    // Keep the button's focus when an earlier thread appears or its post loads.
+    let id = super::bubble_id(&view.chat.id, post).with("announcement-replies");
     let response = ui
-        .push_id(("announcement-replies", post), |ui| {
+        .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
             theme::soft_button(ui, &view.palette, Some(Icon::MessageCircle), &label, false)
         })
         .inner

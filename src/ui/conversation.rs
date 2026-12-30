@@ -3990,6 +3990,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     top_of_history(ui, &view, &conversation, &mut actions);
                     if let Some(replies) = view.announcements.filter(|_| !view.selecting) {
                         for post in replies.missing_posts() {
+                            if let Some((id, count, placed)) = &divider
+                                && replies.for_post(post).iter().any(|reply| reply.id == *id)
+                            {
+                                divider_placed = draw_unread_divider(ui, &view, *count, *placed, under);
+                            }
                             let button = ui
                                 .vertical_centered(|ui| {
                                     announcements::replies_button(
@@ -4196,26 +4201,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 if let Some((id, count, placed)) = &divider
                                     && row_contains(id)
                                 {
-                                    ui.add_space(6.0);
-                                    let label = crate::i18n::ngettext(
-                                        app.locale,
-                                        "{} unread message",
-                                        "{} unread messages",
-                                        *count,
-                                    )
-                                    .replace("{}", &count.to_string());
-                                    let response = ui
-                                        .vertical_centered(|ui| widgets::chip(ui, &palette, &label))
-                                        .inner;
-                                    if !placed && view.anchor.is_none() {
-                                        // Clear of the header that may lie over the top.
-                                        ui.scroll_to_rect(
-                                            response.rect.with_min_y(response.rect.top() - under),
-                                            Some(Align::Min),
-                                        );
-                                        divider_placed = true;
-                                    }
-                                    ui.add_space(4.0);
+                                    divider_placed = draw_unread_divider(ui, &view, *count, *placed, under);
                                 }
                                 let show_sender = shows_sender_pictures(chat)
                                     && !message.from_me
@@ -5749,6 +5735,38 @@ struct RunPlace {
     show_sender: bool,
     show_avatar: bool,
     tailed: bool,
+}
+
+/// Draw the unread marker above a row or an earlier announcement's reply
+/// count. Return whether it positioned the transcript on this pass.
+fn draw_unread_divider(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    count: u32,
+    placed: bool,
+    under: f32,
+) -> bool {
+    ui.add_space(6.0);
+    let label = crate::i18n::ngettext(
+        view.locale,
+        "{} unread message",
+        "{} unread messages",
+        count,
+    )
+    .replace("{}", &count.to_string());
+    let response = ui
+        .vertical_centered(|ui| widgets::chip(ui, &view.palette, &label))
+        .inner;
+    let scroll = !placed && view.anchor.is_none();
+    if scroll {
+        // Clear of the header that may lie over the top.
+        ui.scroll_to_rect(
+            response.rect.with_min_y(response.rect.top() - under),
+            Some(Align::Min),
+        );
+    }
+    ui.add_space(4.0);
+    scroll
 }
 
 /// The message the unread divider sits before: the `count`-th incoming row
@@ -7527,8 +7545,13 @@ struct QuoteColours {
 /// (`CKUITheme.blue_balloonTranslationSecondaryTextColor`), the bar at 60%
 /// and the fill a 15% white wash over the bubble. Elsewhere the bar and name
 /// take `tint`, the quoted sender's colour, over the window's.
-fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -> QuoteColours {
-    if own && palette.bubbles == theme::BubbleStyle::Messages {
+fn quote_colours(
+    palette: &Palette,
+    own: bool,
+    on_dialog: bool,
+    tint: impl FnOnce() -> Color32,
+) -> QuoteColours {
+    if own && !on_dialog && palette.bubbles == theme::BubbleStyle::Messages {
         return QuoteColours {
             fill: Color32::WHITE.gamma_multiply(0.15),
             bar: Color32::WHITE.gamma_multiply(0.6),
@@ -7536,7 +7559,14 @@ fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -
             text: Color32::WHITE.gamma_multiply(0.6),
         };
     }
-    let tint = tint();
+    let background = if on_dialog {
+        palette.overlay
+    } else if own {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    let tint = theme::readable_on(background, tint(), palette.text, 3.0);
     QuoteColours {
         fill: palette.window.gamma_multiply(0.35),
         bar: tint,
@@ -7587,24 +7617,15 @@ fn quote_block(
         &quoted.summary_in(view.locale),
         &quote_mentions(view, quoted),
     );
-    // As in WhatsApp, the bar and name take the quoted sender's colour, the
-    // one their name has in groups, kept readable on this bubble.
-    let bubble = if message.from_me {
-        palette.bubble_out
-    } else {
-        palette.bubble_in
-    };
-    let colours = quote_colours(&palette, message.from_me, || {
-        theme::readable_on(
-            bubble,
-            if mine {
-                palette.accent
-            } else {
-                palette.sender(crate::util::hue(&quoted.sender))
-            },
-            palette.text,
-            3.0,
-        )
+    // Stickers and round videos keep their coloured quote card even in
+    // the popup. Other replies sit directly on the dialog.
+    let on_dialog = view.reply_popup && !loose_reply(message);
+    let colours = quote_colours(&palette, message.from_me, on_dialog, || {
+        if mine {
+            palette.accent
+        } else {
+            palette.sender(crate::util::hue(&quoted.sender))
+        }
     });
     let picture = quoted_picture(view, quoted);
     let response = Frame::new()
@@ -17540,20 +17561,40 @@ mod reaction_tests {
     /// quoted sender's colour.
     #[test]
     fn quotes_on_own_messages_balloons_are_white() {
-        let tint = Color32::from_rgb(0x80, 0x40, 0xc0);
+        let tint = |palette: &Palette| {
+            if palette.dark {
+                Color32::LIGHT_BLUE
+            } else {
+                Color32::from_rgb(0x80, 0x40, 0xc0)
+            }
+        };
         for palette in [Palette::messages(), Palette::messages_light()] {
-            let own = quote_colours(&palette.on_bubble(true), true, || tint);
+            let tint = tint(&palette);
+            let own = quote_colours(&palette.on_bubble(true), true, false, || tint);
             assert_eq!(own.name, Color32::WHITE);
             assert_eq!(own.text, Color32::WHITE.gamma_multiply(0.6));
             assert_eq!(own.bar, Color32::WHITE.gamma_multiply(0.6));
             assert_eq!(own.fill, Color32::WHITE.gamma_multiply(0.15));
-            let theirs = quote_colours(&palette.on_bubble(false), false, || tint);
+            let theirs = quote_colours(&palette.on_bubble(false), false, false, || tint);
             assert_eq!((theirs.name, theirs.bar), (tint, tint));
         }
         for palette in [Palette::dark(), Palette::light()] {
-            let own = quote_colours(&palette.on_bubble(true), true, || tint);
+            let tint = tint(&palette);
+            let own = quote_colours(&palette.on_bubble(true), true, false, || tint);
             assert_eq!((own.name, own.bar), (tint, tint));
             assert_eq!(own.fill, palette.window.gamma_multiply(0.35));
+        }
+    }
+
+    #[test]
+    fn announcement_popup_quotes_read_against_the_dialog() {
+        for palette in [Palette::messages_light(), Palette::messages()] {
+            for own in [true, false] {
+                let colours = quote_colours(&palette, own, true, || palette.overlay);
+                assert!(theme::contrast(palette.overlay, colours.name) >= 3.0);
+                assert_eq!(colours.bar, colours.name);
+                assert_eq!(colours.text, palette.secondary);
+            }
         }
     }
 

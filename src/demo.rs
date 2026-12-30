@@ -15548,18 +15548,12 @@ mod tests {
         assert!(visible("thread-reply-12"));
     }
 
-    #[test]
-    fn page_keys_scroll_when_only_earlier_announcement_replies_are_loaded() {
-        use egui::{Key, Modifiers};
-
+    fn earlier_announcement_replies(app: &mut App, count: i64) {
         let chat = SAMPLES[6].id;
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        apply_flags(&mut app, Some("community-announcements"));
+        apply_flags(app, Some("community-announcements"));
         let messages = &mut app.conversations.get_mut(chat).unwrap().messages;
         let template = messages[1].clone();
-        *messages = (0..80)
+        *messages = (0..count)
             .map(|index| {
                 let mut reply = template.clone();
                 reply.id = format!("reply-{index}");
@@ -15568,6 +15562,75 @@ mod tests {
                 reply
             })
             .collect();
+    }
+
+    #[test]
+    fn tab_follows_the_focused_announcement_when_earlier_counts_change() {
+        use crate::ui::focus::{Stop, control};
+        use egui::{Key, Modifiers};
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        earlier_announcement_replies(&mut app, 3);
+        let chat = SAMPLES[6].id;
+        let first = app.conversations.get_mut(chat).unwrap().messages.remove(0);
+        render(&mut app, &ctx);
+        let button = |index| control(&ctx, Stop::AnnouncementReplies(index)).unwrap();
+        let second = button(0);
+        let third = button(1);
+        ctx.memory_mut(|memory| memory.request_focus(second));
+
+        app.conversations
+            .get_mut(chat)
+            .unwrap()
+            .messages
+            .insert(0, first);
+        press_key(&mut app, &ctx, Key::Tab, Modifiers::NONE);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(third));
+        app.conversations.get_mut(chat).unwrap().messages.remove(0);
+        press_key(&mut app, &ctx, Key::Tab, Modifiers::SHIFT);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(second));
+    }
+
+    #[test]
+    fn the_unread_divider_lands_on_the_matching_earlier_announcement() {
+        use crate::ui::focus::{Stop, control};
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        earlier_announcement_replies(&mut app, 80);
+        let chat = SAMPLES[6].id;
+        app.unread_divider = Some(crate::app::UnreadDivider {
+            chat: chat.into(),
+            count: 45,
+            placed: false,
+        });
+        app.scroll_to_bottom = true;
+        settle_key_scroll(&mut app, &ctx);
+        assert!(app.unread_divider.as_ref().unwrap().placed);
+        assert!(!app.scroll_to_bottom);
+        let output = render_events(&mut app, &ctx, vec![]);
+        assert!(
+            drawn_text(&output.shapes)
+                .iter()
+                .any(|text| text == "45 unread messages")
+        );
+        let button = control(&ctx, Stop::AnnouncementReplies(35)).unwrap();
+        let rect = ctx.read_response(button).unwrap().rect;
+        assert!(rect.top() > 0.0 && rect.top() < 200.0, "{rect:?}");
+    }
+
+    #[test]
+    fn page_keys_scroll_when_only_earlier_announcement_replies_are_loaded() {
+        use egui::{Key, Modifiers};
+
+        let chat = SAMPLES[6].id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        earlier_announcement_replies(&mut app, 80);
 
         app.actions.push(crate::model::Action::ScrollToBottom);
         render(&mut app, &ctx);
