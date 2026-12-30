@@ -6514,6 +6514,9 @@ fn bubble_frame(
     let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_max_width(max_width);
         ui.spacing_mut().item_spacing.y = 4.0;
+        if let Some(selection) = chat_palette.bubble_selection(own) {
+            ui.visuals_mut().selection = selection;
+        }
         if show_sender && view.chat.is_group() {
             let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
             let response = widgets::rich_text(

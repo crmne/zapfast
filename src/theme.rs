@@ -232,6 +232,22 @@ impl Palette {
         })
     }
 
+    /// In Messages, egui draws both the selected text and its tint in the
+    /// same blue as the bottom of your own bubbles. Deepen that blue under
+    /// white text. Only the dark grey bubbles need a lighter highlight.
+    pub(crate) fn bubble_selection(&self, own: bool) -> Option<egui::style::Selection> {
+        let (_, blue) = self.bubble_out_gradient()?;
+        let (bg_fill, text) = if self.dark && !own {
+            (self.link, self.window)
+        } else {
+            (blue.lerp_to_gamma(Color32::BLACK, 0.55), Color32::WHITE)
+        };
+        Some(egui::style::Selection {
+            bg_fill,
+            stroke: Stroke::new(FOCUS_STROKE_WIDTH, text),
+        })
+    }
+
     /// Whether this is the Messages theme's glass: a frosted header, glass
     /// pills and tints, on every platform. Whether the desktop also shows
     /// through the window is [`crate::backdrop::active`].
@@ -1756,6 +1772,20 @@ mod tests {
             for (what, color) in [("link", inside.link), ("secondary", inside.secondary)] {
                 let ratio = contrast(color, fill);
                 assert!(ratio >= 4.5, "dark {}, {what}: {ratio:.2}:1", palette.dark);
+            }
+        }
+    }
+
+    #[test]
+    fn selected_text_and_its_highlight_stand_out_on_messages_bubbles() {
+        for palette in [Palette::messages(), Palette::messages_light()] {
+            let (top, bottom) = palette.bubble_out_gradient().unwrap();
+            for (own, fill) in [(true, top), (true, bottom), (false, palette.bubble_in)] {
+                let selection = palette.bubble_selection(own).unwrap();
+                let highlight = selection.bg_fill;
+                assert!(highlight.is_opaque());
+                assert!(contrast(selection.stroke.color, highlight) >= 4.5);
+                assert!(contrast(highlight, fill) >= 3.0);
             }
         }
     }
