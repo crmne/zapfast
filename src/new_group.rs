@@ -9,6 +9,7 @@
 //! Add members dialog: only the choosing step, without the group's members,
 //! sent as `Command::AddGroupMembers`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::i18n::Locale;
@@ -39,7 +40,7 @@ pub struct Draft {
     /// The group people are being added to, in the Add members dialog.
     pub adding: Option<ChatId>,
     /// Who is already in that group, and so not offered.
-    pub existing: Vec<ChatId>,
+    pub existing: HashSet<ChatId>,
 }
 
 /// What a step of the dialog leads to.
@@ -57,14 +58,14 @@ impl Draft {
     pub fn adding(chat: ChatId, existing: Vec<ChatId>) -> Self {
         Self {
             adding: Some(chat),
-            existing,
+            existing: existing.into_iter().collect(),
             ..Self::default()
         }
     }
 
     /// Whether `id` may be offered: anyone not already in the group.
     pub fn offers(&self, id: &str) -> bool {
-        !self.existing.iter().any(|member| member == id)
+        !self.existing.contains(id)
     }
 
     /// Picks someone, or lets them go. Letting the last one go while

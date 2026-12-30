@@ -2,6 +2,7 @@
 //! refuse hosts that point at the reader's own machine or network.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,12 @@ use crate::model::{ComposedPreview, LinkPreview};
 const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
 /// Page and picture together.
 const TOTAL_TIME: Duration = Duration::from_secs(5);
-const MAX_PAGE: usize = 512 * 1024;
+/// The end of `TOTAL_TIME` kept for parsing the page, a head of at most
+/// `MAX_PAGE` bytes, after reading stops.
+const PARSE_TIME: Duration = Duration::from_millis(500);
+/// Reading stops where the head ends; this bounds a page whose head does not.
+/// Some heads are long: YouTube's tags start about 760 KiB in.
+const MAX_PAGE: usize = 2 * 1024 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const THUMB_SIDE: u32 = 300;
@@ -35,24 +41,13 @@ pub(super) struct PageMeta {
 /// Read the metadata from the part of `html` before `</head>` or `<body`.
 /// Open Graph wins over Twitter cards, which win over the plain tags.
 pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
-    // ASCII lowercasing keeps byte offsets, so searches on `lower` index `html`.
-    let lower = html.to_ascii_lowercase();
-    let end = ["</head>", "<body"]
-        .iter()
-        .filter_map(|marker| lower.find(marker))
-        .min()
-        .unwrap_or(html.len());
-
+    let end = head_end_after(html.as_bytes(), 0).unwrap_or(html.len());
     let mut metas: Vec<(String, String)> = Vec::new();
     let mut title_tag = None;
-    let mut at = 0;
-    while let Some(found) = lower[at..end].find('<') {
-        let start = at + found;
-        at = start + 1;
-        let rest = &lower[start..end];
-        if tag_is(rest, "<meta") {
-            let (attrs, used) = attributes(&html[start + 5..end]);
-            at = start + 5 + used;
+    scan_tags(&html.as_bytes()[..end], |tag, text| {
+        let tag = &html[tag];
+        if tag_is(tag.as_bytes(), b"meta") {
+            let attrs = attributes(&tag[5..]);
             let mut key = None;
             let mut content = None;
             for (name, value) in attrs {
@@ -65,15 +60,10 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
             if let (Some(key), Some(content)) = (key, content) {
                 metas.push((key.trim().to_ascii_lowercase(), content));
             }
-        } else if title_tag.is_none() && tag_is(rest, "<title") {
-            let Some(open) = rest.find('>') else { break };
-            let body = start + open + 1;
-            // An unclosed title runs to the end of the head.
-            let close = lower[body..end].find("</title").map_or(end, |n| body + n);
-            title_tag = Some(decode(&html[body..close]));
-            at = close;
+        } else if title_tag.is_none() && tag_is(tag.as_bytes(), b"title") {
+            title_tag = Some(decode(&html[text]));
         }
-    }
+    });
 
     let first = |keys: &[&str], limit: usize| {
         keys.iter().find_map(|wanted| {
@@ -102,16 +92,16 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
     }
 }
 
-/// Whether `rest` starts with the tag `name` followed by a name boundary.
-fn tag_is(rest: &str, name: &str) -> bool {
-    rest.strip_prefix(name)
-        .and_then(|after| after.chars().next())
-        .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+/// Match the name after the opening `<` up to a tag name boundary.
+fn tag_is(tag: &[u8], name: &[u8]) -> bool {
+    tag.get(1..1 + name.len())
+        .is_some_and(|found| found.eq_ignore_ascii_case(name))
+        && tag.get(1 + name.len()).copied().is_some_and(ends_name)
 }
 
 /// The attributes of a tag whose name has been read, with lowercase names and
-/// decoded values, and how many bytes of `input` the tag took.
-fn attributes(input: &str) -> (Vec<(String, String)>, usize) {
+/// decoded values.
+fn attributes(input: &str) -> Vec<(String, String)> {
     let bytes = input.as_bytes();
     let skip_space = |mut i: usize| {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -123,7 +113,7 @@ fn attributes(input: &str) -> (Vec<(String, String)>, usize) {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'>' => return (out, i + 1),
+            b'>' => break,
             c if c.is_ascii_whitespace() || c == b'/' => i += 1,
             _ => {
                 let start = i;
@@ -169,7 +159,7 @@ fn attributes(input: &str) -> (Vec<(String, String)>, usize) {
             }
         }
     }
-    (out, bytes.len())
+    out
 }
 
 /// Collapse whitespace and cap at `limit` characters; `None` if nothing is left.
@@ -408,6 +398,152 @@ impl reqwest::dns::Resolve for GuardedResolver {
     }
 }
 
+/// The page up to where its head ends, which is all `parse_page` reads, or
+/// `MAX_PAGE` bytes. A head cut short, by the cap, at `deadline` or by a failed
+/// read, keeps only its whole tags, so a page that stalls or breaks off still
+/// gives what its head named. A page that simply ends loses only a tag it left
+/// unfinished, so the text of a title it never closed stays.
+async fn read_head(mut response: reqwest::Response, deadline: tokio::time::Instant) -> Vec<u8> {
+    let mut body = Vec::new();
+    loop {
+        let chunk = match tokio::time::timeout_at(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => {
+                if let Some(start) = scan_tags(&body, |_, _| {}).open_tag {
+                    body.truncate(start);
+                }
+                break;
+            }
+            Ok(Err(_)) | Err(_) => {
+                body.truncate(whole_tags_end(&body));
+                break;
+            }
+        };
+        let scanned = body.len();
+        body.extend_from_slice(&chunk);
+        if let Some(end) = head_end_after(&body, scanned).filter(|&end| end <= MAX_PAGE) {
+            body.truncate(end);
+            break;
+        }
+        if body.len() >= MAX_PAGE {
+            body.truncate(MAX_PAGE);
+            body.truncate(whole_tags_end(&body));
+            break;
+        }
+    }
+    body
+}
+
+/// Where `</head>` or `<body` first starts in `body` after its first `scanned`
+/// bytes, including a marker split across that point.
+fn head_end_after(body: &[u8], scanned: usize) -> Option<usize> {
+    const MARKERS: [&[u8]; 2] = [b"</head>", b"<body"];
+    let from = scanned.saturating_sub(b"</head>".len() - 1);
+    (from..body.len()).find(|&at| {
+        MARKERS.iter().any(|marker| {
+            body.get(at..at + marker.len())
+                .is_some_and(|found| found.eq_ignore_ascii_case(marker))
+        })
+    })
+}
+
+/// How much of `head` runs through the last `>` that closes a tag. A `>`
+/// inside a quoted attribute value closes nothing, so a cut there cannot leave
+/// half a value for `parse_page` to read as a title. The text of a script, a
+/// style, a title or a comment is not markup, so its `<` and quotes open
+/// nothing either.
+fn whole_tags_end(head: &[u8]) -> usize {
+    scan_tags(head, |_, _| {}).whole
+}
+
+/// Where a head's markup stands at its last byte.
+struct TagScan {
+    /// How much runs through the last `>` that closes a tag.
+    whole: usize,
+    /// Where a tag still open at the end starts.
+    open_tag: Option<usize>,
+}
+
+/// Visit each complete tag and the text it encloses for script, style and
+/// title. An unclosed text element runs to the end of the head.
+fn scan_tags(head: &[u8], mut visit: impl FnMut(Range<usize>, Range<usize>)) -> TagScan {
+    let mut whole = 0;
+    let mut tag_start = None;
+    // As `attributes` reads them: a quote opens a value only right after `=`.
+    let mut after_equals = false;
+    let mut quote = None;
+    let mut at = 0;
+    while let Some(&byte) = head.get(at) {
+        if let Some(open) = quote {
+            if byte == open {
+                quote = None;
+            }
+        } else if let Some(start) = tag_start {
+            if byte == b'>' {
+                tag_start = None;
+                after_equals = false;
+                whole = at + 1;
+                let mut text_end = whole;
+                if let Some(name) = text_element(&head[start..whole]) {
+                    let text = &head[whole..];
+                    text_end += end_tag_in(text, name).unwrap_or(text.len());
+                }
+                visit(start..whole, whole..text_end);
+                at = text_end;
+                continue;
+            } else if after_equals && matches!(byte, b'"' | b'\'') {
+                quote = Some(byte);
+                after_equals = false;
+            } else if byte == b'=' {
+                after_equals = true;
+            } else if !byte.is_ascii_whitespace() {
+                after_equals = false;
+            }
+        } else if head[at..].starts_with(b"<!--") {
+            // A comment's text is not markup: skip it through its `-->`.
+            match head[at + 2..].windows(3).position(|found| found == b"-->") {
+                Some(length) => {
+                    at += 2 + length + 3;
+                    whole = at;
+                    continue;
+                }
+                // The rest is the comment's text, not a tag.
+                None => break,
+            }
+        } else if byte == b'<' {
+            tag_start = Some(at);
+        }
+        at += 1;
+    }
+    TagScan {
+        whole,
+        open_tag: tag_start,
+    }
+}
+
+/// The name of the element `tag`, from its `<`, starts if its text is not
+/// markup: `script` and `style` (raw text) and `title` (escapable raw text).
+fn text_element(tag: &[u8]) -> Option<&'static [u8]> {
+    [&b"script"[..], b"style", b"title"]
+        .into_iter()
+        .find(|name| tag_is(tag, name))
+}
+
+/// Where the end tag `</name`, followed by the end of its name, first starts
+/// in `text`; `</scripture` does not end a script.
+fn end_tag_in(text: &[u8], name: &[u8]) -> Option<usize> {
+    let length = name.len() + 3;
+    text.windows(length).position(|found| {
+        found.starts_with(b"</")
+            && found[2..2 + name.len()].eq_ignore_ascii_case(name)
+            && ends_name(found[length - 1])
+    })
+}
+
+fn ends_name(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/')
+}
+
 /// The body up to `limit` bytes, and whether more followed.
 async fn read_body(mut response: reqwest::Response, limit: usize) -> Option<(Vec<u8>, bool)> {
     let mut body = Vec::new();
@@ -464,13 +600,11 @@ fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
 /// linked site is contacted. Gives `None` on any failure or when the page says
 /// nothing; nothing about the link is logged.
 pub(super) async fn fetch(url: String) -> Option<ComposedPreview> {
-    tokio::time::timeout(TOTAL_TIME, fetch_inner(url))
-        .await
-        .ok()
-        .flatten()
+    fetch_inner(url, tokio::time::Instant::now() + TOTAL_TIME).await
 }
 
-async fn fetch_inner(url: String) -> Option<ComposedPreview> {
+/// Every wait is bounded by `deadline`; a head cut short by it is still read.
+async fn fetch_inner(url: String, deadline: tokio::time::Instant) -> Option<ComposedPreview> {
     // The preview names the address that was asked for, not where it led.
     let requested = crate::safety::preview_url(&url)?;
     let parsed = reqwest::Url::parse(&requested).ok()?;
@@ -478,8 +612,24 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
         return None;
     }
     let client = client(&parsed)?;
+    preview_from(&client, requested, parsed, deadline).await
+}
 
-    let response = client.get(parsed).send().await.ok()?;
+/// The preview from an address that passed the checks above. Tests run it
+/// against a page on this machine, which `fetch_inner` would refuse.
+async fn preview_from(
+    client: &reqwest::Client,
+    requested: String,
+    parsed: reqwest::Url,
+    deadline: tokio::time::Instant,
+) -> Option<ComposedPreview> {
+    // Reading stops early enough to leave parsing its time before `deadline`,
+    // so a head cut short by the time still gives its title.
+    let read_by = deadline.checked_sub(PARSE_TIME).unwrap_or(deadline);
+    let response = tokio::time::timeout_at(read_by, client.get(parsed).send())
+        .await
+        .ok()?
+        .ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -497,19 +647,25 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
         return None;
     }
     let base = response.url().clone();
-    let (bytes, _) = read_body(response, MAX_PAGE).await?;
-    // Parsing a large page is CPU work no timeout or abort can interrupt.
-    let meta =
-        tokio::task::spawn_blocking(move || parse_page(&String::from_utf8_lossy(&bytes), &base))
-            .await
-            .ok()?;
+    let bytes = read_head(response, read_by).await;
+    // Parsing a large page is CPU work no timeout or abort can interrupt, so it
+    // runs on its own thread and is waited for only until `deadline`.
+    let parse =
+        tokio::task::spawn_blocking(move || parse_page(&String::from_utf8_lossy(&bytes), &base));
+    let meta = tokio::time::timeout_at(deadline, parse).await.ok()?.ok()?;
     if meta.title.is_none() && meta.description.is_none() && meta.image.is_none() {
         return None;
     }
 
+    // A head that took all the time leaves none for its picture.
     let thumbnail = match meta.image.as_deref() {
-        Some(image) => fetch_image(&client, image).await,
-        None => None,
+        Some(image) if tokio::time::Instant::now() < deadline => {
+            tokio::time::timeout_at(deadline, fetch_image(client, image))
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
     };
     Some(ComposedPreview {
         preview: LinkPreview {
@@ -554,6 +710,269 @@ mod tests {
         assert_eq!(decode(&text), text);
         let wide = "&é".repeat(1024);
         assert_eq!(decode(&wide), wide);
+    }
+
+    #[test]
+    fn the_head_end_is_found_across_chunks() {
+        let first = b"<head><title>t</title></HE".to_vec();
+        assert_eq!(head_end_after(&first, 0), None);
+        let mut both = first.clone();
+        both.extend_from_slice(b"AD><p>");
+        assert_eq!(head_end_after(&both, first.len()), Some(22));
+        assert_eq!(head_end_after(b"<head></head>", 0), Some(6));
+        assert_eq!(head_end_after(b"<title>t</title><BODY>", 0), Some(16));
+        assert_eq!(
+            head_end_after(b"<head><meta name=\"a\" content=\"b\">", 0),
+            None
+        );
+    }
+
+    /// A page served on this machine: `sent`, under a length of `length`
+    /// bytes. A length past `sent` leaves the page stalled after it.
+    async fn local_page(sent: String, length: usize) -> reqwest::Url {
+        serve(sent, length, false).await
+    }
+
+    /// `local_page`, but the connection closes after `sent`, short of `length`.
+    async fn broken_page(sent: String, length: usize) -> reqwest::Url {
+        serve(sent, length, true).await
+    }
+
+    async fn serve(sent: String, length: usize, close: bool) -> reqwest::Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // Read the whole request first: closing on an unread one resets the
+            // connection before the client has its answer.
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|found| found == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {length}\r\n\r\n"
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            // The reader may stop before the end; that is not this server's failure.
+            let _ = socket.write_all(sent.as_bytes()).await;
+            if !close {
+                std::future::pending::<()>().await;
+            }
+        });
+        reqwest::Url::parse(&format!("http://{address}/")).unwrap()
+    }
+
+    /// A client that reaches the pages served on this machine.
+    fn test_client() -> reqwest::Client {
+        crate::proxy::https_ready();
+        reqwest::Client::new()
+    }
+
+    async fn read_url(url: reqwest::Url, wait: Duration) -> String {
+        let response = test_client().get(url).send().await.unwrap();
+        let body = read_head(response, tokio::time::Instant::now() + wait).await;
+        String::from_utf8(body).unwrap()
+    }
+
+    async fn read_local(sent: String, length: usize, wait: Duration) -> String {
+        read_url(local_page(sent, length).await, wait).await
+    }
+
+    /// A connection that breaks off mid-head keeps the whole tags that came.
+    #[tokio::test]
+    async fn a_head_cut_short_by_a_failed_read_is_still_read() {
+        let url = broken_page(STALLED.to_owned(), 100_000).await;
+        let html = read_url(url, Duration::from_secs(5)).await;
+        assert!(html.ends_with("content=\"Slow\">"), "{html}");
+        let meta = parse_page(&html, &base());
+        assert_eq!(meta.title.as_deref(), Some("Slow"));
+        assert_eq!(meta.description, None);
+    }
+
+    /// How long the tests read a page that stalls. Its first bytes must arrive
+    /// within it, which took over 300 ms on a busy machine.
+    const STALL_TIME: Duration = Duration::from_secs(2);
+
+    const STALLED: &str = "<html><head><meta property=\"og:title\" content=\"Slow\">\
+        <meta property=\"og:description\" content=\"Half a desc";
+
+    #[tokio::test]
+    async fn a_head_cut_short_by_the_deadline_is_still_read() {
+        let html = read_local(STALLED.to_owned(), 100_000, STALL_TIME).await;
+        assert!(html.ends_with("content=\"Slow\">"), "{html}");
+        let meta = parse_page(&html, &base());
+        assert_eq!(meta.title.as_deref(), Some("Slow"));
+        assert_eq!(meta.description, None);
+    }
+
+    /// Through the whole preview, a stalled page still gives its title by its
+    /// deadline. Its picture is on this machine, which `fetch_image` refuses
+    /// without contacting it, so no public network is needed.
+    #[tokio::test]
+    async fn a_stalled_page_still_gives_a_preview() {
+        let sent = format!(
+            "<html><head><meta property=\"og:image\" content=\"http://127.0.0.1/v.jpg\">{STALLED}"
+        );
+        let url = local_page(sent, 100_000).await;
+        // Reading stops `PARSE_TIME` before this, `STALL_TIME` from now.
+        let deadline = tokio::time::Instant::now() + PARSE_TIME + STALL_TIME;
+        let preview = preview_from(&test_client(), url.to_string(), url.clone(), deadline)
+            .await
+            .expect("a preview from what came");
+        // `timeout_at` returns once its deadline has passed, so allow the
+        // scheduler a moment past it.
+        assert!(
+            tokio::time::Instant::now() <= deadline + Duration::from_millis(100),
+            "parsed within the time"
+        );
+        assert_eq!(preview.preview.url, url.to_string());
+        assert_eq!(preview.preview.title.as_deref(), Some("Slow"));
+        assert_eq!(preview.preview.description, None);
+        assert_eq!(preview.thumbnail, None);
+    }
+
+    /// YouTube's tags start about 760 KiB into the page; a head like that is
+    /// read whole, and the read stops where it ends.
+    #[tokio::test]
+    async fn a_head_as_long_as_youtubes_is_read_whole() {
+        let sent = format!(
+            "<html><head><script>{}</script>\
+             <meta property=\"og:title\" content=\"A video\">\
+             <meta property=\"og:image\" content=\"https://i.example.com/v.jpg\">\
+             </head><body>{}",
+            "x".repeat(800 * 1024),
+            "y".repeat(64 * 1024)
+        );
+        // The rest of the page is never sent, so only a read that stops at the
+        // head's end returns before its far deadline; socket buffering cannot
+        // make bytes that were never written arrive.
+        let length = sent.len() + MAX_PAGE;
+        let html = tokio::time::timeout(
+            Duration::from_secs(10),
+            read_local(sent, length, Duration::from_secs(60)),
+        )
+        .await
+        .expect("the read stopped at the head's end, not waiting for the rest");
+        assert!(html.ends_with("content=\"https://i.example.com/v.jpg\">"));
+        let meta = parse_page(&html, &base());
+        assert_eq!(meta.title.as_deref(), Some("A video"));
+        assert_eq!(meta.image.as_deref(), Some("https://i.example.com/v.jpg"));
+    }
+
+    /// A head with no end is cut at the cap, back to its last whole tag, even
+    /// when the cap falls inside a quoted value holding a `>`.
+    #[tokio::test]
+    async fn the_cap_keeps_only_whole_tags() {
+        let sent = format!(
+            "<head><meta property=\"og:title\" content=\"Kept\">\
+             <meta property=\"og:description\" content=\"Tom > {}",
+            "x".repeat(MAX_PAGE)
+        );
+        let length = sent.len() + 1000;
+        let html = read_local(sent, length, Duration::from_secs(5)).await;
+        assert!(html.ends_with("content=\"Kept\">"), "{}", html.len());
+        let meta = parse_page(&html, &base());
+        assert_eq!(meta.title.as_deref(), Some("Kept"));
+        assert_eq!(meta.description, None);
+    }
+
+    #[test]
+    fn whole_tags_end_ignores_a_quoted_close() {
+        fn end(html: &str) -> &str {
+            &html[..whole_tags_end(html.as_bytes())]
+        }
+        assert_eq!(end("<a><meta content=\"Tom > Jer"), "<a>");
+        assert_eq!(end("<a><meta content='Tom > Jer"), "<a>");
+        assert_eq!(end("<title>Tom > Jer"), "<title>");
+        assert_eq!(end("<meta content=it's><b"), "<meta content=it's>");
+        assert_eq!(end("<meta content = \"a>b\">x"), "<meta content = \"a>b\">");
+        assert_eq!(end("no tags"), "");
+    }
+
+    #[test]
+    fn whole_tags_end_reads_script_text_as_text() {
+        fn end(html: &str) -> &str {
+            &html[..whole_tags_end(html.as_bytes())]
+        }
+        // In script, `<b` and an escaped quote would open a value that never closes.
+        let page = "<script>if (a<b) c = 'it\\'s';</script>\
+                    <meta content=\"ok\"><meta content=\"cut";
+        assert_eq!(
+            end(page),
+            &page[..page.find("<meta content=\"cut").unwrap()]
+        );
+        assert_eq!(
+            end("<SCRIPT type=\"x\">a<b='</Script><a><b"),
+            "<SCRIPT type=\"x\">a<b='</Script><a>"
+        );
+        assert_eq!(end("<script>a<b='<meta>"), "<script>");
+        assert_eq!(
+            end("<script>a</scripture><b c='</script><meta>"),
+            "<script>a</scripture><b c='</script><meta>"
+        );
+        assert_eq!(end("<scripts><a x='>"), "<scripts>");
+        assert_eq!(end("<script>a</script ><b c='"), "<script>a</script >");
+    }
+
+    #[test]
+    fn whole_tags_end_reads_style_and_title_text_as_text() {
+        fn end(html: &str) -> &str {
+            &html[..whole_tags_end(html.as_bytes())]
+        }
+        let page = "<style>a[href='x</style><meta content=\"ok\"><meta content=\"cut";
+        assert_eq!(
+            end(page),
+            &page[..page.find("<meta content=\"cut").unwrap()]
+        );
+        assert_eq!(
+            end("<STYLE>a<b='</Style ><a><b"),
+            "<STYLE>a<b='</Style ><a>"
+        );
+        assert_eq!(
+            end("<title>a<b c='</title><a><b"),
+            "<title>a<b c='</title><a>"
+        );
+        assert_eq!(end("<styles><a x='>"), "<styles>");
+    }
+
+    /// A page that simply ends mid-tag loses only that tag; the text of a title
+    /// it never closed stays for the title.
+    #[tokio::test]
+    async fn a_page_that_ends_keeps_all_but_an_unfinished_tag() {
+        let read_whole = |sent: &str| {
+            let sent = sent.to_owned();
+            async move {
+                let length = sent.len();
+                read_local(sent, length, Duration::from_secs(5)).await
+            }
+        };
+        let html = read_whole(
+            "<head><meta property=\"og:title\" content=\"Kept\">\
+             <meta property=\"og:description\" content=\"Partial",
+        )
+        .await;
+        assert!(html.ends_with("content=\"Kept\">"), "{html}");
+        let meta = parse_page(&html, &base());
+        assert_eq!(meta.title.as_deref(), Some("Kept"));
+        assert_eq!(meta.description, None);
+
+        // A quote in a comment opens no value, so the tags after it stay.
+        let page = "<head><!-- set x='1 here --><meta property=\"og:title\" content=\"Kept\">";
+        let html = read_whole(page).await;
+        assert_eq!(html, page);
+        let meta = parse_page(&html, &base());
+        assert_eq!(meta.title.as_deref(), Some("Kept"));
+
+        let html = read_whole("<head><title>Fast > slow, a<b").await;
+        assert_eq!(html, "<head><title>Fast > slow, a<b");
+        let meta = parse_page(&html, &base());
+        assert_eq!(meta.title.as_deref(), Some("Fast > slow, a<b"));
     }
 
     #[test]
@@ -620,6 +1039,34 @@ mod tests {
     fn falls_back_to_title_tag() {
         let meta = parse_page("<TITLE> Hello &amp; welcome </TITLE>", &base());
         assert_eq!(meta.title.as_deref(), Some("Hello & welcome"));
+    }
+
+    #[test]
+    fn preview_title_skips_markup_in_page_text() {
+        for before in [
+            "<script>// Set the <title> below before the page loads.\n</script>",
+            "<STYLE>/* <title> */</style>",
+            "<!-- <title> -->",
+            r#"<link data-example="<title>">"#,
+        ] {
+            let html = format!("{before}<title>News &amp; events</title>");
+            let meta = parse_page(&html, &base());
+            assert_eq!(meta.title.as_deref(), Some("News & events"), "{before}");
+        }
+    }
+
+    #[test]
+    fn preview_metadata_skips_markup_in_page_text() {
+        let html = r#"<script type="text/javascript">
+            const example = '<meta property="og:title" content="Sample">';
+            </script>
+            <!-- <meta property="og:image" content="/hidden.png"> -->
+            <style>/* <meta name="description" content="Sample"> */</style>
+            <meta name="twitter:title" content="News">"#;
+        let meta = parse_page(html, &base());
+        assert_eq!(meta.title.as_deref(), Some("News"));
+        assert_eq!(meta.description, None);
+        assert_eq!(meta.image, None);
     }
 
     #[test]

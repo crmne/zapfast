@@ -74,10 +74,15 @@ pub fn plugin() -> fastframe_emoji::EmojiPlugin {
 }
 
 /// Queues pictures to be drawn off the interface thread before a frame shows
-/// them: the first page of a picker as it opens.
-pub fn prewarm<'a>(ctx: &egui::Context, clusters: impl IntoIterator<Item = &'a str>) {
+/// them, at the size they have in `font`: the first page of a picker as it
+/// opens.
+pub fn prewarm<'a>(
+    ctx: &egui::Context,
+    clusters: impl IntoIterator<Item = &'a str>,
+    font: &egui::FontId,
+) {
     setup();
-    fastframe_emoji::prewarm(ctx, clusters);
+    fastframe_emoji::prewarm(ctx, clusters, font);
 }
 
 /// Appends text with placeholders and records their emoji sequences.

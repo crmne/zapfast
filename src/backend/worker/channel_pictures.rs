@@ -104,12 +104,13 @@ impl Worker {
                 id,
                 full,
                 path: None,
+                changed: false,
             });
             return;
         };
-        let path = self.avatar_file(&id, full);
+        let key = (id.clone(), full);
         let commands = self.commands.clone();
-        tokio::spawn(async move {
+        self.start_avatar_lookup(key, |lookup| async move {
             let fetched = async {
                 let picture = match known {
                     Some(picture) => picture,
@@ -121,7 +122,7 @@ impl Worker {
                         .map_err(|error| error.to_string())?,
                 };
                 match picture.path(full) {
-                    Some(direct_path) => download_avatar(picture_url(direct_path), path)
+                    Some(direct_path) => download_avatar(picture_url(direct_path), AVATAR_TIMEOUT)
                         .await
                         .map(Some),
                     None => Ok(None),
@@ -129,16 +130,26 @@ impl Worker {
             }
             .await;
             match fetched {
-                Ok(path) => {
-                    let _ = commands.send(Command::AvatarFetched { id, full, path });
-                }
-                Err(error) => {
-                    log::debug!("no channel picture yet: {error}");
-                    let _ = commands.send(Command::AvatarFailed {
+                Ok(picture) => {
+                    let _ = commands.send(Command::AvatarFetched {
+                        lookup,
                         id,
                         full,
                         force,
                         attempt,
+                        picture,
+                    });
+                }
+                Err(error) => {
+                    log::debug!("no channel picture yet: {error}");
+                    let _ = commands.send(Command::AvatarFailed {
+                        lookup,
+                        id,
+                        full,
+                        force,
+                        attempt,
+                        // Not a profile-picture lookup, so it paces none.
+                        limited: false,
                     });
                 }
             }
@@ -213,6 +224,17 @@ mod tests {
                 .contains_key(&(CHANNEL.to_owned(), false))
         );
         assert!(events.try_recv().is_err());
+    }
+
+    /// The list that reports a change names the new picture, so the refresh
+    /// downloads that one instead of asking for the metadata again.
+    #[tokio::test]
+    async fn a_changed_channel_picture_uses_the_listed_one() {
+        let (mut worker, _events, _, _) = super::super::receipt_tests::worker();
+        for name in ["old", "new"] {
+            worker.channel_pictures_listed(Some(vec![(CHANNEL.into(), picture(name))]));
+        }
+        assert!(!worker.pending_avatars[&(CHANNEL.to_owned(), false)].force);
     }
 
     #[tokio::test]

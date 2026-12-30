@@ -5,6 +5,7 @@ use egui::{
 };
 
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::i18n::{Locale, gettext, ngettext};
 use crate::model::{Action, Chat, CommunityInfo, CommunitySubgroup};
 use crate::theme::{self, Icon, Palette};
@@ -62,6 +63,19 @@ fn visible_subgroups<'a>(app: &App, community: &'a CommunityInfo) -> Vec<&'a Com
         .iter()
         .filter(|sg| !is_locked(app, &sg.id) && (!sg.is_hidden_group || is_joined(app, &sg.id)))
         .collect()
+}
+
+/// A subgroup's name: its chat's own while we are in it, which follows a
+/// rename at once, else the one the community lists.
+fn subgroup_title(app: &App, sg: &CommunitySubgroup) -> String {
+    if !sg.is_default_sub_group
+        && let Some(chat) = visible_chat(app, &sg.id).filter(|chat| !chat.left)
+        && !chat.name.trim().is_empty()
+        && (chat.group_subject_known || chat.name != "Group")
+    {
+        return chat.name.clone();
+    }
+    sg.name.clone()
 }
 
 /// Returns the community's Announcements subgroup when it is not locked.
@@ -135,6 +149,16 @@ pub fn paint_card_badge(
         pos2(pill.left() + PAD, pill.center().y - text.size().y / 2.0),
         palette.text,
     );
+    if text.is_elided() {
+        let id = ui.scope_id().with((
+            "community-badge",
+            pill.left().to_bits(),
+            pill.top().to_bits(),
+        ));
+        // Hovered where a mirrored row shows it.
+        ui.interact(super::mirror::place(ui, pill), id, Sense::hover())
+            .bidi_hover_text(name);
+    }
     width
 }
 
@@ -168,7 +192,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let needle = crate::util::search_key(app.communities_search.trim());
-    let communities: Vec<CommunityInfo> = app
+    let mut keyed: Vec<(CommunityInfo, Option<usize>, i64, String)> = app
         .communities
         .iter()
         .filter(|community| {
@@ -178,10 +202,29 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             app.name_matches(&community.name, &needle)
                 || visible_subgroups(app, community)
                     .into_iter()
-                    .any(|sg| app.name_matches(&sg.name, &needle))
+                    .any(|sg| app.name_matches(&subgroup_title(app, sg), &needle))
         })
-        .cloned()
+        .map(|community| {
+            let pin = app.pinned_community_index(&community.id);
+            let activity = community
+                .subgroups
+                .iter()
+                .filter_map(|sg| visible_chat(app, &sg.id))
+                .filter(|chat| !chat.left)
+                .map(|chat| chat.last_activity)
+                .max()
+                .unwrap_or(0);
+            let lower = community.name.to_lowercase();
+            (community.clone(), pin, activity, lower)
+        })
         .collect();
+    keyed.sort_by(|a, b| match (a.1, b.1) {
+        (Some(ai), Some(bi)) => ai.cmp(&bi),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b.2.cmp(&a.2).then_with(|| a.3.cmp(&b.3)),
+    });
+    let communities: Vec<CommunityInfo> = keyed.into_iter().map(|(c, _, _, _)| c).collect();
 
     if communities.is_empty() {
         widgets::empty_state(
@@ -193,6 +236,11 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         );
         return;
     }
+
+    let pinned_count = communities
+        .iter()
+        .filter(|c| app.is_community_pinned(&c.id))
+        .count();
 
     egui::ScrollArea::vertical()
         .id_salt("communities-list")
@@ -213,7 +261,18 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                         Stroke::new(1.0, palette.outline),
                     );
                 }
-                community_rows(app, ui, community, &needle, &mut stop_index);
+                let can_move_up = needle.is_empty() && index < pinned_count && index > 0;
+                let can_move_down =
+                    needle.is_empty() && index < pinned_count && index + 1 < pinned_count;
+                community_rows(
+                    app,
+                    ui,
+                    community,
+                    &needle,
+                    can_move_up,
+                    can_move_down,
+                    &mut stop_index,
+                );
             }
         });
 }
@@ -229,6 +288,16 @@ pub fn community_row_id(id: &str) -> egui::Id {
     egui::Id::unique(("community-row", id))
 }
 
+/// Stable id of a community row's collapse/expand chevron toggle.
+pub fn community_collapse_toggle_id(id: &str) -> egui::Id {
+    egui::Id::unique(("community-collapse-toggle", id))
+}
+
+/// Stable id of a community row's context menu.
+pub fn community_menu_id(id: &str) -> egui::Id {
+    egui::Id::unique(("community-menu", id))
+}
+
 /// What a list row leads with: a picture, or the Announcements bell.
 enum Lead<'a> {
     Avatar { name: &'a str, id: &'a str },
@@ -236,21 +305,33 @@ enum Lead<'a> {
 }
 
 /// A row laid out exactly as a chat row ([`row_layout`]): its lead at the
-/// left, the name with the time beside it, the line under the name with an
-/// unread badge or a chevron at its end.
+/// left, the name with the time beside it, the line under the name with its
+/// pin, unread badge and collapse toggle at its end.
 struct Entry<'a> {
     id: egui::Id,
     lead: Lead<'a>,
     title: &'a str,
     line: &'a str,
     stamp: String,
+    pinned: bool,
     unread: Option<(u32, bool, bool)>,
-    chevron: bool,
+    collapse_toggle: Option<(egui::Id, bool, Stop)>,
     selected: bool,
     stop: Stop,
 }
 
-fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Response {
+/// The row's response, and its collapse toggle's when it has one.
+type EntryResponse = (egui::Response, Option<egui::Response>);
+
+fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> EntryResponse {
+    super::mirror::row(ui, |ui| entry_row_ltr(app, ui, entry))
+}
+
+/// The side of a collapse toggle's icon, and of the plate that answers.
+const TOGGLE_ICON: f32 = 14.0;
+const TOGGLE: f32 = 22.0;
+
+fn entry_row_ltr(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> EntryResponse {
     let palette = app.palette;
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), theme::ROW_HEIGHT),
@@ -261,11 +342,15 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         .tab_stop(entry.stop)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     theme::reveal_focus(&response);
-    let spoken = if entry.line.is_empty() {
+    let mut spoken = if entry.line.is_empty() {
         entry.title.to_owned()
     } else {
         format!("{}, {}", entry.title, entry.line)
     };
+    if entry.pinned {
+        // The pin says so only to the eye.
+        spoken = format!("{spoken}, {}", gettext(app.locale, "Pinned"));
+    }
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -274,8 +359,42 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
             spoken.as_str(),
         )
     });
+    let line_y = rect.top() + row_layout::LINE_TOP;
+    let right = rect.right() - row_layout::RIGHT_INSET;
+    // As the row does, its toggle answers Tab and a screen reader while it
+    // is scrolled out of sight.
+    let toggle = entry.collapse_toggle.map(|(id, collapsed, stop)| {
+        // Its icon ends where the time above it does. Mirrored, it sits and
+        // answers at the row's left.
+        let rect = super::mirror::place(
+            ui,
+            Rect::from_center_size(
+                pos2(right - TOGGLE_ICON / 2.0, line_y + 8.0),
+                Vec2::splat(TOGGLE),
+            ),
+        );
+        let label = if collapsed {
+            gettext(app.locale, "Expand")
+        } else {
+            gettext(app.locale, "Collapse")
+        };
+        let toggle = ui
+            .interact(rect, id, Sense::click())
+            .tab_stop(stop)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .bidi_hover_text(label.as_ref());
+        theme::reveal_focus(&toggle);
+        toggle.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                ui.is_enabled(),
+                format!("{label} · {}", entry.title),
+            )
+        });
+        (toggle, collapsed)
+    });
     if !ui.is_rect_visible(rect) {
-        return response;
+        return (response, toggle.map(|(toggle, _)| toggle));
     }
     if entry.selected {
         widgets::row_highlight(ui, &palette, rect, palette.surface_active);
@@ -303,12 +422,11 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         }
     }
     let left = rect.left() + row_layout::TEXT_LEFT;
-    let right = rect.right() - row_layout::RIGHT_INSET;
     let unread = entry
         .unread
         .is_some_and(|(count, marked, _)| count > 0 || marked);
     let stamp_color = if unread { palette.accent } else { palette.dim };
-    let stamp = ui.painter().layout_no_wrap(
+    let stamp = ui.painter().bidi_layout_no_wrap(
         entry.stamp,
         theme::regular(row_layout::STAMP_SIZE),
         stamp_color,
@@ -330,24 +448,45 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         pos2(left, name_top),
         palette.text,
     );
-    let line_y = rect.top() + row_layout::LINE_TOP;
     let mut line_right = right;
+    if let Some((toggle, collapsed)) = &toggle {
+        super::mirror::kept(ui, || {
+            let center = toggle.rect.center();
+            if toggle.is_pointer_button_down_on() {
+                ui.painter()
+                    .circle_filled(center, TOGGLE / 2.0, palette.surface_active);
+            } else if toggle.hovered() {
+                ui.painter()
+                    .circle_filled(center, TOGGLE / 2.0, palette.surface_hover);
+            }
+            let icon = if *collapsed {
+                super::mirror::icon(Icon::ChevronRight, super::mirror::rtl(ui.ctx()))
+            } else {
+                Icon::ChevronDown
+            };
+            let color = if toggle.hovered() {
+                palette.text
+            } else {
+                palette.dim
+            };
+            icon.image(color, TOGGLE_ICON)
+                .paint_at(ui, Rect::from_center_size(center, Vec2::splat(TOGGLE_ICON)));
+        });
+        line_right -= TOGGLE_ICON + row_layout::BADGE_GAP;
+    }
     if let Some((count, marked, muted)) = entry.unread.filter(|_| unread) {
-        let width = widgets::unread_indicator(
+        let width = widgets::unread_indicator_right(
             ui,
             &palette,
-            pos2(line_right - 10.0, line_y + 8.0),
+            pos2(line_right, line_y + 8.0),
             count,
             marked,
             muted,
         );
-        line_right -= width + 6.0;
-    } else if entry.chevron {
-        Icon::ChevronRight.image(palette.dim, 14.0).paint_at(
-            ui,
-            Rect::from_center_size(pos2(line_right - 7.0, line_y + 8.0), Vec2::splat(14.0)),
-        );
-        line_right -= 20.0;
+        line_right -= width + row_layout::BADGE_GAP;
+    }
+    if entry.pinned {
+        line_right = super::chats::pin_mark(ui, &palette, pos2(line_right, line_y + 8.0));
     }
     let line_color = if unread {
         palette.secondary
@@ -363,7 +502,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         1,
     )
     .paint(ui, pos2(left, line_y), line_color);
-    response
+    (response, toggle.map(|(toggle, _)| toggle))
 }
 
 /// What a community's own row says under its name.
@@ -387,6 +526,30 @@ fn community_rows(
     ui: &mut egui::Ui,
     community: &CommunityInfo,
     needle: &str,
+    can_move_up: bool,
+    can_move_down: bool,
+    stop_index: &mut u16,
+) {
+    super::mirror::row(ui, |ui| {
+        community_rows_ltr(
+            app,
+            ui,
+            community,
+            needle,
+            can_move_up,
+            can_move_down,
+            stop_index,
+        )
+    })
+}
+
+fn community_rows_ltr(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    community: &CommunityInfo,
+    needle: &str,
+    can_move_up: bool,
+    can_move_down: bool,
     stop_index: &mut u16,
 ) {
     let palette = app.palette;
@@ -394,7 +557,12 @@ fn community_rows(
     let visible_count = visible_subgroups(app, community).len();
     let unread = app.community_unread(community);
     let meta = community_meta(locale, visible_count, community.participant_count);
-    let response = entry_row(
+    let pinned = app.is_community_pinned(&community.id);
+    let searching = !needle.is_empty();
+    let collapsed = !searching && app.is_community_collapsed(&community.id);
+    let row_stop = next_stop(stop_index, Stop::CommunityList);
+    let toggle_stop = (!searching).then(|| next_stop(stop_index, Stop::CommunityList));
+    let (response, toggle) = entry_row(
         app,
         ui,
         Entry {
@@ -406,16 +574,86 @@ fn community_rows(
             title: &community.name,
             line: &meta,
             stamp: String::new(),
+            pinned,
             unread: (unread > 0).then(|| (u32::try_from(unread).unwrap_or(u32::MAX), false, false)),
-            chevron: true,
+            collapse_toggle: toggle_stop
+                .map(|stop| (community_collapse_toggle_id(&community.id), collapsed, stop)),
             selected: app.selected_community.as_deref() == Some(community.id.as_str())
                 && app.open_chat.is_none(),
-            stop: next_stop(stop_index, Stop::CommunityList),
+            stop: row_stop,
         },
     );
-    if response.clicked() {
+    let toggle_clicked = toggle.as_ref().is_some_and(egui::Response::clicked);
+    // The menu opens anywhere on the row, its toggle too.
+    let menu_area = toggle.map_or_else(|| response.clone(), |toggle| response.union(toggle));
+    fastframe_ui::Menu::new()
+        .id(community_menu_id(&community.id))
+        .min_width(196.0)
+        .show_context(&menu_area, |menu| {
+            let (pin_icon, pin_label) = if pinned {
+                (Icon::PinOff, gettext(locale, "Unpin community"))
+            } else {
+                (Icon::Pin, gettext(locale, "Pin community"))
+            };
+            if super::menu::item(menu, Some(pin_icon), pin_label.as_ref()) {
+                app.actions
+                    .push(Action::TogglePinCommunity(community.id.clone()));
+            }
+            if can_move_up
+                && super::menu::item(
+                    menu,
+                    Some(Icon::ChevronUp),
+                    gettext(locale, "Move up").as_ref(),
+                )
+            {
+                app.actions.push(Action::MovePinnedCommunity {
+                    community: community.id.clone(),
+                    up: true,
+                });
+            }
+            if can_move_down
+                && super::menu::item(
+                    menu,
+                    Some(Icon::ChevronDown),
+                    gettext(locale, "Move down").as_ref(),
+                )
+            {
+                app.actions.push(Action::MovePinnedCommunity {
+                    community: community.id.clone(),
+                    up: false,
+                });
+            }
+            if !searching {
+                let (fold_icon, fold_label) = if collapsed {
+                    (Icon::ChevronDown, gettext(locale, "Expand"))
+                } else {
+                    (Icon::ChevronUp, gettext(locale, "Collapse"))
+                };
+                if super::menu::item(menu, Some(fold_icon), fold_label.as_ref()) {
+                    app.actions
+                        .push(Action::ToggleCollapseCommunity(community.id.clone()));
+                }
+            }
+            menu.separator();
+            if super::menu::item(
+                menu,
+                Some(Icon::ChevronRight),
+                gettext(locale, "Open overview").as_ref(),
+            ) {
+                app.actions
+                    .push(Action::OpenCommunity(community.id.clone()));
+            }
+        });
+    if toggle_clicked {
+        app.actions
+            .push(Action::ToggleCollapseCommunity(community.id.clone()));
+    } else if response.clicked() {
         app.actions
             .push(Action::OpenCommunity(community.id.clone()));
+    }
+
+    if collapsed {
+        return;
     }
 
     if let Some(announce) = visible_announcements(app, community) {
@@ -430,7 +668,7 @@ fn community_rows(
         .iter()
         .filter(|sg| !sg.is_default_sub_group)
         .filter(|sg| is_joined(app, &sg.id))
-        .filter(|sg| needle.is_empty() || app.name_matches(&sg.name, needle))
+        .filter(|sg| needle.is_empty() || app.name_matches(&subgroup_title(app, sg), needle))
         .collect();
     joined.sort_by_key(|sg| {
         std::cmp::Reverse(visible_chat(app, &sg.id).map_or(0, |chat| chat.last_activity))
@@ -490,7 +728,7 @@ fn community_rows(
 
 fn last_message_preview(app: &App, last: &crate::model::LastMessage) -> String {
     let text = crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    super::chats::preview_words(app.locale, &text)
 }
 
 /// A subgroup's row: its chat's latest message when joined, its size and a
@@ -511,7 +749,7 @@ fn subgroup_row(
     let title = if is_announcements {
         gettext(locale, "Announcements").into_owned()
     } else {
-        sg.name.clone()
+        subgroup_title(app, sg)
     };
     let line = match &chat {
         Some(chat) => chat
@@ -533,7 +771,7 @@ fn subgroup_row(
         .filter(|c| c.last_activity > 0)
         .map(|c| crate::util::chat_stamp(locale, c.last_activity))
         .unwrap_or_default();
-    let response = entry_row(
+    let (response, _) = entry_row(
         app,
         ui,
         Entry {
@@ -546,17 +784,18 @@ fn subgroup_row(
                 Lead::Announcements
             } else {
                 Lead::Avatar {
-                    name: &sg.name,
+                    name: &title,
                     id: &sg.id,
                 }
             },
             title: &title,
             line: &line,
             stamp,
+            pinned: false,
             unread: chat
                 .as_ref()
                 .map(|c| (c.unread, c.marked_unread, c.muted(crate::util::now()))),
-            chevron: false,
+            collapse_toggle: None,
             selected: app.open_chat.as_deref() == Some(sg.id.as_str()),
             stop,
         },
@@ -599,9 +838,17 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
             let room = super::pane::caption_header(ui, vec2(14.0, 8.0));
             ui.horizontal(|ui| {
                 ui.set_min_height(super::conversation::HEADER_ROW);
-                ui.add_space(room.left);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(room.right);
+                // The window's caption buttons keep their corners, so the
+                // room for them stays on its side when the row is mirrored.
+                let rtl = super::mirror::rtl(ui.ctx());
+                let (start, end) = if rtl {
+                    (room.right, room.left)
+                } else {
+                    (room.left, room.right)
+                };
+                ui.add_space(start);
+                ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
+                    ui.add_space(end);
                     close = theme::icon_button(
                         ui,
                         Icon::X,
@@ -612,7 +859,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
                     )
                     .tab_stop(Stop::CommunityBack)
                     .clicked();
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(super::mirror::from_start(ui, Align::Center), |ui| {
                         let picture = app.avatar(&community.id);
                         widgets::avatar(
                             ui,
@@ -628,7 +875,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
                         // picture's edges, as the chat header's.
                         ui.allocate_ui_with_layout(
                             vec2(width, 40.0),
-                            Layout::top_down(Align::Min),
+                            super::mirror::down(ui),
                             |ui| {
                                 widgets::rich_text(
                                     ui,
@@ -636,7 +883,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
                                     theme::semibold(15.0),
                                     palette.text,
                                 );
-                                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                                let side = super::mirror::down(ui).horizontal_align();
+                                ui.with_layout(Layout::bottom_up(side), |ui| {
                                     widgets::rich_text(
                                         ui,
                                         subtitle,
@@ -668,6 +916,11 @@ fn header(app: &mut App, ui: &mut egui::Ui, community: &CommunityInfo, subtitle:
 
 /// Central-pane overview for the Communities tab when no chat is open.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    // Mirrored, the overview reads from the right.
+    super::mirror::column(ui, |ui| overview(app, ui));
+}
+
+fn overview(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     let selected = app
@@ -840,6 +1093,18 @@ fn unjoined_subgroup_row(
     sg: &CommunitySubgroup,
     stop: Stop,
 ) {
+    super::mirror::row(ui, |ui| {
+        unjoined_subgroup_row_ltr(app, ui, community, sg, stop)
+    })
+}
+
+fn unjoined_subgroup_row_ltr(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    community: &CommunityInfo,
+    sg: &CommunitySubgroup,
+    stop: Stop,
+) {
     let palette = app.palette;
     let locale = app.locale;
     let joining = app.joining_subgroups.contains(&sg.id);
@@ -862,12 +1127,18 @@ fn unjoined_subgroup_row(
         pos2(rect.center().x, rect.top()),
         pos2(rect.right() - row_layout::RIGHT_INSET, rect.bottom()),
     );
+    // Mirrored, the button sits, and answers, at the row's left, where the
+    // flip leaves it.
+    let rtl = super::mirror::rtl(ui.ctx());
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(button_area)
-            .layout(Layout::right_to_left(Align::Center)),
+            .max_rect(super::mirror::place(ui, button_area))
+            .layout(super::mirror::end_to_start(rtl, Align::Center)),
     );
-    let button = theme::pill_button(&mut child, &palette, label.as_ref(), !joining).tab_stop(stop);
+    let button = super::mirror::kept(ui, || {
+        theme::pill_button(&mut child, &palette, label.as_ref(), !joining)
+    })
+    .tab_stop(stop);
     theme::reveal_focus(&button);
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, !joining, format!("{label} {}", sg.name))
@@ -879,7 +1150,8 @@ fn unjoined_subgroup_row(
         });
     }
     let left = rect.left() + row_layout::TEXT_LEFT;
-    let right = button.rect.left() - 8.0;
+    // Where the button is, in the row's own unmirrored layout.
+    let right = super::mirror::place(ui, button.rect).left() - 8.0;
     widgets::line(
         ui,
         &sg.name,
@@ -934,7 +1206,7 @@ pub fn switcher_popup(
             picture.as_deref(),
         );
         ui.add_space(6.0);
-        ui.vertical(|ui| {
+        super::mirror::vertical(ui, |ui| {
             let name = widgets::line(
                 ui,
                 &community.name,
@@ -974,7 +1246,7 @@ pub fn switcher_popup(
                 let title_text = if sg.is_default_sub_group {
                     gettext(locale, "Announcements").into_owned()
                 } else {
-                    sg.name.clone()
+                    subgroup_title(app, sg)
                 };
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(
@@ -1015,7 +1287,7 @@ pub fn switcher_popup(
                             ui,
                             &palette,
                             Rect::from_center_size(center, Vec2::splat(28.0)),
-                            &sg.name,
+                            &title_text,
                             &sg.id,
                             picture.as_deref(),
                         );
@@ -1037,7 +1309,7 @@ pub fn switcher_popup(
                         );
                         badge_right -= w + 6.0;
                     } else if !joined {
-                        let tag = ui.painter().layout_no_wrap(
+                        let tag = ui.painter().bidi_layout_no_wrap(
                             gettext(locale, "Join").into_owned(),
                             theme::medium(11.0),
                             palette.accent,
@@ -1151,7 +1423,7 @@ pub fn info_section(
                     picture.as_deref(),
                 );
                 ui.add_space(6.0);
-                ui.vertical(|ui| {
+                super::mirror::vertical(ui, |ui| {
                     theme::text(ui, &community.name, theme::semibold(13.5), palette.text);
                     let groups = groups_count_label(locale, visible.len());
                     let meta = match community.participant_count {
@@ -1209,7 +1481,7 @@ pub fn info_section(
                 for sg in others {
                     let joined = is_joined(app, &sg.id);
                     let label = if joined {
-                        sg.name.clone()
+                        subgroup_title(app, sg)
                     } else {
                         format!("{} ({})", sg.name, gettext(locale, "Join"))
                     };
@@ -1467,5 +1739,565 @@ mod tests {
             crate::ui::focus::control(&ctx, Stop::CommunityBack).is_some(),
             "the community overview must offer a Back control"
         );
+    }
+
+    #[test]
+    fn truncated_card_badge_registers_a_hover_target_for_ltr_and_rtl() {
+        for (name, max_width, expect_hover) in [
+            (
+                "Koordinasi HMIF Institut Teknologi Bandung 2026",
+                96.0,
+                true,
+            ),
+            ("مجتمع مطوري التطبيقات العربية السريعة جداً", 96.0, true),
+            ("Short", 160.0, false),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let palette = Palette::dark();
+            let run = |pointer: Option<egui::Pos2>| {
+                let events = pointer
+                    .map(|pos| vec![egui::Event::PointerMoved(pos)])
+                    .unwrap_or_default();
+                let mut badge_width = 0.0;
+                let mut badge_id = None;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(320.0, 120.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            badge_width = paint_card_badge(
+                                ui,
+                                &palette,
+                                name,
+                                palette.accent,
+                                max_width,
+                                280.0,
+                                40.0,
+                            );
+                            let pill_left = 280.0 - badge_width;
+                            let pill_top: f32 = 40.0 - 9.0;
+                            badge_id = Some(ui.scope_id().with((
+                                "community-badge",
+                                pill_left.to_bits(),
+                                pill_top.to_bits(),
+                            )));
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+                (badge_width, badge_id.expect("badge id"))
+            };
+            let (badge_width, _) = run(None);
+            let center = pos2(280.0 - badge_width / 2.0, 40.0);
+            let (_, badge_id) = run(Some(center));
+            let response = ctx.read_response(badge_id);
+            assert_eq!(
+                response.as_ref().is_some_and(egui::Response::hovered),
+                expect_hover,
+                "unexpected hover registration for {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn communities_sort_pinned_then_newest_activity_and_support_collapse_expand() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        let make_comm = |id: &str, name: &str, sub_id: &str| CommunityInfo {
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            participant_count: Some(5),
+            subgroups: vec![CommunitySubgroup {
+                id: sub_id.into(),
+                name: format!("{name} Chat"),
+                participant_count: Some(5),
+                is_default_sub_group: false,
+                is_general_chat: false,
+                is_hidden_group: false,
+            }],
+        };
+        app.communities = vec![
+            make_comm("alpha@g.us", "Alpha", "alpha-sub@g.us"),
+            make_comm("beta@g.us", "Beta", "beta-sub@g.us"),
+            make_comm("gamma@g.us", "Gamma", "gamma-sub@g.us"),
+        ];
+        let mut c_alpha = Chat::new("alpha-sub@g.us".into(), "Alpha Chat".into());
+        c_alpha.last_activity = 100;
+        let mut c_beta = Chat::new("beta-sub@g.us".into(), "Beta Chat".into());
+        c_beta.last_activity = 500;
+        let mut c_gamma = Chat::new("gamma-sub@g.us".into(), "Gamma Chat".into());
+        c_gamma.last_activity = 300;
+        app.chats = vec![c_alpha, c_beta, c_gamma];
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let run_action = |app: &mut App, action: Action| {
+            app.actions.push(action);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+        };
+
+        // Pin Alpha even though it has the oldest activity; order must be Alpha, Beta, Gamma.
+        run_action(&mut app, Action::TogglePinCommunity("alpha@g.us".into()));
+        // Collapse Beta so its subgroup row is hidden unless searching.
+        run_action(
+            &mut app,
+            Action::ToggleCollapseCommunity("beta@g.us".into()),
+        );
+
+        let draw_list = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| list(app, ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let _ = draw_list(&mut app);
+        let output = draw_list(&mut app);
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+            .nodes;
+        let header_y = |label: &str| {
+            nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    node.label()
+                        .filter(|l| l.starts_with(label))
+                        .and_then(|_| node.bounds())
+                        .map(|b| b.y0)
+                })
+                .unwrap_or_else(|| panic!("missing row starting with {label:?}"))
+        };
+        assert!(header_y("Alpha,") < header_y("Beta,"));
+        assert!(header_y("Beta,") < header_y("Gamma,"));
+        assert!(
+            !nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Beta Chat"))),
+            "collapsed community hides its subgroup rows"
+        );
+
+        // Searching temporarily expands collapsed communities to show matches.
+        app.communities_search = "Beta Chat".into();
+        let output = draw_list(&mut app);
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+            .nodes;
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Beta Chat"))),
+            "searching reveals matching subgroup rows inside collapsed communities"
+        );
+
+        // Reordering two pinned communities swaps their display order.
+        app.communities_search.clear();
+        run_action(&mut app, Action::TogglePinCommunity("gamma@g.us".into()));
+        assert_eq!(
+            app.account().settings.pinned_communities,
+            vec!["alpha@g.us", "gamma@g.us"]
+        );
+        run_action(
+            &mut app,
+            Action::MovePinnedCommunity {
+                community: "gamma@g.us".into(),
+                up: true,
+            },
+        );
+        assert_eq!(
+            app.account().settings.pinned_communities,
+            vec!["gamma@g.us", "alpha@g.us"]
+        );
+    }
+
+    #[test]
+    fn community_chevron_toggles_collapse_without_opening_overview_in_ltr_and_rtl() {
+        for rtl in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _events) = App::headless(
+                crate::paths::AppDirs::under(dir.path()),
+                crate::settings::Settings::default(),
+            );
+            app.page = Page::Communities;
+            let mut general = Chat::new("gen@g.us".into(), "General".into());
+            general.parent_group_jid = Some("comm@g.us".into());
+            general.unread = 3;
+            app.chats.push(general);
+            app.communities = vec![CommunityInfo {
+                id: "comm@g.us".into(),
+                name: "Builders".into(),
+                description: None,
+                participant_count: Some(12),
+                subgroups: vec![CommunitySubgroup {
+                    id: "gen@g.us".into(),
+                    name: "General".into(),
+                    participant_count: Some(12),
+                    is_default_sub_group: false,
+                    is_general_chat: true,
+                    is_hidden_group: false,
+                }],
+            }];
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+
+            let click = |pos: egui::Pos2| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let frame = |app: &mut App, events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(320.0, 400.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::ui::mirror::set_rtl(ui.ctx(), rtl);
+                        list(app, ui);
+                    },
+                );
+                out.textures_delta.clear();
+            };
+
+            frame(&mut app, vec![]);
+            let toggle_rect = ctx
+                .read_response(community_collapse_toggle_id("comm@g.us"))
+                .expect("collapse chevron rendered even when unread badge is shown")
+                .rect;
+            if rtl {
+                assert!(
+                    toggle_rect.center().x < 160.0,
+                    "RTL collapse chevron must sit on the left side: {toggle_rect:?}"
+                );
+            } else {
+                assert!(
+                    toggle_rect.center().x > 160.0,
+                    "LTR collapse chevron must sit on the right side: {toggle_rect:?}"
+                );
+            }
+
+            frame(&mut app, click(toggle_rect.center()));
+            assert_eq!(
+                app.actions,
+                vec![Action::ToggleCollapseCommunity("comm@g.us".into())],
+                "clicking chevron must toggle collapse without opening overview (rtl={rtl})"
+            );
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+            assert!(app.is_community_collapsed("comm@g.us"));
+            assert!(app.selected_community.is_none());
+        }
+    }
+
+    #[test]
+    fn community_chevron_and_context_menu_are_keyboard_accessible() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(dir.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Communities;
+        let mut general = Chat::new("gen@g.us".into(), "General".into());
+        general.parent_group_jid = Some("comm@g.us".into());
+        app.chats.push(general);
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(12),
+            subgroups: vec![CommunitySubgroup {
+                id: "gen@g.us".into(),
+                name: "General".into(),
+                participant_count: Some(12),
+                is_default_sub_group: false,
+                is_general_chat: true,
+                is_hidden_group: false,
+            }],
+        }];
+        // Subgroup open beside the Communities list exercises the custom focus engine.
+        app.open_chat = Some("gen@g.us".into());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+
+        let key_press = |key: egui::Key, modifiers: egui::Modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        let frame = |app: &mut App, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+
+        // Prime layout and focus the community row.
+        frame(&mut app, vec![]);
+        let row_id = community_row_id("comm@g.us");
+        let toggle_id = community_collapse_toggle_id("comm@g.us");
+        ctx.memory_mut(|m| m.request_focus(row_id));
+        frame(&mut app, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(row_id));
+
+        // Tab from the community row must land on the collapse chevron toggle.
+        frame(&mut app, key_press(egui::Key::Tab, egui::Modifiers::NONE));
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(toggle_id),
+            "Tab from community row must reach the collapse chevron"
+        );
+
+        // Space on the focused chevron toggles collapse.
+        frame(&mut app, key_press(egui::Key::Space, egui::Modifiers::NONE));
+        frame(&mut app, vec![]);
+        assert!(app.is_community_collapsed("comm@g.us"));
+
+        // Shift+F10 on the focused community row opens the context menu and
+        // lets keyboard users pin the community.
+        ctx.memory_mut(|m| m.request_focus(row_id));
+        frame(&mut app, vec![]);
+        frame(&mut app, key_press(egui::Key::F10, egui::Modifiers::SHIFT));
+        frame(&mut app, vec![]);
+        assert!(
+            egui::Popup::is_id_open(&ctx, community_menu_id("comm@g.us")),
+            "Shift+F10 on a focused community row must open its context menu"
+        );
+        frame(&mut app, key_press(egui::Key::Enter, egui::Modifiers::NONE));
+        frame(&mut app, vec![]);
+        assert!(
+            app.is_community_pinned("comm@g.us"),
+            "activating the first menu item via keyboard must pin the community"
+        );
+    }
+
+    /// An account in `count` communities ("Community 0" and on) of one group
+    /// each, the first one's active last.
+    fn in_communities(directory: &std::path::Path, count: usize) -> App {
+        let (mut app, _events) = App::headless(AppDirs::under(directory), Settings::default());
+        app.page = Page::Communities;
+        for index in 0..count {
+            let group = format!("group-{index}@g.us");
+            let mut chat = Chat::new(group.clone(), format!("Group {index}"));
+            chat.last_activity = 1_000 - index as i64;
+            app.chats.push(chat);
+            app.communities.push(CommunityInfo {
+                id: community_id(index),
+                name: format!("Community {index}"),
+                description: None,
+                participant_count: Some(5),
+                subgroups: vec![CommunitySubgroup {
+                    id: group,
+                    name: format!("Group {index}"),
+                    participant_count: Some(5),
+                    is_default_sub_group: false,
+                    is_general_chat: false,
+                    is_hidden_group: false,
+                }],
+            });
+        }
+        app
+    }
+
+    fn community_id(index: usize) -> String {
+        format!("community-{index}@g.us")
+    }
+
+    /// Draws the list alone and returns the names a screen reader hears, top
+    /// to bottom.
+    fn spoken(app: &mut App, ctx: &egui::Context) -> Vec<String> {
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| list(app, ui),
+            );
+            output.textures_delta.clear();
+            let nodes = output
+                .platform_output
+                .accesskit_update
+                .expect("accessibility tree")
+                .nodes;
+            let mut placed: Vec<(f64, f64, String)> = nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    Some((bounds.y0, bounds.x0, node.label()?.to_owned()))
+                })
+                .collect();
+            placed.sort_by(|a, b| a.partial_cmp(b).expect("finite places"));
+            names = placed.into_iter().map(|(_, _, name)| name).collect();
+        }
+        names
+    }
+
+    /// A pin is a picture and the arrow says nothing of whose it is, so both
+    /// are said, for the rows scrolled out of sight too.
+    #[test]
+    fn a_screen_reader_hears_the_pin_and_whose_groups_the_arrow_folds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_communities(dir.path(), 9);
+        let settings = &mut app.account_mut().settings;
+        settings.pinned_communities = vec![community_id(3)];
+        settings.collapsed_communities = vec![community_id(8)];
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let names = spoken(&mut app, &ctx);
+        let says = |name: &str| names.iter().any(|spoken| spoken == name);
+        assert!(
+            says("Community 3, 1 group · 5 members, Pinned"),
+            "{names:?}"
+        );
+        assert!(says("Community 0, 1 group · 5 members"), "{names:?}");
+        assert!(says("Collapse · Community 0"), "{names:?}");
+        assert!(says("Expand · Community 8"), "{names:?}");
+        let last = ctx
+            .read_response(community_collapse_toggle_id(&community_id(8)))
+            .expect("the last row's toggle");
+        assert!(last.rect.top() > 720.0, "it is out of sight: {last:?}");
+    }
+
+    /// A pinned community that is gone, because we left it, keeps its place
+    /// for when it returns, but takes no step of the others'.
+    #[test]
+    fn a_pinned_community_that_is_gone_takes_no_step_in_the_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_communities(dir.path(), 3);
+        app.account_mut().settings.pinned_communities =
+            vec![community_id(1), "left@g.us".into(), community_id(2)];
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let move_last = |app: &mut App, up: bool| {
+            app.actions.push(Action::MovePinnedCommunity {
+                community: community_id(2),
+                up,
+            });
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+        };
+        let order = |app: &mut App| -> Vec<String> {
+            spoken(app, &ctx)
+                .into_iter()
+                .filter(|name| name.starts_with("Community "))
+                .map(|name| name.chars().take("Community 0".len()).collect())
+                .collect()
+        };
+        assert_eq!(
+            order(&mut app),
+            ["Community 1", "Community 2", "Community 0"]
+        );
+        move_last(&mut app, true);
+        assert_eq!(
+            order(&mut app),
+            ["Community 2", "Community 1", "Community 0"]
+        );
+        move_last(&mut app, false);
+        assert_eq!(
+            order(&mut app),
+            ["Community 1", "Community 2", "Community 0"]
+        );
+    }
+
+    /// A group we left does not move its community up the list.
+    #[test]
+    fn a_group_we_left_does_not_count_as_activity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_communities(dir.path(), 2);
+        app.chats[0].left = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let names = spoken(&mut app, &ctx);
+        let place = |name: &str| {
+            names
+                .iter()
+                .position(|spoken| spoken.starts_with(name))
+                .unwrap_or_else(|| panic!("{name} in {names:?}"))
+        };
+        assert!(place("Community 1") < place("Community 0"));
+    }
+
+    #[test]
+    fn subgroup_title_prefers_live_renamed_chat_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(dir.path()), Settings::default());
+        let mut chat = Chat::new("sub@g.us".into(), "Updated Group Name".into());
+        chat.group_subject_known = true;
+        app.chats.push(chat);
+        let sg = CommunitySubgroup {
+            id: "sub@g.us".into(),
+            name: "Stale Snapshot Name".into(),
+            participant_count: Some(4),
+            is_default_sub_group: false,
+            is_general_chat: false,
+            is_hidden_group: false,
+        };
+        assert_eq!(subgroup_title(&app, &sg), "Updated Group Name");
+        // A group we left keeps the name it had then, so the community's is
+        // the newer one.
+        app.chats[0].left = true;
+        assert_eq!(subgroup_title(&app, &sg), "Stale Snapshot Name");
     }
 }

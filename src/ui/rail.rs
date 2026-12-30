@@ -9,6 +9,7 @@
 use egui::{Frame, Margin, Rect, Sense, Vec2, vec2};
 
 use crate::app::App;
+use crate::bidi::ResponseExt as _;
 use crate::i18n::gettext;
 use crate::model::{Action, Page};
 use crate::theme::{self, Icon, Palette};
@@ -74,15 +75,26 @@ pub(crate) fn badge_rect_id(destination: Destination) -> egui::Id {
     egui::Id::unique(("nav-rail-badge", destination as u8))
 }
 
+/// The room the window's buttons take at the corner the rail stands in: the
+/// left one, or the right one for the buttons ZapFast draws in a mirrored
+/// interface, which moves the rail there.
+fn buttons_over(ctx: &egui::Context) -> f32 {
+    if super::mirror::rtl(ctx) && !theme::macos_chrome(ctx) {
+        theme::caption_footprint(ctx).right
+    } else {
+        theme::traffic_light_inset(ctx)
+    }
+}
+
 /// The height of the window buttons' row over the rail's top. The first
 /// plate starts [`GAP`] under it, as far as every plate sits from the rail's
 /// side. Beside the list the row is the title bar the buttons share with the
 /// headers. With the list hidden, macOS's lights have a strip of their own
 /// above the rail instead ([`super::macos_title_strip`]), and the caption
-/// buttons ZapFast draws on the left (GNOME's) their own row. Zero when no
+/// buttons ZapFast draws at the rail's end (GNOME's) their own row. Zero when no
 /// buttons sit over the rail.
 pub(crate) fn buttons_row(ctx: &egui::Context, hidden: bool, strip: bool) -> f32 {
-    if strip || theme::traffic_light_inset(ctx) <= 0.0 {
+    if strip || buttons_over(ctx) <= 0.0 {
         0.0
     } else if !hidden || theme::macos_chrome(ctx) {
         theme::TOP_BAR_HEIGHT
@@ -219,12 +231,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     let palette = app.palette;
     let strip = super::macos_title_strip(app, ui.ctx());
     // Beside the list, the window's buttons over the rail (the traffic
-    // lights, or the caption buttons ZapFast draws on the left) sit in one
+    // lights, or the caption buttons ZapFast draws at its end) sit in one
     // title bar with the headers, so the rail's top takes the list's colour.
     let title_bar = !hidden && buttons_row(ui.ctx(), hidden, strip) > 0.0;
     // Its own panel id: sharing the list's would hand that resizable panel
     // this narrow width, and it would save it as the list's width.
-    let panel = egui::Panel::left("chat-rail")
+    let panel = super::start_panel(app.locale, "chat-rail")
         .resizable(false)
         .exact_size(WIDTH)
         .show_separator_line(false)
@@ -347,7 +359,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
     // No line between the rail and the list, whose shades tell them apart;
     // beside the conversation the rail ends as the list does.
     if hidden {
-        widgets::paint_edge_beside(ui, &palette, rect);
+        widgets::paint_edge_beside(ui, &palette, rect, app.locale.rtl());
     }
 }
 
@@ -529,10 +541,32 @@ fn destination_button(
                 .data_mut(|data| data.insert_temp(badge_rect_id(destination), drawn));
         }
     }
-    let response = response.on_hover_text(label).tab_stop(stop);
+    let response = response.bidi_hover_text(label).tab_stop(stop);
+    if destination == Destination::Chats {
+        let menu = fastframe_ui::Menu::new().id(chats_menu_id());
+        menu.show_context(&response, |menu| chats_menu(app, menu));
+    }
     if response.clicked() {
         let actions = destination.actions(app);
         app.actions.extend(actions);
+    }
+}
+
+pub fn chats_menu_id() -> egui::Id {
+    egui::Id::unique("rail-chats-menu")
+}
+
+/// The Chats button's own menu, on a right-click or Shift+F10. Marking every
+/// chat read cannot be undone, so it takes a second, named step.
+fn chats_menu(app: &mut App, menu: &mut fastframe_ui::MenuUi<'_>) {
+    let available = app.chats_to_mark_read().next().is_some();
+    if super::menu::item_enabled(
+        menu,
+        Some(Icon::CheckCheck),
+        &gettext(app.locale, "Mark all as read"),
+        available,
+    ) {
+        app.actions.push(Action::MarkAllRead);
     }
 }
 

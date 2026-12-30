@@ -72,8 +72,19 @@ const PHOTO: Bound = Bound {
     max_alloc: 512 * 1024 * 1024,
 };
 
+/// The scheme of a staged picture's bytes as the picture editor opened them.
+const STAGED: &str = "bytes://staged-picture/";
+
+/// The URI of a staged file's bytes, by their hash: the file at `path` may be
+/// another picture by now. It keeps the extension, which egui animates by.
+pub fn staged_uri(path: &std::path::Path, hash: &str) -> String {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    format!("{STAGED}{hash}.{}", extension.unwrap_or_default())
+}
+
 fn bound_for(uri: &str) -> Bound {
-    if uri.starts_with("bytes://") {
+    // The person picked a staged picture, so it is a photo, not a thumbnail.
+    if uri.starts_with("bytes://") && !uri.starts_with(STAGED) {
         THUMBNAIL
     } else {
         PHOTO
@@ -472,6 +483,38 @@ fn decode_bounded(
     decode_into(bytes, bound, cover, texture_side, &mut Vec::new())
 }
 
+/// A decoder held to the bound, with the turn the picture's EXIF asks for.
+fn open(
+    bytes: &[u8],
+    bound: Bound,
+) -> Result<(impl ImageDecoder + '_, image::metadata::Orientation), String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|err| err.to_string())?;
+    reader.limits(limits(bound));
+    let mut decoder = reader.into_decoder().map_err(|err| err.to_string())?;
+    let orientation = decoder.orientation().map_err(|err| err.to_string())?;
+    let mut limits = limits(bound);
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(|err| err.to_string())?;
+    decoder.set_limits(limits).map_err(|err| err.to_string())?;
+    Ok((decoder, orientation))
+}
+
+/// Decodes a photo whole, with the pixels where the interface shows them:
+/// within the bound its texture is held to, and turned as its EXIF says.
+/// egui_extras' loader draws WebP and ignores the tag, so WebP stays as it
+/// is stored.
+pub(crate) fn decode_photo(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    let (decoder, orientation) = open(bytes, PHOTO)?;
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|err| err.to_string())?;
+    if !matches!(image::guess_format(bytes), Ok(ImageFormat::WebP)) {
+        image.apply_orientation(orientation);
+    }
+    Ok(image)
+}
+
 /// Decodes a still raster image, rejecting one that would allocate past the
 /// bound before reserving the buffer, and scaling down one with a side past
 /// `texture_side`, as the GPU takes no texture larger than that. Mirrors
@@ -490,17 +533,7 @@ fn decode_into(
     texture_side: u32,
     scratch: &mut Vec<u8>,
 ) -> Result<ColorImage, String> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|err| err.to_string())?;
-    reader.limits(limits(bound));
-    let mut decoder = reader.into_decoder().map_err(|err| err.to_string())?;
-    let orientation = decoder.orientation().map_err(|err| err.to_string())?;
-    let mut limits = limits(bound);
-    limits
-        .reserve(decoder.total_bytes())
-        .map_err(|err| err.to_string())?;
-    decoder.set_limits(limits).map_err(|err| err.to_string())?;
+    let (decoder, orientation) = open(bytes, bound)?;
     let channels = match decoder.color_type() {
         image::ColorType::L8 => Some(1),
         image::ColorType::La8 => Some(2),
@@ -898,6 +931,15 @@ mod tests {
         }
         bytes[29..33].copy_from_slice(&(!crc).to_be_bytes());
         bytes
+    }
+
+    #[test]
+    fn a_photo_past_the_bound_is_refused_before_its_pixels() {
+        assert!(decode_photo(&encode_png(8, 8)).is_ok());
+        // Too long a side, then sides that fit but too many pixels.
+        for side in [PHOTO.max_side + 1, 25_000] {
+            assert!(decode_photo(&pixel_bomb_png(side)).is_err(), "{side}");
+        }
     }
 
     /// Drives the loader to a terminal result, as repeated frames would.

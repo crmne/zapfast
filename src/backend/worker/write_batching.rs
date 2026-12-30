@@ -207,7 +207,7 @@ fn deletion(worker: &Worker, chat: &str, id: &str) -> RuntimeEvent {
                 .from_me(false)
                 .timestamp(whatsapp_rust::wacore::time::now_utc())
                 .action(Box::default())
-                .from_full_sync(true)
+                .sync_origin(whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(true))
                 .build(),
         )),
     }
