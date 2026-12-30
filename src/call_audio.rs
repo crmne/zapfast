@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 use rodio::buffer::SamplesBuffer;
 
+#[cfg(feature = "adaptive-playout")]
+pub mod adaptive;
 pub mod chain;
 pub mod dump;
 pub mod echo;
@@ -221,6 +223,7 @@ struct Layout {
 /// drifts. The price is one engine sample (62.5 µs) of delay.
 #[derive(Debug)]
 struct Playback {
+    input_rate: u32,
     layout: Layout,
     /// Where the next output sample lies after `last`, in `1 / layout.rate` of an input sample.
     phase: u64,
@@ -229,8 +232,14 @@ struct Playback {
 }
 
 impl Playback {
+    #[cfg(test)]
     fn new(layout: Layout) -> Self {
+        Self::at_rate(layout, RATE)
+    }
+
+    fn at_rate(layout: Layout, input_rate: u32) -> Self {
         Self {
+            input_rate,
             layout,
             phase: 0,
             last: 0.0,
@@ -241,7 +250,7 @@ impl Playback {
     fn convert(&mut self, frame: &[i16]) -> Vec<f32> {
         let channels = usize::from(self.layout.channels.max(1));
         let to = u64::from(self.layout.rate.max(1));
-        let from = u64::from(RATE);
+        let from = u64::from(self.input_rate);
         let capacity = (frame.len() as u64 * to / from + 1) as usize * channels;
         let mut out = Vec::with_capacity(capacity);
         let mut emit = |sample: f32| out.extend(std::iter::repeat_n(sample, channels));
@@ -652,6 +661,8 @@ impl Sink {
 /// behind it, still writing into that same channel, so nothing about the call's codec or stream
 /// state is rebuilt for a device switch.
 pub struct AudioInput {
+    #[cfg(feature = "adaptive-playout")]
+    pub(crate) encoded_gate: Option<adaptive::MicGate>,
     /// Asks the pump to restart on another device; dropping it stops the pump.
     swap: Option<async_channel::Sender<Option<String>>>,
     /// Set when the pump gave up on the selected device and reopened on the system default.
@@ -690,6 +701,8 @@ impl AudioInput {
         ));
         (
             Self {
+                #[cfg(feature = "adaptive-playout")]
+                encoded_gate: None,
                 swap: Some(swap),
                 fell_back,
                 opens,
@@ -707,6 +720,8 @@ impl AudioInput {
 
     /// Stops the reader: dropping the swap sender is the pump's stop signal.
     pub fn stop(&mut self) {
+        #[cfg(feature = "adaptive-playout")]
+        self.encoded_gate.take();
         self.swap = None;
     }
 }
@@ -991,6 +1006,14 @@ impl AudioOutput {
         target: Option<String>,
         far_end: &FarEnd,
     ) -> (Self, async_channel::Sender<Vec<i16>>) {
+        Self::at_rate(target, far_end, RATE)
+    }
+
+    fn at_rate(
+        target: Option<String>,
+        far_end: &FarEnd,
+        input_rate: u32,
+    ) -> (Self, async_channel::Sender<Vec<i16>>) {
         let (tx, rx) = async_channel::bounded::<Vec<i16>>(SPEAKER_QUEUE);
         // Unbounded for the same reason the microphone's is: a newer device selection must not be
         // dropped because the previous one has not been read yet.
@@ -1007,6 +1030,7 @@ impl AudioOutput {
             fell,
             target.clone(),
             SpeakerHealth {
+                input_rate,
                 opens: Arc::clone(&opens),
                 stalls: Arc::clone(&stalls),
                 restarts: Arc::clone(&restarts),
@@ -1097,6 +1121,7 @@ fn silenced(mut frame: Vec<i16>, muted: &AtomicBool) -> Vec<i16> {
 /// pump's signature stays about the audio rather than about bookkeeping.
 #[derive(Clone)]
 struct SpeakerHealth {
+    input_rate: u32,
     opens: Arc<AtomicUsize>,
     stalls: Arc<AtomicUsize>,
     restarts: Arc<AtomicUsize>,
@@ -1113,6 +1138,7 @@ async fn play_pump(
     far_end: FarEnd,
 ) {
     let SpeakerHealth {
+        input_rate,
         opens,
         stalls,
         restarts,
@@ -1125,6 +1151,7 @@ async fn play_pump(
     let mut unplayed = 0_usize;
     loop {
         let writer = match SpkWriter::start(
+            input_rate,
             target.as_deref(),
             Arc::clone(&relink),
             Arc::clone(&muted),
@@ -1255,6 +1282,7 @@ struct SpkWriter {
 
 impl SpkWriter {
     fn start(
+        input_rate: u32,
         device: Option<&str>,
         relink: Arc<Mutex<Option<Instant>>>,
         muted: Arc<AtomicBool>,
@@ -1281,6 +1309,7 @@ impl SpkWriter {
                         &rx,
                         &stop,
                         SpeakerFlags {
+                            input_rate,
                             accepted: &accepted,
                             stalled: &stalled,
                             played: &played,
@@ -1331,6 +1360,7 @@ impl Drop for SpkWriter {
 /// A struct because each is one fact about the same stream, and the writer's signature is about the
 /// audio rather than about how many `AtomicBool`s it takes to describe it.
 struct SpeakerFlags<'a> {
+    input_rate: u32,
     /// Set once a frame reached the sink, which tells a device that is gone from one that is quiet.
     accepted: &'a AtomicBool,
     /// Set when the sink stopped draining, so the pump restarts it.
@@ -1352,6 +1382,7 @@ fn write_speaker(
     far_end: &FarEnd,
 ) {
     let SpeakerFlags {
+        input_rate,
         accepted,
         stalled,
         played,
@@ -1367,8 +1398,8 @@ fn write_speaker(
             return;
         }
     };
-    let mut playback = Playback::new(sink.layout());
-    let mut level = chain::VoiceLevel::new();
+    let mut playback = Playback::at_rate(sink.layout(), input_rate);
+    let mut level = chain::VoiceLevel::at_rate(input_rate);
     let mut last_position = Duration::ZERO;
     let mut quiet_since: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {

@@ -230,6 +230,7 @@ const VOICE_FIXED_GAIN_DB: f32 = 3.0;
 
 /// Evens out the level of the peer's voice before the speaker, with AGC2 and its limiter.
 pub struct VoiceLevel {
+    chunk: usize,
     processor: AudioProcessing,
     /// Samples not yet a whole chunk.
     pending: Vec<f32>,
@@ -237,8 +238,14 @@ pub struct VoiceLevel {
 
 impl VoiceLevel {
     pub fn new() -> Self {
-        let stream = StreamConfig::new(RATE, 1);
+        Self::at_rate(RATE)
+    }
+
+    pub(super) fn at_rate(rate: u32) -> Self {
+        let stream = StreamConfig::new(rate, 1);
+        let chunk = rate as usize / 100;
         Self {
+            chunk,
             processor: AudioProcessing::builder()
                 .config(Config {
                     gain_controller2: Some(GainController2 {
@@ -258,7 +265,7 @@ impl VoiceLevel {
                 .capture_config(stream)
                 .render_config(stream)
                 .build(),
-            pending: Vec::with_capacity(2 * CHUNK),
+            pending: Vec::with_capacity(2 * chunk),
         }
     }
 
@@ -269,16 +276,17 @@ impl VoiceLevel {
                 .iter()
                 .map(|sample| f32::from(*sample) / f32::from(i16::MAX)),
         );
-        let whole = self.pending.len() / CHUNK * CHUNK;
+        let whole = self.pending.len() / self.chunk * self.chunk;
         let mut out: Vec<f32> = self.pending.drain(..whole).collect();
-        let mut scratch = [0.0_f32; CHUNK];
-        for chunk in out.as_chunks_mut::<CHUNK>().0 {
+        let mut scratch = [0.0_f32; 320];
+        let scratch = &mut scratch[..self.chunk];
+        for chunk in out.chunks_exact_mut(self.chunk) {
             if self
                 .processor
                 .process_capture_f32(&[&chunk[..]], &mut [&mut scratch[..]])
                 .is_ok()
             {
-                *chunk = scratch;
+                chunk.copy_from_slice(scratch);
             }
         }
         out.into_iter()

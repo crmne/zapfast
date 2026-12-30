@@ -105,6 +105,8 @@ whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "5c78
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "net", "io-util"] }
 # Queue between the call's audio streams and the engine.
 async-channel = "2.5"
+# Adaptive playout for timestamped mono frames on the encoded call endpoint.
+neteq = { version = "1.0.4", default-features = false, optional = true }
 # Opens the WhatsApp WebSocket through a proxy. Both crates are already
 # included through the Tokio transport at these versions.
 tokio-websockets = { version = "0.13.3", default-features = false, features = ["client"] }
@@ -399,6 +401,7 @@ name = "macos_menu"
 harness = false
 
 [features]
+adaptive-playout = ["dep:neteq"]
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = []
 

@@ -2716,6 +2716,43 @@ impl Call {
         speaker: Option<String>,
         camera: Option<String>,
     ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
+        self.answer_inner(
+            client,
+            microphone,
+            speaker,
+            camera,
+            #[cfg(feature = "adaptive-playout")]
+            None,
+        )
+        .await
+    }
+
+    /// Supply a per-call MLow decoder to try 32 kHz NetEq playout. Only an
+    /// incoming direct call can select the encoded endpoint after negotiation.
+    /// The normal Answer action leaves the built-in PCM endpoint in place.
+    #[cfg(feature = "adaptive-playout")]
+    pub async fn answer_with_playout(
+        &mut self,
+        client: &Arc<Client>,
+        microphone: Option<String>,
+        speaker: Option<String>,
+        camera: Option<String>,
+        decoder: Box<dyn crate::call_audio::adaptive::Decoder>,
+    ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
+        self.answer_inner(client, microphone, speaker, camera, Some(decoder))
+            .await
+    }
+
+    async fn answer_inner(
+        &mut self,
+        client: &Arc<Client>,
+        microphone: Option<String>,
+        speaker: Option<String>,
+        camera: Option<String>,
+        #[cfg(feature = "adaptive-playout")] decoder: Option<
+            Box<dyn crate::call_audio::adaptive::Decoder>,
+        >,
+    ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
         let Some(incoming) = self.incoming.clone() else {
             return Err(anyhow!("nothing is ringing"));
         };
@@ -2739,13 +2776,48 @@ impl Call {
         require_video(self.video, pipe.is_some())?;
         let far_end = crate::call_audio::FarEnd::new();
         let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
-        let (output, output_tx) = AudioOutput::spawn(speaker.clone(), &far_end);
-
         let voip = client.voip();
         // From here the library owns the answer: if it fails, its own guard ends the call with the
         // peer, so there is no offer left for [`Call::abandon`] to refuse.
         self.incoming = None;
-        let builder = voip.accept(&incoming).audio(mic_rx, output_tx);
+        let answer = voip.accept(&incoming);
+        #[cfg(feature = "adaptive-playout")]
+        let adaptive = decoder.and_then(|decoder| {
+            use whatsapp_rust::voip::{AudioCodec, AudioFormat};
+            use whatsapp_rust::wacore::voip_control::signaling_plan::peer_selected_codec_from_offer;
+
+            if incoming.group.is_some()
+                || offer_is_group(&incoming)
+                || peer_selected_codec_from_offer(&incoming, AudioFormat::MLOW_16KHZ_60MS)
+                    == Some(AudioCodec::Opus)
+            {
+                return None;
+            }
+            crate::call_audio::adaptive::open(speaker.clone(), &far_end, decoder)
+        });
+        #[cfg(feature = "adaptive-playout")]
+        let mut mic = mic;
+        #[cfg(feature = "adaptive-playout")]
+        let (output, builder) = if let Some((output, packets)) = adaptive {
+            let (gate, source) = crate::call_audio::adaptive::transmit(mic_rx);
+            mic.encoded_gate = Some(gate);
+            (
+                output,
+                answer.encoded_audio(
+                    whatsapp_rust::voip::AudioFormat::MLOW_16KHZ_60MS,
+                    source,
+                    packets,
+                ),
+            )
+        } else {
+            let (output, tx) = AudioOutput::spawn(speaker.clone(), &far_end);
+            (output, answer.audio(mic_rx, tx))
+        };
+        #[cfg(not(feature = "adaptive-playout"))]
+        let (output, builder) = {
+            let (output, tx) = AudioOutput::spawn(speaker.clone(), &far_end);
+            (output, answer.audio(mic_rx, tx))
+        };
         let accepted = match &pipe {
             Some((pipeline, _)) => {
                 builder
@@ -3066,6 +3138,13 @@ impl Call {
                 log::warn!(
                     "[CALL] this call sends {sending:?} while the peer expects {peer_expects:?} source={source:?}"
                 );
+                #[cfg(feature = "adaptive-playout")]
+                if self.mic.as_ref().is_some_and(|m| m.encoded_gate.is_some()) {
+                    // The fixed encoded source can never resume after a
+                    // switch. End it so the caller can retry on PCM.
+                    return self
+                        .fail("Audio codec changed. Call again using standard audio.".into());
+                }
                 None
             }
             // The peer's own video state, which is the only thing that says their picture stopped.
@@ -3472,12 +3551,24 @@ impl Call {
 
     /// Mutes or unmutes through the engine, which is what stops outgoing audio.
     ///
-    /// The engine zeroes the frames it already has while this is set, so the microphone stream
-    /// stays fed and the peer never re-negotiates the transport.
+    /// PCM has a mute feed in the engine. An encoded source must close its
+    /// own gate before signaling, and reopen only on a confirmed unmute.
     pub async fn set_muted(&mut self, muted: bool) -> Option<CallUpdate> {
         let handle = self.handle.clone()?;
+        #[cfg(feature = "adaptive-playout")]
+        let gate = self.mic.as_ref().and_then(|m| m.encoded_gate.as_ref());
+        #[cfg(feature = "adaptive-playout")]
+        if muted && let Some(gate) = gate {
+            gate.set_muted(true);
+        }
         match handle.set_muted(muted).await {
-            Ok(()) => {}
+            Ok(()) =>
+            {
+                #[cfg(feature = "adaptive-playout")]
+                if !muted && let Some(gate) = gate {
+                    gate.confirm_unmute(handle.is_muted());
+                }
+            }
             Err(error) if muted => log::warn!(
                 "[CALL] the peer was not told about the mute; the microphone is muted locally: {error}"
             ),
@@ -3855,6 +3946,28 @@ mod tests {
                 "a camera is labelled for the picker"
             );
         }
+    }
+
+    #[cfg(feature = "adaptive-playout")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_encoded_codec_mismatch_cannot_leave_a_one_way_call_running() {
+        use whatsapp_rust::voip::AudioCodec;
+        use whatsapp_rust::wacore::voip_control::MediaCodecDecisionSource;
+        let (_devices, _speaker) =
+            crate::call_audio::fake::install(vec![0.0; 960], 1, 16_000, (48_000, 1));
+        let mut call = dialing();
+        let (mut input, frames) = AudioInput::spawn(None, &crate::call_audio::FarEnd::new());
+        let (gate, _source) = crate::call_audio::adaptive::transmit(frames);
+        input.encoded_gate = Some(gate);
+        call.mic = Some(input);
+        let event = CallEvent::AudioCodecSourceIsFixed {
+            sending: AudioCodec::Mlow,
+            peer_expects: AudioCodec::Opus,
+            source: MediaCodecDecisionSource::Content,
+        };
+        assert_eq!(call.media(&event).unwrap().phase, CallPhase::Failed);
+        assert!(call.mic.is_none());
+        assert!(dialing().media(&event).is_none());
     }
 
     /// Changing the camera, the microphone or the speaker leaves the call's audio alone.
