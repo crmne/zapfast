@@ -86,12 +86,25 @@ impl<T> RenderQueue<T> {
             // A genuine outage must not inflate the next frames' render delay.
             let late = ready.saturating_duration_since(due);
             let limit = step.min(Duration::from_millis(40));
-            if late < limit {
-                self.delay = (self.delay * 3 + late) / 4;
-            } else {
+            // A short gap followed by a burst needs a fresh anchor, even if
+            // the call started with evenly spaced pictures. Only the first
+            // arrival after the gap qualifies. Never pace a long backlog.
+            if !step.is_zero()
+                && (limit..=MAX_WAIT).contains(&late)
+                && self
+                    .last_ready
+                    .is_some_and(|last| ready.saturating_duration_since(last) >= step + limit)
+            {
                 self.delay = Duration::ZERO;
+                ready
+            } else {
+                self.delay = if late < limit {
+                    (self.delay * 3 + late) / 4
+                } else {
+                    Duration::ZERO
+                };
+                due.min(horizon)
             }
-            due.min(horizon)
         } else {
             dropped = self.frames.len();
             self.frames.clear();
@@ -99,16 +112,27 @@ impl<T> RenderQueue<T> {
             ready
         };
         self.clock = Some((generation, timestamp, base));
-        let mut due = (base + self.delay).min(horizon);
-        if let Some((previous, _)) = self.frames.back() {
-            due = due.max(*previous);
-        }
         self.last_ready = Some(ready);
         if self.frames.len() == 4 {
             // Keep the next wake unless a newer picture is also due.
             let discard = usize::from(self.frames[1].0 > ready);
             self.frames.remove(discard);
             dropped += 1;
+        }
+        let mut due = (base + self.delay).min(horizon);
+        // When the sender speeds up, the previous deadline can be beyond
+        // the new horizon. Fit the retained pictures backwards into the
+        // shorter window, leaving any earlier deadlines alone.
+        if horizon > ready && self.frames.back().is_some_and(|(last, _)| *last >= horizon) {
+            let spacing = (horizon - ready) / (self.frames.len() as u32 + 1);
+            let mut end = horizon;
+            for (deadline, _) in self.frames.iter_mut().rev() {
+                end -= spacing;
+                *deadline = (*deadline).min(end.max(ready));
+            }
+        }
+        if let Some((previous, _)) = self.frames.back() {
+            due = due.max(*previous);
         }
         self.frames.push_back((due, picture));
         dropped
@@ -215,6 +239,52 @@ mod tests {
         assert_eq!(q.due(next), Some((2, 0)));
         q.push(1, 10800, next, 3);
         assert_eq!(q.deadline(), Some(next + Duration::from_millis(40)));
+    }
+
+    #[test]
+    fn regular_video_can_switch_to_repeated_late_bursts() {
+        let t = Instant::now();
+        let mut q = RenderQueue::default();
+        for i in 0..3 {
+            let now = t + Duration::from_millis(40 * u64::from(i));
+            q.push(1, i * 3600, now, i);
+            assert_eq!(q.due(now), Some((i, 0)));
+        }
+        for burst in 0..5 {
+            let at = t + Duration::from_millis(240 + u64::from(burst) * 160);
+            let first = 3 + burst * 4;
+            for i in first..first + 4 {
+                assert_eq!(q.push(1, i * 3600, at, i), 0);
+            }
+            for i in 0..4 {
+                let due = at + Duration::from_millis(u64::from(i) * 40);
+                assert_eq!(q.deadline(), Some(due));
+                assert_eq!(q.due(due), Some((first + i, 0)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_faster_burst_shortens_the_queue_without_coalescing_wakes() {
+        let t = Instant::now();
+        let mut q = RenderQueue::default();
+        for i in 0..4 {
+            q.push(1, i * 3600, t, i);
+        }
+        assert_eq!(q.due(t), Some((0, 0)));
+        let step = Duration::from_nanos(1_000_000_000 / 60);
+        for i in 4..=7 {
+            let dropped = q.push(1, 10800 + (i - 3) * 1500, t, i);
+            assert_eq!(dropped, usize::from(i > 4));
+        }
+        // Overflow keeps the next wake and the three freshest pictures.
+        let mut last = t;
+        for picture in [1, 5, 6, 7] {
+            let due = q.deadline().unwrap();
+            assert!(due > last && due <= t + step * 3);
+            assert_eq!(q.due(due), Some((picture, 0)));
+            last = due;
+        }
     }
 
     #[test]
