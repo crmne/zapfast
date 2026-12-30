@@ -518,10 +518,21 @@ fn tool_in(
     path: &std::ffi::OsStr,
     installed: &std::ffi::OsStr,
 ) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::path::Path::new(program)
+        .parent()
+        .is_some_and(|parent| !parent.as_os_str().is_empty())
+    {
+        return program.into();
+    }
     let find = |dirs| {
         std::env::split_paths(dirs)
             .map(|dir| dir.join(program))
-            .find(|file| file.is_file())
+            .find(|file| {
+                std::fs::metadata(file)
+                    .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+            })
     };
     if find(path).is_some() {
         return program.into();
@@ -1232,26 +1243,40 @@ mod tests {
         assert_eq!(playback.frames[0].0.resolution(), [64, 2048]);
     }
 
-    /// Only video containers reach ffmpeg, each with its demuxer pinned:
-    /// a sender's `.m3u8` or `.sdp` must not make it fetch from the network.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_tool_missing_from_the_path_is_found_where_it_is_installed() {
+        use std::os::unix::fs::PermissionsExt;
+
         let (path, installed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let find = || {
+        let find = |program: &str| {
             super::tool_in(
-                "ffmpeg".as_ref(),
+                program.as_ref(),
                 path.path().as_os_str(),
                 installed.path().as_os_str(),
             )
         };
-        assert_eq!(find(), "ffmpeg");
-        std::fs::write(installed.path().join("ffmpeg"), "").unwrap();
-        assert_eq!(find(), installed.path().join("ffmpeg"));
-        std::fs::write(path.path().join("ffmpeg"), "").unwrap();
-        assert_eq!(find(), "ffmpeg");
+        let make_exec = |file: &Path| {
+            std::fs::write(file, "").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        assert_eq!(find("ffmpeg"), "ffmpeg");
+        // Non-executable files are ignored.
+        let installed_bin = installed.path().join("ffmpeg");
+        std::fs::write(&installed_bin, "").unwrap();
+        std::fs::set_permissions(&installed_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(find("ffmpeg"), "ffmpeg");
+
+        make_exec(&installed_bin);
+        assert_eq!(find("ffmpeg"), installed_bin);
+        assert_eq!(find("./ffmpeg"), "./ffmpeg");
+
+        make_exec(&path.path().join("ffmpeg"));
+        assert_eq!(find("ffmpeg"), "ffmpeg");
     }
 
+    /// Only video containers reach ffmpeg, each with its demuxer pinned:
+    /// a sender's `.m3u8` or `.sdp` must not make it fetch from the network.
     #[test]
     fn ffmpeg_reads_only_pinned_video_containers() {
         for (name, format) in [

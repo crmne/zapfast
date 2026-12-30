@@ -17146,7 +17146,7 @@ fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
 /// Whether an attached video goes as a video message. Phones play only MP4
 /// inline, and WhatsApp drops a video message in another container (a
 /// QuickTime `.mov`, WebM, MKV, AVI) without telling either side, so the
-/// recipient gets nothing (#553). When `ffmpeg` is available on `PATH`,
+/// recipient gets nothing (#553). When `ffmpeg` is available,
 /// `video_convert` transcodes those containers to MP4 before calling
 /// `prepare_media`; otherwise they fall through here as documents and arrive as
 /// the original file.
