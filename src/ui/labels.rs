@@ -169,7 +169,7 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette, rtl: bool) {
 pub fn chat_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
     let locale = app.locale;
     super::menu::submenu(ui, Icon::Tag, &gettext(locale, "Labels"), |ui| {
-        chat_items(app, ui, chat, None);
+        chat_items(app, ui, chat, false);
     });
 }
 
@@ -178,24 +178,23 @@ pub(super) fn chat_items(
     app: &mut App,
     ui: &mut fastframe_ui::MenuUi<'_>,
     chat: &Chat,
-    popup: Option<egui::Id>,
+    keyboard: bool,
 ) {
     let manage = gettext(app.locale, "Manage labels…");
-    // The worker echoes assignments asynchronously. Build consecutive toggles
-    // from the last selection in this popup, even before the echo arrives.
-    let selected = popup
-        .and_then(|id| ui.ui().ctx().data(|data| data.get_temp::<Vec<String>>(id)))
-        .unwrap_or_else(|| chat.labels.clone());
-    let space = popup.filter(|_| {
-        ui.ui()
+    let selected = app
+        .pending_labels
+        .get(&chat.id)
+        .map_or(&chat.labels, |(_, labels)| labels);
+    let space = keyboard
+        && ui
+            .ui()
             .ctx()
-            .input(|input| input.key_pressed(egui::Key::Space))
-    });
+            .input(|input| input.key_pressed(egui::Key::Space));
     let mut assignment = None;
     for label in &app.labels {
         let worn = selected.contains(&label.id);
         let mut row = fastframe_ui::MenuItem::new(label.name.as_str());
-        if space.is_some() {
+        if space {
             row = row.keep_open();
         }
         if super::menu::add_item(ui, worn.then_some(Icon::Check), row).clicked() {
@@ -204,11 +203,6 @@ pub(super) fn chat_items(
                 next.retain(|id| id != &label.id);
             } else {
                 next.push(label.id.clone());
-            }
-            if let Some(id) = space {
-                ui.ui()
-                    .ctx()
-                    .data_mut(|data| data.insert_temp(id, next.clone()));
             }
             assignment = Some(next);
         }

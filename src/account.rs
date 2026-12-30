@@ -144,6 +144,8 @@ pub struct Account {
     /// The chip the Calls page's history shows.
     pub call_filter: crate::model::CallFilter,
     pub labels: Vec<Label>,
+    /// Outstanding writes and the latest requested selection for each chat.
+    pub(crate) pending_labels: HashMap<ChatId, (usize, Vec<String>)>,
     /// Starred messages, newest star first, and whether the left panel lists
     /// them instead of the chats.
     pub starred: Vec<crate::archive::Starred>,
@@ -343,6 +345,7 @@ impl Account {
             chat_filter,
             call_filter,
             labels: Vec::new(),
+            pending_labels: HashMap::new(),
             starred: Vec::new(),
             show_starred: false,
             stars: HashMap::new(),

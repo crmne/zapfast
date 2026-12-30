@@ -5180,6 +5180,16 @@ impl App {
                 self.labels = labels;
                 self.prune_labels();
             }
+            Event::ChatLabelsSettled(chat) => {
+                // The worker processes writes in order. Only the last reload
+                // can replace the menu's pending selection.
+                if let Some((count, _)) = self.pending_labels.get_mut(&chat) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.pending_labels.remove(&chat);
+                    }
+                }
+            }
             Event::Communities(communities) => {
                 self.communities = communities;
                 self.forward_titles.borrow_mut().clear();
@@ -12010,6 +12020,9 @@ impl App {
             } => {
                 // An account switch can precede this menu action in the queue.
                 if self.account().id == account {
+                    let pending = self.pending_labels.entry(chat.clone()).or_default();
+                    pending.0 += 1;
+                    pending.1.clone_from(&labels);
                     self.backend.send(Command::SetChatLabels { chat, labels });
                 }
             }

@@ -752,7 +752,6 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                     let labels = more.id.with(("labels", &app.account().id, &chat.id));
                     let ctx = ui.ctx();
                     if app.open_label_menu.as_deref() == Some(chat.id.as_str()) {
-                        ctx.data_mut(|data| data.remove::<Vec<String>>(labels));
                         fastframe_ui::Menu::open_from_keyboard_at(
                             ctx,
                             labels,
@@ -768,7 +767,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                         })
                         .show(&more, |ui| {
                             if labeling {
-                                return super::labels::chat_items(app, ui, chat, Some(labels));
+                                return super::labels::chat_items(app, ui, chat, true);
                             }
                             if folded {
                                 if super::menu::item(ui, Some(Icon::Search), search_label.as_ref())

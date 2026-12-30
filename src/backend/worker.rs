@@ -10851,6 +10851,7 @@ impl Worker {
                     log::warn!("could not assign labels: {error}");
                 }
                 self.emit_chat(&chat);
+                self.emit(Event::ChatLabelsSettled(chat));
             }
             Command::SetLocked(chat, locked) => {
                 let _ = self.archive.set_locked(&chat, locked);
