@@ -3043,6 +3043,7 @@ impl PictureEdit {
     /// Changes the marks so that Undo can take it back. It leaves nothing
     /// for Redo.
     pub fn change(&mut self, change: MarkChange) {
+        self.finish_grip();
         let back = self.swap(change);
         self.done.push(back);
         self.undone.clear();
@@ -3140,8 +3141,9 @@ impl PictureEdit {
 
     /// Takes the selected mark off the picture.
     pub fn remove_selected(&mut self) {
+        // While the mark is still selected, or the drag is lost to Undo.
+        self.finish_grip();
         if let Some(at) = self.selected.take() {
-            self.grip = None;
             self.change(MarkChange::Remove(at));
         }
     }
@@ -3162,6 +3164,7 @@ impl PictureEdit {
     }
 
     pub fn undo(&mut self) {
+        self.finish_grip();
         let last = self.marks.len().checked_sub(1).map(MarkChange::Remove);
         if let Some(change) = self.done.pop().or(last) {
             self.selected = None;
@@ -3171,6 +3174,7 @@ impl PictureEdit {
     }
 
     pub fn redo(&mut self) {
+        self.finish_grip();
         if let Some(change) = self.undone.pop() {
             self.selected = None;
             let back = self.swap(change);
@@ -5606,6 +5610,32 @@ mod tests {
         }
         edit.redo();
         assert_ne!(edit.marks, [super::Mark::Placed(start)]);
+    }
+
+    /// The keyboard reaches Undo and Delete while the pointer holds a mark.
+    #[test]
+    fn a_change_in_the_middle_of_a_drag_keeps_the_drag_as_its_own_step() {
+        use super::GripKind;
+        let centre = |edit: &PictureEdit| match &edit.marks[0] {
+            super::Mark::Placed(placed) => placed.centre,
+            other => panic!("not a placed mark: {other:?}"),
+        };
+        let mut edit = stamped();
+        edit.begin_grip(GripKind::Move, [400.0, 300.0]);
+        edit.drag_grip([450.0, 320.0]);
+        edit.undo();
+        assert_eq!(edit.marks.len(), 1, "the drag is what is undone");
+        assert_eq!(centre(&edit), [400.0, 300.0]);
+
+        edit.selected = Some(0);
+        edit.begin_grip(GripKind::Move, [400.0, 300.0]);
+        edit.drag_grip([450.0, 320.0]);
+        edit.remove_selected();
+        assert!(edit.marks.is_empty());
+        edit.undo();
+        assert_eq!(centre(&edit), [450.0, 320.0]);
+        edit.undo();
+        assert_eq!(centre(&edit), [400.0, 300.0]);
     }
 
     #[test]

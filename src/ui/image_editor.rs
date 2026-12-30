@@ -78,10 +78,12 @@ struct Placement {
     /// The source's own size, before any turn.
     width: u32,
     height: u32,
+    /// Between the rows of controls, whose presses are never the picture's.
+    clear: Rect,
 }
 
 impl Placement {
-    fn new(picture: Rect, edit: &PictureEdit) -> Self {
+    fn new(picture: Rect, clear: Rect, edit: &PictureEdit) -> Self {
         let (wide, _) = edit.displayed_size();
         Self {
             picture,
@@ -89,6 +91,7 @@ impl Placement {
             turns: edit.turns,
             width: edit.width,
             height: edit.height,
+            clear,
         }
     }
 
@@ -148,7 +151,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             let inner =
                 Rect::from_min_max(pos2(room.min.x, top.max.y), pos2(room.max.x, bottom.min.y));
             let picture = fitted(vec2(wide as f32, tall as f32), inner);
-            let place = Placement::new(picture, &edit);
+            let clear = Rect::from_x_y_ranges(rect.x_range(), inner.y_range());
+            let place = Placement::new(picture, clear, &edit);
             let scale = place.scale;
             let texture = texture(ui, &source, file.as_ref(), pasted.as_ref(), picture.size());
             if let Some(id) = texture {
@@ -480,6 +484,17 @@ fn typing_id() -> egui::Id {
     egui::Id::unique("picture-editor-text")
 }
 
+/// Opens the typing field, without the Undo steps of the text before.
+fn start_typing(ctx: &egui::Context, edit: &mut PictureEdit, typing: Typing) {
+    let id = typing_id();
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.clear_undoer();
+        egui::TextEdit::store_state(ctx, id, state);
+    }
+    edit.typing = Some(typing);
+    ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
 /// Puts the text being typed on the picture, or takes away a text left
 /// empty.
 pub(crate) fn finish_typing(ctx: &egui::Context, edit: &mut PictureEdit, brush: Brush) {
@@ -533,7 +548,7 @@ fn restyle(ctx: &egui::Context, edit: &mut PictureEdit, brush: Brush) {
 /// and the one that turns it. One that would stand far outside the picture
 /// is held near its edge, where the pointer still reaches it.
 fn placed_handles(placed: &Placed, place: Placement) -> ([Pos2; 4], Pos2) {
-    let room = place.picture.expand(HANDLE_ROOM);
+    let room = place.picture.expand(HANDLE_ROOM).intersect(place.clear);
     let on_screen = |at: Point| room.clamp(place.to_screen(at));
     let arm = placed.size[1] / 2.0 + TURN_ARM / place.scale;
     (
@@ -557,7 +572,10 @@ fn paint_handles(ui: &egui::Ui, placed: &Placed, place: Placement, palette: them
 /// its handles size and turn it, a double click types over it, and a press
 /// beside them all starts a new text.
 fn place_marks(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: &mut Brush, place: Placement) {
-    let reach = place.picture.expand(HANDLE_ROOM + HANDLE);
+    let reach = place
+        .picture
+        .expand(HANDLE_ROOM + HANDLE)
+        .intersect(place.clear);
     let response = ui.interact(reach, ui.scope_id().with("place"), Sense::DRAG);
     if response.drag_started()
         && let Some(at) = ui.input(|input| input.pointer.press_origin())
@@ -598,14 +616,14 @@ fn place_marks(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: &mut Brush, pla
         && let Some(placed) = edit.selected_mark()
         && let Some(lettering) = placed.lettering.clone()
     {
-        edit.typing = Some(Typing {
+        let typing = Typing {
             replaces: edit.selected,
             text: lettering.text,
             centre: placed.centre,
             angle: placed.angle,
             tall: lettering.tall,
-        });
-        ui.memory_mut(|memory| memory.request_focus(typing_id()));
+        };
+        start_typing(ui.ctx(), edit, typing);
     }
     if let Some(at) = response.hover_pos() {
         let gripped = edit
@@ -665,15 +683,15 @@ fn press(
         }
         edit.begin_grip(GripKind::Move, source);
     } else if before.is_none() && place.picture.contains(at) {
-        edit.typing = Some(Typing {
+        let typing = Typing {
             replaces: None,
             text: String::new(),
             centre: source,
             // Upright on the picture as it is turned now.
             angle: -f32::from(edit.turns) * std::f32::consts::FRAC_PI_2,
             tall: edit.width.max(edit.height) as f32 * TEXT_SHARE,
-        });
-        ctx.memory_mut(|memory| memory.request_focus(typing_id()));
+        };
+        start_typing(ctx, edit, typing);
     }
 }
 
@@ -1403,7 +1421,7 @@ mod tests {
         }
         let (wide, tall) = edit.displayed_size();
         let picture = Rect::from_min_size(pos2(10.0, 20.0), vec2(wide as f32, tall as f32) * 0.5);
-        Placement::new(picture, &edit)
+        Placement::new(picture, Rect::EVERYTHING, &edit)
     }
 
     /// Runs the editor for one frame of a 1180 by 780 window with these
@@ -1444,6 +1462,13 @@ mod tests {
     /// that follow going to the text.
     #[test]
     fn styling_a_text_does_not_interrupt_typing_it() {
+        // A wide picture leaves room above the inks; a 16:9 one reaches them.
+        for size in [(400, 200), (1600, 900)] {
+            style_while_typing(size);
+        }
+    }
+
+    fn style_while_typing((width, height): (u32, u32)) {
         let root = tempfile::tempdir().unwrap();
         let mut app = App::headless(
             crate::paths::AppDirs::under(root.path()),
@@ -1455,8 +1480,8 @@ mod tests {
         app.picture_edit = Some(PictureEdit::new(
             0,
             PictureSource::File(std::path::PathBuf::from("photo.png")),
-            400,
-            200,
+            width,
+            height,
         ));
         app.picture_brush.tool = PictureTool::Text;
         let click = |app: &mut App, at: Pos2| {
@@ -1475,9 +1500,64 @@ mod tests {
             frame(&mut app, &ctx, vec![egui::Event::Text(letter.into())]);
         }
         let typing = app.picture_edit.as_ref().unwrap().typing.as_ref();
-        assert_eq!(typing.expect("still typing").text, "abcd");
+        assert_eq!(
+            typing.expect("still typing").text,
+            "abcd",
+            "{width}x{height}"
+        );
         assert_eq!(app.picture_brush.ink, Ink::Blue);
         assert!(app.picture_brush.background);
+    }
+
+    /// Undo in a new text never brings back the words of another one.
+    #[test]
+    fn a_new_text_starts_without_the_last_one_s_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.picture_edit = Some(PictureEdit::new(
+            0,
+            PictureSource::File(std::path::PathBuf::from("photo.png")),
+            400,
+            200,
+        ));
+        app.picture_brush.tool = PictureTool::Text;
+        let picture = frame(&mut app, &ctx, vec![]);
+        let click = |app: &mut App, at: Pos2| {
+            frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            frame(app, &ctx, vec![button(at, true)]);
+            frame(app, &ctx, vec![button(at, false)]);
+        };
+        click(&mut app, picture.center());
+        frame(&mut app, &ctx, vec![egui::Event::Text("first".into())]);
+        // The field keeps a step for Undo once the text rests for a second.
+        for _ in 0..90 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let corner = picture.min + vec2(60.0, 60.0);
+        // The first click puts the text down, the second starts another.
+        click(&mut app, corner);
+        for _ in 0..60 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        click(&mut app, corner);
+        frame(&mut app, &ctx, vec![]);
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(&mut app, &ctx, vec![undo]);
+        let edit = app.picture_edit.as_ref().unwrap();
+        assert_eq!(edit.marks.len(), 1);
+        assert_eq!(edit.typing.as_ref().expect("a new text").text, "");
     }
 
     /// Text typed on a turned picture stands upright where it was clicked,
@@ -1561,7 +1641,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let picture = frame(&mut app, &ctx, Vec::new());
-        let place = Placement::new(picture, &edit);
+        let place = Placement::new(picture, Rect::EVERYTHING, &edit);
         let (from, to) = ([40.0, 30.0], [300.0, 150.0]);
         let (start, end) = (place.to_screen(from), place.to_screen(to));
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(start)]);
@@ -1685,7 +1765,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let picture = frame(&mut app, &ctx, Vec::new());
-        let place = Placement::new(picture, &edit);
+        let place = Placement::new(picture, Rect::EVERYTHING, &edit);
         let (start, end) = (
             place.to_screen([40.0, 30.0]),
             place.to_screen([300.0, 150.0]),
@@ -1743,7 +1823,7 @@ mod tests {
         let picture = Rect::from_min_size(Pos2::ZERO, vec2(most as f32 * 2.0, most as f32));
         let mut cache = None;
         let palette = theme::Palette::dark();
-        let place = Placement::new(picture, &edit);
+        let place = Placement::new(picture, Rect::EVERYTHING, &edit);
         let shown = marks_texture(&ctx, &mut cache, &edit.marks, &edit, place, palette);
         assert_eq!(shown.map(|(_, rect)| rect), Some(picture));
         let size = cache
