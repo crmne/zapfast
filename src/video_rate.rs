@@ -398,11 +398,34 @@ impl RateControl {
         estimates: &[u32],
         receiving: Option<PeerReceiving>,
         now: Instant,
-    ) -> Option<Change> {
+    ) -> [Option<Change>; 3] {
         self.direct = true;
-        let limited = receiving.and_then(|report| self.on_peer_receiving(report, now));
-        self.on_rtcp(reports_audio, reports_video, blocks, estimates, now)
-            .or(limited)
+        // Loss describes the rate we actually sent. Apply it before either
+        // cap, so one report cannot cut an already capped rate a second time
+        // or teach the recovery probe the wrong ceiling. Log each transition.
+        if reports_video
+            && let Some(lost) = self.video_loss(blocks)
+            && f64::from(lost) / 256.0 > LOSS_CONGESTED
+        {
+            let loss = self.on_loss(lost, now);
+            let estimate = self.on_rtcp(false, false, &[], estimates, now);
+            let delivery = receiving.and_then(|report| self.on_peer_receiving(report, now));
+            return [loss, estimate, delivery];
+        }
+        let delivery = receiving.and_then(|report| self.on_peer_receiving(report, now));
+        let feedback = self.on_rtcp(reports_audio, reports_video, blocks, estimates, now);
+        [delivery, feedback, None]
+    }
+
+    fn video_loss(&self, blocks: &[(u32, u8)]) -> Option<u8> {
+        // The blocks that can be about our video: all of them, less the ones known to be audio.
+        // Read conservatively when that leaves nothing to tell them apart by: the worst of them.
+        let video = blocks
+            .iter()
+            .filter(|(ssrc, _)| !self.audio_ssrcs.contains(ssrc))
+            .map(|&(_, lost)| lost)
+            .max();
+        video.or_else(|| blocks.iter().map(|&(_, lost)| lost).max())
     }
 
     /// One RTCP packet from the peer. `blocks` are its report blocks as `(ssrc, fraction lost)`,
@@ -434,14 +457,7 @@ impl RateControl {
         if !reports_video || blocks.is_empty() {
             return change;
         }
-        // The blocks that can be about our video: all of them, less the ones known to be audio.
-        // Read conservatively when that leaves nothing to tell them apart by: the worst of them.
-        let video = blocks
-            .iter()
-            .filter(|(ssrc, _)| !self.audio_ssrcs.contains(ssrc))
-            .map(|&(_, lost)| lost)
-            .max();
-        let lost = video.or_else(|| blocks.iter().map(|&(_, lost)| lost).max())?;
+        let lost = self.video_loss(blocks)?;
         self.on_loss(lost, now).or(change)
     }
 
@@ -1048,6 +1064,38 @@ mod tests {
             }
             assert!(c.loss_rate.is_some());
         }
+    }
+
+    #[test]
+    fn a_combined_report_limits_delivery_without_compounding_loss() {
+        let (mut c, share) = direct_control();
+        let t = Instant::now();
+        let short = PeerReceiving {
+            bytes: 800_000,
+            bitrate: 320_000,
+        };
+        c.on_peer_receiving(short, t);
+        let before = c.setting();
+        share.note_sent(80_000);
+        let [Some(loss), None, Some(delivery)] = c.on_direct_rtcp(
+            false,
+            true,
+            &[(9, 64)],
+            &[],
+            Some(short),
+            t + Duration::from_secs(1),
+        ) else {
+            panic!("both changes must reach the log");
+        };
+        assert_eq!(loss.from, before);
+        assert_eq!(loss.reason, Reason::Loss(0.25));
+        assert_eq!(loss.to.bitrate, 612_500);
+        assert_eq!(delivery.from, loss.to);
+        assert_eq!(delivery.reason, Reason::Receiving(short.bitrate));
+        assert_eq!(delivery.to, share.load());
+        assert_eq!(delivery.to.bitrate, 288_000);
+        assert!(delivery.to.tier < before.tier);
+        assert_eq!(c.loss_rate, Some(700_000));
     }
 
     #[test]

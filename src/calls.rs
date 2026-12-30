@@ -3173,14 +3173,19 @@ impl Call {
                     .filter(|_| *reports_video && !*reports_audio)
                     .and_then(|block| crate::video_rate::peer_receiving(&block.profile_extension));
                 if self.group.is_none() {
-                    if let Some(change) = pipe.rate.on_direct_rtcp(
-                        *reports_audio,
-                        *reports_video,
-                        &blocks,
-                        &estimates,
-                        receiving,
-                        Instant::now(),
-                    ) {
+                    for change in pipe
+                        .rate
+                        .on_direct_rtcp(
+                            *reports_audio,
+                            *reports_video,
+                            &blocks,
+                            &estimates,
+                            receiving,
+                            Instant::now(),
+                        )
+                        .into_iter()
+                        .flatten()
+                    {
                         log_rate_change(&self.call_id, change);
                     }
                     return None;
