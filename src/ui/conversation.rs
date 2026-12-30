@@ -2995,6 +2995,7 @@ struct View<'a> {
     palette: Palette,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
+    self_chat: bool,
     me: Option<&'a str>,
     auto_download: bool,
     /// Whether the phone is asked for history without the reader asking.
@@ -3499,6 +3500,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         palette,
         locale: app.locale,
         chat,
+        self_chat: app.is_self_chat(&chat.id),
         me: app.me.as_deref(),
         auto_download: app.account().settings.auto_download,
         history_prefetch: app.account().settings.history_prefetch,
@@ -8541,6 +8543,7 @@ pub(crate) fn list_menu(
         palette: app.palette,
         locale: app.locale,
         chat,
+        self_chat: app.is_self_chat(&chat.id),
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
         history_prefetch: app.account().settings.history_prefetch,
@@ -8658,20 +8661,22 @@ fn selection_menu(
         &view.palette,
         view.locale,
         &view.chat.id,
-        selection_can_revoke(messages, selected, view.now, view.chat.can_manage_group()),
+        (!view.self_chat).then(|| {
+            selection_can_revoke(messages, selected, view.now, view.chat.can_manage_group())
+        }),
         selected,
         actions,
     );
 }
 
-/// The two ways to delete a selection, shared by the selection's context
-/// menu and the selection bar's Delete menu. Each opens the confirmation.
+/// The deletion choices in the selection's context menu and Delete menu.
+/// Each opens a confirmation.
 fn selection_delete_items(
     ui: &mut egui::Ui,
     palette: &Palette,
     locale: crate::i18n::Locale,
     chat: &str,
-    can_revoke: bool,
+    can_revoke: Option<bool>,
     selected: &[String],
     actions: &mut Vec<Action>,
 ) {
@@ -8684,10 +8689,12 @@ fn selection_delete_items(
         (
             crate::i18n::gettext(locale, "Delete for me"),
             false,
-            !selected.is_empty(),
+            Some(!selected.is_empty()),
         ),
     ] {
-        if widgets::menu_item_enabled(ui, palette, Some(Icon::Trash), &label, enabled) {
+        if let Some(enabled) = enabled
+            && widgets::menu_item_enabled(ui, palette, Some(Icon::Trash), &label, enabled)
+        {
             actions.push(Action::ShowDialog(Dialog::ConfirmDeleteSelection {
                 chat: chat.to_owned(),
                 messages: selected.to_vec(),
@@ -9021,7 +9028,8 @@ fn context_menu(
     let age = view.now - message.timestamp;
     let editable = message.from_me && message.content.editable_text().is_some();
     let can_edit = editable && age <= crate::app::EDIT_WINDOW.as_secs() as i64;
-    let can_revoke = revoke_blocker(message, view.now, view.chat.can_manage_group()).is_none();
+    let can_revoke = !view.self_chat
+        && revoke_blocker(message, view.now, view.chat.can_manage_group()).is_none();
     if can_edit
         && widgets::menu_item(
             ui,
@@ -14401,13 +14409,15 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
             if app.open_selection_delete_menu {
                 egui::Popup::open_id(ui.ctx(), delete.id.with("popup"));
             }
-            let can_revoke = app.conversations.get(chat).is_some_and(|conversation| {
-                selection_can_revoke(
-                    &conversation.messages,
-                    selected,
-                    crate::util::now(),
-                    app.moderates(chat),
-                )
+            let can_revoke = (!app.is_self_chat(chat)).then(|| {
+                app.conversations.get(chat).is_some_and(|conversation| {
+                    selection_can_revoke(
+                        &conversation.messages,
+                        selected,
+                        crate::util::now(),
+                        app.moderates(chat),
+                    )
+                })
             });
             let labels = [
                 crate::i18n::gettext(app.locale, "Delete for everyone"),
@@ -16072,6 +16082,47 @@ END:VCARD"
         ]
     }
 
+    #[test]
+    fn self_chat_delete_menus_only_offer_delete_for_me() {
+        let mut message = message(Content::text("A note"));
+        message.status = Delivery::Sent;
+        with_still_view(|view| {
+            for self_chat in [false, true] {
+                let view = View {
+                    self_chat,
+                    locale: crate::i18n::Locale::English,
+                    ..*view
+                };
+                for selecting in [false, true] {
+                    let ctx = egui::Context::default();
+                    ctx.enable_accesskit();
+                    crate::theme::install(&ctx);
+                    let mut actions = Vec::new();
+                    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        if selecting {
+                            selection_menu(
+                                ui,
+                                &view,
+                                std::slice::from_ref(&message),
+                                std::slice::from_ref(&message.id),
+                                &mut actions,
+                            );
+                        } else {
+                            context_menu(ui, &view, &message, MenuOrigin::List, &mut actions);
+                        }
+                    });
+                    output.textures_delta.clear();
+                    assert!(menu_button_rect(&output, "Delete for me").is_some());
+                    assert_eq!(
+                        menu_button_rect(&output, "Delete for everyone").is_some(),
+                        !self_chat,
+                        "self_chat={self_chat}, selecting={selecting}"
+                    );
+                }
+            }
+        });
+    }
+
     /// The words selected before a right-click are what "Copy text" copies;
     /// with none selected in the message, it copies all of it (#1462).
     #[test]
@@ -16638,6 +16689,7 @@ END:VCARD"
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
+            self_chat: false,
             me: None,
             auto_download: app.settings.auto_download,
             history_prefetch: false,
@@ -17613,7 +17665,7 @@ mod reaction_tests {
                 &crate::theme::Palette::dark(),
                 crate::i18n::Locale::Spanish,
                 "chat",
-                true,
+                Some(true),
                 &["message".to_owned()],
                 &mut actions,
             );
@@ -17661,6 +17713,7 @@ mod reaction_tests {
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
+            self_chat: false,
             me: None,
             auto_download: app.settings.auto_download,
             history_prefetch: false,

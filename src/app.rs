@@ -3487,6 +3487,11 @@ impl App {
             .collect()
     }
 
+    /// Whether the active account's phone number or privacy ID names this chat.
+    pub(crate) fn is_self_chat(&self, chat: &str) -> bool {
+        self.me.as_deref() == Some(chat) || self.me_lid.as_deref() == Some(chat)
+    }
+
     /// Whether a message mentions us or replies to one of our messages. A
     /// mention may name us by phone number or by privacy id; the worker files
     /// both under the phone number once it knows the pair, and the raw token
@@ -4787,7 +4792,8 @@ impl App {
     /// Whether a message can still be revoked for everyone: our own, or a
     /// member's in a group we administer.
     pub fn can_revoke(&self, message: &Message) -> bool {
-        (message.from_me || self.moderates(&message.chat) && message.admin_revocable())
+        !self.is_self_chat(&message.chat)
+            && (message.from_me || self.moderates(&message.chat) && message.admin_revocable())
             && !matches!(message.content, Content::Revoked)
             && crate::util::now() - message.timestamp <= REVOKE_WINDOW.as_secs() as i64
     }
