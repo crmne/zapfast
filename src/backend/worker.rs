@@ -11753,17 +11753,33 @@ impl Worker {
         mentions: Vec<String>,
         preview: Option<crate::model::ComposedPreview>,
     ) {
-        let (context, shown) = match self.quote_target(&chat, quoting.as_ref()) {
-            Ok(Some((context, shown))) => (Some(context), Some(shown)),
-            Ok(None) => (None, None),
-            Err(reason) => {
-                self.refuse(chat, quoting, Unsent::Text(text), reason);
-                return;
-            }
+        if let Err(reason) = self.try_send_text(
+            chat.clone(),
+            text.clone(),
+            quoting.clone(),
+            mentions,
+            preview,
+        ) {
+            self.refuse(chat, quoting, Unsent::Text(text), reason);
+        }
+    }
+
+    /// Files and sends a text message, and returns its id. Refused, nothing
+    /// was filed and the text is still the caller's.
+    fn try_send_text(
+        &mut self,
+        chat: ChatId,
+        text: String,
+        quoting: Option<crate::model::ReplyTarget>,
+        mentions: Vec<String>,
+        preview: Option<crate::model::ComposedPreview>,
+    ) -> Result<String, Refusal> {
+        let (context, shown) = match self.quote_target(&chat, quoting.as_ref())? {
+            Some((context, shown)) => (Some(context), Some(shown)),
+            None => (None, None),
         };
         let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&chat)) else {
-            self.refuse(chat, quoting, Unsent::Text(text), Refusal::Offline);
-            return;
+            return Err(Refusal::Offline);
         };
         let mut mentions = mentions;
         if self.wants_mention_all(&chat, &text) {
@@ -11799,11 +11815,12 @@ impl Worker {
             self.commands.clone(),
             chat,
             jid,
-            id,
+            id.clone(),
             message,
             expiration,
             None,
         ));
+        Ok(id)
     }
 
     /// Builds the outgoing body, its stored content and thumbnail. A preview
