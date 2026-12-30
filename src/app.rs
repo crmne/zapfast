@@ -12003,8 +12003,15 @@ impl App {
                     });
                 }
             }
-            Action::SetChatLabels { chat, labels } => {
-                self.backend.send(Command::SetChatLabels { chat, labels });
+            Action::SetChatLabels {
+                account,
+                chat,
+                labels,
+            } => {
+                // An account switch can precede this menu action in the queue.
+                if self.account().id == account {
+                    self.backend.send(Command::SetChatLabels { chat, labels });
+                }
             }
             Action::CreateLabel { name, color_hex } => {
                 let name = name.trim().to_owned();
@@ -24949,6 +24956,22 @@ mod tests {
             ChatFilter::All,
             "a label replaces what the chips were filtering"
         );
+    }
+
+    #[test]
+    fn label_shortcut_does_not_write_to_another_account() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.backend.record_demo_commands();
+        app.apply(
+            Action::SetChatLabels {
+                account: crate::model::AccountId("other-account".into()),
+                chat: "1@s.whatsapp.net".into(),
+                labels: vec!["label-1".into()],
+            },
+            &ctx,
+        );
+        assert!(app.backend.take_demo_commands().is_empty());
     }
 
     #[test]

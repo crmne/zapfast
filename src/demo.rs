@@ -14604,6 +14604,48 @@ mod tests {
     }
 
     #[test]
+    fn label_shortcut_space_accumulates_changes_until_escape() {
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        labels_sample(&mut app);
+        let chat = app.open_chat.clone().unwrap();
+        app.composer = "unfinished".into();
+        render(&mut app, &ctx);
+        app.backend.record_demo_commands();
+        press_key(
+            &mut app,
+            &ctx,
+            Key::T,
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        );
+        release_key(&mut app, &ctx, Key::T);
+        for expected in [
+            vec!["label-follow-up"],
+            vec!["label-follow-up", "label-family"],
+        ] {
+            press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+            release_key(&mut app, &ctx, Key::Space);
+            assert!(egui::Popup::is_any_open(&ctx));
+            assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
+                crate::backend::Command::SetChatLabels { chat: target, labels } if target == &chat && labels == &expected
+            )));
+            press_key(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+            release_key(&mut app, &ctx, Key::ArrowDown);
+        }
+        press_key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, crate::backend::Command::SetChatLabels { .. }))
+        );
+        assert_eq!(app.composer, "unfinished");
+    }
+
+    #[test]
     fn label_shortcut_respects_escape_and_dialogs() {
         use egui::{Key, Modifiers};
         let mut app = app();

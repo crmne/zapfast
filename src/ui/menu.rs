@@ -66,6 +66,14 @@ pub fn item_focusable(
     if accessible != label {
         row = row.accessibility_label(accessible);
     }
+    add_item(menu, icon, row)
+}
+
+pub(super) fn add_item(
+    menu: &mut MenuUi<'_>,
+    icon: Option<Icon>,
+    mut row: MenuItem<'_>,
+) -> Response {
     let rtl = super::mirror::rtl(menu.ui().ctx());
     if let Some(icon) = icon {
         row = row.icon(super::mirror::icon(icon, rtl).image(Color32::WHITE, ICON));
