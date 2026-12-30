@@ -1158,9 +1158,9 @@ fn editor_keys(app: &mut App, ctx: &egui::Context) {
     if let Some(edit) = &mut app.picture_edit {
         let escape =
             |ctx: &egui::Context| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if edit.typing.is_some() {
+        if let Some(typing) = &mut edit.typing {
             if escape(ctx) {
-                super::image_editor::settle(ctx, edit, app.picture_brush);
+                typing.ending = Some(crate::model::TypingEnd::Selected);
             }
             return;
         }

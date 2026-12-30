@@ -86,6 +86,18 @@ fn draw(
     let dense = ctx.pixels_per_point();
     let format = TextFormat::simple(crate::theme::bold(tall / dense), colour(ink, background));
     let (mut job, clusters) = crate::emoji::editor_job(text, &format);
+    // An emoji no font has a picture for keeps its glyph, as in the field.
+    for (start, _, cluster) in &clusters {
+        if crate::emoji::render(cluster, 16).is_none()
+            && let Some((at, _)) = text.char_indices().nth(*start)
+        {
+            for section in &mut job.sections {
+                if section.byte_range.start.0 == at {
+                    section.format.color = format.color;
+                }
+            }
+        }
+    }
     job.halign = Align::Center;
     job.wrap.max_width = f32::INFINITY;
     let (galley, atlas) = ctx.fonts_mut(|fonts| {
@@ -256,6 +268,15 @@ mod tests {
             );
             assert!(long.size[0].max(long.size[1]) > short.size[0] * 100.0);
         }
+    }
+
+    /// A code point kept for emoji that no font draws yet still shows.
+    #[test]
+    fn an_emoji_without_a_picture_is_not_lost() {
+        let unknown = "\u{1FAFF}";
+        assert!(crate::emoji::render(unknown, 16).is_none());
+        let placed = placed(unknown, false).unwrap();
+        assert!(count(&placed, Ink::Red.rgb()) > 20);
     }
 
     #[test]

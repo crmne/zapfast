@@ -3489,6 +3489,17 @@ pub struct Typing {
     pub centre: Point,
     pub angle: f32,
     pub tall: f32,
+    /// How it ends, once the field has taken the letters typed before.
+    pub ending: Option<TypingEnd>,
+}
+
+/// What becomes of a text when it is put down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypingEnd {
+    /// It stays selected.
+    Selected,
+    /// It is let go of, as by a click beside it.
+    Unselected,
 }
 
 /// Something drawn on a picture, in the source's own pixels before any turn.

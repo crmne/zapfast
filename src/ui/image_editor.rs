@@ -10,6 +10,7 @@ use crate::bidi::ResponseExt as _;
 use crate::model::{
     Action, BlockColours, Brush, CropEdge, GripKind, Ink, Mark, MarkChange, PictureCrop,
     PictureEdit, PictureFile, PictureSource, PictureTool, Placed, Point, Thickness, Typing,
+    TypingEnd,
 };
 use crate::theme::{self, Icon};
 
@@ -192,6 +193,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             );
             if edit.typing.is_some() {
                 typing_field(ui, &mut edit, brush, place, palette);
+                if let Some(ending) = edit.typing.as_ref().and_then(|typing| typing.ending) {
+                    settle(ui.ctx(), &mut edit, brush);
+                    if ending == TypingEnd::Unselected {
+                        edit.selected = None;
+                    }
+                }
             } else if let Some(placed) = edit.selected_mark() {
                 paint_handles(ui, placed, place, palette);
             }
@@ -629,6 +636,7 @@ fn place_marks(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: &mut Brush, pla
             centre: placed.centre,
             angle: placed.angle,
             tall: lettering.tall,
+            ending: None,
         };
         start_typing(ui.ctx(), edit, typing);
     }
@@ -666,9 +674,8 @@ fn press(
     at: Pos2,
 ) {
     let source = place.to_source(at);
-    if edit.typing.is_some() {
-        settle(ctx, edit, *brush);
-        edit.selected = None;
+    if let Some(typing) = &mut edit.typing {
+        typing.ending = Some(TypingEnd::Unselected);
         return;
     }
     if let Some(kind) = edit
@@ -697,6 +704,7 @@ fn press(
             // Upright on the picture as it is turned now.
             angle: -f32::from(edit.turns) * std::f32::consts::FRAC_PI_2,
             tall: edit.width.max(edit.height) as f32 * TEXT_SHARE,
+            ending: None,
         };
         start_typing(ctx, edit, typing);
     }
@@ -714,6 +722,11 @@ fn typing_field(
         return;
     };
     let id = typing_id();
+    // Picking an ink takes the focus from the field but not the typing, and
+    // so does Escape until the letters typed just before it are in.
+    if ui.memory(|memory| memory.focused().is_none()) {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
     let size = (typing.tall * place.scale).clamp(10.0, 160.0);
     let colour = super::lettering::colour(brush.ink, brush.background);
     let format = egui::TextFormat::simple(theme::bold(size), colour);
@@ -763,10 +776,6 @@ fn typing_field(
     for (cluster, rect) in super::lettering::emoji_rects(&output.galley, &clusters) {
         let rect = rect.translate(origin);
         crate::emoji::paint_cluster(ui, cluster, rect);
-    }
-    // Picking an ink takes the focus from the field but not the typing.
-    if ui.memory(|memory| memory.focused().is_none()) {
-        ui.memory_mut(|memory| memory.request_focus(id));
     }
 }
 
@@ -1517,6 +1526,72 @@ mod tests {
         assert!(app.picture_brush.background);
     }
 
+    /// A letter that arrives in the same frame as the Escape or the click
+    /// that ends the typing is still in the text.
+    #[test]
+    fn the_last_letter_is_kept_however_typing_ends() {
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for by_click in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut app = App::headless(
+                crate::paths::AppDirs::under(root.path()),
+                crate::settings::Settings::default(),
+            )
+            .0;
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            app.picture_edit = Some(PictureEdit::new(
+                0,
+                PictureSource::File(std::path::PathBuf::from("photo.png")),
+                400,
+                200,
+            ));
+            app.picture_brush.tool = PictureTool::Text;
+            let run = |app: &mut App, events: Vec<egui::Event>| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180.0, 780.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::ui::keys::handle(app, ui.ctx());
+                        show(app, ui.ctx());
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            let at = pos2(590.0, 390.0);
+            let beside = at + vec2(250.0, 150.0);
+            run(&mut app, vec![]);
+            run(&mut app, vec![egui::Event::PointerMoved(at)]);
+            run(&mut app, vec![button(at, true)]);
+            run(&mut app, vec![button(at, false)]);
+            run(&mut app, vec![egui::Event::Text("A".into())]);
+            let last = egui::Event::Text("B".into());
+            if by_click {
+                run(&mut app, vec![egui::Event::PointerMoved(beside)]);
+                run(&mut app, vec![last, button(beside, true)]);
+                run(&mut app, vec![button(beside, false)]);
+            } else {
+                run(&mut app, vec![last, escape.clone()]);
+            }
+            let edit = app.picture_edit.as_ref().expect("the editor stays open");
+            assert!(edit.typing.is_none());
+            assert_eq!(edit.selected.is_none(), by_click);
+            let [Mark::Placed(placed)] = edit.marks.as_slice() else {
+                panic!("not one text: {:?}", edit.marks);
+            };
+            assert_eq!(placed.lettering.as_ref().unwrap().text, "AB", "{by_click}");
+        }
+    }
+
     /// Undo pressed from the keyboard while the pointer still sizes a text
     /// takes the sizing back, and Redo brings it back as sharp as if the
     /// pointer had let go.
@@ -1543,6 +1618,7 @@ mod tests {
             centre: [200.0, 100.0],
             angle: 0.0,
             tall: 20.0,
+            ending: None,
         });
         app.picture_edit = Some(edit);
         let middle = frame(&mut app, &ctx, vec![]).center();

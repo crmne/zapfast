@@ -5228,6 +5228,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         centre: [x * width as f32, y * height as f32],
                         angle,
                         tall: tall * share,
+                        ending: None,
                     });
                     // No window yet to take the fonts from.
                     let ctx = egui::Context::default();
