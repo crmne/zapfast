@@ -1606,6 +1606,10 @@ pub async fn run(
         // Cloned before the select so its branches never borrow the worker: a live call is the only
         // thing that gives either of these a receiver.
         let mut call_events = worker.call.as_ref().map(|runtime| runtime.events.clone());
+        let render_at = worker
+            .call
+            .as_ref()
+            .and_then(|runtime| runtime.render.deadline());
         let mut call_frames = worker
             .call
             .as_ref()
@@ -1673,6 +1677,12 @@ pub async fn run(
                     None => std::future::pending().await,
                 }
             } => worker.call_frame(tick),
+            _ = async {
+                match render_at {
+                    Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+                    None => std::future::pending().await,
+                }
+            } => worker.render_peer(Instant::now()),
             _ = async {
                 match deadline {
                     Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,

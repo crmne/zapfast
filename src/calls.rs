@@ -561,7 +561,12 @@ pub enum VideoTick {
     /// Our own camera, for the corner preview.
     Local(Arc<ColorImage>),
     /// The peer's picture, on a one-to-one call.
-    Remote(Arc<ColorImage>),
+    Remote {
+        image: Arc<ColorImage>,
+        timestamp: u32,
+        generation: u64,
+        ready: Instant,
+    },
     /// One member's picture on a group call, by the sender the media named, so the call screen
     /// can put it on that member's tile.
     RemoteFrom { sender: Jid, image: Arc<ColorImage> },
@@ -1517,6 +1522,7 @@ fn decode_remote(
                 let turns = crate::video::orientation_turns(orientation);
                 match stream.decoder.decode(&frame.data) {
                     Ok(Some(decoded)) => {
+                        let ready = Instant::now();
                         let (width, height) = decoded.dimensions();
                         if width == 0 || height == 0 {
                             continue;
@@ -1545,7 +1551,12 @@ fn decode_remote(
                         ));
                         let tick = match key {
                             Some(sender) => VideoTick::RemoteFrom { sender, image },
-                            None => VideoTick::Remote(image),
+                            None => VideoTick::Remote {
+                                image,
+                                timestamp: frame.timestamp,
+                                generation: frame.generation,
+                                ready,
+                            },
                         };
                         let _ = ticks.try_send(tick);
                     }
@@ -3271,7 +3282,7 @@ impl Call {
                  peer_nacked_packets={} peer_plis={} peer_firs={} peer_estimates={} \
                  peer_estimate_kbps={} rtt_ms={} rtt_floor_ms={} peer_jitter_ms={} \
                  peer_report_extension={} encoded_frames={} keyframes={} largest_keyframe_kb={} \
-                 peer_frames_decoded={} peer_frames_undecodable={} encoder_kbps={} \
+                 peer_frames_decoded={} peer_frames_undecodable={} video_render_skipped={} encoder_kbps={} \
                  fec_packets_total={} fec_kb_total={}",
                 self.call_id,
                 marker,
@@ -3295,6 +3306,7 @@ impl Call {
                 counts.largest_keyframe / 1024,
                 counts.decoded,
                 counts.undecodable,
+                counts.render_skipped,
                 pipe.rate_share.encoder_bitrate(rate) / 1000,
                 stats.video_fec_sent,
                 stats.video_fec_bytes_sent / 1024,
@@ -3716,6 +3728,14 @@ impl Call {
             );
         }
         Some((id, first))
+    }
+
+    pub(crate) fn note_render_skips(&self, count: usize) {
+        if count != 0
+            && let Some(pipe) = &self.video_pipe
+        {
+            pipe.diag.counters.render_skipped(count);
+        }
     }
 
     /// Whether the peer's picture is the one to show right now.
@@ -4638,6 +4658,73 @@ mod tests {
             .expect("the decoder reads it")
             .expect("a picture");
         assert_eq!(decoded.dimensions(), (width, height));
+    }
+
+    /// Queue a complete GOP before starting the worker. Decoding must retain the
+    /// full reference chain. Compare the final picture against serial decoding.
+    #[test]
+    fn a_burst_reaches_the_same_last_picture_as_serial_decode() {
+        use openh264::formats::YUVSource as _;
+        let mut encoder = video_encoder(25.0, 350_000).unwrap();
+        let mut serial = openh264::decoder::Decoder::new().unwrap();
+        let (tx, rx) = async_channel::bounded(8);
+        let (ticks, pictures) = async_channel::bounded(8);
+        let diag = Arc::new(crate::call_diag::CallVideo::new("synthetic"));
+        let mut expected = None;
+        for i in 0..8 {
+            let mut luma = vec![32; 160 * 96];
+            for row in luma.as_chunks_mut::<160>().0 {
+                row[i * 8..i * 8 + 20].fill(208);
+            }
+            let chroma = vec![128; 80 * 48];
+            let picture = Yuv420 {
+                y: &luma,
+                u: &chroma,
+                v: &chroma,
+                size: (160, 96),
+            };
+            let data = encoder.encode(&picture).unwrap().to_vec();
+            let decoded = serial.decode(&data).unwrap().unwrap();
+            expected = Some(crate::video::rgb_image(
+                decoded.y(),
+                decoded.u(),
+                decoded.v(),
+                decoded.strides(),
+                (160, 96),
+                (160, 96),
+                0,
+            ));
+            let frame = VideoFrame::builder()
+                .keyframe(crate::call_diag::has_idr(&data))
+                .data(data)
+                .orientation(0)
+                .timestamp(i as u32 * 3600)
+                .generation(1)
+                .build();
+            tx.try_send(frame).unwrap();
+        }
+        drop(tx);
+        decode_remote(rx, ticks, Arc::clone(&diag));
+        let mut queue = crate::video_playout::RenderQueue::default();
+        let mut skipped = 0;
+        while let Ok(tick) = pictures.recv_blocking() {
+            let VideoTick::Remote {
+                image,
+                timestamp,
+                generation,
+                ready,
+            } = tick
+            else {
+                panic!("unexpected feedback")
+            };
+            skipped += queue.push(generation, timestamp, ready, image);
+        }
+        let counts = diag.counters.take();
+        assert_eq!(counts.decoded, 8);
+        assert_eq!(counts.undecodable, 0);
+        let (last, late) = queue.due(Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(skipped + late, 7);
+        assert!(last.pixels() == expected.unwrap().pixels());
     }
 
     /// A grainy frame: a gradient under a layer of noise, which costs an encoder what a real

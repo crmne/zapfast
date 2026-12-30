@@ -738,6 +738,10 @@ retries when clicked, and the message keeps its width.
 
 ## Calls
 
+On one-to-one video calls, ZapFast uses the sender's timestamps to space
+out pictures that arrive together. It schedules up to 120 ms of extra
+wait. If several pictures in the queue are due, it shows the newest one.
+
 The phone and camera buttons in a one-to-one chat's header start a voice or a
 video call; while that chat has a call, a hang-up button takes their place.
 The call screen opens as soon as you press the button and says

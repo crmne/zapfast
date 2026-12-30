@@ -13,7 +13,7 @@
 use super::*;
 use crate::calls::{self, Call, CallUpdate, VideoTick};
 use whatsapp_rust::types::call::IncomingCall;
-use whatsapp_rust::voip::{CallEvent, KeyframeUrgency};
+use whatsapp_rust::voip::{CallEvent, KeyframeUrgency, VideoState};
 
 /// The call this worker owns: its state, and the channels the tasks around it feed.
 ///
@@ -25,6 +25,7 @@ pub(super) struct CallRuntime {
     pub(super) events: async_channel::Receiver<CallRuntimeEvent>,
     /// Video frames for the UI.
     pub(super) frames: Option<async_channel::Receiver<VideoTick>>,
+    pub(super) render: crate::video_playout::RenderQueue<Arc<egui::ColorImage>>,
     /// Whether the media-plane watcher was started for this call's handle.
     watching: bool,
     /// The snapshot the UI was last handed, so the periodic check publishes only real changes.
@@ -53,6 +54,7 @@ impl CallRuntime {
             call,
             events,
             frames,
+            render: Default::default(),
             watching: false,
             last,
         }
@@ -69,6 +71,7 @@ impl CallRuntime {
             call,
             events,
             frames,
+            render: Default::default(),
             watching: false,
             last,
         }
@@ -503,6 +506,7 @@ impl Worker {
                 match answered {
                     Ok(frames) => {
                         if frames.is_some() {
+                            runtime.render = Default::default();
                             runtime.frames = frames;
                         }
                         runtime.call.set_lost_devices(resolved.lost_devices);
@@ -592,6 +596,7 @@ impl Worker {
                     match runtime.call.upgrade_to_video(camera).await {
                         Ok(frames) => {
                             if frames.is_some() {
+                                runtime.render = Default::default();
                                 runtime.frames = frames;
                             }
                             Ok(runtime.call.update())
@@ -704,6 +709,15 @@ impl Worker {
                         // A decoder cannot start on a delta frame, so ask for an IDR at once.
                         handle.request_peer_keyframe(KeyframeUrgency::Immediate);
                     }
+                    if let CallEvent::PeerVideoStateChanged { state, .. } = &media
+                        && !runtime.call.is_group()
+                    {
+                        if state.is_inactive_for_call_mode() {
+                            runtime.render.stop();
+                        } else if matches!(state, VideoState::Enabled | VideoState::UpgradeAccept) {
+                            runtime.render.resume(Instant::now());
+                        }
+                    }
                     runtime.call.media(&media)
                 }
             },
@@ -723,7 +737,7 @@ impl Worker {
         }
     }
 
-    /// One video frame from the current call, straight to the UI.
+    /// One video frame or a decoder feedback request from the current call.
     pub(super) fn call_frame(&mut self, tick: VideoTick) {
         match tick {
             VideoTick::Lost => {
@@ -758,30 +772,38 @@ impl Worker {
                     self.emit(Event::Call(Box::new(update)));
                 }
             }
-            VideoTick::Remote(image) => {
-                let first = self
-                    .call
-                    .as_mut()
-                    .is_some_and(|runtime| runtime.call.saw_remote_video());
-                // The flag is what the UI gates the picture on, so a frame that arrives after the
-                // peer said their video stopped is not drawn: it is a picture of a stream that has
-                // ended, and showing it would contradict the state the peer just sent.
-                let still_sending = self
-                    .call
-                    .as_ref()
-                    .is_none_or(|runtime| runtime.call.peer_video_visible());
-                if still_sending {
-                    self.emit(Event::CallVideo {
-                        local: None,
-                        remote: Some(image),
-                        from: None,
-                    });
-                }
-                if first && let Some(runtime) = self.call.as_ref() {
-                    let update = self.canonical_call(runtime.call.update());
-                    self.emit(Event::Call(Box::new(update)));
+            VideoTick::Remote {
+                image,
+                generation,
+                timestamp,
+                ready,
+            } => {
+                if let Some(runtime) = self.call.as_mut() {
+                    let skipped = runtime.render.push(generation, timestamp, ready, image);
+                    runtime.call.note_render_skips(skipped);
                 }
             }
+        }
+    }
+
+    /// Publish at most one picture per wake, leaving future pictures queued.
+    pub(super) fn render_peer(&mut self, now: Instant) {
+        let Some(runtime) = self.call.as_mut() else {
+            return;
+        };
+        let Some((image, skipped)) = runtime.render.due(now) else {
+            return;
+        };
+        runtime.call.note_render_skips(skipped);
+        let first = runtime.call.saw_remote_video();
+        self.emit(Event::CallVideo {
+            local: None,
+            remote: Some(image),
+            from: None,
+        });
+        if first && let Some(runtime) = self.call.as_ref() {
+            let update = self.canonical_call(runtime.call.update());
+            self.emit(Event::Call(Box::new(update)));
         }
     }
 
@@ -1877,6 +1899,70 @@ mod tests {
                 .any(|event| matches!(event, Event::Error(_) | Event::Call(_))),
             "nothing is reported for an answer that came twice"
         );
+    }
+
+    #[test]
+    fn direct_video_waits_for_its_timestamp_and_stops_with_the_camera() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let call = Call::test_answered("15550002222@s.whatsapp.net");
+        worker.call = Some(CallRuntime::new(call, None));
+        let ready = Instant::now();
+        let tick = |timestamp, ready| VideoTick::Remote {
+            image: Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::BLACK)),
+            timestamp,
+            generation: 1,
+            ready,
+        };
+        worker.call_frame(tick(0, ready));
+        worker.call_frame(tick(3600, ready));
+        worker.call_frame(tick(7200, ready));
+        let pictures = || {
+            events
+                .try_iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        Event::CallVideo {
+                            remote: Some(_),
+                            from: None,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        assert_eq!(pictures(), 0);
+        worker.render_peer(ready);
+        assert_eq!(pictures(), 1);
+        worker.render_peer(ready + Duration::from_millis(39));
+        assert_eq!(pictures(), 0);
+        worker.render_peer(ready + Duration::from_millis(40));
+        assert_eq!(pictures(), 1);
+
+        let camera = |state| {
+            CallRuntimeEvent::Media(CallEvent::PeerVideoStateChanged {
+                source: "15550002222@s.whatsapp.net".parse().unwrap(),
+                call_creator: "15550002222@s.whatsapp.net".parse().unwrap(),
+                state,
+                orientation: None,
+                upgrade_token: None,
+            })
+        };
+        worker.call_runtime(camera(VideoState::Stopped));
+        // A picture which was still in the channel at camera-off is stale too.
+        worker.call_frame(tick(10800, ready));
+        worker.call_frame(tick(14400, Instant::now()));
+        worker.render_peer(ready + Duration::from_millis(120));
+        assert_eq!(pictures(), 0);
+        let runtime = worker.call.as_ref().unwrap();
+        assert!(!runtime.call.peer_video_visible());
+        assert!(runtime.render.deadline().is_none());
+
+        worker.call_runtime(camera(VideoState::Enabled));
+        let resumed = Instant::now();
+        worker.call_frame(tick(18000, resumed));
+        worker.render_peer(resumed);
+        assert_eq!(pictures(), 1);
     }
 
     /// A group call reaches the window under the app's own ids, without our own roster entry, and
