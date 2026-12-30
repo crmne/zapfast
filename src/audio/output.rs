@@ -482,6 +482,42 @@ mod tests {
     }
 
     #[test]
+    fn stereo_player_keeps_left_and_right_at_the_mixer_output() {
+        use crate::audio::{DecodedClip, Player};
+
+        let (mut mix, slot) = Mix::new(None);
+        mix.configure(48_000, 2);
+        let mixer = slot.take().unwrap();
+        let sink = rodio::Player::connect_new(&mixer);
+        let mut player = Player::new(crate::backend::Waker::default());
+        player.take_decoded(
+            "clip".to_owned(),
+            DecodedClip {
+                samples: [0.5, -0.25].repeat(4800),
+                channels: NonZero::new(2).unwrap(),
+            },
+            0.4,
+        );
+        player.output = Some((
+            Output {
+                mixer,
+                generation: 0,
+                current: Arc::new(AtomicU64::new(0)),
+                _wake: None,
+            },
+            sink,
+        ));
+        player.restart(0.4).unwrap();
+        let mut out = [0.0; 64];
+        mix.render(&mut out);
+        assert!(out.chunks_exact(2).any(|pair| pair == [0.5, -0.25]));
+        assert!(
+            out.chunks_exact(2)
+                .all(|pair| pair == [0.0, 0.0] || pair == [0.5, -0.25])
+        );
+    }
+
+    #[test]
     fn a_clip_that_ends_lets_go_of_its_samples_and_keeps_its_length() {
         use crate::audio::{Loaded, Player, State};
 
@@ -495,6 +531,7 @@ mod tests {
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
             message: "clip".to_owned(),
+            channels: crate::audio::mono(),
             samples: Arc::clone(&samples),
             buffer: Arc::clone(&double),
             factor: 2.0,
@@ -548,6 +585,7 @@ mod tests {
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
             message: "clip".to_owned(),
+            channels: crate::audio::mono(),
             buffer: Arc::clone(&samples),
             samples,
             factor: 2.0,
