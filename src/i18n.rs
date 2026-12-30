@@ -25,6 +25,8 @@ pub enum Locale {
     German,
     #[serde(rename = "es")]
     Spanish,
+    #[serde(rename = "ca")]
+    Catalan,
     #[serde(rename = "it")]
     Italian,
     #[serde(rename = "fr")]
@@ -59,12 +61,13 @@ pub enum Locale {
 
 impl Locale {
     /// Every locale shown in the language picker, in a stable order.
-    pub const ALL: [Locale; 20] = [
+    pub const ALL: [Locale; 21] = [
         Self::English,
         Self::PortugueseBrazil,
         Self::PortuguesePortugal,
         Self::German,
         Self::Spanish,
+        Self::Catalan,
         Self::Italian,
         Self::French,
         Self::Russian,
@@ -96,6 +99,7 @@ impl Locale {
             Self::PortuguesePortugal => "Português (Portugal)",
             Self::German => "Deutsch",
             Self::Spanish => "Español",
+            Self::Catalan => "Català",
             Self::Italian => "Italiano",
             Self::French => "Français",
             Self::Russian => "Русский",
@@ -137,6 +141,7 @@ impl Locale {
             },
             "de" => Self::German,
             "es" => Self::Spanish,
+            "ca" => Self::Catalan,
             "it" => Self::Italian,
             "fr" => Self::French,
             "ru" => Self::Russian,
@@ -176,6 +181,7 @@ impl fastframe_i18n::Locale for Locale {
             Self::PortuguesePortugal => Some(&pt_pt::Translator),
             Self::German => Some(&de::Translator),
             Self::Spanish => Some(&es::Translator),
+            Self::Catalan => Some(&ca::Translator),
             Self::French => Some(&fr::Translator),
             Self::Italian => Some(&it::Translator),
             Self::Russian => Some(&ru::Translator),
@@ -815,6 +821,30 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn catalan_is_detected_and_translated() {
+        for identifier in ["ca", "ca-ES", "ca_ES.UTF-8", "ca-AD", "ca-ES-valencia"] {
+            assert_eq!(Locale::from_system(identifier), Some(Locale::Catalan));
+        }
+        assert!(Locale::ALL.contains(&Locale::Catalan));
+        assert_eq!(Locale::Catalan.label(), "Català");
+        assert_eq!(serde_json::to_string(&Locale::Catalan).unwrap(), "\"ca\"");
+        assert_eq!(
+            serde_json::from_str::<Locale>("\"ca\"").unwrap(),
+            Locale::Catalan
+        );
+        assert_eq!(gettext(Locale::Catalan, "Settings"), "Configuració");
+        assert_eq!(pgettext(Locale::Catalan, "mention", "all"), "tothom");
+        assert_eq!(
+            ngettext(Locale::Catalan, "{} member", "{} members", 1),
+            "{} membre"
+        );
+        assert_eq!(
+            ngettext(Locale::Catalan, "{} member", "{} members", 2),
+            "{} membres"
+        );
     }
 
     #[test]

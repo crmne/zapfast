@@ -172,8 +172,8 @@ name or description, in the interface language or in English.
   colour until the picture loads, and keeps it if the file cannot be read.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.
 - **Language**: the interface language, or **Auto** to follow the system.
-  Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
-  Russian, Ukrainian, Simplified Chinese, Traditional Chinese, Turkish,
+  Brazilian Portuguese, European Portuguese, German, Spanish, Catalan, Italian,
+  French, Russian, Ukrainian, Simplified Chinese, Traditional Chinese, Turkish,
   Indonesian, Javanese, Sundanese, Dutch, Polish, Czech, Arabic, and Hebrew are
   available; otherwise English. Auto picks Brazilian Portuguese for a Brazilian
   system and European Portuguese for any other Portuguese one.
