@@ -76,7 +76,7 @@ mod write_batching;
 
 use super::{
     Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite, Refusal,
-    SendTurn, Unsent, Waker, read_sync::ReadSync,
+    ReplyRefusal, SendTurn, Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -1567,6 +1567,7 @@ pub async fn run(
         late_older: VecDeque::new(),
         older_ids_match: false,
         interactive_sending: HashMap::new(),
+        replies_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
         send_turns: HashMap::new(),
         sticker_turns: HashMap::new(),
@@ -2121,6 +2122,9 @@ struct Worker {
     poll_history: poll_history::Requests,
     poll_sending: HashSet<(ChatId, String)>,
     interactive_sending: HashMap<(ChatId, String), String>,
+    /// Notification replies on their way, by message id. Unlinking keeps
+    /// them, so one that then fails still gives its text back.
+    replies_sending: HashMap<String, crate::notify::Reply>,
     /// Everything WhatsApp has not acknowledged yet, by id: our sent messages,
     /// whose first ack's server time replaces their local stamp, and direct
     /// disappearing-timer changes, which are written only once accepted.
@@ -5934,6 +5938,7 @@ impl Worker {
         self.awaiting_ack.clear();
         self.early_acks.clear();
         self.account_session = self.account_session.wrapping_add(1);
+        self.emit(Event::AccountSession(self.account_session));
         self.group_pictures_sent.clear();
         self.me_pn = None;
         self.me_lid = None;
@@ -8943,6 +8948,7 @@ impl Worker {
                 mentions,
                 preview,
             } => self.send_text(chat, text, quoting, mentions, preview),
+            Command::ReplyNotification(reply) => self.reply_notification(reply),
             Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
             Command::SendContact {
                 chat,
@@ -11020,7 +11026,21 @@ impl Worker {
                 self.emit_message(&chat, &id);
                 self.emit_chat(&chat);
                 self.advance_serial_forward(&id);
+                let reply = self.replies_sending.remove(&id);
                 if let Some(error) = error {
+                    if let Some(reply) = reply {
+                        // Its text is in the chat, unless the message could
+                        // not be filed or its account's chats are gone.
+                        let reason = if reply.session == self.account_session {
+                            ReplyRefusal::Offline
+                        } else {
+                            ReplyRefusal::Unlinked
+                        };
+                        self.emit(match self.archive.message(&chat, &id) {
+                            Ok(Some(_)) => Event::ReplyFailed { chat, message: id },
+                            _ => Event::ReplyRefused { reply, reason },
+                        });
+                    }
                     self.emit(Event::Error(
                         crate::i18n::gettext(self.locale, "Message not sent: {error}")
                             .replace("{error}", &failure_text(self.locale, &error)),
@@ -11742,6 +11762,34 @@ impl Worker {
             unsent,
             reason,
         });
+    }
+
+    /// Sends a reply typed in a notification to the chat it announced. The
+    /// notification may be old, so everything it depended on is checked again
+    /// here; the app has checked its own lock.
+    fn reply_notification(&mut self, mut reply: crate::notify::Reply) {
+        // It may still name the chat by a privacy id mapped since.
+        reply.target.chat = self.canonical_str(&reply.target.chat);
+        let chat = reply.target.chat.clone();
+        let sent = if reply.session != self.account_session {
+            Err(ReplyRefusal::Unlinked)
+        } else if self.blocklist.contains(&chat) {
+            Err(ReplyRefusal::Blocked)
+        } else if !self.destination_writable(&chat) {
+            Err(ReplyRefusal::ReadOnly)
+        } else if matches!(self.archive.chat(&chat), Ok(Some(chat)) if chat.locked) {
+            Err(ReplyRefusal::ChatLocked)
+        } else {
+            // Without a quote, only the connection can be missing.
+            self.try_send_text(chat, reply.text.clone(), None, Vec::new(), None)
+                .map_err(|_| ReplyRefusal::Offline)
+        };
+        match sent {
+            Ok(id) => {
+                self.replies_sending.insert(id, reply);
+            }
+            Err(reason) => self.emit(Event::ReplyRefused { reply, reason }),
+        }
     }
 
     /// Dispatches composed text with its explicit quote target and restores it on refusal.
@@ -26330,6 +26378,7 @@ mod receipt_tests {
             late_older: VecDeque::new(),
             older_ids_match: false,
             interactive_sending: HashMap::new(),
+            replies_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
             send_turns: HashMap::new(),
             sticker_turns: HashMap::new(),
@@ -32079,6 +32128,151 @@ mod receipt_tests {
             worker.archive.messages(PEER, None, 100).unwrap().len(),
             before
         );
+    }
+
+    fn typed_reply(chat: &str, session: u64) -> crate::notify::Reply {
+        crate::notify::Reply {
+            target: crate::notify::NotificationTarget {
+                account: crate::model::AccountId::first(),
+                chat: chat.into(),
+                message: Some("announced".into()),
+            },
+            session,
+            text: "On my way".into(),
+        }
+    }
+
+    /// Everything the notification depended on is checked again, and the text
+    /// always comes back, never to the composer.
+    #[tokio::test]
+    async fn a_notification_reply_is_checked_again_and_its_text_comes_back() {
+        for reason in [
+            ReplyRefusal::Unlinked,
+            ReplyRefusal::Blocked,
+            ReplyRefusal::ReadOnly,
+            ReplyRefusal::ChatLocked,
+            ReplyRefusal::Offline,
+        ] {
+            let (mut worker, events, _commands, _wa) = worker();
+            worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+            match reason {
+                ReplyRefusal::Unlinked => worker.account_session = 1,
+                ReplyRefusal::Blocked => worker.blocklist.ids = Some([PEER.into()].into()),
+                ReplyRefusal::ReadOnly => worker.archive.set_left(PEER, true).unwrap(),
+                ReplyRefusal::ChatLocked => worker.archive.set_locked(PEER, true).unwrap(),
+                // The worker has no client.
+                ReplyRefusal::Offline | ReplyRefusal::AppLocked => {}
+            }
+            let reply = typed_reply(PEER, 0);
+            worker
+                .handle_command(Command::ReplyNotification(reply.clone()))
+                .await;
+            let events: Vec<_> = events.try_iter().collect();
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [Event::ReplyRefused { reply: back, reason: said }]
+                        if *back == reply && *said == reason
+                ),
+                "{reason:?}: {events:?}"
+            );
+            assert!(worker.archive.messages(PEER, None, 100).unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_notification_reply_follows_its_chat_to_the_phone_number() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        worker.learn_lid(
+            PEER_LID.split_once('@').unwrap().0,
+            PEER.split_once('@').unwrap().0,
+        );
+        // Only the chat it moved to is locked: the checks see that one.
+        worker.archive.set_locked(PEER, true).unwrap();
+        let _ = events.try_iter().count();
+        worker
+            .handle_command(Command::ReplyNotification(typed_reply(PEER_LID, 0)))
+            .await;
+        assert!(matches!(
+            events.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::ReplyRefused { reply, reason: ReplyRefusal::ChatLocked }]
+                if *reply == typed_reply(PEER, 0)
+        ));
+    }
+
+    /// A reply that fails on its way is in the chat as a message that was not
+    /// sent. Where there is no such message, its text comes back.
+    #[tokio::test]
+    async fn a_notification_reply_that_fails_on_its_way_is_never_lost() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        worker.store_message(
+            Message {
+                status: Delivery::Pending,
+                ..own_message("filed", 1)
+            },
+            None,
+            None,
+        );
+        for id in ["filed", "missing", "fine"] {
+            worker
+                .replies_sending
+                .insert(id.into(), typed_reply(PEER, 0));
+        }
+        let mut finish = async |id: &str, error: Option<&str>| {
+            let _ = events.try_iter().count();
+            worker
+                .handle_command(Command::Sent {
+                    chat: PEER.into(),
+                    id: id.into(),
+                    error: error.map(Into::into),
+                })
+                .await;
+            events
+                .try_iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        Event::ReplyFailed { .. } | Event::ReplyRefused { .. }
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(
+            finish("filed", Some("no route")).await.as_slice(),
+            [Event::ReplyFailed { chat, message }] if chat == PEER && message == "filed"
+        ));
+        assert!(
+            finish("filed", Some("no route")).await.is_empty(),
+            "it is said once"
+        );
+        assert!(matches!(
+            finish("missing", Some("no route")).await.as_slice(),
+            [Event::ReplyRefused { reply, reason: ReplyRefusal::Offline }]
+                if *reply == typed_reply(PEER, 0)
+        ));
+        assert!(finish("fine", None).await.is_empty());
+        assert!(worker.replies_sending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unlinking_starts_a_new_session_for_notification_replies() {
+        let (mut worker, events, _commands, _wa) = worker();
+        worker.on_logged_out().await;
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::AccountSession(1)))
+        );
+        worker
+            .handle_command(Command::ReplyNotification(typed_reply(PEER, 0)))
+            .await;
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::ReplyRefused { reason: ReplyRefusal::Unlinked, reply }
+                if reply.text == "On my way"
+        )));
     }
 
     #[tokio::test]

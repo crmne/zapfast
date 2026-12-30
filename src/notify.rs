@@ -76,6 +76,44 @@ impl From<NotificationTarget> for Click {
     }
 }
 
+/// A reply typed in a notification, for the account and chat it announced.
+/// It is never logged: `Debug` leaves it out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub target: NotificationTarget,
+    /// The account's session when the notification was shown.
+    pub session: u64,
+    pub text: String,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reply(..)")
+    }
+}
+
+/// The reply field a notification asks the desktop for.
+pub struct ReplyOffer {
+    pub session: u64,
+    /// The button that opens the field.
+    pub label: String,
+    /// Where replies wait for the interface thread.
+    pub replies: Arc<Mutex<Vec<Reply>>>,
+}
+
+impl ReplyOffer {
+    fn queue(&self, target: NotificationTarget, text: String) {
+        self.replies
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Reply {
+                target,
+                session: self.session,
+                text,
+            });
+    }
+}
+
 /// Hands `token` to the next window eframe creates, which activates itself
 /// with it on Linux (Wayland and X11), ending the desktop's busy cursor.
 ///
@@ -155,7 +193,8 @@ enum Stop {
     /// The chat was read: take the notification off the desktop.
     Close,
     /// Newer notifications took its place: leave it on the desktop, but stop
-    /// waiting, so a click on it no longer opens the chat.
+    /// waiting, so a click on it no longer opens the chat, and take its reply
+    /// field away.
     Release,
 }
 
@@ -192,6 +231,7 @@ pub struct Shown {
     pub body: String,
     pub picture: Option<PathBuf>,
     pub sound: NotificationSound,
+    pub can_reply: bool,
 }
 
 impl Notifications {
@@ -363,6 +403,7 @@ impl Notifications {
         sound: NotificationSound,
         target: NotificationTarget,
         opened: Arc<Mutex<Vec<Click>>>,
+        reply: Option<ReplyOffer>,
         wake: impl Fn() + Send + 'static,
         waits: bool,
     ) {
@@ -383,6 +424,7 @@ impl Notifications {
                 body,
                 picture,
                 sound,
+                can_reply: reply.is_some(),
             });
             return;
         }
@@ -408,6 +450,7 @@ impl Notifications {
                     &sound,
                     target,
                     opened,
+                    reply,
                     wake,
                     cancelled,
                     failed,
@@ -569,6 +612,7 @@ fn deliver(
     sound: &NotificationSound,
     target: NotificationTarget,
     opened: Arc<Mutex<Vec<Click>>>,
+    reply: Option<ReplyOffer>,
     wake: impl Fn() + Send + 'static,
     mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
     failed: impl FnOnce(),
@@ -623,6 +667,9 @@ fn deliver(
         } else { false };
         let mut notification = Notification::new(title).body(body).category("im.received").sound(native_sound(sound)).action("default", crate::i18n::gettext(locale, "Open").as_ref());
         if let Some(picture) = picture { notification = notification.image(picture); }
+        // Nobody would hear a reply to one that is not waited on.
+        let reply = reply.filter(|_| may_wait);
+        if let Some(reply) = &reply { notification = notification.reply(&reply.label); }
         let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
         let handle = match client.show_with(notification, move |event| { let _ = events.send(event); }) {
             Ok(handle) => handle,
@@ -633,6 +680,14 @@ fn deliver(
                 biased;
                 stop = &mut cancelled, if may_wait => {
                     if stop != Ok(Stop::Release) { handle.close(); }
+                    // Letting go of it takes its reply field off the desktop.
+                    drop(handle);
+                    if let Some(reply) = reply
+                        && let Some(text) = last_reply(&mut responses).await
+                    {
+                        reply.queue(target, text);
+                        wake();
+                    }
                     return;
                 }
                 response = responses.recv() => match response {
@@ -643,12 +698,38 @@ fn deliver(
                         wake();
                         return;
                     }
+                    Some(Event::Replied { text }) => {
+                        if let Some(reply) = reply {
+                            reply.queue(target, text);
+                            wake();
+                        }
+                        return;
+                    }
                     Some(Event::Failed(error)) => { log::debug!("native notification unavailable: {error}"); failed(); return; }
                     _ => return,
                 }
             }
         }
     });
+}
+
+/// A reply sent while its notification was being closed or released. The events
+/// end once the desktop has answered, which a stuck one may never do.
+async fn last_reply(
+    responses: &mut tokio::sync::mpsc::UnboundedReceiver<fastframe_notifications::Event>,
+) -> Option<String> {
+    let rest = async {
+        while let Some(event) = responses.recv().await {
+            if let fastframe_notifications::Event::Replied { text } = event {
+                return Some(text);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(Duration::from_secs(5), rest)
+        .await
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
@@ -971,10 +1052,53 @@ mod tests {
                 message: Some("test-message".into()),
             },
             Default::default(),
+            None,
             || {},
             false,
         );
         std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_reply_never_shows_its_text_or_chat() {
+        let reply = Reply {
+            target: NotificationTarget {
+                account: crate::model::AccountId::first(),
+                chat: "15550001111@s.whatsapp.net".into(),
+                message: Some("m1".into()),
+            },
+            session: 0,
+            text: "see you at eight".into(),
+        };
+        assert_eq!(format!("{reply:?}"), "Reply(..)");
+    }
+
+    /// A reply can cross with the close or the release that ends the wait.
+    #[test]
+    fn a_reply_that_crosses_with_the_end_of_the_wait_is_kept() {
+        use fastframe_notifications::Event;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
+            for event in [
+                Event::Shown,
+                Event::Replied {
+                    text: "on my way".into(),
+                },
+                Event::Closed,
+            ] {
+                events.send(event).unwrap();
+            }
+            assert_eq!(
+                last_reply(&mut responses).await.as_deref(),
+                Some("on my way")
+            );
+            drop(events);
+            assert_eq!(last_reply(&mut responses).await, None);
+        });
     }
 
     #[test]

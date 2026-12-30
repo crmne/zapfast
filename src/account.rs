@@ -30,6 +30,8 @@ pub struct Account {
     pub settings: AccountSettings,
     pub(crate) settings_dirty: bool,
     pub backend: Backend,
+    /// The worker's session, which a notification's reply must come from.
+    pub(crate) session: u64,
     pub link: LinkStatus,
     /// Its number was unlinked and its chats are gone, until one is linked
     /// again. A link that cannot start meanwhile does not change that.
@@ -269,6 +271,7 @@ impl Account {
             settings,
             settings_dirty: false,
             backend,
+            session: 0,
             link: LinkStatus::Starting,
             emptied: false,
             chats_kept: false,

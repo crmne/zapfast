@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::account::Account;
 use crate::audio::{Player, Recorder};
-use crate::backend::{Backend, Command, Event, LinkStatus, Refusal, Unsent, Waker};
+use crate::backend::{Backend, Command, Event, LinkStatus, Refusal, ReplyRefusal, Unsent, Waker};
 use crate::i18n::Locale;
 use crate::image_preview::PreviewState;
 use crate::model::{
@@ -1252,6 +1252,8 @@ pub struct App {
     control_commands: Option<std::sync::Arc<std::sync::Mutex<Vec<ControlCommand>>>>,
     /// Chats and messages from clicked notifications, with their tokens.
     notification_opens: std::sync::Arc<std::sync::Mutex<Vec<crate::notify::Click>>>,
+    /// Replies typed in notifications, waiting to be sent.
+    notification_replies: std::sync::Arc<std::sync::Mutex<Vec<crate::notify::Reply>>>,
     /// The activation token of the latest clicked notification, kept for the
     /// window made to answer it (`take_window_activation`). A `Cell`, since
     /// the shell lends the app out only by reference before that window.
@@ -2271,6 +2273,7 @@ impl App {
             reopen: false,
             control_commands: None,
             notification_opens: Default::default(),
+            notification_replies: Default::default(),
             window_activation: Default::default(),
             notifications: Default::default(),
             pending_notifications: Vec::new(),
@@ -2745,6 +2748,12 @@ impl App {
         let removed = self.accounts[index].id.clone();
         self.forget_call_of(&removed);
         self.clear_account_notifications(&removed);
+        self.toasts.retain(|toast| {
+            toast
+                .reply
+                .as_ref()
+                .is_none_or(|unsent| unsent.reply.target.account != removed)
+        });
         let dirs = self.accounts[index].dirs.clone();
         // The key outlives the archive only by mistake: forget it once the
         // archive is gone, never before.
@@ -3137,6 +3146,148 @@ impl App {
         }
     }
 
+    /// Sends the replies typed in notifications, each from the account and to
+    /// the chat it was shown for. What is on screen stays as it is.
+    fn handle_notification_replies(&mut self) {
+        let replies = std::mem::take(
+            &mut *self
+                .notification_replies
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        for mut reply in replies {
+            reply.text = reply.text.trim().to_owned();
+            if !reply.text.is_empty() {
+                self.send_notification_reply(reply);
+            }
+        }
+    }
+
+    /// The worker checks the rest: only the window knows of the app lock.
+    fn send_notification_reply(&mut self, reply: crate::notify::Reply) {
+        if self.app_lock.is_locked() {
+            self.reply_refused(reply, ReplyRefusal::AppLocked);
+            return;
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == reply.target.account)
+        else {
+            self.reply_refused(reply, ReplyRefusal::Unlinked);
+            return;
+        };
+        if let Err(reply) = account.backend.send_reply(reply) {
+            self.reply_refused(reply, ReplyRefusal::Offline);
+        }
+    }
+
+    fn reply_refused(&mut self, reply: crate::notify::Reply, reason: ReplyRefusal) {
+        let target = reply.target.clone();
+        self.keep_unsent_reply(reply, reason);
+        self.notify_unsent_reply(target);
+    }
+
+    /// Keeps a reply that did not go out, apart from its chat's draft, in an
+    /// error that stays until the person sends it again or discards it.
+    pub(crate) fn keep_unsent_reply(&mut self, reply: crate::notify::Reply, reason: ReplyRefusal) {
+        let message = match reason {
+            ReplyRefusal::AppLocked => {
+                crate::i18n::gettext(self.locale, "Not sent: ZapFast was locked.")
+            }
+            ReplyRefusal::ChatLocked => {
+                crate::i18n::gettext(self.locale, "Not sent: this chat is locked.")
+            }
+            ReplyRefusal::Blocked => {
+                crate::i18n::gettext(self.locale, "Unblock this contact to send messages.")
+            }
+            ReplyRefusal::ReadOnly => crate::i18n::gettext(
+                self.locale,
+                "Not sent: this chat can’t take messages right now.",
+            ),
+            ReplyRefusal::Offline => crate::i18n::gettext(
+                self.locale,
+                "Not sent: ZapFast is not connected to WhatsApp.",
+            ),
+            ReplyRefusal::Unlinked => crate::i18n::gettext(
+                self.locale,
+                "Not sent: this number was unlinked. You can still copy your reply.",
+            ),
+        }
+        .into_owned();
+        // The chat is named by its own account's contacts.
+        let active = self.active;
+        if let Some(owner) = self
+            .accounts
+            .iter()
+            .position(|account| account.id == reply.target.account)
+        {
+            self.active = owner;
+        }
+        let line = self.chat(&reply.target.chat).map(|chat| {
+            const SHOWN: usize = 120;
+            let mut text: String = reply.text.chars().take(SHOWN).collect();
+            if text.len() < reply.text.len() {
+                text.push('…');
+            }
+            crate::a11y::fill(
+                &crate::i18n::gettext(self.locale, "{sender}: {summary}"),
+                &[
+                    ("sender", &self.chat_title(chat)),
+                    ("summary", &text.replace(['\r', '\n'], " ")),
+                ],
+            )
+        });
+        self.active = active;
+        self.push_error_toast(message, Some(crate::model::UnsentReply { reply, line }));
+    }
+
+    /// Says on the desktop that a reply did not go out, since the person who
+    /// typed it there may have no window open. It names neither the chat nor
+    /// the text, and brings nothing up by itself.
+    fn notify_unsent_reply(&mut self, target: crate::notify::NotificationTarget) {
+        if self.window_focused {
+            return;
+        }
+        let waker = self.waker.clone();
+        self.notifications.show(
+            self.locale,
+            "ZapFast".to_owned(),
+            crate::i18n::gettext(self.locale, "Reply not sent. Click to open ZapFast.")
+                .into_owned(),
+            None,
+            NotificationSound::None,
+            target,
+            std::sync::Arc::clone(&self.notification_opens),
+            None,
+            move || waker.wake(),
+            false,
+        );
+    }
+
+    /// What a toast says. A refused reply's names its chat, unless the chat is
+    /// locked or gone by now.
+    pub(crate) fn toast_text(&self, toast: &Toast) -> String {
+        let Some(unsent) = &toast.reply else {
+            return toast.message.clone();
+        };
+        let target = &unsent.reply.target;
+        let chat = self
+            .accounts
+            .iter()
+            .find(|account| account.id == target.account)
+            .and_then(|account| account.chats.iter().find(|chat| chat.id == target.chat));
+        match (chat, &unsent.line) {
+            (Some(chat), _) if chat.locked => format!(
+                "{}\n{}",
+                crate::i18n::gettext(self.locale, "Locked chat"),
+                toast.message
+            ),
+            (Some(_), Some(line)) => format!("{line}\n{}", toast.message),
+            _ => toast.message.clone(),
+        }
+    }
+
     /// The activation token for the window about to be made, once: the
     /// token of the notification click that asked for it, if any.
     pub fn take_window_activation(&self) -> Option<crate::notify::ActivationToken> {
@@ -3400,6 +3551,14 @@ impl App {
             return;
         }
         let (name, is_group) = (self.chat_title(chat), chat.is_group());
+        let reply =
+            (!chat.locked && chat.can_send() && !self.blocklist.contains(chat_id)).then(|| {
+                crate::notify::ReplyOffer {
+                    session: self.account().session,
+                    label: crate::i18n::gettext(self.locale, "Reply").into_owned(),
+                    replies: std::sync::Arc::clone(&self.notification_replies),
+                }
+            });
         let chat_sound = chat.notification_sound.clone();
         let sender = self.display_name_or(&message.sender, message.sender_name.as_deref());
         // With several numbers linked, say which one was written to.
@@ -3436,6 +3595,7 @@ impl App {
                 message: Some(message.id.clone()),
             },
             std::sync::Arc::clone(&self.notification_opens),
+            reply,
             move || waker.wake(),
             waits,
         );
@@ -3473,6 +3633,7 @@ impl App {
                 message: Some(message.to_owned()),
             },
             std::sync::Arc::clone(&self.notification_opens),
+            None,
             move || waker.wake(),
             waits,
         );
@@ -6586,6 +6747,16 @@ impl App {
                 unsent,
                 reason,
             } => self.send_refused(chat, quoting, unsent, reason),
+            Event::AccountSession(session) => self.session = session,
+            Event::ReplyRefused { reply, reason } => self.reply_refused(reply, reason),
+            Event::ReplyFailed { chat, message } => {
+                let account = self.account().id.clone();
+                self.notify_unsent_reply(crate::notify::NotificationTarget {
+                    account,
+                    chat,
+                    message: Some(message),
+                });
+            }
             Event::EditRefused { chat, id, text } => self.edit_refused(chat, id, text),
             Event::ChatsKept(kept) => {
                 self.chats_kept = kept;
@@ -10524,6 +10695,16 @@ impl App {
                     self.toasts.remove(index);
                 }
             }
+            Action::RetryReply(index) => {
+                if self
+                    .toasts
+                    .get(index)
+                    .is_some_and(|toast| toast.reply.is_some())
+                    && let Some(unsent) = self.toasts.remove(index).reply
+                {
+                    self.send_notification_reply(unsent.reply);
+                }
+            }
             Action::Reply(id) => {
                 // Replying while editing starts a new message: the edited
                 // text must not go out as the reply.
@@ -13089,6 +13270,7 @@ impl App {
             message,
             kind: ToastKind::Info,
             created: Instant::now(),
+            reply: None,
         });
         while self
             .toasts
@@ -13164,32 +13346,30 @@ impl App {
     }
 
     pub fn toast_error(&mut self, message: impl Into<String>) {
-        let message = message.into();
+        self.push_error_toast(message.into(), None);
+    }
+
+    fn push_error_toast(&mut self, message: String, reply: Option<crate::model::UnsentReply>) {
         let said = self.toast_said(&message);
         self.announcer.say(crate::announcer::Category::Error, said);
         log::warn!("an operation failed; details are shown in the window");
         // Errors stay until dismissed: a repeat moves to the end instead of
-        // stacking, and only the newest few are kept.
-        self.toasts
-            .retain(|toast| toast.kind != ToastKind::Error || toast.message != message);
-        while self
-            .toasts
-            .iter()
-            .filter(|toast| toast.kind == ToastKind::Error)
-            .count()
-            >= MAX_ERROR_TOASTS
-        {
-            let oldest = self
-                .toasts
-                .iter()
-                .position(|toast| toast.kind == ToastKind::Error)
-                .expect("counted above");
-            self.toasts.remove(oldest);
+        // stacking, and only the newest few are kept. One that holds a reply
+        // is the only copy of what was typed, so it never makes way.
+        if reply.is_none() {
+            let passing = |toast: &Toast| toast.kind == ToastKind::Error && toast.reply.is_none();
+            self.toasts
+                .retain(|toast| !passing(toast) || toast.message != message);
+            while self.toasts.iter().filter(|toast| passing(toast)).count() >= MAX_ERROR_TOASTS {
+                let oldest = self.toasts.iter().position(passing).expect("counted above");
+                self.toasts.remove(oldest);
+            }
         }
         self.toasts.push(Toast {
             message,
             kind: ToastKind::Error,
             created: Instant::now(),
+            reply,
         });
     }
 
@@ -13364,6 +13544,8 @@ impl App {
         // Before this frame's pages: a reader who moved on ends the wait.
         self.end_pending_follow(ctx);
         self.handle_events();
+        // After the events, so a chat or account that just changed is known.
+        self.handle_notification_replies();
         self.forget_vanished_pictures(Instant::now());
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);
@@ -19079,6 +19261,180 @@ mod tests {
         app.accounts.push(second);
         app.active = 0;
         (app, commands)
+    }
+
+    /// A reply typed in a notification of the second account's chat, which
+    /// the first account has too.
+    fn typed_reply(app: &mut App, text: &str) -> crate::notify::Reply {
+        const CHAT: &str = "15550003333@s.whatsapp.net";
+        for account in &mut app.accounts {
+            account.chats = vec![Chat::new(CHAT.into(), "Ada".into())];
+            account.drafts.insert(CHAT.into(), "a draft".into());
+        }
+        crate::notify::Reply {
+            target: crate::notify::NotificationTarget {
+                account: app.accounts[1].id.clone(),
+                chat: CHAT.into(),
+                message: Some("m1".into()),
+            },
+            session: 0,
+            text: text.into(),
+        }
+    }
+
+    /// Everything a reply must leave as it was.
+    fn untouched(app: &App) {
+        assert_eq!(app.active, 0, "the account on screen stays");
+        assert_eq!(app.open_chat.as_deref(), Some("open@s.whatsapp.net"));
+        assert_eq!(app.composer, "being typed");
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ShowWindow)),
+            "no window comes up"
+        );
+        for account in &app.accounts {
+            assert_eq!(
+                account
+                    .drafts
+                    .values()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["a draft"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_notification_reply_goes_once_to_its_own_account_and_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let (first, mut others) = Backend::recording();
+        app.accounts[0].backend = first;
+        let reply = typed_reply(&mut app, "  On my way 🙂\n");
+        app.open_chat = Some("open@s.whatsapp.net".into());
+        app.composer = "being typed".into();
+        {
+            let mut replies = app.notification_replies.lock().unwrap();
+            replies.push(crate::notify::Reply {
+                text: " \n ".into(),
+                ..reply.clone()
+            });
+            replies.push(reply.clone());
+        }
+
+        app.handle_notification_replies();
+        app.handle_notification_replies();
+
+        let Ok(Command::ReplyNotification(sent)) = commands.try_recv() else {
+            panic!("the second account sends it");
+        };
+        assert_eq!(sent.target, reply.target);
+        assert_eq!(sent.text, "On my way 🙂");
+        assert!(
+            commands.try_recv().is_err(),
+            "once, and the empty one never"
+        );
+        assert!(
+            others.try_recv().is_err(),
+            "the other account sends nothing"
+        );
+        assert!(app.toasts.is_empty());
+        untouched(&app);
+    }
+
+    #[test]
+    fn a_refused_reply_is_kept_until_it_is_sent_again_by_hand() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let reply = typed_reply(&mut app, "On my way");
+        app.open_chat = Some("open@s.whatsapp.net".into());
+        app.composer = "being typed".into();
+        app.window_focused = false;
+        app.active = 1;
+        app.apply_backend_event(
+            Event::ReplyRefused {
+                reply: reply.clone(),
+                reason: ReplyRefusal::Offline,
+            },
+            false,
+        );
+        app.active = 0;
+
+        untouched(&app);
+        assert_eq!(
+            app.toast_text(&app.toasts[0]),
+            "Ada: On my way\nNot sent: ZapFast is not connected to WhatsApp."
+        );
+        let told = app.notifications.shown.last().expect("the desktop is told");
+        assert_eq!(told.title, "ZapFast");
+        assert!(!told.body.contains("Ada") && !told.body.contains("On my way"));
+        assert!(!told.can_reply);
+
+        // Neither time nor other errors take it away or send it.
+        let ctx = egui::Context::default();
+        app.toasts[0].created = Instant::now() - Duration::from_secs(600);
+        app.toast_error("Not sent: ZapFast is not connected to WhatsApp.");
+        for error in 0..MAX_ERROR_TOASTS + 2 {
+            app.toast_error(format!("error {error}"));
+        }
+        app.background_frame(&ctx);
+        assert_eq!(app.toasts[0].reply.as_ref().unwrap().reply, reply);
+        assert!(!matches!(
+            commands.try_recv(),
+            Ok(Command::ReplyNotification(_))
+        ));
+
+        let errors = app.toasts.len();
+        app.apply(Action::RetryReply(0), &ctx);
+        assert_eq!(app.toasts.len(), errors - 1);
+        app.apply(Action::RetryReply(0), &ctx);
+        assert_eq!(app.toasts.len(), errors - 1, "another error is not a reply");
+        let sent = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| matches!(command, Command::ReplyNotification(sent) if *sent == reply))
+            .count();
+        assert_eq!(sent, 1);
+        untouched(&app);
+    }
+
+    #[test]
+    fn a_refused_reply_hides_a_chat_that_is_locked_meanwhile() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let reply = typed_reply(&mut app, "On my way");
+        app.keep_unsent_reply(reply, ReplyRefusal::ChatLocked);
+        app.accounts[1].chats[0].locked = true;
+        assert_eq!(
+            app.toast_text(&app.toasts[0]),
+            "Locked chat\nNot sent: this chat is locked."
+        );
+    }
+
+    /// The text outlives the number it was for, but not a removed account.
+    #[test]
+    fn a_reply_to_an_unlinked_number_is_kept_until_its_account_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let reply = typed_reply(&mut app, "On my way");
+        app.active = 1;
+        app.apply_backend_event(Event::AccountSession(1), false);
+        app.handle_link(LinkStatus::LoggedOut, false);
+        app.apply_backend_event(
+            Event::ReplyRefused {
+                reply: reply.clone(),
+                reason: ReplyRefusal::Unlinked,
+            },
+            false,
+        );
+        app.active = 0;
+        assert_eq!(app.accounts[1].session, 1);
+        let kept = app.toasts.iter().find(|toast| toast.reply.is_some());
+        let kept = kept.expect("the reply is kept");
+        assert_eq!(kept.reply.as_ref().unwrap().reply, reply);
+        assert!(!app.toast_text(kept).contains("Ada"));
+
+        app.finish_removed(1);
+        assert!(app.toasts.iter().all(|toast| toast.reply.is_none()));
     }
 
     /// Each account shows the theme chosen while it was on screen, and an
@@ -36303,6 +36659,73 @@ mod app_lock_tests {
         assert_eq!(app.open_chat, None, "not while locked");
         try_password(&mut app, &ctx, PASSWORD);
         assert_eq!(app.open_chat.as_deref(), Some(CHAT), "opened once unlocked");
+    }
+
+    #[test]
+    fn a_reply_is_offered_only_where_it_can_be_sent() {
+        let offered = |change: fn(&mut App)| {
+            let mut app = unlocked_app();
+            let message = incoming(&mut app);
+            change(&mut app);
+            app.maybe_notify(CHAT, &message);
+            app.notifications.shown.last().map(|shown| shown.can_reply)
+        };
+        assert_eq!(offered(|_| {}), Some(true));
+        assert_eq!(
+            offered(|app| app.settings.notification_content = false),
+            Some(false)
+        );
+        assert_eq!(offered(|app| app.lock_app()), Some(false));
+        assert_eq!(offered(|app| app.chats[0].read_only = true), Some(false));
+        assert_eq!(offered(|app| app.chats[0].left = true), Some(false));
+        assert_eq!(
+            offered(|app| app.blocklist.ids = Some([CHAT.to_owned()].into())),
+            Some(false)
+        );
+        assert_eq!(offered(|app| app.chats[0].locked = true), None);
+    }
+
+    #[test]
+    fn a_reply_while_locked_waits_in_the_window_for_the_person() {
+        let ctx = egui::Context::default();
+        let mut app = unlocked_app();
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        let _ = incoming(&mut app);
+        app.lock_app();
+        app.notification_replies
+            .lock()
+            .unwrap()
+            .push(crate::notify::Reply {
+                target: crate::notify::NotificationTarget {
+                    account: crate::model::AccountId::first(),
+                    chat: CHAT.into(),
+                    message: Some("m1".into()),
+                },
+                session: 0,
+                text: "nearly there".into(),
+            });
+        app.background_frame(&ctx);
+        let told = app.notifications.shown.last().expect("the desktop is told");
+        assert_eq!(told.title, "ZapFast");
+        assert!(!told.body.contains("nearly") && !told.body.contains("Ada"));
+        assert!(!told.can_reply);
+
+        try_password(&mut app, &ctx, PASSWORD);
+        app.background_frame(&ctx);
+        let replies = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, Command::ReplyNotification(_)))
+                .count()
+        };
+        assert_eq!(replies(&mut commands), 0, "unlocking does not send it");
+        let kept = app
+            .toasts
+            .iter()
+            .position(|toast| toast.reply.is_some())
+            .expect("kept");
+        app.apply(Action::RetryReply(kept), &ctx);
+        assert_eq!(replies(&mut commands), 1);
     }
 
     fn attention_requested(ctx: &egui::Context) -> bool {

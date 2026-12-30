@@ -3842,6 +3842,18 @@ pub struct Toast {
     pub message: String,
     pub kind: ToastKind,
     pub created: Instant,
+    /// The notification reply an error is about.
+    pub reply: Option<UnsentReply>,
+}
+
+/// A reply typed in a notification that did not go out, kept with its error
+/// until the person sends it again or discards it.
+#[derive(Clone, Debug)]
+pub struct UnsentReply {
+    pub reply: crate::notify::Reply,
+    /// The chat's name and how the text begins, to tell replies apart. `None`
+    /// for a chat that is not here any more.
+    pub line: Option<String>,
 }
 
 /// A scroll request for the open chat's message list, from the keyboard.
@@ -4264,6 +4276,8 @@ pub enum Action {
     CopyFile(PathBuf),
     /// Closes the toast at this index. Only errors wait to be dismissed.
     DismissToast(usize),
+    /// Sends the refused notification reply of the toast at this index again.
+    RetryReply(usize),
     /// Starts a reply to a message in the open chat.
     Reply(String),
     /// Opens the group sender's direct chat with this message quoted.
