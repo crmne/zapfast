@@ -233,6 +233,34 @@ impl Failure {
     }
 }
 
+/// Why saving our member tag could not be confirmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberTagFailure {
+    Invalid,
+    Unavailable,
+    Offline,
+    Rejected,
+    Unconfirmed,
+}
+
+impl MemberTagFailure {
+    pub fn message(self, locale: Locale) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Invalid => gettext(
+                locale,
+                "Use up to 30 characters for a member tag, without links or checkmarks.",
+            ),
+            Self::Unavailable => gettext(locale, "Member tags are unavailable in this group."),
+            Self::Offline => gettext(locale, "Connect to WhatsApp to change your member tag."),
+            Self::Rejected => gettext(locale, "WhatsApp rejected the member tag change."),
+            Self::Unconfirmed => gettext(
+                locale,
+                "Could not confirm the member tag change with WhatsApp.",
+            ),
+        }
+    }
+}
+
 /// Why WhatsApp would not add one person, from its per-person error code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {

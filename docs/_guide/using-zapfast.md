@@ -1168,6 +1168,14 @@ opens a page with every member and a search by name or number. Click a
 member to see their details; from there, the back arrow or Escape returns to
 that page with your search still in it.
 
+Members who have set a WhatsApp member tag have it beside their name in group
+messages and in the group's member list. Tags describe your role in that group,
+so the same person can show a different tag in another group. If WhatsApp
+enables tags for the group, choose **Add member tag** or **Edit member tag**
+above the member list in **Group Info**, enter a tag, and choose **Save**.
+Choose **Remove tag** in the same editor to clear it. Current and future members of the group can see
+your tag.
+
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
 

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use crate::group_admin::MemberTagFailure;
 use crate::model::{
     Chat, ChatActivity, ChatId, Contact, Content, Gif, GifError, GifPage, Message, PollDraft,
     StatusUpdate, StickerPack, StorageStats,
@@ -864,6 +865,18 @@ pub enum Command {
         chat: ChatId,
         description: String,
     },
+    /// Sets our own member tag, or clears it when empty.
+    SaveMemberTag {
+        chat: ChatId,
+        tag: String,
+    },
+    /// Internal: a member tag was sent and is waiting to be acknowledged.
+    MemberTagSent {
+        chat: ChatId,
+        tag: String,
+        request: Arc<()>,
+        result: Result<String, MemberTagFailure>,
+    },
     /// Asks for a picture and makes it the group's photo.
     PickGroupPicture(ChatId),
     /// Sets the group's photo to a JPEG, or removes it with `None`.
@@ -1346,8 +1359,8 @@ pub enum Command {
         turn: SendTurn,
         error: String,
     },
-    /// Phone numbers a group's metadata named, as (privacy id, number).
-    LearnNumbers(Vec<(String, String)>),
+    /// (Privacy id, reported number, number known when the fetch began).
+    LearnNumbers(Vec<(String, String, Option<String>)>),
     /// Internal send audience. The sender waits for it to be archived.
     GroupRecipients {
         chat: ChatId,
@@ -2018,6 +2031,10 @@ pub enum Event {
         chat: ChatId,
         saving: bool,
     },
+    MemberTagSaved {
+        chat: ChatId,
+        result: Result<(), MemberTagFailure>,
+    },
     /// A disappearing-timer change went to WhatsApp (`saving`), or WhatsApp
     /// answered it, for a direct chat or a group. The chat keeps its current
     /// timer until the answer.
@@ -2077,6 +2094,8 @@ pub struct CreatedGroup {
     /// The group's canonical chat id.
     pub chat: ChatId,
     pub subject: String,
+    /// Mappings from confirmed metadata, guarded as in `Command::LearnNumbers`.
+    pub numbers: Vec<(String, String, Option<String>)>,
     /// The members under canonical chat ids, ourselves included.
     pub participants: Vec<String>,
     /// Whether we are an admin, as the creator is.
