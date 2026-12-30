@@ -14599,7 +14599,10 @@ mod tests {
             assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
                 crate::backend::Command::SetChatLabels { chat: target, labels } if target == &chat && labels == &expected
             )));
-            app.apply_backend_event(crate::backend::Event::ChatLabelsSettled(chat.clone()), true);
+            app.apply_backend_event(
+                crate::backend::Event::ChatLabelsSettled(chat.clone(), None),
+                true,
+            );
             assert_eq!(app.composer, "unfinished");
         }
     }
@@ -14645,13 +14648,51 @@ mod tests {
         // Both saves fail. The first reload must not clear the second request.
         for remaining in [1, 0] {
             app.apply_backend_event(Event::ChatUpdated(Box::new(stored.clone())), true);
-            app.apply_backend_event(Event::ChatLabelsSettled(chat.clone()), true);
+            app.apply_backend_event(Event::ChatLabelsSettled(chat.clone(), None), true);
             assert_eq!(app.pending_labels.get(&chat).map_or(0, |p| p.0), remaining);
+            if remaining == 1 {
+                assert_eq!(
+                    app.pending_labels[&chat].1,
+                    ["label-follow-up", "label-family"]
+                );
+            }
         }
         assert!(egui::Popup::is_any_open(&ctx));
         press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
         assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
             Command::SetChatLabels { labels, .. } if labels == &["label-work", "label-follow-up", "label-family"]
+        )));
+    }
+
+    #[test]
+    fn label_shortcut_keeps_a_committed_toggle_when_reload_fails() {
+        use crate::backend::{Command, Event};
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        labels_sample(&mut app);
+        let chat = app.open_chat.clone().unwrap();
+        render(&mut app, &ctx);
+        app.backend.record_demo_commands();
+        press_key(
+            &mut app,
+            &ctx,
+            Key::T,
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        );
+        release_key(&mut app, &ctx, Key::T);
+        press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+        release_key(&mut app, &ctx, Key::Space);
+        app.apply_backend_event(
+            Event::ChatLabelsSettled(chat.clone(), Some(vec!["label-follow-up".into()])),
+            true,
+        );
+        assert!(!app.pending_labels.contains_key(&chat));
+        press_key(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+        press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+        assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
+            Command::SetChatLabels { labels, .. } if labels == &["label-follow-up", "label-family"]
         )));
     }
 

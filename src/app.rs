@@ -5180,7 +5180,13 @@ impl App {
                 self.labels = labels;
                 self.prune_labels();
             }
-            Event::ChatLabelsSettled(chat) => {
+            Event::ChatLabelsSettled(chat, fallback) => {
+                if let Some(mut labels) = fallback {
+                    labels.retain(|id| self.labels.iter().any(|label| &label.id == id));
+                    if let Some(stored) = self.chat_mut(&chat) {
+                        stored.labels = labels;
+                    }
+                }
                 // The worker processes writes in order. Only the last reload
                 // can replace the menu's pending selection.
                 if let Some((count, _)) = self.pending_labels.get_mut(&chat) {

@@ -3241,6 +3241,11 @@ impl Worker {
     }
 
     fn emit_chat(&self, id: &str) {
+        self.try_emit_chat(id);
+    }
+
+    /// Only a read error needs a fallback. A deleted chat stays deleted.
+    fn try_emit_chat(&self, id: &str) -> bool {
         match self.archive.chat(id) {
             Ok(Some(mut chat)) => {
                 if chat.locked {
@@ -3249,8 +3254,13 @@ impl Worker {
                 self.polish_chat(&mut chat);
                 self.emit(Event::ChatUpdated(Box::new(chat)));
             }
-            _ => self.cancel_chat_export_for(id),
+            Ok(None) => self.cancel_chat_export_for(id),
+            Err(_) => {
+                self.cancel_chat_export_for(id);
+                return false;
+            }
         }
+        true
     }
 
     /// Hands the chat's viewer album to the interface, centred on `around`
@@ -10847,11 +10857,12 @@ impl Worker {
                 Err(error) => log::warn!("could not delete label: {error}"),
             },
             Command::SetChatLabels { chat, labels } => {
-                if let Err(error) = self.archive.set_chat_labels(&chat, &labels) {
+                let write = self.archive.set_chat_labels(&chat, &labels);
+                if let Err(error) = &write {
                     log::warn!("could not assign labels: {error}");
                 }
-                self.emit_chat(&chat);
-                self.emit(Event::ChatLabelsSettled(chat));
+                let fallback = (!self.try_emit_chat(&chat) && write.is_ok()).then_some(labels);
+                self.emit(Event::ChatLabelsSettled(chat, fallback));
             }
             Command::SetLocked(chat, locked) => {
                 let _ = self.archive.set_locked(&chat, locked);

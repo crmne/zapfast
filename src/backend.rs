@@ -1557,8 +1557,8 @@ pub enum Event {
     Chats(Vec<Chat>),
     /// Every label in creation order. Chats carry the labels they wear.
     Labels(Vec<crate::model::Label>),
-    /// Sent after the worker reloads the chat, including on a failed write.
-    ChatLabelsSettled(ChatId),
+    /// Carries the committed selection only if the subsequent chat read failed.
+    ChatLabelsSettled(ChatId, Option<Vec<String>>),
     /// Participating WhatsApp Communities and their linked subgroups.
     Communities(Vec<crate::model::CommunityInfo>),
     /// Failed attempt to refresh participating WhatsApp Communities.
