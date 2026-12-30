@@ -17565,6 +17565,36 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_shift_v_pastes_text_and_ignores_a_picture() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.focus_composer = true;
+        render(&mut app, &ctx);
+        fixture_clipboard_picture(&ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("fixture-clipboard-text"),
+                "a\tb\r\nc\td".to_owned(),
+            );
+        });
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(
+                egui::Key::V,
+                egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+        );
+        assert_eq!(app.composer, "a\tb\nc\td");
+        assert!(app.pending.is_empty(), "plain-text paste stages no picture");
+        assert!(
+            fixture_picture_waiting(&ctx),
+            "plain-text paste never reads the picture"
+        );
+    }
+
+    #[test]
     fn shift_insert_paste_keeps_its_place_among_the_frame_events() {
         let mut app = app();
         let ctx = egui::Context::default();
