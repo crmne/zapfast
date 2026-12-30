@@ -403,7 +403,7 @@ close button cancels the send, and nothing reaches the chat.
 Select a picture in the review area and click **Edit picture** to draw on it,
 crop it or turn it before sending. The picture opens over the window with the
 tools along the top: **Crop**, **Pen**, **Highlighter**, **Arrow**,
-**Rectangle** and **Pixelate**. The first time the editor opens, the pen is
+**Rectangle**, **Pixelate** and **Text**. The first time the editor opens, the pen is
 picked, so a drag across the picture draws a line. The pen, highlighter, arrow
 and rectangle draw in one of seven colours and three thicknesses, picked under
 the picture. Until ZapFast quits, the editor opens with the tool, colour and
@@ -414,8 +414,15 @@ the tool, in the colour it draws in.
 or a number. The blocks show in the colours the sent picture will have; a large
 picture shows them in a plain colour for a moment while ZapFast reads it.
 
-**Undo** and **Redo** step through the marks, also with Ctrl+Z and Ctrl+Shift+Z
-or Ctrl+Y (Command on macOS).
+With **Text** picked, click the picture and type; Enter starts a new line, and
+Escape or a click elsewhere puts the text down. Pick its colour under the
+picture, and **Background** to put a box of that colour behind it. Click a text
+to select it, then drag it to move it, drag a corner to size it, or drag the
+handle above it to turn it. Double-click it to change the words, and press
+Delete or click **Delete** to take it away.
+
+**Undo** and **Redo** step through the changes, also with Ctrl+Z and
+Ctrl+Shift+Z or Ctrl+Y (Command on macOS).
 
 With **Crop** picked, the region to keep is marked, and you can drag it by its
 edges and corners or move it whole. **Turn left** and **Turn right** turn the

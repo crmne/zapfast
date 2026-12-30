@@ -17,6 +17,7 @@ pub mod image_preview;
 pub mod info;
 pub mod keys;
 pub mod labels;
+mod lettering;
 pub mod list_nav;
 pub mod locations;
 pub mod lock;

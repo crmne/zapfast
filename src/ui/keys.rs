@@ -1148,9 +1148,33 @@ fn drop_shortcut_text(ctx: &egui::Context) {
 /// the cropper, such as the message field it was opened over, leaves Enter to
 /// the edit, also in the cropper's first frame, before egui knows it covers
 /// that control.
+///
+/// While text is typed on the picture the keys are its field's, and Escape
+/// puts the text down. With a text selected, Escape lets go of it and Delete
+/// or Backspace takes it away.
 fn editor_keys(app: &mut App, ctx: &egui::Context) {
     let on_button = on_overlay_button(ctx, super::image_editor::area_id());
     let mut actions = Vec::new();
+    if let Some(edit) = &mut app.picture_edit {
+        let escape =
+            |ctx: &egui::Context| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if edit.typing.is_some() {
+            if escape(ctx) {
+                super::image_editor::finish_typing(ctx, edit, app.picture_brush);
+            }
+            return;
+        }
+        if edit.selected.is_some() && edit.grip.is_none() {
+            if escape(ctx) {
+                edit.selected = None;
+            } else if ctx.input_mut(|input| {
+                input.consume_key(Modifiers::NONE, Key::Delete)
+                    || input.consume_key(Modifiers::NONE, Key::Backspace)
+            }) {
+                edit.remove_selected();
+            }
+        }
+    }
     ctx.input_mut(|input| {
         if input.consume_key(Modifiers::NONE, Key::Escape) {
             actions.push(Action::CancelPictureEdit);
@@ -1171,11 +1195,7 @@ fn editor_keys(app: &mut App, ctx: &egui::Context) {
             history = Some(Step::Undo);
         }
     });
-    if let Some(edit) = app
-        .picture_edit
-        .as_mut()
-        .filter(|edit| edit.drawing.is_none())
-    {
+    if let Some(edit) = app.picture_edit.as_mut().filter(|edit| !edit.busy()) {
         match history {
             Some(Step::Undo) => edit.undo(),
             Some(Step::Redo) => edit.redo(),
