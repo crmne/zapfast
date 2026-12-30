@@ -17676,7 +17676,8 @@ mod tests {
             id: "missing".into(),
             chat: Some("unavailable@g.us".into()),
         });
-        app.recording = Some(crate::audio::Recorder::paused_rehearsal());
+        let clip = vec![0.25; crate::voice::RATE as usize];
+        app.recording = Some(crate::audio::Recorder::recorded_fixture(clip));
         app.extra_recordings
             .push(crate::audio::Recorder::paused_rehearsal());
         app.apply(Action::SendRecording, &ctx);
