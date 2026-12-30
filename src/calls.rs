@@ -4647,7 +4647,7 @@ mod tests {
         // Four flat quadrants survive lossy encoding. Orientation 1 moves
         // the top right to the top left (a counter-clockwise quarter turn).
         let mut luma = vec![0; 320 * 240];
-        for (y, row) in luma.chunks_exact_mut(320).enumerate() {
+        for (y, row) in luma.as_chunks_mut::<320>().0.iter_mut().enumerate() {
             let (left, right) = if y < 120 { (40, 90) } else { (150, 210) };
             row[..160].fill(left);
             row[160..].fill(right);

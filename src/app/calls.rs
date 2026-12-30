@@ -218,14 +218,21 @@ impl App {
     /// Keep the decoder at source size while the call is out of view, even
     /// when the tray or the lock screen means the call surface never draws.
     pub(super) fn sync_video_area(&mut self, ctx: &egui::Context) {
-        let Some(call) = self
-            .call
-            .as_ref()
-            .filter(|call| call.remote_video && call.group.is_none())
-        else {
+        let Some(call) = self.call.as_ref().filter(|call| call.group.is_none()) else {
             self.call_video_area = None;
             return;
         };
+        if !call.remote_video {
+            // Clear only an area sent to this decoder. Audio-only calls never
+            // need a viewport, and a hidden resume must start at source size.
+            if self
+                .call_video_area
+                .is_some_and(|(generation, _)| generation == call.generation)
+            {
+                self.report_video_area(call.generation, [0, 0]);
+            }
+            return;
+        }
         let hidden = self.window_hidden
             || self.call_surface_hidden
             || self.app_lock.is_locked()
@@ -1591,6 +1598,14 @@ mod tests {
         app.sync_video_area(&ctx);
         app.window_hidden = false;
         app.sync_video_area(&ctx);
+        app.call.as_mut().unwrap().remote_video = false;
+        app.sync_video_area(&ctx);
+        app.sync_video_area(&ctx);
+        app.window_hidden = true;
+        app.call.as_mut().unwrap().remote_video = true;
+        app.sync_video_area(&ctx);
+        app.window_hidden = false;
+        app.sync_video_area(&ctx);
         call.generation += 1;
         app.report_video_area(call.generation, [1280, 720]);
         ctx.end_pass().drop_without_applying_deltas();
@@ -1607,6 +1622,8 @@ mod tests {
         assert_eq!(
             areas(sent(&mut second)),
             [
+                (1, [1280, 720]),
+                (1, [0, 0]),
                 (1, [1280, 720]),
                 (1, [0, 0]),
                 (1, [1280, 720]),
