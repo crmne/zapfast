@@ -2934,6 +2934,18 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     failure: crate::backend::ArchiveFailure::Sync,
                 });
             }
+            "reply-refused" => app.keep_unsent_reply(
+                crate::notify::Reply {
+                    target: crate::notify::NotificationTarget {
+                        account: app.account().id.clone(),
+                        chat: SAMPLES[0].id.into(),
+                        message: None,
+                    },
+                    session: 0,
+                    text: "Thanks, I’ll be there at eight!".into(),
+                },
+                crate::backend::ReplyRefusal::Offline,
+            ),
             "chat-header-menu" => app.open_header_menu = app.open_chat.clone(),
             "interactive-actions" => interactive_actions_sample(app),
             "interactive-document" => interactive_document_sample(app),
@@ -12431,6 +12443,8 @@ mod tests {
             "chat-menu",
             "archive-failed",
             "archive-failed,light",
+            "reply-refused",
+            "reply-refused,light",
             "chat-header-menu",
             "channel",
             "meta-ai",
@@ -25761,6 +25775,57 @@ mod tests {
             app.picker,
             Some(crate::model::PickerTab::Stickers),
             "the picker stays open"
+        );
+    }
+
+    #[test]
+    fn a_refused_reply_can_be_retried_copied_or_discarded() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        apply_flags(&mut app, Some("reply-refused"));
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let button = |id: egui::Id| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(id))
+                .expect("a button")
+        };
+        let close = button(crate::ui::toast_close_id(0));
+        let retry = button(crate::ui::toast_close_id(0).with("retry"));
+        let text = button(crate::ui::toast_close_id(0).with("text"));
+        assert!(
+            text.right() <= retry.left() && retry.right() <= close.left(),
+            "the buttons stay clear of the text: {text:?} {retry:?} {close:?}"
+        );
+        let click = |app: &mut App, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                let press = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame_with(app, &ctx, vec![egui::Event::PointerMoved(pos), press]);
+            }
+        };
+        click(&mut app, retry.center());
+        assert!(app.toasts.is_empty());
+        let sent = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| {
+                matches!(command, crate::backend::Command::ReplyNotification(reply)
+                    if reply.text.starts_with("Thanks"))
+            })
+            .count();
+        assert_eq!(sent, 1);
+
+        apply_flags(&mut app, Some("reply-refused"));
+        render(&mut app, &ctx);
+        click(&mut app, close.center());
+        assert!(app.toasts.is_empty(), "discarded");
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, crate::backend::Command::ReplyNotification(_)))
         );
     }
 
