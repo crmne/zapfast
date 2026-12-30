@@ -116,6 +116,11 @@ impl Worker {
                         Vec::new()
                     };
                     Ok(CreatedGroup {
+                        numbers: if confirmed {
+                            known_numbers(&metadata.participants, &lids)
+                        } else {
+                            Vec::new()
+                        },
                         chat: canonical_jid(&metadata.id, &lids),
                         subject: metadata
                             .subject
@@ -146,6 +151,15 @@ impl Worker {
         });
     }
 
+    /// A newer mapping learned during the metadata fetch wins.
+    pub(super) fn learn_group_numbers(&mut self, numbers: Vec<(String, String, Option<String>)>) {
+        for (lid, pn, previous) in numbers {
+            if self.lid_to_pn.get(&lid) == previous.as_ref() {
+                self.learn_lid(&lid, &pn);
+            }
+        }
+    }
+
     /// Files a group WhatsApp created, sets its photo, and tells the window.
     pub(super) fn group_created(
         &mut self,
@@ -164,6 +178,7 @@ impl Worker {
                 return;
             }
         };
+        self.learn_group_numbers(group.numbers);
         let chat = group.chat.clone();
         log::info!(
             "created a group; {} of the people picked were not added",
@@ -413,6 +428,7 @@ mod tests {
             .handle_command(Command::GroupCreated {
                 request: 3,
                 result: Ok(CreatedGroup {
+                    numbers: Vec::new(),
                     chat: chat.into(),
                     subject: "Book club".into(),
                     participants: vec![me.into(), ada.into()],
@@ -455,6 +471,54 @@ mod tests {
         // The metadata is known, so nothing asks for it again.
         worker.request_group_info(chat, false);
         assert!(worker.group_info_queue.is_empty());
+    }
+
+    #[test]
+    fn a_created_group_uses_confirmed_numbers_unless_a_newer_mapping_arrived() {
+        use whatsapp_rust::{GroupMetadata, GroupParticipantDetails, ParticipantType};
+        let chat = "120363000000000001@g.us";
+        let mut metadata = GroupMetadata::new(chat.parse().unwrap());
+        let mut member = GroupParticipant::new("9@lid".parse().unwrap());
+        member.phone_number = Some("2@s.whatsapp.net".parse().unwrap());
+        member.username = Some("fixture".into());
+        member.participant_type = ParticipantType::Admin;
+        let mut details = Box::<GroupParticipantDetails>::default();
+        details.participant_label = Some("Coach".into());
+        member.details = Some(details);
+        metadata.participants.push(member);
+
+        for expected in ["2", "3"] {
+            let (mut worker, _events) = worker();
+            worker.learn_lid("9", "1");
+            let lids = &worker.lid_to_pn;
+            let group = CreatedGroup {
+                chat: chat.into(),
+                subject: "Club".into(),
+                numbers: known_numbers(&metadata.participants, lids),
+                participants: group_members(&metadata.participants, &[], lids).0,
+                settings: super::super::group_admin::settings_of(&metadata, lids),
+                admin: true,
+                info_locked: false,
+                read_only: false,
+                created_at: 1,
+                unadded: Vec::new(),
+            };
+            if expected == "3" {
+                worker.learn_lid("9", "3");
+            }
+            worker.group_created(1, Ok(group), None);
+            let row = worker.archive.chat(chat).unwrap().unwrap();
+            let phone = format!("{expected}@s.whatsapp.net");
+            assert_eq!(worker.lid_to_pn["9"], expected);
+            assert_eq!(row.participants, [phone.as_str()]);
+            assert!(row.is_group_admin(&phone));
+            assert_eq!(row.member_tag(&phone), Some("Coach"));
+            assert_eq!(row.member_tag("9@lid"), Some("Coach"));
+            assert_eq!(row.member_tag("1@s.whatsapp.net"), None);
+            let identities = row.group_settings.unwrap().member_identities.unwrap();
+            assert_eq!(identities[&phone].username.as_deref(), Some("@fixture"));
+            assert_eq!(identities[&phone].phone_visible, expected == "2");
+        }
     }
 
     #[tokio::test]

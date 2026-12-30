@@ -6736,7 +6736,7 @@ impl Worker {
                 return;
             }
         }
-        let quoted = self.quoted_of(base);
+        let quoted = self.quoted_of(&chat, base);
         let mentions = self.mentions_of(&recorded_mention_ids(base));
         let row = Message {
             id: info.id.to_string(),
@@ -7604,14 +7604,28 @@ impl Worker {
         true
     }
 
+    /// Keep a group quote's privacy id in the archive. The group's alias can
+    /// follow a later number change that the global mapping does not know.
+    fn stored_quote_sender(&self, chat: &str, sender: &str) -> String {
+        let Some(jid) = Self::jid_of(sender) else {
+            return sender.to_owned();
+        };
+        let jid = Self::account_jid(&jid);
+        if jid.is_lid() && ChatKind::from_id(chat) == ChatKind::Group {
+            jid.to_non_ad_string()
+        } else {
+            self.canonical(&jid)
+        }
+    }
+
     /// Parses a protocol quote, preserving its source chat separately from the containing conversation.
-    fn quoted_of(&self, base: &wa::Message) -> Option<Quoted> {
+    fn quoted_of(&self, chat: &str, base: &wa::Message) -> Option<Quoted> {
         let context = context_of(base)?;
         let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
         let sender = context
             .participant
             .as_deref()
-            .map(|participant| self.canonical_str(participant))
+            .map(|participant| self.stored_quote_sender(chat, participant))
             .unwrap_or_default();
         let (summary, labelled, listed) = context
             .quoted_message
@@ -8084,7 +8098,7 @@ impl Worker {
                     })
                     .collect();
                 let quoted = message.quoted.map(|quoted| {
-                    let sender = self.canonical_str(&quoted.sender);
+                    let sender = self.stored_quote_sender(&id, &quoted.sender);
                     Quoted {
                         chat: quoted.chat.as_deref().map(|chat| self.canonical_str(chat)),
                         sender_name: self.name_for(&sender),
@@ -8386,9 +8400,7 @@ impl Worker {
                     {
                         Ok(mut messages) => {
                             log::info!("history reload: displaying rows={}", messages.len());
-                            for message in &mut messages {
-                                self.polish(message);
-                            }
+                            self.polish_messages(&mut messages);
                             self.emit(Event::Messages {
                                 chat: chat.clone(),
                                 messages,
@@ -11128,14 +11140,7 @@ impl Worker {
                     self.start_waiting_avatars();
                 }
             }
-            Command::LearnNumbers(numbers) => {
-                for (lid, pn, previous) in numbers {
-                    // A newer mapping learned during this fetch wins.
-                    if self.lid_to_pn.get(&lid) == previous.as_ref() {
-                        self.learn_lid(&lid, &pn);
-                    }
-                }
-            }
+            Command::LearnNumbers(numbers) => self.learn_group_numbers(numbers),
             Command::GroupRecipients {
                 chat,
                 id,
@@ -12510,27 +12515,57 @@ impl Worker {
         });
     }
 
-    /// Refreshes stored quote ids and names with current mappings.
     fn polish(&self, message: &mut Message) {
-        self.polish_poll(message);
-        if let Some(quoted) = message.quoted.as_mut() {
-            if let Some(chat) = quoted.chat.as_mut() {
-                *chat = self.canonical_str(chat);
+        self.polish_messages(std::slice::from_mut(message));
+    }
+
+    /// Read aliases only for groups with privacy-id quotes, once per group
+    /// even for a page of replies or a search spanning multiple chats.
+    fn polish_messages(&self, messages: &mut [Message]) {
+        let mut aliases = HashMap::new();
+        for message in messages {
+            self.polish_poll(message);
+            if let Some(quoted) = message.quoted.as_mut() {
+                if let Some(chat) = quoted.chat.as_mut() {
+                    *chat = self.canonical_str(chat);
+                }
+                let group_member = if quoted.sender.ends_with("@lid")
+                    && ChatKind::from_id(&message.chat) == ChatKind::Group
+                    && quoted
+                        .chat
+                        .as_ref()
+                        .is_none_or(|chat| chat == &message.chat)
+                {
+                    aliases
+                        .entry(message.chat.as_str())
+                        .or_insert_with(|| {
+                            self.archive
+                                .chat(&message.chat)
+                                .ok()
+                                .flatten()
+                                .and_then(|chat| chat.group_settings)
+                                .map(|settings| settings.member_aliases)
+                                .unwrap_or_default()
+                        })
+                        .get(&quoted.sender)
+                } else {
+                    None
+                };
+                let sender = self.canonical_str(group_member.unwrap_or(&quoted.sender));
+                // A currently known name replaces a stale label even when the
+                // canonical id did not change; an unresolvable one keeps what
+                // the archive already has.
+                if let Some(name) = self.name_for(&sender) {
+                    quoted.sender_name = Some(name);
+                }
+                quoted.sender = sender;
+                quoted.summary = self.pn_tokens(&quoted.summary);
+                quoted.mentions =
+                    self.quote_mentions(&quoted.summary, std::mem::take(&mut quoted.mentions));
             }
-            let sender = self.canonical_str(&quoted.sender);
-            // A currently known name replaces a stale label even when the
-            // canonical id did not change; an unresolvable one keeps what
-            // the archive already has.
-            if let Some(name) = self.name_for(&sender) {
-                quoted.sender_name = Some(name);
+            for mention in &mut message.mentions {
+                mention.id = self.canonical_str(&mention.id);
             }
-            quoted.sender = sender;
-            quoted.summary = self.pn_tokens(&quoted.summary);
-            quoted.mentions =
-                self.quote_mentions(&quoted.summary, std::mem::take(&mut quoted.mentions));
-        }
-        for mention in &mut message.mentions {
-            mention.id = self.canonical_str(&mention.id);
         }
     }
 
@@ -13671,9 +13706,7 @@ impl Worker {
         }
         let result = match self.archive.media_docs_links(&chat, MEDIA_LIST_LIMIT + 1) {
             Ok(mut rows) => {
-                for row in &mut rows {
-                    self.polish(row);
-                }
+                self.polish_messages(&mut rows);
                 Ok(ChatMedia::collect(chat, rows, MEDIA_LIST_LIMIT))
             }
             Err(error) => {
@@ -13703,9 +13736,7 @@ impl Worker {
                 // archive held more, so it can say the list was cut.
                 let truncated = messages.len() > limit;
                 messages.truncate(limit);
-                for message in &mut messages {
-                    self.polish(message);
-                }
+                self.polish_messages(&mut messages);
                 self.emit(Event::ChatHits {
                     chat,
                     query,
@@ -13730,9 +13761,7 @@ impl Worker {
     fn search_messages(&mut self, query: String) {
         match self.archive.search_messages(&query, 50) {
             Ok(mut messages) => {
-                for message in &mut messages {
-                    self.polish(message);
-                }
+                self.polish_messages(&mut messages);
                 self.emit(Event::SearchHits { query, messages });
             }
             Err(error) => self.emit(Event::Error(
@@ -13757,9 +13786,7 @@ impl Worker {
                 if !complete {
                     messages.remove(0);
                 }
-                for message in &mut messages {
-                    self.polish(message);
-                }
+                self.polish_messages(&mut messages);
                 self.emit(Event::Messages {
                     chat: chat.clone(),
                     messages,
@@ -13812,9 +13839,7 @@ impl Worker {
             .messages_range(&chat, target.timestamp, (before.0, &before.1), 2000)
         {
             Ok(mut messages) => {
-                for message in &mut messages {
-                    self.polish(message);
-                }
+                self.polish_messages(&mut messages);
                 self.emit(Event::Messages {
                     chat,
                     messages,
@@ -19829,6 +19854,69 @@ mod tests {
     }
 
     #[test]
+    fn group_quotes_follow_the_group_alias_after_successive_number_changes() {
+        use crate::model::{GroupMemberIdentity, GroupSettings};
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let group = "123-456@g.us";
+        let lid = "9@lid";
+        let old = "1@s.whatsapp.net";
+        let global = "2@s.whatsapp.net";
+        let current = "3@s.whatsapp.net";
+        worker.archive.ensure_chat(group, "Club").unwrap();
+        worker.learn_lid("8", "1");
+        worker.learn_lid("9", "1");
+        let identity = GroupMemberIdentity {
+            username: Some("@fixture".into()),
+            phone_visible: false,
+        };
+        worker
+            .archive
+            .set_group_settings(
+                group,
+                &GroupSettings {
+                    member_identities: Some([(old.into(), identity)].into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut context = wa::ContextInfo::default();
+        context.stanza_id = Some("original".into());
+        context.participant = Some(lid.into());
+        let reply = outgoing_text("Reply".into(), Some(context), &[]);
+        let mut message = message_quoting(lid, None);
+        message.chat = group.into();
+        message.quoted = worker.quoted_of(group, &reply);
+        worker.archive.insert_message(&message, None).unwrap();
+
+        worker.learn_lid("9", "2");
+        worker.learn_lid("8", "3");
+        let archived = worker.archive.message(group, &message.id).unwrap().unwrap();
+        assert_eq!(archived.quoted.as_ref().unwrap().sender, lid);
+        let mut other = archived.clone();
+        other.chat = "987-654@g.us".into();
+        let mut cross_chat = archived.clone();
+        cross_chat.quoted.as_mut().unwrap().chat = Some(other.chat.clone());
+        let mut page = [archived, other, cross_chat, message_quoting(lid, None)];
+        worker.polish_messages(&mut page);
+        let sender = &page[0].quoted.as_ref().unwrap().sender;
+        assert_eq!(sender, current);
+        let settings = worker
+            .archive
+            .chat(group)
+            .unwrap()
+            .unwrap()
+            .group_settings
+            .unwrap();
+        let identities = settings.member_identities.unwrap();
+        assert_eq!(identities[sender].username.as_deref(), Some("@fixture"));
+        assert!(!identities.contains_key(global));
+        for message in &page[1..] {
+            assert_eq!(message.quoted.as_ref().unwrap().sender, global);
+        }
+    }
+
+    #[test]
     fn polish_preserves_an_archived_quote_label_for_an_unmapped_lid() {
         const SENDER: &str = "424242@lid";
         let (worker, _events, _inbox, _wa) = receipt_tests::worker();
@@ -19884,7 +19972,7 @@ mod tests {
             let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
             worker.lid_to_pn.insert(LID.into(), PN.into());
             let quoted = worker
-                .quoted_of(&reply_quoting_a_lid_mention(listed))
+                .quoted_of("fixture@g.us", &reply_quoting_a_lid_mention(listed))
                 .expect("quote");
             assert_eq!(quoted.summary, format!("Photo: @{PN} looks sharp"));
             assert_eq!(
@@ -31536,7 +31624,7 @@ mod receipt_tests {
                     Some("Original fixture")
                 );
                 assert_eq!(decoded.text_content(), Some("Reply fixture"));
-                assert_eq!(worker.quoted_of(&decoded).unwrap().id, "original");
+                assert_eq!(worker.quoted_of(chat, &decoded).unwrap().id, "original");
                 let row = Message {
                     chat: chat.into(),
                     quoted: Some(shown),
@@ -31641,7 +31729,7 @@ mod receipt_tests {
         let mut reply = wa::Message::text("Private reply");
         attach_quote(&mut reply, Some((context, shown.clone()))).unwrap();
         assert_eq!(
-            worker.quoted_of(&reply).unwrap().chat.as_deref(),
+            worker.quoted_of(PEER, &reply).unwrap().chat.as_deref(),
             Some(group)
         );
         let mut sent = own_message("private-reply", 101);
@@ -32498,7 +32586,7 @@ mod receipt_tests {
                 "{decoded:?}"
             );
             assert_eq!(context.mentioned_jid, vec![PEER.to_owned()]);
-            assert_eq!(worker.quoted_of(&decoded).unwrap().id, "original");
+            assert_eq!(worker.quoted_of(PEER, &decoded).unwrap().id, "original");
         }
         // Without a reply, mentions alone still attach, and nothing is quoted.
         let mut plain = {

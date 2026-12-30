@@ -2094,6 +2094,8 @@ pub struct CreatedGroup {
     /// The group's canonical chat id.
     pub chat: ChatId,
     pub subject: String,
+    /// Mappings from confirmed metadata, guarded as in `Command::LearnNumbers`.
+    pub numbers: Vec<(String, String, Option<String>)>,
     /// The members under canonical chat ids, ourselves included.
     pub participants: Vec<String>,
     /// Whether we are an admin, as the creator is.
