@@ -719,6 +719,7 @@ fn typing_field(
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(frame.shrink(room)), |ui| {
             egui::TextEdit::multiline(&mut typing.text)
+                .char_limit(super::lettering::MOST_CHARACTERS)
                 .id(id)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
@@ -1437,6 +1438,46 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    /// Clicking an ink or the background while typing leaves the letters
+    /// that follow going to the text.
+    #[test]
+    fn styling_a_text_does_not_interrupt_typing_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.picture_edit = Some(PictureEdit::new(
+            0,
+            PictureSource::File(std::path::PathBuf::from("photo.png")),
+            400,
+            200,
+        ));
+        app.picture_brush.tool = PictureTool::Text;
+        let click = |app: &mut App, at: Pos2| {
+            frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            frame(app, &ctx, vec![button(at, true)]);
+            frame(app, &ctx, vec![button(at, false)]);
+            frame(app, &ctx, vec![]);
+        };
+        let at = frame(&mut app, &ctx, vec![]).center();
+        click(&mut app, at);
+        frame(&mut app, &ctx, vec![egui::Event::Text("a".into())]);
+        for (name, letter) in [("Blue", "b"), ("Blue", "c"), ("Background", "d")] {
+            let id = crate::ui::focus::named_button(&ctx, name).expect(name);
+            let at = ctx.read_response(id).expect(name).rect.center();
+            click(&mut app, at);
+            frame(&mut app, &ctx, vec![egui::Event::Text(letter.into())]);
+        }
+        let typing = app.picture_edit.as_ref().unwrap().typing.as_ref();
+        assert_eq!(typing.expect("still typing").text, "abcd");
+        assert_eq!(app.picture_brush.ink, Ink::Blue);
+        assert!(app.picture_brush.background);
     }
 
     /// Text typed on a turned picture stands upright where it was clicked,

@@ -14,6 +14,11 @@ use crate::model::{Ink, Lettering, Placed, Point, Stamp};
 /// ponytail: larger text is scaled up and softens; draw glyph outlines
 /// instead if that shows.
 const TALLEST: f32 = 256.0;
+/// The most pixels a text is drawn on. A longer one is drawn smaller and
+/// scaled up, so a long paste cannot take memory without end.
+const MOST_PIXELS: f32 = 4_000_000.0;
+/// The most characters a text on a picture takes.
+pub(crate) const MOST_CHARACTERS: usize = 1000;
 /// Room around the letters, in shares of their height.
 const PADDING: f32 = 0.25;
 
@@ -58,7 +63,7 @@ pub(crate) fn place(
         return None;
     }
     let tall = lettering.tall.clamp(8.0, TALLEST);
-    let picture = draw(ctx, text, lettering.ink, lettering.background, tall)?;
+    let (picture, tall) = draw(ctx, text, lettering.ink, lettering.background, tall)?;
     let scale = lettering.tall / tall;
     Some(Placed {
         size: [picture.width as f32 * scale, picture.height as f32 * scale],
@@ -69,7 +74,15 @@ pub(crate) fn place(
     })
 }
 
-fn draw(ctx: &egui::Context, text: &str, ink: Ink, background: bool, tall: f32) -> Option<Stamp> {
+/// The text's pixels, and the letters' size in them: `tall`, or less where
+/// that would take too many pixels.
+fn draw(
+    ctx: &egui::Context,
+    text: &str,
+    ink: Ink,
+    background: bool,
+    tall: f32,
+) -> Option<(Stamp, f32)> {
     let dense = ctx.pixels_per_point();
     let format = TextFormat::simple(crate::theme::bold(tall / dense), colour(ink, background));
     let (mut job, clusters) = crate::emoji::editor_job(text, &format);
@@ -85,6 +98,12 @@ fn draw(ctx: &egui::Context, text: &str, ink: Ink, background: bool, tall: f32) 
     let bounds = galley.rect.union(galley.mesh_bounds);
     let width = (bounds.width() * dense + 2.0 * room).ceil();
     let height = (bounds.height() * dense + 2.0 * room).ceil();
+    let pixels = width * height;
+    if pixels > MOST_PIXELS {
+        // A little under what fits, for the rounding of glyphs and rows.
+        let fits = tall * (MOST_PIXELS / pixels).sqrt() * 0.95;
+        return draw(ctx, text, ink, background, fits);
+    }
     let mut canvas = tiny_skia::Pixmap::new(width as u32, height as u32)?;
     if background {
         fill_box(&mut canvas, width, height, room, ink);
@@ -132,11 +151,12 @@ fn draw(ctx: &egui::Context, text: &str, ink: Ink, background: bool, tall: f32) 
             );
         }
     }
-    Some(Stamp {
+    let stamp = Stamp {
         width: canvas.width(),
         height: canvas.height(),
         rgba: canvas.take(),
-    })
+    };
+    Some((stamp, tall))
 }
 
 /// A box with rounded corners behind the whole text.
@@ -220,6 +240,22 @@ mod tests {
         let two = placed("Hello\nthere", false).unwrap();
         assert!(two.size[1] > one.size[1] * 1.5);
         assert!(placed(" \n ", false).is_none());
+    }
+
+    /// A long line or many lines are drawn smaller, not on a canvas of any
+    /// size, and still take the room their size asks for.
+    #[test]
+    fn long_text_is_drawn_within_bounds() {
+        let short = placed("mm", false).unwrap();
+        for text in ["m".repeat(2000), "m\n".repeat(2000)] {
+            let long = placed(&text, false).unwrap();
+            let (width, height) = (long.picture.width, long.picture.height);
+            assert!(
+                width as f32 * height as f32 <= 4_000_000.0,
+                "{width}x{height}"
+            );
+            assert!(long.size[0].max(long.size[1]) > short.size[0] * 100.0);
+        }
     }
 
     #[test]
