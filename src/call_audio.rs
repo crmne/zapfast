@@ -29,6 +29,8 @@ pub mod adaptive;
 pub mod chain;
 pub mod dump;
 pub mod echo;
+#[cfg(feature = "adaptive-playout")]
+mod uplink;
 
 pub use echo::FarEnd;
 
@@ -145,18 +147,22 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 /// so the remainder of a read is carried into the next one rather than padded or dropped, and no
 /// frame boundary drifts.
 struct Converter {
+    #[cfg(feature = "adaptive-playout")]
+    filter: Option<uplink::VoiceResampler>,
     layout: Layout,
-    /// Samples at [`RATE`] not yet packed into a frame.
+    /// Samples at the capture rate not yet packed into a frame.
     pending: Vec<f32>,
     /// Takes the speaker's echo out, a chunk at a time, before samples are packed.
     canceller: Option<echo::Canceller>,
-    /// Samples at [`RATE`] not yet a whole chunk for the canceller.
+    /// Samples at the capture rate not yet a whole chunk for the canceller.
     raw: Vec<f32>,
 }
 
 impl Converter {
     fn new(channels: u16, rate: u32) -> Self {
         Self {
+            #[cfg(feature = "adaptive-playout")]
+            filter: None,
             layout: Layout { rate, channels },
             pending: Vec::new(),
             canceller: None,
@@ -166,6 +172,13 @@ impl Converter {
 
     /// Runs every chunk through `canceller` before it is packed into frames.
     fn cancelling(mut self, canceller: echo::Canceller) -> Self {
+        #[cfg(feature = "adaptive-playout")]
+        if canceller.chunk_size() != echo::CHUNK {
+            self.filter = Some(uplink::VoiceResampler::new(
+                self.layout.rate,
+                uplink::RATE_HZ,
+            ));
+        }
         self.canceller = Some(canceller);
         self
     }
@@ -179,25 +192,35 @@ impl Converter {
     /// Converts interleaved device samples and appends every whole engine frame to `out`.
     fn push(&mut self, interleaved: &[f32], out: &mut Vec<Vec<i16>>) {
         let mono = mono(interleaved, self.layout.channels);
-        let at_rate = resample(&mono, self.layout.rate, RATE);
+        let convert = || resample(&mono, self.layout.rate, RATE);
+        #[cfg(feature = "adaptive-playout")]
+        let at_rate = self
+            .filter
+            .as_mut()
+            .map_or_else(convert, |filter| filter.push(&mono));
+        #[cfg(not(feature = "adaptive-playout"))]
+        let at_rate = convert();
+        let mut frame_len = FRAME_SAMPLES;
         match &mut self.canceller {
             Some(canceller) => {
                 self.raw.extend_from_slice(&at_rate);
-                let (whole, left) = self.raw.as_chunks_mut::<{ echo::CHUNK }>();
-                let left = left.len();
+                let chunk_len = canceller.chunk_size();
+                frame_len = chunk_len * 6;
+                let whole = self.raw.chunks_exact_mut(chunk_len);
+                let done = whole.len() * chunk_len;
                 for chunk in whole {
                     canceller.process(chunk);
                     self.pending.extend_from_slice(chunk);
                 }
-                let done = self.raw.len() - left;
+
                 self.raw.drain(..done);
             }
             None => self.pending.extend_from_slice(&at_rate),
         }
-        while self.pending.len() >= FRAME_SAMPLES {
+        while self.pending.len() >= frame_len {
             out.push(
                 self.pending
-                    .drain(..FRAME_SAMPLES)
+                    .drain(..frame_len)
                     .map(|sample| (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
                     .collect(),
             );
@@ -675,11 +698,71 @@ pub struct AudioInput {
     pub opens: Arc<AtomicUsize>,
 }
 
+#[derive(Clone)]
+struct CapturePlan {
+    far_end: FarEnd,
+    #[cfg(feature = "adaptive-playout")]
+    superwide: bool,
+}
+
+impl CapturePlan {
+    fn converter(
+        self,
+        channels: u16,
+        rate: u32,
+        clock: Option<fastframe_audio::Clock>,
+    ) -> Converter {
+        let converter = Converter::new(channels, rate);
+        #[cfg(feature = "adaptive-playout")]
+        if self.superwide && rate >= uplink::RATE_HZ {
+            return converter.cancelling(echo::Canceller::superwide(self.far_end, clock));
+        }
+        converter.cancelling(echo::Canceller::new(self.far_end, clock, echo::Stages::All))
+    }
+}
+
 impl AudioInput {
     /// Starts the microphone, cancelling the echo of what the call's speaker plays into `far_end`.
     pub fn spawn(
         target: Option<String>,
         far_end: &FarEnd,
+    ) -> (Self, async_channel::Receiver<Vec<i16>>) {
+        Self::spawn_capture(
+            target,
+            CapturePlan {
+                far_end: far_end.clone(),
+                #[cfg(feature = "adaptive-playout")]
+                superwide: false,
+            },
+            #[cfg(feature = "adaptive-playout")]
+            None,
+        )
+    }
+
+    #[cfg(feature = "adaptive-playout")]
+    pub(crate) fn spawn_encoded(
+        target: Option<String>,
+        far_end: &FarEnd,
+        encoder: Option<Box<dyn adaptive::Encoder>>,
+    ) -> (Self, async_channel::Receiver<whatsapp_rust::bytes::Bytes>) {
+        let fence = adaptive::CaptureFence::default();
+        let (mut mic, frames) = Self::spawn_capture(
+            target,
+            CapturePlan {
+                far_end: far_end.clone(),
+                superwide: encoder.is_some(),
+            },
+            Some(fence.clone()),
+        );
+        let (gate, source) = adaptive::transmit_gated(frames, encoder, fence);
+        mic.encoded_gate = Some(gate);
+        (mic, source)
+    }
+
+    fn spawn_capture(
+        target: Option<String>,
+        plan: CapturePlan,
+        #[cfg(feature = "adaptive-playout")] fence: Option<adaptive::CaptureFence>,
     ) -> (Self, async_channel::Receiver<Vec<i16>>) {
         let (out, rx) = async_channel::bounded::<Vec<i16>>(4);
         // Unbounded so a device the user picks while the pump is busy is never dropped: a capacity
@@ -697,7 +780,9 @@ impl AudioInput {
             fell,
             target.clone(),
             Arc::clone(&opens),
-            far_end.clone(),
+            plan,
+            #[cfg(feature = "adaptive-playout")]
+            fence,
         ));
         (
             Self {
@@ -732,11 +817,14 @@ async fn mic_pump(
     fell: async_channel::Sender<()>,
     initial: Option<String>,
     opens: Arc<AtomicUsize>,
-    far_end: FarEnd,
+    plan: CapturePlan,
+    #[cfg(feature = "adaptive-playout")] fence: Option<adaptive::CaptureFence>,
 ) {
     let mut target = initial;
     loop {
-        let reader = match MicReader::start(target.as_deref(), &far_end) {
+        #[cfg(feature = "adaptive-playout")]
+        let generation = fence.as_ref().map_or(0, adaptive::CaptureFence::generation);
+        let reader = match MicReader::start(target.as_deref(), &plan) {
             Ok(reader) => {
                 opens.fetch_add(1, Ordering::Relaxed);
                 reader
@@ -767,6 +855,17 @@ async fn mic_pump(
                 frame = reader.frames.recv() => {
                     match frame {
                         Ok(frame) => {
+                            #[cfg(feature = "adaptive-playout")]
+                            if let Some(fence) = &fence {
+                                match fence.forward(generation, frame, &out) {
+                                    adaptive::Forward::Continue => continue,
+                                    adaptive::Forward::Closed => return,
+                                    adaptive::Forward::Reopen => {
+                                        swapped = true;
+                                        break;
+                                    }
+                                }
+                            }
                             if out.send(frame).await.is_err() {
                                 // The engine dropped its port: the call is over.
                                 return;
@@ -810,13 +909,13 @@ struct MicReader {
 }
 
 impl MicReader {
-    fn start(device: Option<&str>, far_end: &FarEnd) -> Result<Self, String> {
+    fn start(device: Option<&str>, plan: &CapturePlan) -> Result<Self, String> {
         let (tx, rx) = async_channel::bounded::<Vec<i16>>(4);
         let stop = Arc::new(AtomicBool::new(false));
         let delivered = Arc::new(AtomicBool::new(false));
         let (ready, opened) = std::sync::mpsc::channel::<Result<(), String>>();
         let name = device.map(str::to_owned);
-        let far_end = far_end.clone();
+        let plan = plan.clone();
         let drain = rx.clone();
         let thread = {
             let stop = Arc::clone(&stop);
@@ -831,7 +930,7 @@ impl MicReader {
                         &stop,
                         &delivered,
                         &ready,
-                        far_end,
+                        plan,
                     )
                 })
                 .map_err(|error| format!("the microphone thread could not start: {error}"))?
@@ -870,7 +969,7 @@ fn read_microphone(
     stop: &AtomicBool,
     delivered: &AtomicBool,
     ready: &std::sync::mpsc::Sender<Result<(), String>>,
-    far_end: FarEnd,
+    plan: CapturePlan,
 ) {
     let mut microphone = match open_microphone(device) {
         Ok(microphone) => {
@@ -882,9 +981,8 @@ fn read_microphone(
             return;
         }
     };
-    let canceller = echo::Canceller::new(far_end, microphone.clock(), echo::Stages::All);
     let mut converter =
-        Converter::new(microphone.channels(), microphone.rate()).cancelling(canceller);
+        plan.converter(microphone.channels(), microphone.rate(), microphone.clock());
     let mut block = vec![0.0_f32; converter.block()];
     let mut frames = Vec::new();
     let mut reported = Instant::now();

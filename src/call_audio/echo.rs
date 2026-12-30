@@ -12,7 +12,7 @@
 //! peer's voice as it was played, silence included, not as the engine queued it: the queue's depth
 //! changes as the network does, and the device's own latency is all that is left between the two.
 //! The microphone's reading thread drains the ring and processes both sides in 10 ms chunks at
-//! the engine's 16 kHz; the audio threads only copy samples.
+//! the chosen capture rate; the audio threads only copy samples.
 //!
 //! With headphones the microphone hears no echo: AEC3's transparent mode notices and stops
 //! suppressing, so nothing has to be switched off.
@@ -195,16 +195,21 @@ fn settings(stages: Stages) -> ChainSettings {
     settings
 }
 
-/// One microphone stream's canceller: it processes the microphone at [`RATE`], [`CHUNK`] samples
-/// at a time, against whatever the call's speaker played since the chunk before.
+enum Pipeline {
+    Wide(Box<Chain>),
+    #[cfg(feature = "adaptive-playout")]
+    Superwide(Box<super::uplink::Processor>),
+}
+
+/// Process ten milliseconds at a time at the same rate on both sides of AEC.
 pub(crate) struct Canceller {
-    chain: Chain,
+    chain: Pipeline,
     far_end: FarEnd,
     /// The speaker stream last read, or 0 before the first.
     generation: u64,
     down: Downsampler,
-    /// The far end's samples at [`RATE`] not yet a whole chunk.
-    render: [f32; CHUNK],
+    /// The far end's samples at the capture rate not yet a whole chunk.
+    render: Vec<f32>,
     filled: usize,
     /// The microphone's clock, for its latency.
     input: Option<fastframe_audio::Clock>,
@@ -253,27 +258,59 @@ impl Canceller {
         input: Option<fastframe_audio::Clock>,
         stages: Stages,
     ) -> Self {
-        Self {
-            chain: Chain::new(&settings(stages)),
+        Self::with_pipeline(
             far_end,
-            generation: 0,
-            down: Downsampler::new(RATE),
-            render: [0.0; CHUNK],
-            filled: 0,
             input,
-            reference: Level::default(),
-            capture: Level::default(),
-            dump: match stages {
+            Pipeline::Wide(Box::new(Chain::new(&settings(stages)))),
+            CHUNK,
+            match stages {
                 Stages::All => super::dump::AudioDump::from_environment(),
                 #[cfg(test)]
                 Stages::EchoOnly => None,
             },
+        )
+    }
+
+    #[cfg(feature = "adaptive-playout")]
+    pub(crate) fn superwide(far_end: FarEnd, input: Option<fastframe_audio::Clock>) -> Self {
+        // The existing WAV dump and replay format only describes 16 kHz.
+        Self::with_pipeline(
+            far_end,
+            input,
+            Pipeline::Superwide(Box::new(super::uplink::Processor::new())),
+            super::uplink::RATE_HZ as usize / 100,
+            None,
+        )
+    }
+
+    fn with_pipeline(
+        far_end: FarEnd,
+        input: Option<fastframe_audio::Clock>,
+        chain: Pipeline,
+        chunk: usize,
+        dump: Option<super::dump::AudioDump>,
+    ) -> Self {
+        Self {
+            chain,
+            far_end,
+            generation: 0,
+            down: Downsampler::new(RATE),
+            render: vec![0.0; chunk],
+            filled: 0,
+            input,
+            reference: Level::default(),
+            capture: Level::default(),
+            dump,
             fed: 0,
         }
     }
 
+    pub(crate) fn chunk_size(&self) -> usize {
+        self.render.len()
+    }
+
     /// Takes the far end's echo out of one chunk of the microphone, in place.
-    pub(crate) fn process(&mut self, chunk: &mut [f32; CHUNK]) {
+    pub(crate) fn process(&mut self, chunk: &mut [f32]) {
         let delay_ms = self.listen();
         self.capture.add(chunk);
         if let Some(dump) = &mut self.dump {
@@ -281,7 +318,11 @@ impl Canceller {
         }
         self.fed = 0;
         // The delay is only a hint, for where the canceller starts looking: it finds it itself.
-        self.chain.capture(chunk, Some(delay_ms));
+        match &mut self.chain {
+            Pipeline::Wide(chain) => chain.capture(chunk, Some(delay_ms)),
+            #[cfg(feature = "adaptive-playout")]
+            Pipeline::Superwide(chain) => chain.capture(chunk, delay_ms),
+        }
         if let Some(dump) = &mut self.dump {
             dump.output(chunk);
         }
@@ -315,6 +356,7 @@ impl Canceller {
             }
             self.generation = played.generation;
             self.down = Downsampler::new(rate);
+            self.down.step *= CHUNK as f64 / self.render.len() as f64;
             self.filled = 0;
             if let Ok(skipped) = played.ring.read_chunk(waiting) {
                 skipped.commit_all();
@@ -339,14 +381,18 @@ impl Canceller {
             down.push(sample, |at_rate| {
                 render[*filled] = at_rate;
                 *filled += 1;
-                if *filled == CHUNK {
+                if *filled == render.len() {
                     *filled = 0;
                     reference.add(&render[..]);
                     *fed += 1;
                     if let Some(dump) = dump.as_mut() {
                         dump.reference(&render[..]);
                     }
-                    chain.render(&render[..]);
+                    match chain {
+                        Pipeline::Wide(chain) => chain.render(render),
+                        #[cfg(feature = "adaptive-playout")]
+                        Pipeline::Superwide(chain) => chain.render(render),
+                    }
                 }
             });
         }
@@ -358,7 +404,11 @@ impl Canceller {
     /// the reference comes from, and the reference's and the microphone's levels since the last
     /// report, for the log: numbers about the signal, never the signal.
     pub(crate) fn report(&mut self) -> String {
-        let (erle, erl, delay) = self.chain.metrics();
+        let (erle, erl, delay) = match &self.chain {
+            Pipeline::Wide(chain) => chain.metrics(),
+            #[cfg(feature = "adaptive-playout")]
+            Pipeline::Superwide(chain) => chain.metrics(),
+        };
         format!(
             "echo reduced {erle:.1} dB, echo return loss {erl:.1} dB, delay {delay} ms, speaker stream {}, reference {}, microphone {}",
             if self.generation == 0 {
@@ -439,6 +489,40 @@ mod tests {
 
     fn db(ratio: f64) -> f64 {
         10.0 * ratio.log10()
+    }
+
+    #[cfg(feature = "adaptive-playout")]
+    #[test]
+    fn superwide_capture_tracks_a_48_khz_speaker_and_removes_room_echo() {
+        use super::super::uplink::VoiceResampler;
+        let far = VoiceResampler::new(16_000, 48_000).push(&speech(6.0, 29, 145.0));
+        let mic = room(&far, 48 * 60);
+        let far_end = FarEnd::new();
+        let mut tap = far_end.tap();
+        tap.configure(48_000, 1);
+        let mut canceller = Canceller::superwide(far_end, None);
+        let mut conversion = VoiceResampler::new(48_000, 32_000);
+        let mut before = 0.0;
+        let mut after = 0.0;
+        for (index, (speaker, input)) in far
+            .as_chunks::<480>()
+            .0
+            .iter()
+            .zip(mic.as_chunks::<480>().0)
+            .enumerate()
+        {
+            tap.rendered(speaker);
+            let mut chunk = conversion.push(input);
+            let incoming = energy(&chunk);
+            canceller.process(&mut chunk);
+            if index >= 400 {
+                before += incoming;
+                after += energy(&chunk);
+            }
+        }
+        let reduction = db(before / after.max(1e-12));
+        println!("32 kHz simulated room echo reduction {reduction:.1} dB");
+        assert!(before > 1.0 && after.is_finite() && reduction > 10.0);
     }
 
     /// Plays `far` through a speaker at 48 kHz stereo, as the call's output would, and runs the

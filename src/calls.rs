@@ -2739,8 +2739,45 @@ impl Call {
         camera: Option<String>,
         decoder: Box<dyn crate::call_audio::adaptive::Decoder>,
     ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
-        self.answer_inner(client, microphone, speaker, camera, Some(decoder))
-            .await
+        self.answer_inner(
+            client,
+            microphone,
+            speaker,
+            camera,
+            Some(crate::call_audio::adaptive::Codecs {
+                decoder,
+                encoder: None,
+            }),
+        )
+        .await
+    }
+
+    /// Opt into a 32 kHz microphone only for a direct voice peer known to
+    /// accept superwideband MLow. Supplying an encoder is an explicit
+    /// compatibility decision. The 16 kHz RTP clock does not imply support.
+    /// Video, groups, negotiated Opus and the normal Answer action never
+    /// enable superwideband transmission through this method.
+    #[cfg(feature = "adaptive-playout")]
+    pub async fn answer_with_superwideband(
+        &mut self,
+        client: &Arc<Client>,
+        microphone: Option<String>,
+        speaker: Option<String>,
+        camera: Option<String>,
+        decoder: Box<dyn crate::call_audio::adaptive::Decoder>,
+        encoder: Box<dyn crate::call_audio::adaptive::Encoder>,
+    ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
+        self.answer_inner(
+            client,
+            microphone,
+            speaker,
+            camera,
+            Some(crate::call_audio::adaptive::Codecs {
+                decoder,
+                encoder: Some(encoder),
+            }),
+        )
+        .await
     }
 
     async fn answer_inner(
@@ -2749,9 +2786,7 @@ impl Call {
         microphone: Option<String>,
         speaker: Option<String>,
         camera: Option<String>,
-        #[cfg(feature = "adaptive-playout")] decoder: Option<
-            Box<dyn crate::call_audio::adaptive::Decoder>,
-        >,
+        #[cfg(feature = "adaptive-playout")] codecs: Option<crate::call_audio::adaptive::Codecs>,
     ) -> Result<Option<async_channel::Receiver<VideoTick>>> {
         let Some(incoming) = self.incoming.clone() else {
             return Err(anyhow!("nothing is ringing"));
@@ -2775,14 +2810,13 @@ impl Call {
         }
         require_video(self.video, pipe.is_some())?;
         let far_end = crate::call_audio::FarEnd::new();
-        let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
         let voip = client.voip();
         // From here the library owns the answer: if it fails, its own guard ends the call with the
         // peer, so there is no offer left for [`Call::abandon`] to refuse.
         self.incoming = None;
         let answer = voip.accept(&incoming);
         #[cfg(feature = "adaptive-playout")]
-        let adaptive = decoder.and_then(|decoder| {
+        let adaptive = codecs.and_then(|codecs| {
             use whatsapp_rust::voip::{AudioCodec, AudioFormat};
             use whatsapp_rust::wacore::voip_control::signaling_plan::peer_selected_codec_from_offer;
 
@@ -2793,15 +2827,16 @@ impl Call {
             {
                 return None;
             }
-            crate::call_audio::adaptive::open(speaker.clone(), &far_end, decoder)
+            let (output, packets) =
+                crate::call_audio::adaptive::open(speaker.clone(), &far_end, codecs.decoder)?;
+            let encoder = codecs.encoder.filter(|_| !self.video);
+            Some((output, packets, encoder))
         });
         #[cfg(feature = "adaptive-playout")]
-        let mut mic = mic;
-        #[cfg(feature = "adaptive-playout")]
-        let (output, builder) = if let Some((output, packets)) = adaptive {
-            let (gate, source) = crate::call_audio::adaptive::transmit(mic_rx);
-            mic.encoded_gate = Some(gate);
+        let (mic, output, builder) = if let Some((output, packets, encoder)) = adaptive {
+            let (mic, source) = AudioInput::spawn_encoded(microphone.clone(), &far_end, encoder);
             (
+                mic,
                 output,
                 answer.encoded_audio(
                     whatsapp_rust::voip::AudioFormat::MLOW_16KHZ_60MS,
@@ -2811,12 +2846,14 @@ impl Call {
             )
         } else {
             let (output, tx) = AudioOutput::spawn(speaker.clone(), &far_end);
-            (output, answer.audio(mic_rx, tx))
+            let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
+            (mic, output, answer.audio(mic_rx, tx))
         };
         #[cfg(not(feature = "adaptive-playout"))]
-        let (output, builder) = {
+        let (mic, output, builder) = {
             let (output, tx) = AudioOutput::spawn(speaker.clone(), &far_end);
-            (output, answer.audio(mic_rx, tx))
+            let (mic, mic_rx) = AudioInput::spawn(microphone.clone(), &far_end);
+            (mic, output, answer.audio(mic_rx, tx))
         };
         let accepted = match &pipe {
             Some((pipeline, _)) => {

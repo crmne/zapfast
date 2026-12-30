@@ -2,12 +2,19 @@
 //! supplies the MLow decoder. Packet parsing stays in whatsapp-rust.
 use std::time::Duration;
 
+pub use super::uplink::Encoder;
 use async_channel::{Receiver, Sender};
 use neteq::api::{AudioFrame, Config, NetEq, RtpHeader, RtpPacketInfo, SdpAudioFormat};
 use tokio::time::{Instant, MissedTickBehavior};
 use whatsapp_rust::bytes::Bytes;
 use whatsapp_rust::voip::{AudioCodec, EncodedAudioFrame, audio::WaOpusDecoder};
+#[cfg(test)]
 use whatsapp_rust::wacore::voip::MlowEncoder;
+
+pub(crate) struct Codecs {
+    pub decoder: Box<dyn Decoder>,
+    pub encoder: Option<Box<dyn Encoder>>,
+}
 
 use super::{AudioOutput, FarEnd, RATE};
 
@@ -47,6 +54,46 @@ struct MicState {
     generation: u64,
 }
 
+/// Every encoded reader owns one generation. Discard a stale reader
+/// on unmute, including its device backlog and partially assembled PCM.
+/// A send racing mute either commits before the queue drain or is rejected.
+#[derive(Clone, Default)]
+pub(super) struct CaptureFence(std::sync::Arc<std::sync::Mutex<MicState>>);
+
+pub(super) enum Forward {
+    Continue,
+    Reopen,
+    Closed,
+}
+
+impl CaptureFence {
+    pub(super) fn generation(&self) -> u64 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    pub(super) fn forward(
+        &self,
+        generation: u64,
+        frame: Vec<i16>,
+        out: &Sender<Vec<i16>>,
+    ) -> Forward {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if out.is_closed() {
+            return Forward::Closed;
+        }
+        if state.muted {
+            return Forward::Continue;
+        }
+        if state.generation != generation {
+            return Forward::Reopen;
+        }
+        match out.try_send(frame) {
+            Ok(()) | Err(async_channel::TrySendError::Full(_)) => Forward::Continue,
+            Err(async_channel::TrySendError::Closed(_)) => Forward::Closed,
+        }
+    }
+}
+
 impl MicGate {
     pub(crate) fn confirm_unmute(&self, still_muted: bool) {
         if !still_muted {
@@ -76,26 +123,49 @@ impl Drop for MicGate {
     }
 }
 
-/// Keep the existing capture, AEC and 60 ms wideband MLow encoder.
+/// The standard encoded path keeps its 16 kHz microphone.
+#[cfg(test)]
 pub(crate) fn transmit(microphone: Receiver<Vec<i16>>) -> (MicGate, Receiver<Bytes>) {
+    transmit_with(microphone, None)
+}
+
+#[cfg(test)]
+pub(super) fn transmit_with(
+    microphone: Receiver<Vec<i16>>,
+    native: Option<Box<dyn Encoder>>,
+) -> (MicGate, Receiver<Bytes>) {
+    transmit_gated(microphone, native, CaptureFence::default())
+}
+
+pub(super) fn transmit_gated(
+    microphone: Receiver<Vec<i16>>,
+    native: Option<Box<dyn Encoder>>,
+    fence: CaptureFence,
+) -> (MicGate, Receiver<Bytes>) {
     let (tx, rx) = async_channel::bounded(2);
     let gate = MicGate {
-        state: Default::default(),
+        state: fence.0,
         capture: microphone.downgrade(),
         encoded: rx.downgrade(),
     };
     let state = gate.state.clone();
     tokio::spawn(async move {
-        let mut encoder = MlowEncoder::new();
+        let mut encoder = super::uplink::SendCodec::new(native);
         let mut generation = 0;
         loop {
-            let before = *state.lock().unwrap_or_else(|e| e.into_inner());
-            let pcm = tokio::select! {
+            // A receive can stay pending across mute and unmute. Snapshot
+            // the generation when removing a frame, under the same lock as
+            // the queue drain. Never hold the lock while waiting for PCM.
+            let mut receive = std::pin::pin!(microphone.recv());
+            let next = std::future::poll_fn(|cx| {
+                let current = state.lock().unwrap_or_else(|e| e.into_inner());
+                receive.as_mut().poll(cx).map(|frame| (frame, *current))
+            });
+            let (Ok(pcm), before) = tokio::select!(
                 _ = tx.closed() => break,
-                frame = microphone.recv() => match frame {
-                    Ok(frame) => frame,
-                    Err(_) => break,
-                },
+                frame = next => frame,
+            ) else {
+                break;
             };
             if before.muted || tx.is_full() {
                 continue;
@@ -104,15 +174,14 @@ pub(crate) fn transmit(microphone: Receiver<Vec<i16>>) -> (MicGate, Receiver<Byt
                 encoder.reset();
                 generation = before.generation;
             }
-            let mut bytes = Vec::new();
-            if encoder.encode_i16_into(&pcm, &mut bytes).is_err() {
+            let Some(bytes) = encoder.encode(&pcm) else {
                 continue;
-            }
+            };
             // Serialize only the final nonblocking send with mute. Encoding
             // runs outside the lock and may have straddled either transition.
             let current = state.lock().unwrap_or_else(|e| e.into_inner());
             if current.generation == before.generation && !current.muted {
-                let _ = tx.try_send(Bytes::from(bytes));
+                let _ = tx.try_send(bytes);
             }
         }
     });
