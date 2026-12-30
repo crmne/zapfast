@@ -11,7 +11,9 @@ use egui::{
 };
 
 use crate::animation;
-use crate::app::{App, Conversation, JumpHighlight, KeyScroll, LinkPreviewState, RowHeight};
+use crate::app::{
+    App, Conversation, JumpHighlight, KeyScroll, LinkPreviewState, RowHeight, SenderLabels,
+};
 use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::geo::Spot;
 use crate::markup;
@@ -3021,6 +3023,7 @@ struct View<'a> {
     keyboard_navigation: &'a std::cell::Cell<bool>,
     /// Resolves a name with the message's stored name as fallback.
     names_or: &'a dyn Fn(&str, Option<&str>) -> String,
+    sender_labels: &'a dyn Fn(&str, Option<&str>) -> SenderLabels,
     /// Resolves mention names without replacing our name with "You".
     mention_names: &'a dyn Fn(&str) -> String,
     /// The message a quote names, while this chat has it loaded: its picture
@@ -3483,6 +3486,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         avatars.insert(sender, picture);
     }
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
+    let sender_labels = |id: &str, hint: Option<&str>| app.group_sender_labels(chat, id, hint);
     let mention_names = |id: &str| app.mention_name(id);
     let loaded = &conversation.messages;
     let quoted = |quoted: &crate::model::Quoted| {
@@ -3535,6 +3539,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         reaction_emoji: &app.settings.reaction_emoji,
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
+        sender_labels: &sender_labels,
         mention_names: &mention_names,
         quoted: &quoted,
         avatars: &avatars,
@@ -4036,6 +4041,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         // scroll area's containers in between, and keeps its
                         // id while rows above it come and go from the layout.
                         let current = cursor == Some(index);
+                        let first_in_run =
+                            new_day || previous.is_none_or(|previous| !same_run(previous, message));
+                        let show_sender = shows_sender_pictures(chat)
+                            && !message.from_me
+                            && first_in_run
+                            && !matches!(message.content, Content::DisappearingTimer { .. });
                         // A row laid out only because a jump or the divider
                         // lays out every row, far from the view, is laid out
                         // hidden: it is off screen whatever this frame
@@ -4102,15 +4113,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     }
                                     ui.add_space(4.0);
                                 }
-                                let show_sender = shows_sender_pictures(chat)
-                                    && !message.from_me
-                                    && (new_day
-                                        || previous
-                                            .is_none_or(|previous| !same_run(previous, message)));
-                                // The first message of a run from one side, as the
-                                // phone draws it: a little apart, with a tail.
-                                let first_in_run = new_day
-                                    || previous.is_none_or(|previous| !same_run(previous, message));
                                 // Messages curls its tail under a run's last bubble.
                                 // The sender's picture: beside the first message of a
                                 // run in WhatsApp's style, beside the last in Messages.
@@ -4329,10 +4331,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                                 crate::i18n::gettext(view.locale, "You")
                                                     .into_owned()
                                             } else {
-                                                (view.names_or)(
+                                                (view.sender_labels)(
                                                     &message.sender,
                                                     message.sender_name.as_deref(),
                                                 )
+                                                .name
                                             };
                                             let summary: String = message
                                                 .content
@@ -4465,9 +4468,15 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                         // frames pay nothing for the label.
                         if ui.ctx().accesskit_node_builder(row.inner, |_| ()).is_some() {
                             let sender = if message.from_me {
-                                crate::i18n::gettext(view.locale, "You").into_owned()
+                                SenderLabels {
+                                    name: crate::i18n::gettext(view.locale, "You").into_owned(),
+                                    detail: None,
+                                }
                             } else {
-                                (view.names_or)(&message.sender, message.sender_name.as_deref())
+                                (view.sender_labels)(
+                                    &message.sender,
+                                    message.sender_name.as_deref(),
+                                )
                             };
                             // The same text the bubble draws as its body or caption.
                             let text = match &message.content {
@@ -4519,12 +4528,16 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             let unread = divider.as_ref().is_some_and(|(id, ..)| row_contains(id));
                             let quoted = members.iter().find_map(|member| member.quoted.as_ref());
                             let reply = quoted.map(|quoted| {
+                                let SenderLabels { name, detail } = quoted_sender(
+                                    &view,
+                                    quoted,
+                                    &crate::i18n::gettext(view.locale, "You"),
+                                );
                                 (
-                                    quoted_sender_name(
-                                        &view,
-                                        quoted,
-                                        &crate::i18n::gettext(view.locale, "You"),
-                                    ),
+                                    match detail {
+                                        Some(detail) => format!("{name}, {detail}"),
+                                        None => name,
+                                    },
                                     markup::plain(
                                         &quoted.summary_in(view.locale),
                                         &quote_mentions(&view, quoted),
@@ -4563,7 +4576,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                     day: day.as_deref(),
                                     notices: &pin_notices,
                                     unread,
-                                    sender: &sender,
+                                    sender: &sender.name,
+                                    sender_tag: if show_sender {
+                                        chat.member_tag(&message.sender)
+                                    } else {
+                                        None
+                                    },
+                                    sender_detail: sender.detail.as_deref().filter(|_| show_sender),
                                     body: &body,
                                     time: &time,
                                     status: status.as_deref(),
@@ -5780,7 +5799,9 @@ fn bubble(
                         actions.push(sender_info_action(message));
                     }
                     if ui.is_rect_visible(rect) {
-                        let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
+                        let name =
+                            (view.sender_labels)(&message.sender, message.sender_name.as_deref())
+                                .name;
                         widgets::paint_avatar(
                             ui,
                             &view.palette,
@@ -6456,6 +6477,117 @@ fn text_margin(palette: &Palette) -> Margin {
     }
 }
 
+const SENDER_GAP: f32 = 6.0;
+
+struct SenderHeading {
+    name: Rect,
+    detail: Option<(Rect, widgets::Line)>,
+}
+
+impl SenderHeading {
+    /// The body can make a bubble wider than its heading.
+    fn paint_detail(self, ui: &egui::Ui, color: Color32) {
+        if let Some((row, detail)) = self.detail.filter(|(row, _)| ui.is_rect_visible(*row)) {
+            let size = detail.size();
+            let right = row.right().max(ui.min_rect().right());
+            detail.paint(
+                ui,
+                pos2(right - size.x, row.center().y - size.y / 2.0),
+                color,
+            );
+        }
+    }
+}
+
+/// Lays out a sender's name, optional tag pill and secondary label.
+fn sender_heading(
+    ui: &mut egui::Ui,
+    labels: &SenderLabels,
+    tag: Option<&str>,
+    color: Color32,
+    background: Color32,
+    palette: &Palette,
+) -> SenderHeading {
+    let font = theme::semibold(13.0);
+    let width = ui.available_width();
+    let gap = SENDER_GAP;
+    let detail_line = |text: &str, limit| {
+        widgets::line(ui, text, theme::regular(11.5), palette.secondary, limit, 1)
+    };
+    let detail_limit = width * 0.42;
+    let mut detail = labels
+        .detail
+        .as_deref()
+        .filter(|_| width >= 56.0)
+        .map(|text| detail_line(text, detail_limit));
+    let detail_width = |line: &widgets::Line| line.size().x + 2.0 * gap;
+    let left_width = (width - detail.as_ref().map_or(0.0, detail_width)).max(1.0);
+    let tag = tag.filter(|_| left_width >= 42.0);
+    if tag.is_none() && detail.is_none() {
+        return SenderHeading {
+            name: widgets::rich_text(ui, &labels.name, font, color).rect,
+            detail: None,
+        };
+    }
+    let padding = vec2(6.0, 1.0);
+    let fill = theme::blend(background, color, 0.16);
+    let ink = theme::readable_on(fill, theme::blend(color, fill, 0.10), palette.text, 4.5);
+    let tag = tag.map(|text| {
+        widgets::line(
+            ui,
+            text,
+            theme::regular(11.5),
+            ink,
+            left_width * 0.4 - 2.0 * padding.x,
+            1,
+        )
+    });
+    let pill = tag
+        .as_ref()
+        .map_or(egui::Vec2::ZERO, |tag| tag.size() + 2.0 * padding);
+    let tag_width = tag.as_ref().map_or(0.0, |_| gap + pill.x);
+    let name = widgets::line(
+        ui,
+        &labels.name,
+        font,
+        color,
+        (left_width - tag_width).max(1.0),
+        1,
+    );
+    // Give a clipped username any room the name and tag did not use.
+    let used = name.size().x + tag_width;
+    let remaining = width - used - 2.0 * gap;
+    if remaining > detail_limit
+        && let (Some(line), Some(text)) = (&mut detail, &labels.detail)
+        && line.is_elided()
+    {
+        *line = detail_line(text, remaining);
+    }
+    let row_width = used + detail.as_ref().map_or(0.0, detail_width);
+    let (row, _) =
+        ui.allocate_exact_size(vec2(row_width, name.size().y.max(pill.y)), Sense::hover());
+    let name_rect = Rect::from_min_size(
+        pos2(row.left(), row.center().y - name.size().y / 2.0),
+        name.size(),
+    );
+    if ui.is_rect_visible(row) {
+        name.paint(ui, name_rect.min, color);
+        if let Some(tag) = tag {
+            let pill = Rect::from_min_size(
+                pos2(name_rect.right() + gap, row.center().y - pill.y / 2.0),
+                pill,
+            );
+            ui.painter()
+                .rect_filled(pill, (pill.height() / 2.0).round(), fill);
+            tag.paint(ui, pill.min + padding, ink);
+        }
+    }
+    SenderHeading {
+        name: name_rect,
+        detail: detail.map(|detail| (row, detail)),
+    }
+}
+
 /// Draws a message bubble and its menu. `view` is in the bubble's colours,
 /// `chat_palette` the conversation's, for what floats beside the bubble.
 #[allow(clippy::too_many_arguments)]
@@ -6514,17 +6646,23 @@ fn bubble_frame(
     let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_max_width(max_width);
         ui.spacing_mut().item_spacing.y = 4.0;
-        if show_sender && view.chat.is_group() {
-            let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
-            let response = widgets::rich_text(
+        let heading = if show_sender && view.chat.is_group() {
+            let labels = (view.sender_labels)(&message.sender, message.sender_name.as_deref());
+            let heading = sender_heading(
                 ui,
-                &name,
-                theme::semibold(13.0),
-                palette.sender(crate::util::hue(&message.sender)),
+                &labels,
+                view.chat.member_tag(&message.sender),
+                palette.sender(sender_hue(view.chat, &message.sender, None)),
+                if fill == Color32::TRANSPARENT {
+                    palette.chat
+                } else {
+                    fill
+                },
+                &palette,
             );
             let response = ui
                 .interact(
-                    response.rect,
+                    heading.name,
                     ui.scope_id().with(("sender", &message.id)),
                     Sense::CLICK,
                 )
@@ -6534,12 +6672,14 @@ fn bubble_frame(
             if response.clicked() {
                 actions.push(sender_info_action(message));
             }
+            Some(heading)
         } else {
             // A name from an earlier frame must not trim the text's
             // click target below.
             ui.ctx()
                 .data_mut(|data| data.remove::<Rect>(bubble_id.with("sender")));
-        }
+            None
+        };
         // Reserve the label's line now and paint it once the contents
         // are measured, at their start: an own bubble lays out from the
         // right, and its width is known only then.
@@ -6663,6 +6803,9 @@ fn bubble_frame(
             ui.ctx().data_mut(|data| {
                 data.insert_temp(bubble_id.with("forwarded"), painted);
             });
+        }
+        if let Some(heading) = heading {
+            heading.paint_detail(ui, palette.secondary);
         }
     });
     if fill != Color32::TRANSPARENT && ui.is_rect_visible(inner.response.rect) {
@@ -7219,7 +7362,7 @@ fn reply_card_width(
     media: f32,
     cap: f32,
 ) -> f32 {
-    let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
+    let sender = quoted_sender(view, quoted, &crate::i18n::gettext(view.locale, "You"));
     let summary = markup::plain(
         &quoted.summary_in(view.locale),
         &quote_mentions(view, quoted),
@@ -7229,7 +7372,15 @@ fn reply_card_width(
             .size()
             .x
     };
-    let text = line(&who, theme::semibold(12.5)).max(line(&summary, theme::regular(12.5)));
+    let heading = match &sender.detail {
+        Some(detail) => {
+            line(&sender.name, theme::semibold(13.0))
+                + 2.0 * SENDER_GAP
+                + line(detail, theme::regular(11.5))
+        }
+        None => line(&sender.name, theme::semibold(12.5)),
+    };
+    let text = heading.max(line(&summary, theme::regular(12.5)));
     let picture = quoted_picture(view, quoted).map_or(0.0, |_| QUOTE_PICTURE_ROOM);
     let natural = text + picture + QUOTE_BAR + 17.0 + 2.0 * REPLY_CARD_PAD;
     natural
@@ -7328,20 +7479,39 @@ fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -
     }
 }
 
+/// Messages and quotes can name the same member by phone or privacy id.
+/// Only use this group's aliases for senders from this group.
+fn sender_hue(chat: &Chat, sender: &str, source_chat: Option<&str>) -> f32 {
+    if chat.is_group()
+        && source_chat.is_none_or(|id| id == chat.id)
+        && let Some(settings) = &chat.group_settings
+    {
+        return crate::util::hue(settings.member_id(sender));
+    }
+    crate::util::hue(sender)
+}
+
 /// Whether a quote is of one of our own messages.
 fn quotes_me(view: &View<'_>, quoted: &crate::model::Quoted) -> bool {
     view.me == Some(quoted.sender.as_str())
 }
 
-/// The name a quote's block draws for its sender, and the message label
-/// reads: `you` for our own message, otherwise the name `names_or` resolves,
-/// which prefers a saved contact name to the one the quote carries.
-fn quoted_sender_name(view: &View<'_>, quoted: &crate::model::Quoted, you: &str) -> String {
-    if quotes_me(view, quoted) {
+/// The sender labels a quote draws and its accessibility label reads.
+fn quoted_sender(view: &View<'_>, quoted: &crate::model::Quoted, you: &str) -> SenderLabels {
+    if !quotes_me(view, quoted)
+        && quoted
+            .chat
+            .as_deref()
+            .is_none_or(|chat| chat == view.chat.id)
+    {
+        return (view.sender_labels)(&quoted.sender, quoted.sender_name.as_deref());
+    }
+    let name = if quotes_me(view, quoted) {
         you.to_owned()
     } else {
         (view.names_or)(&quoted.sender, quoted.sender_name.as_deref())
-    }
+    };
+    SenderLabels { name, detail: None }
 }
 
 /// The space around the picture at the end of a quote.
@@ -7365,7 +7535,7 @@ fn quote_block(
 ) {
     let palette = view.palette;
     let mine = quotes_me(view, quoted);
-    let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
+    let sender = quoted_sender(view, quoted, &crate::i18n::gettext(view.locale, "You"));
     let summary = markup::plain(
         &quoted.summary_in(view.locale),
         &quote_mentions(view, quoted),
@@ -7383,7 +7553,11 @@ fn quote_block(
             if mine {
                 palette.accent
             } else {
-                palette.sender(crate::util::hue(&quoted.sender))
+                palette.sender(sender_hue(
+                    view.chat,
+                    &quoted.sender,
+                    quoted.chat.as_deref(),
+                ))
             },
             palette.text,
             3.0,
@@ -7413,7 +7587,17 @@ fn quote_block(
                         if picture.is_some() {
                             ui.set_max_width((inner_width - QUOTE_PICTURE_ROOM).max(0.0));
                         }
-                        widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
+                        if sender.detail.is_some() {
+                            sender_heading(ui, &sender, None, colours.name, colours.fill, &palette)
+                                .paint_detail(ui, colours.text);
+                        } else {
+                            widgets::rich_text(
+                                ui,
+                                &sender.name,
+                                theme::semibold(12.5),
+                                colours.name,
+                            );
+                        }
                         widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
                     });
                 },
@@ -8534,6 +8718,7 @@ pub(crate) fn list_menu(
         .into_iter()
         .collect();
     let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
+    let sender_labels = |id: &str, hint: Option<&str>| app.group_sender_labels(chat, id, hint);
     let mention_names = |id: &str| app.mention_name(id);
     let avatars = HashMap::new();
     let keyboard_navigation = std::cell::Cell::new(false);
@@ -8555,6 +8740,7 @@ pub(crate) fn list_menu(
         reaction_emoji: &app.settings.reaction_emoji,
         keyboard_navigation: &keyboard_navigation,
         names_or: &names_or,
+        sender_labels: &sender_labels,
         mention_names: &mention_names,
         quoted: &|_| None,
         avatars: &avatars,
@@ -9305,7 +9491,7 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
         });
     }
     if shows_sender_pictures(view.chat) && !message.from_me {
-        let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
+        let name = (view.sender_labels)(&message.sender, message.sender_name.as_deref()).name;
         entries.push(InnerEntry {
             label: crate::a11y::fill(
                 &crate::i18n::gettext(view.locale, "Info about {name}"),
@@ -15832,6 +16018,33 @@ END:VCARD"
                     reply_card_width(ui, view, &quoted(&long), STICKER_SIDE, 600.0),
                     CARD_WIDTH
                 );
+                // A short quote above a thin sticker still needs room for the username.
+                let group = View {
+                    sender_labels: &|_, _| SenderLabels {
+                        name: "Ada".into(),
+                        detail: Some("@ada.lovelace".into()),
+                    },
+                    ..*view
+                };
+                let thin = STICKER_SIDE / 4.0;
+                let card = reply_card_width(ui, &group, &quoted("Ok"), thin, 600.0);
+                assert!(card > reply_card_width(ui, view, &quoted("Ok"), thin, 600.0));
+                ui.scope(|ui| {
+                    let width = card - QUOTE_BAR - 17.0 - 2.0 * REPLY_CARD_PAD;
+                    ui.set_width(width);
+                    let sender = quoted_sender(&group, &quoted("Ok"), "You");
+                    let heading = sender_heading(
+                        ui,
+                        &sender,
+                        None,
+                        group.palette.text,
+                        group.palette.bubble_in,
+                        &group.palette,
+                    );
+                    let (row, username) = heading.detail.unwrap();
+                    assert!(!username.is_elided());
+                    assert!(row.width() <= width + 0.01);
+                });
                 // A narrow window narrows the card with the media.
                 assert_eq!(
                     reply_card_width(ui, view, &quoted(&long), NOTE_SIDE, 150.0),
@@ -16631,6 +16844,7 @@ END:VCARD"
         );
         let chat = Chat::new("1@s.whatsapp.net".into(), "Ada".into());
         let names_or = |id: &str, hint: Option<&str>| app.display_name_or(id, hint);
+        let sender_labels = |id: &str, hint: Option<&str>| app.group_sender_labels(&chat, id, hint);
         let mention_names = |id: &str| app.mention_name(id);
         let avatars = HashMap::new();
         let keyboard_navigation = std::cell::Cell::new(false);
@@ -16651,6 +16865,7 @@ END:VCARD"
             reaction_emoji: &app.settings.reaction_emoji,
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
+            sender_labels: &sender_labels,
             mention_names: &mention_names,
             quoted: &|_| None,
             avatars: &avatars,
@@ -17281,6 +17496,27 @@ mod reaction_tests {
         assert!(last_of_run(&run, 3));
     }
 
+    #[test]
+    fn group_quote_colour_follows_the_current_member_alias() {
+        let lid = "9@lid";
+        let mut group = Chat::new("club@g.us".into(), "Club".into());
+        assert_eq!(sender_hue(&group, lid, None), crate::util::hue(lid));
+        for phone in ["1@s.whatsapp.net", "2@s.whatsapp.net"] {
+            group.group_settings = Some(crate::model::GroupSettings {
+                member_aliases: [(lid.into(), phone.into())].into(),
+                ..Default::default()
+            });
+            let message = sender_hue(&group, phone, None);
+            assert_eq!(message, crate::util::hue(phone));
+            assert_eq!(sender_hue(&group, lid, None), message);
+            assert_eq!(sender_hue(&group, lid, Some(&group.id)), message);
+            assert_eq!(
+                sender_hue(&group, lid, Some("other@g.us")),
+                crate::util::hue(lid)
+            );
+        }
+    }
+
     /// Messages draws a photo alone in its message without a bubble, with
     /// a bubble's corners; anything else in the message keeps the bubble.
     /// A quote on your own Messages balloon is white on its blue, in both
@@ -17674,6 +17910,7 @@ mod reaction_tests {
             reaction_emoji: &app.settings.reaction_emoji,
             keyboard_navigation: &keyboard_navigation,
             names_or: &names_or,
+            sender_labels: &|id, hint| app.group_sender_labels(&chat, id, hint),
             mention_names: &mention_names,
             quoted: &|_| None,
             avatars: &avatars,

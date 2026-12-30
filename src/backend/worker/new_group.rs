@@ -106,6 +106,9 @@ impl Worker {
                     if !confirmed {
                         // The creator is an admin whatever the answer says.
                         settings.admins.extend(me.iter().cloned());
+                        // A create reply does not confirm which identities
+                        // the group exposes in its member list.
+                        settings.member_identities = None;
                     }
                     let unadded = if confirmed {
                         crate::new_group::unadded(&picked, &participants)
@@ -113,6 +116,11 @@ impl Worker {
                         Vec::new()
                     };
                     Ok(CreatedGroup {
+                        numbers: if confirmed {
+                            known_numbers(&metadata.participants, &lids)
+                        } else {
+                            Vec::new()
+                        },
                         chat: canonical_jid(&metadata.id, &lids),
                         subject: metadata
                             .subject
@@ -143,6 +151,15 @@ impl Worker {
         });
     }
 
+    /// A newer mapping learned during the metadata fetch wins.
+    pub(super) fn learn_group_numbers(&mut self, numbers: Vec<(String, String, Option<String>)>) {
+        for (lid, pn, previous) in numbers {
+            if self.lid_to_pn.get(&lid) == previous.as_ref() {
+                self.learn_lid(&lid, &pn);
+            }
+        }
+    }
+
     /// Files a group WhatsApp created, sets its photo, and tells the window.
     pub(super) fn group_created(
         &mut self,
@@ -150,7 +167,7 @@ impl Worker {
         result: Result<CreatedGroup, CreateFailure>,
         picture: Option<PathBuf>,
     ) {
-        let group = match result {
+        let mut group = match result {
             Ok(group) => group,
             Err(failure) => {
                 log::warn!("could not create a group ({})", failure.kind());
@@ -161,6 +178,7 @@ impl Worker {
                 return;
             }
         };
+        self.learn_group_numbers(group.numbers);
         let chat = group.chat.clone();
         log::info!(
             "created a group; {} of the people picked were not added",
@@ -171,6 +189,11 @@ impl Worker {
         if self.archive.ensure_chat(&chat, &group.subject).is_err() {
             log::warn!("could not file a new group");
         }
+        super::group_admin::reconcile_members(
+            &mut group.settings,
+            &mut group.participants,
+            &self.lid_to_pn,
+        );
         let _ = self.archive.set_group_info(
             &chat,
             Some(&group.subject),
@@ -219,10 +242,23 @@ pub(super) fn canonical_jid(jid: &Jid, lids: &HashMap<String, String>) -> String
     jid.to_non_ad_string()
 }
 
+/// Uses the same id for a member's row, admin role and tag.
+pub(super) fn member_id(participant: &GroupParticipant, lids: &HashMap<String, String>) -> ChatId {
+    canonical_jid(
+        participant
+            .phone_number
+            .as_ref()
+            .unwrap_or(&participant.jid),
+        lids,
+    )
+}
+
 /// The privacy ids WhatsApp names a phone number for in a group's members,
-/// as (privacy id, number). A member's number is otherwise only learned from
-/// their messages, and until then they show as WhatsApp's masked label.
-pub(super) fn known_numbers(participants: &[GroupParticipant]) -> Vec<(String, String)> {
+/// together with the number known when the request began.
+pub(super) fn known_numbers(
+    participants: &[GroupParticipant],
+    lids: &HashMap<String, String>,
+) -> Vec<(String, String, Option<String>)> {
     participants
         .iter()
         .filter_map(|participant| {
@@ -232,7 +268,12 @@ pub(super) fn known_numbers(participants: &[GroupParticipant]) -> Vec<(String, S
                 .as_ref()
                 .or(Some(&participant.jid))
                 .filter(|jid| jid.is_lid())?;
-            Some((lid.user_base().to_owned(), phone.user_base().to_owned()))
+            let lid = lid.user_base();
+            Some((
+                lid.to_owned(),
+                phone.user_base().to_owned(),
+                lids.get(lid).cloned(),
+            ))
         })
         .collect()
 }
@@ -247,11 +288,7 @@ pub(super) fn group_members(
     let mut members = Vec::new();
     let mut admin = false;
     for participant in participants {
-        let id = participant
-            .phone_number
-            .as_ref()
-            .map(|jid| canonical_jid(jid, lids))
-            .unwrap_or_else(|| canonical_jid(&participant.jid, lids));
+        let id = member_id(participant, lids);
         let mine = me.contains(&id)
             || participant
                 .lid
@@ -328,10 +365,17 @@ mod tests {
         addressed_by_phone.lid = Some("200@lid".parse().unwrap());
         let hidden = GroupParticipant::new("300@lid".parse().unwrap());
         assert_eq!(
-            known_numbers(&[named, addressed_by_phone, hidden]),
+            known_numbers(
+                &[named, addressed_by_phone, hidden],
+                &[("200".into(), "1".into())].into()
+            ),
             [
-                ("100".to_owned(), "233201234542".to_owned()),
-                ("200".to_owned(), "393331234567".to_owned())
+                ("100".to_owned(), "233201234542".to_owned(), None),
+                (
+                    "200".to_owned(),
+                    "393331234567".to_owned(),
+                    Some("1".into())
+                )
             ]
         );
     }
@@ -384,13 +428,19 @@ mod tests {
             .handle_command(Command::GroupCreated {
                 request: 3,
                 result: Ok(CreatedGroup {
+                    numbers: Vec::new(),
                     chat: chat.into(),
                     subject: "Book club".into(),
                     participants: vec![me.into(), ada.into()],
                     admin: true,
                     info_locked: false,
                     read_only: false,
-                    settings: Default::default(),
+                    settings: crate::model::GroupSettings {
+                        member_tags: Some(Default::default()),
+                        member_tags_enabled: Some(false),
+                        member_identities: Some(Default::default()),
+                        ..Default::default()
+                    },
                     created_at: 1_700_000_000,
                     unadded: vec![grace.into()],
                 }),
@@ -421,6 +471,54 @@ mod tests {
         // The metadata is known, so nothing asks for it again.
         worker.request_group_info(chat, false);
         assert!(worker.group_info_queue.is_empty());
+    }
+
+    #[test]
+    fn a_created_group_uses_confirmed_numbers_unless_a_newer_mapping_arrived() {
+        use whatsapp_rust::{GroupMetadata, GroupParticipantDetails, ParticipantType};
+        let chat = "120363000000000001@g.us";
+        let mut metadata = GroupMetadata::new(chat.parse().unwrap());
+        let mut member = GroupParticipant::new("9@lid".parse().unwrap());
+        member.phone_number = Some("2@s.whatsapp.net".parse().unwrap());
+        member.username = Some("fixture".into());
+        member.participant_type = ParticipantType::Admin;
+        let mut details = Box::<GroupParticipantDetails>::default();
+        details.participant_label = Some("Coach".into());
+        member.details = Some(details);
+        metadata.participants.push(member);
+
+        for expected in ["2", "3"] {
+            let (mut worker, _events) = worker();
+            worker.learn_lid("9", "1");
+            let lids = &worker.lid_to_pn;
+            let group = CreatedGroup {
+                chat: chat.into(),
+                subject: "Club".into(),
+                numbers: known_numbers(&metadata.participants, lids),
+                participants: group_members(&metadata.participants, &[], lids).0,
+                settings: super::super::group_admin::settings_of(&metadata, lids),
+                admin: true,
+                info_locked: false,
+                read_only: false,
+                created_at: 1,
+                unadded: Vec::new(),
+            };
+            if expected == "3" {
+                worker.learn_lid("9", "3");
+            }
+            worker.group_created(1, Ok(group), None);
+            let row = worker.archive.chat(chat).unwrap().unwrap();
+            let phone = format!("{expected}@s.whatsapp.net");
+            assert_eq!(worker.lid_to_pn["9"], expected);
+            assert_eq!(row.participants, [phone.as_str()]);
+            assert!(row.is_group_admin(&phone));
+            assert_eq!(row.member_tag(&phone), Some("Coach"));
+            assert_eq!(row.member_tag("9@lid"), Some("Coach"));
+            assert_eq!(row.member_tag("1@s.whatsapp.net"), None);
+            let identities = row.group_settings.unwrap().member_identities.unwrap();
+            assert_eq!(identities[&phone].username.as_deref(), Some("@fixture"));
+            assert_eq!(identities[&phone].phone_visible, expected == "2");
+        }
     }
 
     #[tokio::test]

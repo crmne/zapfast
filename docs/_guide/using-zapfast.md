@@ -946,9 +946,9 @@ They leave your phone's contacts too, and the chat stays. A contact deleted on
 the phone loses its saved name in ZapFast as well, and keeps the name they gave
 themselves.
 
-Someone without a saved contact or profile name shows as their phone number. In
-a group that hides numbers, WhatsApp sends only a masked one such as
-`+233∙∙∙∙∙∙42`, and ZapFast shows that until WhatsApp reveals the whole number.
+In a direct chat, someone without a saved contact or profile name can appear
+as their phone number. In group messages, the number-only fallback is masked,
+for example `+233∙∙∙∙∙∙42`.
 
 To find a contact in **New chat**, type part of their name or number. Each
 word you type matches the start of a word in the name, in order: `will shak`
@@ -1167,6 +1167,19 @@ A group's details list its first ten members; when it has more, **View all**
 opens a page with every member and a search by name or number. Click a
 member to see their details; from there, the back arrow or Escape returns to
 that page with your search still in it.
+
+Members who have set a WhatsApp member tag have it beside their name in group
+messages and in the group's member list. In group messages and quoted replies,
+an unsaved sender's WhatsApp username appears as `@username` beside their
+profile name. A sender without a profile name is identified by their username
+or a masked number when available. When a profile name is available, ZapFast
+can show the phone number WhatsApp shares with the group. Tags describe your
+role in that group, so the same person can show a different tag in another group.
+If WhatsApp enables tags for the group, choose **Add member tag** or **Edit
+member tag** under **Members** in **Group Info**, enter a tag, and choose
+**Save**. Choose **Remove tag** in
+the same editor to clear it. Current and future members of the group can see
+your tag.
 
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:

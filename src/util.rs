@@ -967,6 +967,16 @@ fn formatted_phone(input: &str) -> std::sync::Arc<str> {
     formatted
 }
 
+/// Shows the calling code and last two digits of a digits-only phone number.
+pub(crate) fn masked_phone(digits: &str) -> Option<String> {
+    let (country, national) = digits.split_at_checked(country_code_len(digits))?;
+    if national.len() < 3 {
+        return None;
+    }
+    let suffix = national.get(national.len() - 2..)?;
+    Some(format!("+{country}∙∙∙∙∙∙{suffix}"))
+}
+
 /// Reads libphonenumber's metadata on a thread of its own, so the first
 /// number the chat list formats does not wait for it on the interface
 /// thread (about 50 ms in a release build).

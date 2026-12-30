@@ -42,6 +42,7 @@ const RESET_LINK_STOP: u8 = 15;
 const VIEW_MEMBERS_STOP: u8 = 16;
 const READ_MORE_STOP: u8 = 17;
 const MEMBER_SEARCH_STOP: u8 = 18;
+pub(crate) const MEMBER_TAG_STOP: u8 = 19;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -1133,24 +1134,36 @@ impl MemberPicks {
                 },
             });
         }
-        if let Some(member) = self.open
-            && Some(member.as_str()) != app.me.as_deref()
-        {
-            app.actions.push(Action::OpenMember(member));
+        if let Some(member) = self.open {
+            let ours = app.our_ids();
+            if !ours.contains(&member.as_str()) {
+                app.actions.push(Action::OpenMember(member));
+            } else if !app.member_tag_saving.contains(chat)
+                && let Some(group) = app.chat(chat)
+                && group.editable_member_tag_owner(&ours) == Some(member.as_str())
+            {
+                let draft = group.member_tag(&member).unwrap_or_default().to_owned();
+                app.actions.push(Action::ShowDialog(Dialog::EditMemberTag {
+                    chat: chat.to_owned(),
+                    draft,
+                }));
+            }
         }
     }
 }
 
 /// What every member row of a group shares: who its admins are and which of
 /// the ids are ours, read once per frame.
-struct MemberRoles {
+struct MemberRoles<'a> {
+    chat: &'a str,
     roles: crate::group_admin::Roles,
     ours: Vec<String>,
 }
 
-impl MemberRoles {
-    fn of(app: &App, chat: &str) -> Self {
+impl<'a> MemberRoles<'a> {
+    fn of(app: &App, chat: &'a str) -> Self {
         Self {
+            chat,
             roles: app
                 .chat(chat)
                 .map(crate::group_admin::Roles::of)
@@ -1167,7 +1180,7 @@ impl MemberRoles {
 fn member_row(
     app: &mut App,
     ui: &mut egui::Ui,
-    shared: &MemberRoles,
+    shared: &MemberRoles<'_>,
     member: &str,
     name: &str,
     picks: &mut MemberPicks,
@@ -1182,7 +1195,7 @@ fn member_row(
 fn member_row_ltr(
     app: &mut App,
     ui: &mut egui::Ui,
-    shared: &MemberRoles,
+    shared: &MemberRoles<'_>,
     member: &str,
     name: &str,
     picks: &mut MemberPicks,
@@ -1279,19 +1292,51 @@ fn member_row_ltr(
             tag.paint(ui, pill.min + vec2(6.0, 2.0), palette.accent);
             end = pill.left() - 6.0;
         }
+        let tag = app
+            .chat(shared.chat)
+            .and_then(|chat| chat.member_tag(member));
+        let start = rect.left() + 34.0;
+        let width = (end - start).max(20.0);
+        let member_tag = tag.map(|tag| {
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_description(tag);
+            });
+            widgets::line(
+                ui,
+                tag,
+                theme::regular(11.5),
+                palette.secondary,
+                width * 0.4,
+                1,
+            )
+        });
+        let gap = 8.0;
+        let name_width = member_tag
+            .as_ref()
+            .map_or(width, |tag| width - tag.size().x - gap);
         let line = widgets::line(
             ui,
             name,
             theme::regular(13.0),
             palette.text,
-            (end - rect.left() - 34.0).max(20.0),
+            name_width.max(0.0),
             1,
         );
         line.paint(
             ui,
-            egui::pos2(rect.left() + 34.0, rect.center().y - line.size().y / 2.0),
+            pos2(start, rect.center().y - line.size().y / 2.0),
             palette.text,
         );
+        if let Some(tag) = member_tag {
+            tag.paint(
+                ui,
+                pos2(
+                    start + line.size().x + gap,
+                    rect.center().y - tag.size().y / 2.0,
+                ),
+                palette.secondary,
+            );
+        }
     }
     // The menu opens from its button or a right-click on the row.
     if let Some((more, _)) = &more {
@@ -1342,6 +1387,26 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown) {
     }
     let shared = MemberRoles::of(app, id);
     let mut picks = MemberPicks::default();
+    // Our own row may only be reachable through View all.
+    if let Some(group) = app.chat(id)
+        && let Some(owner) = group.editable_member_tag_owner(&app.our_ids())
+    {
+        let label = if group.member_tag(owner).is_some() {
+            crate::i18n::gettext(app.locale, "Edit member tag")
+        } else {
+            crate::i18n::gettext(app.locale, "Add member tag")
+        };
+        let owner = owner.to_owned();
+        if ui
+            .add_enabled_ui(!app.member_tag_saving.contains(id), |ui| {
+                nav_row(app, ui, Icon::Pencil, &label, MEMBER_TAG_STOP)
+            })
+            .inner
+            .clicked()
+        {
+            picks.open = Some(owner);
+        }
+    }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (member, name) in members.rows.iter().take(MEMBERS_SHOWN) {
