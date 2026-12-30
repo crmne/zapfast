@@ -786,7 +786,13 @@ Your picture follows the connection. A call starts at a moderate quality and
 rises to 720p at 25 frames a second while the other side reports a clean
 connection; when it reports loss, or receives much less than ZapFast sends, or
 the connection cannot keep up, ZapFast sends a smaller picture rather than one
-that freezes. In a one-to-one call some repair data goes with the picture, so
+that freezes. After brief loss in a one-to-one call, ZapFast can raise the
+quality faster once the camera is using its budget, the connection carries
+the earlier rate again and the peer has reported low loss and delay for
+at least eight seconds. The lower of the peer's recent bandwidth estimate
+and the limit based on what it actually received still applies.
+
+In a one-to-one call some repair data goes with the picture, so
 the other side can rebuild a lost packet instead of freezing until the next
 full picture; it comes out of the same budget, so the call uses no more of your
 connection.

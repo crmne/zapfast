@@ -92,6 +92,10 @@ const LOSS_CEILING: f64 = 0.9;
 /// The rise past that limit: a slow probe, since the path lost video there not long ago. A real
 /// call climbed back to its old rate within ten seconds of each loss, and lost again there.
 const PROBE_RISE: f64 = 1.02;
+/// How long a busy camera needs clean, timely reports before a past loss stops
+/// limiting the rise. A gap in reports starts the measurement over.
+const RECOVERY_WINDOW: Duration = Duration::from_secs(8);
+const REPORT_GAP: Duration = Duration::from_secs(3);
 /// Reported loss above this is congestion; below `LOSS_CLEAN` the path is clean. Between the two
 /// the rate is not cut, since a few percent is what a healthy wireless link loses anyway, but it
 /// holds off rising as after congestion: a peer that never asks for a packet again freezes on any
@@ -315,11 +319,17 @@ pub struct RateControl {
     stepped_up_at: Option<Instant>,
     congested_at: Option<Instant>,
     raised_at: Option<Instant>,
-    /// A little under the rate the peer last reported loss at: clean reports climb quickly up to
-    /// it and slowly past it.
-    loss_ceiling: Option<u32>,
+    /// The rate at the last loss. Approach it slowly until the peer can sustain it.
+    loss_rate: Option<u32>,
     /// The peer's latest estimate of what it can receive, and when it said so.
     estimate: Option<(u32, Instant)>,
+    /// A measured shortfall and a receiver estimate can arrive in either order.
+    delivery_cap: Option<(u32, Instant)>,
+    /// Only a one-to-one call can attribute delivery and delay to a single peer.
+    direct: bool,
+    last_rtt_at: Option<Instant>,
+    last_sample: Option<(Instant, u64)>,
+    clean_since: Option<Instant>,
     /// The shortest round trip of the call, the path with nothing queued, and the latest one.
     round_trip_floor: Option<Duration>,
     round_trip: Option<Duration>,
@@ -346,8 +356,13 @@ impl RateControl {
             stepped_up_at: None,
             congested_at: None,
             raised_at: None,
-            loss_ceiling: None,
+            loss_rate: None,
             estimate: None,
+            delivery_cap: None,
+            direct: false,
+            last_rtt_at: None,
+            last_sample: None,
+            clean_since: None,
             round_trip_floor: None,
             round_trip: None,
             delay_cut_at: None,
@@ -371,6 +386,23 @@ impl RateControl {
             .video_share
             .store(millionths(share), Ordering::Relaxed);
         Some(share)
+    }
+
+    /// A direct call has one path to measure. Apply its delivery shortfall
+    /// before a clean loss block in the same packet can raise the rate.
+    pub(crate) fn on_direct_rtcp(
+        &mut self,
+        reports_audio: bool,
+        reports_video: bool,
+        blocks: &[(u32, u8)],
+        estimates: &[u32],
+        receiving: Option<PeerReceiving>,
+        now: Instant,
+    ) -> Option<Change> {
+        self.direct = true;
+        let limited = receiving.and_then(|report| self.on_peer_receiving(report, now));
+        self.on_rtcp(reports_audio, reports_video, blocks, estimates, now)
+            .or(limited)
     }
 
     /// One RTCP packet from the peer. `blocks` are its report blocks as `(ssrc, fraction lost)`,
@@ -419,16 +451,19 @@ impl RateControl {
         let before = self.setting;
         let reason = if loss > LOSS_CONGESTED {
             self.congested(now);
-            self.loss_ceiling = Some(scale(self.setting.bitrate, LOSS_CEILING).max(MIN_BITRATE));
+            self.loss_rate = Some(self.setting.bitrate);
             self.setting.bitrate = scale(self.setting.bitrate, 1.0 - loss / 2.0);
             Reason::Loss(loss)
         } else if loss < LOSS_CLEAN && self.may_rise(now) {
+            if self.direct && self.loss_rate.is_some() {
+                self.check_recovery(now);
+            }
             self.raised_at = Some(now);
             self.setting.bitrate = self.risen(self.setting.bitrate);
             Reason::Clean
         } else {
             if loss >= LOSS_CLEAN {
-                self.congested_at = Some(now);
+                self.hold(now);
             }
             return self.restep(now, before, Reason::Loss(loss));
         };
@@ -439,7 +474,7 @@ impl RateControl {
     /// for a while, as after congestion. Not cut, and no ceiling remembered: an iPhone asks once
     /// near the start of a clean call too.
     pub fn on_picture_lost(&mut self, now: Instant) {
-        self.congested_at = Some(now);
+        self.hold(now);
     }
 
     /// The latest round trip and the call's shortest, for the log.
@@ -459,6 +494,7 @@ impl RateControl {
             .map_or(round_trip, |floor| floor.min(round_trip));
         self.round_trip_floor = Some(floor);
         self.round_trip = Some(round_trip);
+        self.last_rtt_at = Some(now);
         let queued = round_trip.saturating_sub(floor);
         if queued < RISE_DELAY {
             return None;
@@ -470,7 +506,7 @@ impl RateControl {
                 .is_some_and(|at| now.duration_since(at) < DELAY_CUT_EVERY)
         {
             // Holding is enough here: the rate stays put until the queue drains.
-            self.congested_at = Some(now);
+            self.hold(now);
             return None;
         }
         self.delay_cut_at = Some(now);
@@ -501,6 +537,10 @@ impl RateControl {
     pub fn on_estimate(&mut self, bitrate: u32, now: Instant) -> Option<Change> {
         let before = self.setting;
         self.estimate = Some((bitrate, now));
+        // An estimate alone cannot confirm a pending resolution increase.
+        if self.direct && bitrate >= before.bitrate {
+            return None;
+        }
         self.restep(now, before, Reason::Estimate(bitrate))
     }
 
@@ -519,7 +559,13 @@ impl RateControl {
             return None;
         }
         let before = self.setting;
-        self.estimate = Some((scale(receiving.bitrate, RECEIVING_CAP), now));
+        let cap = Some((scale(receiving.bitrate, RECEIVING_CAP), now));
+        if self.direct {
+            self.delivery_cap = cap;
+            self.congested(now);
+        } else {
+            self.estimate = cap;
+        }
         self.restep(now, before, Reason::Receiving(receiving.bitrate))
     }
 
@@ -539,9 +585,61 @@ impl RateControl {
             .then(|| (self.share.sent_bytes() - before) as f64 * 8.0 / span.as_secs_f64())
     }
 
+    fn hold(&mut self, now: Instant) {
+        self.congested_at = Some(now);
+        if self.direct {
+            self.clean_since = None;
+            self.last_sample = None;
+            self.above_since = None;
+        }
+    }
+
+    /// A still camera can receive clean reports even on a slow path. Only
+    /// forget loss when the encoder has actually been using its budget.
+    fn check_recovery(&mut self, now: Instant) {
+        let timely = self
+            .last_rtt_at
+            .is_some_and(|at| now.duration_since(at) < REPORT_GAP)
+            && self
+                .round_trip
+                .zip(self.round_trip_floor)
+                .is_some_and(|(rtt, floor)| {
+                    rtt < Duration::from_millis(350) && rtt.saturating_sub(floor) < RISE_DELAY
+                });
+        if !timely {
+            self.clean_since = None;
+            self.last_sample = None;
+            return;
+        }
+        let bytes = self.share.sent_bytes();
+        let Some((at, previous)) = self.last_sample.replace((now, bytes)) else {
+            return;
+        };
+        let span = now.duration_since(at);
+        let target = self.share.encoder_bitrate(self.setting);
+        let busy = bytes.saturating_sub(previous) as f64 * 8.0
+            >= f64::from(target) * span.as_secs_f64() * 0.75;
+        if !busy || span > REPORT_GAP {
+            self.clean_since = None;
+            return;
+        }
+        let since = *self.clean_since.get_or_insert(at);
+        // A path with a fixed bottleneck can look clean below it. Probe slowly
+        // across the old rate before trusting a faster rise.
+        if now.duration_since(since) >= RECOVERY_WINDOW
+            && self
+                .loss_rate
+                .is_some_and(|rate| self.setting.bitrate >= rate)
+        {
+            self.loss_rate = None;
+            self.clean_since = None;
+            self.last_sample = None;
+        }
+    }
+
     /// A sign of congestion: the rate holds off rising, and a step up still on probation failed.
     fn congested(&mut self, now: Instant) {
-        self.congested_at = Some(now);
+        self.hold(now);
         if let Some(at) = self.stepped_up_at.take()
             && now.duration_since(at) < STEP_UP_PROBATION
         {
@@ -552,7 +650,10 @@ impl RateControl {
     /// The rate after one clean report: up by [`RISE`] to the loss ceiling, by [`PROBE_RISE`] past
     /// it.
     fn risen(&self, bitrate: u32) -> u32 {
-        match self.loss_ceiling {
+        match self
+            .loss_rate
+            .map(|rate| scale(rate, LOSS_CEILING).max(MIN_BITRATE))
+        {
             Some(ceiling) if bitrate >= ceiling => scale(bitrate, PROBE_RISE),
             Some(ceiling) => scale(bitrate, RISE).min(ceiling.max(scale(bitrate, PROBE_RISE))),
             None => scale(bitrate, RISE),
@@ -571,10 +672,10 @@ impl RateControl {
     /// peer's estimate while that is fresh.
     fn clamp(&mut self, now: Instant) {
         let mut ceiling = self.setting.tier().max_bitrate;
-        if let Some((estimate, at)) = self.estimate
-            && now.duration_since(at) < REMB_TTL
-        {
-            ceiling = ceiling.min(estimate);
+        for (limit, at) in [self.estimate, self.delivery_cap].into_iter().flatten() {
+            if now.duration_since(at) < REMB_TTL {
+                ceiling = ceiling.min(limit);
+            }
         }
         self.setting.bitrate = self
             .setting
@@ -594,7 +695,13 @@ impl RateControl {
         }
         // The rate cannot pass the ceiling of its step, which is exactly where the next one starts,
         // so reaching the ceiling is what "high enough" means.
-        if self.setting.tier + 1 < TIERS.len() && self.setting.bitrate >= STEP_UP[self.setting.tier]
+        let holding = self.direct
+            && self
+                .congested_at
+                .is_some_and(|at| now.duration_since(at) < CONGESTION_HOLD);
+        if !holding
+            && self.setting.tier + 1 < TIERS.len()
+            && self.setting.bitrate >= STEP_UP[self.setting.tier]
         {
             let since = *self.above_since.get_or_insert(now);
             if now.duration_since(since) >= self.step_up_hold {
@@ -892,6 +999,188 @@ mod tests {
     fn control() -> (RateControl, Arc<RateShare>) {
         let share = Arc::new(RateShare::default());
         (RateControl::new(Arc::clone(&share)), share)
+    }
+
+    #[test]
+    fn clean_reports_below_the_rate_that_lost_video_still_probe_slowly() {
+        let (mut c, share) = direct_control();
+        let t = Instant::now();
+        c.on_loss(192, t);
+        for s in 1..=20 {
+            let now = t + Duration::from_secs(s);
+            let before = c.setting();
+            share.note_sent((share.encoder_bitrate(before) / 8) as usize);
+            c.on_round_trip(Duration::from_millis(70), now);
+            c.on_loss(0, now);
+            if before.bitrate >= START_BITRATE {
+                assert_eq!(c.setting().bitrate, scale(before.bitrate, RISE));
+                return;
+            }
+            if before.bitrate >= scale(START_BITRATE, LOSS_CEILING) {
+                assert_eq!(c.setting().bitrate, scale(before.bitrate, PROBE_RISE));
+            }
+        }
+        panic!("never reached the previous rate");
+    }
+
+    #[test]
+    fn recovery_needs_a_busy_direct_camera_and_recent_low_delay() {
+        for (direct, busy, rtt_ms) in [
+            (false, true, Some(70)),
+            (true, false, Some(70)),
+            (true, true, Some(400)),
+            (true, true, None),
+        ] {
+            let (mut c, share) = control();
+            c.direct = direct;
+            let t = Instant::now();
+            c.on_loss(64, t);
+            c.on_round_trip(Duration::from_millis(rtt_ms.unwrap_or(70)), t);
+            for s in 1..=20 {
+                let now = t + Duration::from_secs(s);
+                if busy {
+                    share.note_sent((share.encoder_bitrate(c.setting()) / 8) as usize);
+                }
+                if let Some(ms) = rtt_ms {
+                    c.on_round_trip(Duration::from_millis(ms), now);
+                }
+                c.on_loss(0, now);
+            }
+            assert!(c.loss_rate.is_some());
+        }
+    }
+
+    #[test]
+    fn only_timely_intervals_count_and_a_shortfall_cancels_recovery() {
+        let (mut c, share) = direct_control();
+        let start = Instant::now();
+        c.on_loss(64, start);
+        let short = PeerReceiving {
+            bytes: 800_000,
+            bitrate: 320_000,
+        };
+        for s in 1..=18 {
+            let now = start + Duration::from_secs(s);
+            share.note_sent((share.encoder_bitrate(c.setting()) / 8) as usize);
+            // A first usable delay reading at t=10 cannot vouch for t=9.
+            if s >= 10 {
+                c.on_round_trip(Duration::from_millis(70), now);
+            }
+            // At t=18 the same report that would finish eight clean seconds
+            // also says that the peer is receiving far too little.
+            c.on_direct_rtcp(
+                false,
+                true,
+                &[(9, 0)],
+                &[2_000_000],
+                (s >= 17).then_some(short),
+                now,
+            );
+            assert!(c.loss_rate.is_some(), "lost the limit at {s}");
+        }
+        assert_eq!(share.load().bitrate, 288_000);
+        assert!(c.clean_since.is_none());
+    }
+
+    #[test]
+    fn a_shortfall_just_after_an_upgrade_extends_probation() {
+        let (mut c, share) = direct_control();
+        let mut now = Instant::now();
+        for _ in 0..15 {
+            now += RISE_EVERY;
+            c.on_loss(0, now);
+        }
+        assert_eq!(share.load().tier().name, "720p");
+        let short = PeerReceiving {
+            bytes: 800_000,
+            bitrate: 320_000,
+        };
+        c.on_peer_receiving(short, now);
+        share.note_sent(150_000);
+        c.on_peer_receiving(short, now + RISE_EVERY);
+        assert_eq!(share.load().tier().name, "480p");
+        assert_eq!(c.step_up_hold, STEP_UP_HOLD * 2);
+    }
+
+    fn direct_control() -> (RateControl, Arc<RateShare>) {
+        let (mut c, share) = control();
+        c.direct = true;
+        (c, share)
+    }
+
+    #[test]
+    fn a_higher_estimate_cannot_overwrite_a_fresh_delivery_limit() {
+        let (mut c, share) = direct_control();
+        let t = Instant::now();
+        let short = PeerReceiving {
+            bytes: 800_000,
+            bitrate: 320_000,
+        };
+        c.on_peer_receiving(short, t);
+        share.note_sent(80_000);
+        c.on_peer_receiving(short, t + RISE_EVERY);
+        assert_eq!(share.load().bitrate, 288_000);
+        c.on_rtcp(false, true, &[(9, 0)], &[300_000], t + RISE_EVERY * 6);
+        assert_eq!(share.load().bitrate, 288_000);
+        // The delivery limit expires first. The later estimate still applies.
+        c.on_loss(0, t + RISE_EVERY + REMB_TTL);
+        assert_eq!(share.load().bitrate, 300_000);
+        c.on_loss(0, t + RISE_EVERY * 6 + REMB_TTL);
+        assert!(share.load().bitrate > 300_000);
+    }
+
+    #[test]
+    fn a_delivery_shortfall_cannot_loosen_a_lower_estimate() {
+        let (mut c, share) = direct_control();
+        let t = Instant::now();
+        let short = PeerReceiving {
+            bytes: 800_000,
+            bitrate: 320_000,
+        };
+        c.on_peer_receiving(short, t);
+        share.note_sent(80_000);
+        c.on_estimate(220_000, t + RISE_EVERY);
+        c.on_peer_receiving(short, t + RISE_EVERY);
+        c.on_loss(0, t + RISE_EVERY * 6);
+        assert_eq!(share.load().bitrate, 220_000);
+    }
+
+    #[test]
+    fn a_busy_direct_camera_recovers_after_two_loss_reports() {
+        let (mut c, share) = direct_control();
+        let t = Instant::now();
+        let mut hd = None;
+        for s in 0..=60 {
+            let now = t + Duration::from_secs(s);
+            share.note_sent((share.encoder_bitrate(c.setting()) / 8) as usize);
+            c.on_round_trip(Duration::from_millis(70), now);
+            c.on_direct_rtcp(
+                false,
+                true,
+                &[(9, if s < 2 { 64 } else { 0 })],
+                &[],
+                None,
+                now,
+            );
+            if share.load().tier().name == "720p" {
+                hd.get_or_insert(s);
+            }
+            assert!(share.load().bitrate <= 1_800_000);
+        }
+        assert_eq!(hd, Some(25));
+    }
+
+    #[test]
+    fn a_keyframe_request_cancels_a_pending_step_up() {
+        let (mut c, _) = direct_control();
+        let mut now = Instant::now();
+        while c.setting().bitrate < STEP_UP[1] {
+            c.on_loss(0, now);
+            now += RISE_EVERY;
+        }
+        c.on_picture_lost(now);
+        c.on_loss(0, now + STEP_UP_HOLD);
+        assert_eq!(c.setting().tier().name, "540p");
     }
 
     #[test]
