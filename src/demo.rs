@@ -28625,6 +28625,37 @@ mod tests {
         assert!(copied.lines().count() >= 2, "{copied:?}");
     }
 
+    /// An emoji copied alone is the one selected, not the first one drawn in
+    /// its message or in a message above it.
+    #[test]
+    fn a_copied_emoji_is_the_selected_one() {
+        let (mut app, ctx, chat) = sweep_chat(2);
+        let messages = &mut app.conversations.get_mut(&chat).unwrap().messages;
+        messages[0].content = Content::text("One 🎂\n🎈 two");
+        messages[1].content = Content::text("🎉 three");
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        for (id, emoji) in [("m000", "🎈"), ("m001", "🎉")] {
+            // Both start the last line of their message.
+            let from = drawn_rect(&ctx, &chat, id, "body").left_bottom() + egui::vec2(1.0, -8.0);
+            let to = from + egui::vec2(14.0, 0.0);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(from), button(from, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![button(to, false)],
+            ] {
+                frame_with(&mut app, &ctx, events);
+            }
+            assert_eq!(copied_text(&mut app, &ctx, egui::Event::Copy), [emoji]);
+        }
+    }
+
     /// A failed message must say so in words, to screen readers as well as on
     /// screen, not only with a red icon.
     #[test]

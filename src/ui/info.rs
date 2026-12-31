@@ -2680,7 +2680,7 @@ fn linked_text_inner(
         link: palette.link,
         mention: palette.accent,
     };
-    let laid = crate::markup::layout(ui, text, &[], &style, ui.available_width());
+    let mut laid = crate::markup::layout(ui, text, &[], &style, ui.available_width());
     // Cut short, the text keeps its whole layout and only the first lines
     // show: markup and emoji stay as they are, and copying a selection that
     // runs past the fold still gets the original text.
@@ -2699,13 +2699,12 @@ fn linked_text_inner(
             egui::Id::unique("copy-rows"),
         )
     }) {
-        rows.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(crate::transcript::Row {
-                body: laid.galley.text().to_owned(),
-                placements: laid.placements().to_vec(),
-                ..Default::default()
-            });
+        let row = crate::transcript::Row {
+            body: laid.galley.text().to_owned(),
+            placements: laid.placements().to_vec(),
+            ..Default::default()
+        };
+        crate::transcript::register(ui, &rows, row, &mut laid.galley);
     }
     let visible = ui.is_rect_visible(rect);
     ui.scope(|ui| {
