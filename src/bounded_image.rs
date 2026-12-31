@@ -792,6 +792,17 @@ impl FittedImageLoader {
     const ID: &'static str = concat!(module_path!(), "::FittedImageLoader");
 }
 
+/// A staged paste bypasses the URI loaders. Respect the current window's
+/// texture limit, including when a preview moves to a different renderer.
+pub(crate) fn review_texture(ctx: &egui::Context, image: &Arc<ColorImage>) -> Arc<ColorImage> {
+    let side = texture_side(ctx).max(1);
+    if exceeds(image, side) {
+        Arc::new(fit(image, side))
+    } else {
+        Arc::clone(image)
+    }
+}
+
 /// Whether the GPU can take `image` as one texture.
 fn exceeds(image: &ColorImage, side: u32) -> bool {
     image.width() > side as usize || image.height() > side as usize
@@ -966,6 +977,20 @@ mod tests {
             |_| {},
         );
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn pasted_preview_respects_the_window_texture_limit() {
+        let image = Arc::new(ColorImage::from_rgba_unmultiplied(
+            [2048, 2],
+            &[255; 2048 * 2 * 4],
+        ));
+        let ctx = egui::Context::default();
+        report(&ctx, NARROW);
+        assert_eq!(review_texture(&ctx, &image).resolution(), [1024, 1]);
+        let other = egui::Context::default();
+        report(&other, 4096);
+        assert!(Arc::ptr_eq(&review_texture(&other, &image), &image));
     }
 
     /// What the installed loaders decode `uri` to, once they are done.

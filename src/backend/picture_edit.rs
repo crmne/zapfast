@@ -19,8 +19,11 @@ pub struct Edited {
     pub extension: &'static str,
 }
 
-/// Largest side of a staged picture's review texture.
-pub(crate) const PREVIEW_SIDE: usize = 1024;
+/// Larger pastes are prepared off the UI thread, even if no resize is needed.
+pub(crate) const INLINE_PREVIEW_SIDE: usize = 1024;
+
+/// Keep full HD screenshots sharp on the review stage. At most 16 MiB of RGBA.
+const PREVIEW_SIDE: usize = 2048;
 
 /// Resize pasted pixels on a blocking worker, premultiplying transparent colours first.
 pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::ColorImage> {
@@ -30,6 +33,11 @@ pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::
     }
     // Validate before allocating; opaque pastes can keep borrowing their source.
     image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)?;
+    if width.max(height) <= PREVIEW_SIDE as u32 {
+        let size = [width as usize, height as usize];
+        let len = size[0] * size[1] * 4;
+        return Some(egui::ColorImage::from_rgba_unmultiplied(size, &rgba[..len]));
+    }
     let mut pixels = Cow::Borrowed(rgba);
     if rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255) {
         for pixel in pixels.to_mut().as_chunks_mut::<4>().0 {
@@ -475,8 +483,9 @@ mod tests {
     #[test]
     fn pasted_preview_is_bounded_and_rejects_bad_pixels() {
         for (width, height, expected) in [
-            (2048, 1024, [1024, 512]),
-            (1024, 2048, [512, 1024]),
+            (4096, 512, [2048, 256]),
+            (512, 4096, [256, 2048]),
+            (2048, 1024, [2048, 1024]),
             (8, 4, [8, 4]),
         ] {
             let pixels = [80, 120, 180, 100].repeat(width * height);
@@ -493,16 +502,26 @@ mod tests {
         assert!(preview(usize::MAX, 2, &[255; 4]).is_none());
     }
 
+    /// One-pixel strokes in a screenshot must survive staging before the UI fits it.
+    #[test]
+    fn pasted_preview_preserves_full_hd_detail() {
+        let pixels = [0, 0, 0, 255, 255, 255, 255, 255].repeat(960 * 1080);
+        let review = preview(1920, 1080, &pixels).unwrap();
+        assert_eq!(review.resolution(), [1920, 1080]);
+        assert_eq!(review.pixels()[0], egui::Color32::BLACK);
+        assert_eq!(review.pixels()[1], egui::Color32::WHITE);
+    }
+
     /// Hidden RGB values cannot bleed through a transparent edge during downsampling.
     #[test]
     fn pasted_preview_transparent_edges_ignore_hidden_colour() {
         let pixels = |hidden: [u8; 4]| {
             [vec![255, 0, 0, 255], hidden.to_vec()]
                 .concat()
-                .repeat(1024)
+                .repeat(2048)
         };
-        let blue = preview(2048, 1, &pixels([0, 0, 255, 0])).unwrap();
-        let black = preview(2048, 1, &pixels([0, 0, 0, 0])).unwrap();
+        let blue = preview(4096, 1, &pixels([0, 0, 255, 0])).unwrap();
+        let black = preview(4096, 1, &pixels([0, 0, 0, 0])).unwrap();
         assert_eq!(blue.pixels(), black.pixels());
         for pixel in blue.pixels() {
             let [red, green, blue, alpha] = pixel.to_array();

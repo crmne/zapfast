@@ -18363,7 +18363,7 @@ mod tests {
         else {
             panic!("uploaded bounded preview")
         };
-        assert_eq!(texture.resolution(), [1024, 512]);
+        assert_eq!(texture.resolution(), [2048, 1024]);
         let new_ctx = egui::Context::default();
         app.attach(&new_ctx);
         render(&mut app, &new_ctx);
@@ -18374,7 +18374,7 @@ mod tests {
         else {
             panic!("preview reuploaded to the new window")
         };
-        assert_eq!(texture.resolution(), [1024, 512]);
+        assert_eq!(texture.resolution(), [2048, 1024]);
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
     }
 
