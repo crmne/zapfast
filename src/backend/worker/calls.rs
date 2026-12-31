@@ -1380,7 +1380,9 @@ impl Worker {
         // The notice only says that the call did not ring here. An entry the call already has
         // knows at least that much, and can say that it was answered on the phone. One filed
         // from the call's end moves to when it rang, which only the notice tells.
-        let filed = self.filed_call(&call.call_id);
+        let Some(filed) = self.filed_call(&call.call_id) else {
+            return;
+        };
         if !filed.is_empty() {
             for mut message in filed {
                 let elsewhere = matches!(
@@ -1425,7 +1427,9 @@ impl Worker {
         timestamp: i64,
         status: calls::CallOutcome,
     ) {
-        let filed = self.filed_call(call_id);
+        let Some(filed) = self.filed_call(call_id) else {
+            return;
+        };
         if filed.is_empty() {
             // As for a missed call, `@call` is no chat to file it in.
             if !matches!(from.server, whatsapp_rust::prelude::Server::Call) {
@@ -1494,8 +1498,9 @@ impl Worker {
         self.emit_chat(&chat);
     }
 
-    /// ZapFast's own entries for the call `call_id`, whichever chat has them.
-    fn filed_call(&self, call_id: &str) -> Vec<Message> {
+    /// ZapFast's own entries for the call `call_id`, whichever chat has them; `None` when they
+    /// could not be read, which is not the same as having none.
+    fn filed_call(&self, call_id: &str) -> Option<Vec<Message>> {
         let id = format!("{}{call_id}", crate::model::CALL_ENTRY_PREFIX);
         let filed = self
             .archive
@@ -1509,10 +1514,11 @@ impl Worker {
                     })
                     .collect()
             });
-        filed.unwrap_or_else(|error| {
-            log::warn!("[CALL] the call's entries could not be read: {error}");
-            Vec::new()
-        })
+        filed
+            .inspect_err(|error| {
+                log::warn!("[CALL] the call's entries could not be read: {error}");
+            })
+            .ok()
     }
 
     /// Files a call from the phone's call log: synced as it happens, or sent
