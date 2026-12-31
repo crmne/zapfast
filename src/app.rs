@@ -1380,46 +1380,88 @@ pub type AttachmentId = u64;
 pub struct Staged {
     pub id: AttachmentId,
     pub item: Pending,
-    /// Bounded pixels retained so a replacement window can upload them again.
+    // Only one worker request per attachment, even across chat switches.
+    preview_in_flight: bool,
+    /// Temporary worker output, consumed when the renderer takes ownership.
     pub preview: Option<std::sync::Arc<egui::ColorImage>>,
+    pub(crate) review_fit: Option<crate::bounded_image::ReviewFit>,
 }
 
-impl App {
-    /// Stages an attachment and answers with the identity the backend names
-    /// when it is done with it.
-    pub fn stage(&mut self, item: Pending) -> AttachmentId {
-        let staged = self.prepare_staged(item);
-        let id = staged.id;
-        self.pending.push(staged);
-        id
+impl Staged {
+    fn release_preview(&mut self) {
+        self.review_fit = None;
+        self.preview = None;
+        if let Pending::Picture { texture, .. } = &mut self.item {
+            *texture = None;
+        }
     }
 
-    /// Give a new attachment its identity and queue any expensive preview work.
-    fn prepare_staged(&mut self, item: Pending) -> Staged {
-        let id = self.next_attachment_id();
-        if let Pending::File(path) = &item {
-            self.picked_from_disk(path);
+    fn request_preview(&mut self, backend: &Backend) {
+        if self.preview_in_flight || self.preview.is_some() {
+            return;
         }
         if let Pending::Picture {
             width,
             height,
             rgba,
             texture: None,
-        } = &item
+        } = &self.item
             && (*width > crate::backend::picture_edit::INLINE_PREVIEW_SIDE
                 || *height > crate::backend::picture_edit::INLINE_PREVIEW_SIDE)
         {
-            self.backend.send(Command::PreparePicturePreview {
-                target: id,
+            self.preview_in_flight = true;
+            backend.send(Command::PreparePicturePreview {
+                target: self.id,
                 width: *width,
                 height: *height,
                 rgba: std::sync::Arc::clone(rgba),
             });
         }
+    }
+}
+
+impl App {
+    fn release_attachment_previews(&mut self) {
+        for staged in &mut self.pending {
+            staged.release_preview();
+        }
+    }
+
+    /// Recreate only visible drafts from their original shared pixels.
+    pub(crate) fn request_attachment_previews(&mut self) {
+        if self.pending.is_empty() || self.window_hidden || self.app_lock.is_locked() {
+            return;
+        }
+        let backend = &self.accounts[self.active].backend;
+        for staged in &mut self.pending {
+            staged.request_preview(backend);
+        }
+    }
+
+    /// Stages an attachment and answers with the identity the backend names
+    /// when it is done with it.
+    pub fn stage(&mut self, item: Pending) -> AttachmentId {
+        let mut staged = self.prepare_staged(item);
+        if !self.window_hidden && !self.app_lock.is_locked() {
+            staged.request_preview(&self.backend);
+        }
+        let id = staged.id;
+        self.pending.push(staged);
+        id
+    }
+
+    /// Give a new attachment its identity. A parked draft needs no preview yet.
+    fn prepare_staged(&mut self, item: Pending) -> Staged {
+        let id = self.next_attachment_id();
+        if let Pending::File(path) = &item {
+            self.picked_from_disk(path);
+        }
         Staged {
             id,
             item,
+            preview_in_flight: false,
             preview: None,
+            review_fit: None,
         }
     }
 
@@ -2804,6 +2846,7 @@ impl App {
             self.search_hits.clear();
         }
         self.window_hidden = true;
+        self.release_attachment_previews();
         self.window_focused = false;
         self.hide_intent = false;
         self.wants_show = false;
@@ -3536,6 +3579,7 @@ impl App {
                 .flat_map(|draft| draft.pending.iter_mut()),
         ) {
             if let Pending::Picture { texture, .. } = &mut staged.item {
+                staged.review_fit = None;
                 *texture = None;
             }
         }
@@ -6429,26 +6473,26 @@ impl App {
                 }
             }
             Event::PicturePreviewReady { target, image } => {
-                // A stable attachment id and this account's drafts prevent a late
-                // preview from landing on another file or account's composer.
-                let staged = if self.events_hidden {
-                    None
-                } else {
-                    self.pending.iter_mut().find(|staged| staged.id == target)
-                };
-                let staged = staged.or_else(|| {
-                    self.accounts[self.active]
-                        .attachment_drafts
-                        .values_mut()
-                        .flat_map(|draft| &mut draft.pending)
-                        .find(|staged| staged.id == target)
-                });
-                if let Some(staged) = staged
-                    && matches!(staged.item, Pending::Picture { .. })
+                // A late result must not refill a parked draft or another account.
+                if !self.events_hidden
+                    && let Some(staged) = self.pending.iter_mut().find(|item| item.id == target)
                 {
-                    staged.preview = Some(std::sync::Arc::new(
-                        image.unwrap_or_else(egui::ColorImage::example),
-                    ));
+                    staged.preview_in_flight = false;
+                    if !self.window_hidden
+                        && !self.app_lock.is_locked()
+                        && matches!(staged.item, Pending::Picture { texture: None, .. })
+                    {
+                        staged.preview = Some(std::sync::Arc::new(
+                            image.unwrap_or_else(egui::ColorImage::example),
+                        ));
+                    }
+                } else if let Some(staged) = self.accounts[self.active]
+                    .attachment_drafts
+                    .values_mut()
+                    .flat_map(|draft| &mut draft.pending)
+                    .find(|item| item.id == target)
+                {
+                    staged.preview_in_flight = false;
                 }
             }
 
@@ -6508,6 +6552,7 @@ impl App {
                     Ok(path) => match self.staged_anywhere(target) {
                         Some(staged) => {
                             staged.item = Pending::File(path);
+                            staged.review_fit = None;
                             staged.preview = None;
                             if let Some(origin) = &kept {
                                 self.picture_origins.insert(target, origin.clone());
@@ -8889,6 +8934,7 @@ impl App {
         if self.pending.is_empty() && !private && recording.is_none() {
             self.attachment_drafts.remove(chat);
         } else {
+            self.release_attachment_previews();
             let draft = AttachmentDraft {
                 pending: std::mem::take(&mut self.pending),
                 view_once: self.pending_view_once,
@@ -13385,6 +13431,13 @@ impl App {
         self.hold_media();
         self.follow_receipts();
         self.sync_badge();
+        if !self.pending.is_empty()
+            && (self.window_hidden
+                || self.app_lock.is_locked()
+                || ctx.input(|input| input.viewport().minimized == Some(true)))
+        {
+            self.release_attachment_previews();
+        }
     }
 
     /// Whether a background check for vanished profile pictures is in flight.
@@ -17939,7 +17992,7 @@ mod tests {
         );
     }
 
-    /// A hidden account can fill its parked draft, but cannot touch the window's composer.
+    /// Late completions must not retain hidden previews or touch a different composer.
     #[test]
     fn pasted_preview_completions_respect_hidden_account_drafts() {
         let root = tempfile::tempdir().unwrap();
@@ -17977,7 +18030,56 @@ mod tests {
             },
             false,
         );
-        assert!(app.attachment_drafts["parked"].pending[0].preview.is_some());
+        assert!(app.attachment_drafts["parked"].pending[0].preview.is_none());
+        assert!(!app.attachment_drafts["parked"].pending[0].preview_in_flight);
+    }
+
+    #[test]
+    fn pasted_preview_parking_releases_buffers_and_restores_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (backend, mut commands, _) = Backend::recording_with_events();
+        let mut app = App::headless(AppDirs::under(root.path()), Settings::default()).0;
+        app.account_mut().backend = backend;
+        let rgba = std::sync::Arc::new(vec![255; 2048 * 2 * 4]);
+        let target = app.stage(Pending::Picture {
+            width: 2048,
+            height: 2,
+            rgba: rgba.clone(),
+            texture: None,
+        });
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::PreparePicturePreview { .. })
+        ));
+        app.apply_backend_event(
+            Event::PicturePreviewReady {
+                target,
+                image: Some(egui::ColorImage::example()),
+            },
+            true,
+        );
+        let weak = std::sync::Arc::downgrade(app.pending[0].preview.as_ref().unwrap());
+        app.save_attachment_draft("parked");
+        assert!(weak.upgrade().is_none());
+        let draft = app
+            .account_mut()
+            .attachment_drafts
+            .remove("parked")
+            .unwrap();
+        app.pending = draft.pending;
+        app.request_attachment_previews();
+        app.request_attachment_previews();
+        let Ok(Command::PreparePicturePreview {
+            target: id,
+            rgba: original,
+            ..
+        }) = commands.try_recv()
+        else {
+            panic!("expected a new preview");
+        };
+        assert_eq!(target, id);
+        assert!(std::sync::Arc::ptr_eq(&rgba, &original));
+        assert!(commands.try_recv().is_err());
     }
 
     /// Identical chat IDs across accounts retain separate files, captions, mentions and reply quotes.
@@ -18084,7 +18186,9 @@ mod tests {
                 rgba: std::sync::Arc::new(vec![0; 4]),
                 texture: None,
             },
+            preview_in_flight: false,
             preview: None,
+            review_fit: None,
         }];
         assert_eq!(app.draft_preview(chat).as_deref(), Some("Image"));
         app.open_chat(chat.into());
@@ -28563,7 +28667,9 @@ mod tests {
         app.pending.push(Staged {
             id: 1,
             item: Pending::File("a.png".into()),
+            preview_in_flight: false,
             preview: None,
+            review_fit: None,
         });
         rest_on(&mut app, "hi https://ex.com/a", 0.0);
         assert!(preview_fetches(&mut commands).is_empty());
@@ -28584,7 +28690,9 @@ mod tests {
         app.pending.push(Staged {
             id: 1,
             item: Pending::File("a.png".into()),
+            preview_in_flight: false,
             preview: None,
+            review_fit: None,
         });
         app.watch_link_preview(1.0);
         app.watch_link_preview(1.6);

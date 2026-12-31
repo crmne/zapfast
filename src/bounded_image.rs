@@ -792,15 +792,50 @@ impl FittedImageLoader {
     const ID: &'static str = concat!(module_path!(), "::FittedImageLoader");
 }
 
-/// A staged paste bypasses the URI loaders. Respect the current window's
-/// texture limit, including when a preview moves to a different renderer.
-pub(crate) fn review_texture(ctx: &egui::Context, image: &Arc<ColorImage>) -> Arc<ColorImage> {
+/// One in-flight resize per attachment, shared by its tile and stage.
+/// Dropping the slot on window replacement invalidates the old worker.
+pub(crate) struct ReviewFit {
+    side: u32,
+    result: Arc<std::sync::OnceLock<Arc<ColorImage>>>,
+}
+
+/// Keep the prepared pixels alive until the renderer-sized copy is ready.
+pub(crate) fn review_texture(
+    ctx: &egui::Context,
+    image: &Arc<ColorImage>,
+    slot: &mut Option<ReviewFit>,
+) -> Option<Arc<ColorImage>> {
     let side = texture_side(ctx).max(1);
-    if exceeds(image, side) {
-        Arc::new(fit(image, side))
-    } else {
-        Arc::clone(image)
+    if !exceeds(image, side) {
+        *slot = None;
+        return Some(Arc::clone(image));
     }
+    if let Some(job) = slot.as_ref()
+        && job.side == side
+    {
+        let ready = Arc::clone(job.result.get()?);
+        *slot = None;
+        return Some(ready);
+    }
+
+    let result = Arc::new(std::sync::OnceLock::new());
+    let target = Arc::downgrade(&result);
+    *slot = Some(ReviewFit { side, result });
+    let source = Arc::downgrade(image);
+    let ctx = ctx.clone();
+    decode_later(Box::new(move |_| {
+        if target.strong_count() == 0 {
+            return;
+        }
+        if let Some(source) = source.upgrade() {
+            let resized = fit(&source, side);
+            if let Some(target) = target.upgrade() {
+                let _ = target.set(Arc::new(resized));
+                ctx.request_repaint();
+            }
+        }
+    }));
+    None
 }
 
 /// Whether the GPU can take `image` as one texture.
@@ -987,10 +1022,26 @@ mod tests {
         ));
         let ctx = egui::Context::default();
         report(&ctx, NARROW);
-        assert_eq!(review_texture(&ctx, &image).resolution(), [1024, 1]);
+        let mut slot = None;
+        assert!(review_texture(&ctx, &image, &mut slot).is_none());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let fitted = loop {
+            if let Some(ready) = review_texture(&ctx, &image, &mut slot) {
+                break ready;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(fitted.resolution(), [1024, 1]);
+        assert!(slot.is_none());
+
+        // Reopen on a larger renderer while a narrow result is outstanding.
+        assert!(review_texture(&ctx, &image, &mut slot).is_none());
         let other = egui::Context::default();
         report(&other, 4096);
-        assert!(Arc::ptr_eq(&review_texture(&other, &image), &image));
+        let original = review_texture(&other, &image, &mut slot).unwrap();
+        assert!(Arc::ptr_eq(&original, &image));
+        assert!(slot.is_none());
     }
 
     /// What the installed loaders decode `uri` to, once they are done.
