@@ -1930,6 +1930,10 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         // the scroll area's memory of the last frame.
                         egui::ScrollArea::vertical()
                             .id_salt("composer-scroll")
+                            // A full wheel notch jumps a short draft from end to end.
+                            .wheel_scroll_multiplier(egui::Vec2::splat(
+                                if app.scrolling.from_trackpad() { 1.0 } else { 0.25 },
+                            ))
                             .max_height(text_height + overhang)
                             .min_scrolled_height(text_height + overhang)
                             .auto_shrink([false, false])
