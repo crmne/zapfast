@@ -19504,13 +19504,19 @@ mod tests {
             for _ in 0..4 {
                 drawn.clear();
                 for clipped in frame_sized(&mut app, &ctx, 780.0, Vec::new()) {
-                    texts(&clipped.shape, &mut drawn);
+                    let mut found = Vec::new();
+                    texts(&clipped.shape, &mut found);
+                    drawn.extend(
+                        found
+                            .into_iter()
+                            .map(|(rect, galley)| (clipped.clip_rect, rect, galley)),
+                    );
                 }
             }
             // The chat list and the header name them too, in smaller text.
-            let (rect, galley) = drawn
+            let (visible, rect, galley) = drawn
                 .iter()
-                .find(|(_, galley)| {
+                .find(|(_, _, galley)| {
                     let format = galley.job.sections.first().map(|section| &section.format);
                     format.is_some_and(|format| format.font_id == crate::theme::bold(19.0))
                 })
@@ -19520,10 +19526,9 @@ mod tests {
                 (2..=5).contains(&galley.rows.len()),
                 "{page}: {name:?} wraps at words"
             );
-            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 780.0));
             assert!(
-                window.contains_rect(*rect),
-                "{page}: {name:?} leaves the window"
+                visible.contains_rect(*rect),
+                "{page}: {name:?} at {rect:?} leaves the panel, {visible:?}"
             );
         }
     }
