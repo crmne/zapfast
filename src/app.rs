@@ -1406,8 +1406,8 @@ impl App {
             rgba,
             texture: None,
         } = &item
-            && (*width > crate::backend::picture_edit::PREVIEW_SIDE
-                || *height > crate::backend::picture_edit::PREVIEW_SIDE)
+            && (*width > crate::backend::picture_edit::INLINE_PREVIEW_SIDE
+                || *height > crate::backend::picture_edit::INLINE_PREVIEW_SIDE)
         {
             self.backend.send(Command::PreparePicturePreview {
                 target: id,
@@ -17902,7 +17902,7 @@ mod tests {
         );
         assert_eq!(
             app.pending[0].preview.as_ref().unwrap().resolution(),
-            [1024, 1]
+            [1600, 1]
         );
         app.apply_backend_event(
             Event::PictureEdited {
