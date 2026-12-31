@@ -135,7 +135,7 @@ fn collect_primitive(primitive: &Value, parts: &mut Vec<String>, status: &mut Ve
                                     .collect()
                             })
                             .unwrap_or_default();
-                        let cells = if !cells.is_empty() {
+                        let cells = if cells.iter().any(|cell| !cell.trim().is_empty()) {
                             cells
                         } else {
                             row.get("markdown_cells")
@@ -251,6 +251,14 @@ impl InlineEntity<'_> {
     }
 }
 
+/// Whether an address opens in a browser, whatever the case of its scheme.
+fn is_web_address(url: &str) -> bool {
+    ["https://", "http://"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 fn parse_inline_entities(value: Option<&Value>) -> HashMap<&str, InlineEntity<'_>> {
     let mut entities = HashMap::new();
     for item in value.and_then(Value::as_array).into_iter().flatten() {
@@ -268,12 +276,10 @@ fn parse_inline_entities(value: Option<&Value>) -> HashMap<&str, InlineEntity<'_
         let entity = match meta.get("__typename").and_then(Value::as_str) {
             Some("GenAILatexItem") => field("latex_expression").map(InlineEntity::Text),
             Some("GenAIInlineLinkItem") => match field("url") {
-                Some(url) if url.starts_with("https://") || url.starts_with("http://") => {
-                    Some(InlineEntity::Link {
-                        url,
-                        label: field("display_name").unwrap_or_default(),
-                    })
-                }
+                Some(url) if is_web_address(url) => Some(InlineEntity::Link {
+                    url,
+                    label: field("display_name").unwrap_or_default(),
+                }),
                 url => field("display_name").or(url).map(InlineEntity::Text),
             },
             Some("GenAIDeepLinkItem") => field("text")
@@ -695,6 +701,10 @@ mod tests {
                                             { "__typename": "GenAIMarkdownTextUXPrimitive", "text": "Mars" },
                                             { "__typename": "GenAIMarkdownTextUXPrimitive", "text": "2" }
                                         ]
+                                    },
+                                    {
+                                        "cells": ["", " "],
+                                        "markdown_cells": [{ "text": "Earth" }, { "text": "1" }]
                                     }
                                 ]
                             },
@@ -718,7 +728,7 @@ mod tests {
         assert_eq!(
             classify(&message),
             Some(Content::text(
-                "Here is the summary:\n\n```\nfn answer() -> u32 { 42 }\n```\n\nPlanet | Moons\nMars | 2\n\nE = mc^2"
+                "Here is the summary:\n\n```\nfn answer() -> u32 { 42 }\n```\n\nPlanet | Moons\nMars | 2\nEarth | 1\n\nE = mc^2"
             ))
         );
     }
@@ -786,7 +796,9 @@ mod tests {
             { "key": "B", "metadata": { "__typename": "GenAIInlineLinkItem",
                 "url": "https://example.invalid/b" } },
             { "key": "C", "metadata": { "__typename": "GenAIInlineLinkItem",
-                "url": "javascript:alert(1)", "display_name": "Site C" } }
+                "url": "javascript:alert(1)", "display_name": "Site C" } },
+            { "key": "D", "metadata": { "__typename": "GenAIInlineLinkItem",
+                "url": "HTTPS://example.invalid/d" } }
         ]);
         let entities = parse_inline_entities(Some(&entities));
         for (written, read) in [
@@ -810,6 +822,7 @@ mod tests {
                 "[[here](https://example.invalid/a-2)](https://example.invalid/a)",
             ),
             ("{{C}}{{/C}}", "Site C"),
+            ("{{D}}guide{{/D}}", "[guide](HTTPS://example.invalid/d)"),
             ("{{X}}as written{{/X}}", "as written"),
             ("{{/A}} {{A}} ação", "{{/A}} {{A}} ação"),
         ] {
