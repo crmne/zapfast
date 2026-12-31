@@ -238,7 +238,8 @@ impl InlineEntity<'_> {
                 };
                 if label.is_empty() || label == *url {
                     (*url).to_owned()
-                } else if label.contains(url) {
+                } else if label.contains(&format!("]({url})")) {
+                    // Already written as a link to this very address.
                     label.to_owned()
                 } else {
                     format!("[{label}]({url})")
@@ -799,6 +800,14 @@ mod tests {
             (
                 "{{A}}[here](https://example.invalid/a){{/A}}",
                 "[here](https://example.invalid/a)",
+            ),
+            (
+                "{{A}}https://example.invalid/a-2{{/A}}",
+                "[https://example.invalid/a-2](https://example.invalid/a)",
+            ),
+            (
+                "{{A}}[here](https://example.invalid/a-2){{/A}}",
+                "[[here](https://example.invalid/a-2)](https://example.invalid/a)",
             ),
             ("{{C}}{{/C}}", "Site C"),
             ("{{X}}as written{{/X}}", "as written"),
