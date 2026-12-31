@@ -9903,9 +9903,14 @@ mod tests {
                 ..template.clone()
             })
             .collect();
+        click_channel(app, ctx, &channel);
+        channel
+    }
+
+    fn click_channel(app: &mut App, ctx: &egui::Context, channel: &str) {
         let row = ctx
             .data(|data| {
-                data.get_temp::<egui::Id>(crate::ui::chats::chat_row_id(&channel).with("widget"))
+                data.get_temp::<egui::Id>(crate::ui::chats::chat_row_id(channel).with("widget"))
             })
             .and_then(|id| ctx.read_response(id))
             .expect("the channel's row is drawn");
@@ -9923,8 +9928,20 @@ mod tests {
         );
         render(app, ctx);
         render(app, ctx);
-        assert_eq!(app.open_chat.as_deref(), Some(channel.as_str()));
-        channel
+        assert_eq!(app.open_chat.as_deref(), Some(channel));
+    }
+
+    #[test]
+    fn updates_opens_a_channel_even_without_statuses() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.page = Page::Updates;
+        app.statuses.clear();
+        let channel = channel(&app);
+        render(&mut app, &ctx);
+        click_channel(&mut app, &ctx, &channel);
+        assert_eq!(app.page, Page::Chats);
     }
 
     /// Opened with the pointer, a read-only chat opens as it did before the
@@ -14842,7 +14859,12 @@ mod tests {
         assert!(line.bottom() <= row.bottom());
         // Ours come first, as "My status".
         let mine = find("My status");
+        assert!(find("Status").bottom() <= mine.top());
         assert!(mine.top() < name.top());
+        let channels = find("Channels");
+        assert!(line.bottom() <= channels.top());
+        assert!(channels.bottom() <= find("Rust Weekly").top());
+        assert!(find("A new client build is out.").top() > channels.bottom());
     }
 
     #[test]

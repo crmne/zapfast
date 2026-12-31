@@ -1,4 +1,4 @@
-//! The Updates page: the account's status ("story") updates, newest first,
+//! The Updates page: status ("story") updates, followed channels,
 //! and the viewer and composer beside them.
 //!
 //! Statuses live for 24 hours. The worker files them in the archive and the
@@ -154,7 +154,7 @@ pub fn row_id(sender: &str) -> egui::Id {
     egui::Id::unique(("status-row", sender))
 }
 
-/// The list pane under the header: one row per poster.
+/// The list pane under the header: one row per poster, then followed channels.
 pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     schedule_expiry(ui.ctx(), &app.statuses);
@@ -167,10 +167,11 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            super::chats::section(ui, &palette, &gettext(app.locale, "Status"));
             if groups.is_empty() {
                 let (title, body) = if app.statuses_loaded {
                     (
-                        gettext(app.locale, "No updates"),
+                        gettext(app.locale, "No status updates"),
                         gettext(
                             app.locale,
                             "Status updates from your contacts, and the ones you post, appear here for 24 hours.",
@@ -193,10 +194,18 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                             body.as_ref(),
                         );
                     });
-                return;
+                ui.add_space(24.0);
             }
             for group in &groups {
                 row(app, ui, group, &mut actions);
+            }
+            let channels = app.update_channels();
+            if !channels.is_empty() {
+                super::chats::section(ui, &palette, &gettext(app.locale, "Channels"));
+                for index in channels {
+                    let channel = app.chats[index].clone();
+                    super::chats::chat_row(app, ui, &channel);
+                }
             }
         });
     app.actions.extend(actions);
@@ -349,7 +358,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             gettext(app.locale, "Updates").as_ref(),
             gettext(
                 app.locale,
-                "Click a person to see their status. Updates disappear after 24 hours.",
+                "Choose a person to see their status or a channel to read its posts. Status updates disappear after 24 hours.",
             )
             .as_ref(),
         );

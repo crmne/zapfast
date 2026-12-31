@@ -1423,17 +1423,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         }
         for index in range {
             let chat = &app.chats[order[index]].clone();
-            // Key by chat so an open menu survives list reordering.
-            let response = ui
-                .push_id(("chat", &chat.id), |ui| row(app, ui, chat))
-                .inner;
-            // Store the row rect for interaction tests.
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(chat_row_id(&chat.id), response.rect));
-            #[cfg(test)]
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(chat_row_id(&chat.id).with("widget"), response.id);
-            });
+            let response = chat_row(app, ui, chat);
             if response.clicked() && !app.show_archived {
                 app.actions.push(Action::KeepUnread(chat.id.clone()));
             }
@@ -1747,7 +1737,7 @@ fn offscreen(ui: &egui::Ui, height: f32) -> bool {
     top + height <= clip.top() || top >= clip.bottom()
 }
 
-fn section(ui: &mut egui::Ui, palette: &Palette, label: &str) {
+pub(super) fn section(ui: &mut egui::Ui, palette: &Palette, label: &str) {
     ui.add_space(10.0);
     Frame::new()
         .inner_margin(Margin {
@@ -1767,6 +1757,21 @@ fn section(ui: &mut egui::Ui, palette: &Palette, label: &str) {
                 theme::text(ui, label, theme::semibold(12.5), palette.accent);
             });
         });
+}
+
+pub(super) fn chat_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+    // Key by chat so an open menu survives list reordering.
+    let response = ui
+        .push_id(("chat", &chat.id), |ui| row(app, ui, chat))
+        .inner;
+    // Store the row rect for interaction tests.
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(chat_row_id(&chat.id), response.rect));
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(chat_row_id(&chat.id).with("widget"), response.id);
+    });
+    response
 }
 
 /// A message search result. Clicking it opens the chat at that message.

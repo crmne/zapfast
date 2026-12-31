@@ -879,8 +879,13 @@ under their group, named by who called; they are started on the phone.
 
 ## Updates
 
-**Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) shows the
-number's status updates, the stories WhatsApp keeps for 24 hours. Each person
+Open **Updates** in the rail (`Ctrl+Shift+3`, Command on macOS) to see
+**Status** and, below it, **Channels**. Select a channel you follow to read
+its posts in Chats. The list shows the latest post and unread count, just
+like the **Channels** filter in Chats. Archived and locked channels stay
+in their folders.
+
+**Status** shows the stories WhatsApp keeps for 24 hours. Each person
 who posted appears once, **My status** first and the rest by their newest
 post, with a green ring while there is something you have not seen. Both the
 list and the viewer use the name saved in your contacts, if there is one.

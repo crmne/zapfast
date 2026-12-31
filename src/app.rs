@@ -4484,7 +4484,7 @@ impl App {
         let needle = crate::util::search_key(self.search.trim());
         let locked = self.locked_folder_open();
         let filtering = !locked && needle.is_empty() && !self.show_archived;
-        let mut chats: Vec<(usize, &Chat)> = self
+        let chats: Vec<(usize, &Chat)> = self
             .chats
             .iter()
             .enumerate()
@@ -4529,8 +4529,26 @@ impl App {
                         .is_some_and(|last| self.text_matches(&last.summary, &needle))
             })
             .collect();
+        self.sorted_chat_indices(chats, self.favorites_order())
+    }
+
+    /// Updates follows the Channels chip's order independently of the active chat filter.
+    pub fn update_channels(&self) -> Vec<usize> {
+        let channels = self
+            .chats
+            .iter()
+            .enumerate()
+            .filter(|(_, chat)| chat.is_channel() && !chat.archived && !chat.locked)
+            .collect();
+        self.sorted_chat_indices(channels, false)
+    }
+
+    fn sorted_chat_indices(
+        &self,
+        mut chats: Vec<(usize, &Chat)>,
+        favorites_order: bool,
+    ) -> Vec<usize> {
         // The Favorites chip keeps the phone's order below the pinned chats.
-        let favorites_order = self.favorites_order();
         chats.sort_by(|(_, a), (_, b)| {
             b.pinned.cmp(&a.pinned).then_with(|| {
                 if a.pinned && b.pinned {
@@ -33140,6 +33158,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(names(&app), ["Ada"], "All leaves channels out");
+        assert_eq!(app.update_channels(), [1]);
+        app.chats[1].locked = true;
+        assert!(app.update_channels().is_empty());
+        app.chats[1].locked = false;
+        app.chats[1].archived = true;
+        assert!(app.update_channels().is_empty());
+        app.chats[1].archived = false;
         assert_eq!(app.unread_chats(ChatFilter::Unread), 1);
         assert_eq!(app.unread_chats(ChatFilter::Channels), 1);
         app.apply(Action::SetChatFilter(ChatFilter::Channels), &ctx);
