@@ -1092,6 +1092,10 @@ pub fn populate(app: &mut App) {
     app.focus_composer = false;
 }
 
+/// Ada, saved with the name of her company as some address books do.
+const LONG_CONTACT_NAME: &str =
+    "Ada Lovelace, Analytical Engine Company, North Wales sales and support";
+
 /// Names of documents Ada sends that share their long start, as a
 /// supplier's price lists do; the last is too long even for two lines.
 pub(crate) const LONG_DOCUMENT_NAMES: [&str; 3] = [
@@ -2913,6 +2917,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 if part == "contact-delete" {
                     app.dialog = Some(Dialog::ConfirmRemoveContact(id));
                 }
+            }
+            // Use with `info`: the contact's name also says where they work.
+            "contact-long-name" => {
+                let id = SAMPLES[0].id;
+                let contact = app.contacts.entry(id.to_owned()).or_default();
+                contact.id = id.to_owned();
+                contact.full_name = Some(LONG_CONTACT_NAME.into());
             }
             "phone-menu" => phone_menu_sample(app),
             "short-chat" => short_chat_sample(app),
@@ -12542,6 +12553,7 @@ mod tests {
             "failed",
             "info",
             "info-rename",
+            "info,contact-long-name",
             "info,contact-saved",
             "info,contact-delete",
             "mention-info",
@@ -19458,6 +19470,62 @@ mod tests {
         );
         assert!(app.image_preview.is_none());
         assert_eq!(app.composer, "unsent draft");
+    }
+
+    /// Contact info and Group info show a long name whole, on as many lines
+    /// as it needs, inside the panel (#1843).
+    #[test]
+    fn info_shows_a_long_name_whole() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(egui::Rect, std::sync::Arc<egui::Galley>)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.visual_bounding_rect(), text.galley.clone()));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        const HEBREW: &str = "עדה לאבלייס, חברת המנוע האנליטי, מכירות ותמיכה בצפון ויילס";
+        for (page, name) in [
+            ("info", LONG_CONTACT_NAME),
+            ("info", HEBREW),
+            // A group we run has a pencil beside its name.
+            ("group-admin", LONG_CONTACT_NAME),
+        ] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            let id = app.info.as_ref().expect("the panel is open").chat.clone();
+            app.contacts.entry(id.clone()).or_default().full_name = Some(name.into());
+            let chat = app.chats.iter_mut().find(|chat| chat.id == id);
+            chat.expect("a chat").name = name.into();
+            let mut drawn = Vec::new();
+            for _ in 0..4 {
+                drawn.clear();
+                for clipped in frame_sized(&mut app, &ctx, 780.0, Vec::new()) {
+                    texts(&clipped.shape, &mut drawn);
+                }
+            }
+            // The chat list and the header name them too, in smaller text.
+            let (rect, galley) = drawn
+                .iter()
+                .find(|(_, galley)| {
+                    let format = galley.job.sections.first().map(|section| &section.format);
+                    format.is_some_and(|format| format.font_id == crate::theme::bold(19.0))
+                })
+                .unwrap_or_else(|| panic!("{page}: the panel does not name {name:?}"));
+            assert!(!galley.elided, "{page}: {name:?} is cut");
+            assert!(
+                (2..=5).contains(&galley.rows.len()),
+                "{page}: {name:?} wraps at words"
+            );
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 780.0));
+            assert!(
+                window.contains_rect(*rect),
+                "{page}: {name:?} leaves the window"
+            );
+        }
     }
 
     /// A document's long name takes a second line before it is cut, so

@@ -444,13 +444,13 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             let button = 15.0 + 12.0;
             let spacing = ui.spacing().item_spacing.x;
             let available = ui.available_width();
-            let text_width = widgets::line(
+            let text_width = widgets::paragraph(
                 ui,
                 name,
                 theme::bold(19.0),
                 palette.text,
                 (available - button - spacing).max(40.0),
-                1,
+                Align::Center,
             )
             .size()
             .x;

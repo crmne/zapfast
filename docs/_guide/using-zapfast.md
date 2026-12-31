@@ -941,6 +941,9 @@ the clipboard is only available while the window is open.
 
 ## Chats
 
+**Contact info** and **Group info** show the whole name, on as many lines as it
+needs, where the chat list and the top of the chat cut a long one.
+
 To delete a contact, open their **Contact info** and choose **Delete contact**.
 They leave your phone's contacts too, and the chat stays. A contact deleted on
 the phone loses its saved name in ZapFast as well, and keeps the name they gave

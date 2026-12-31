@@ -321,7 +321,8 @@ pub fn rich_text(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32) ->
     response
 }
 
-/// Selectable version of [`rich_text`].
+/// Selectable text with color emoji, shown whole: it wraps at words within
+/// the room it is given, each row centered.
 pub fn selectable_rich_text(
     ui: &mut Ui,
     text: &str,
@@ -329,8 +330,10 @@ pub fn selectable_rich_text(
     color: Color32,
 ) -> egui::Response {
     let width = ui.available_width().max(1.0);
-    let line = line(ui, text, font, color, width, 1);
+    let line = paragraph(ui, text, font, color, width, Align::Center);
     let (rect, response) = ui.allocate_exact_size(line.size(), Sense::CLICK | Sense::DRAG);
+    // Centered rows sit about the galley's origin, not to its right.
+    let origin = rect.min - line.galley.rect.min.to_vec2();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     // Register emoji placements so copied text restores the original sequences.
     if let Some(rows) = ui.ctx().data(|data| {
@@ -351,12 +354,12 @@ pub fn selectable_rich_text(
         egui::text_selection::LabelSelectionState::label_text_selection(
             ui,
             &response,
-            rect.min,
+            origin,
             line.galley.clone(),
             color,
             egui::Stroke::NONE,
         );
-        crate::emoji::paint(ui, &line.galley, rect.min, &line.placements);
+        crate::emoji::paint(ui, &line.galley, origin, &line.placements);
     }
     response
 }
