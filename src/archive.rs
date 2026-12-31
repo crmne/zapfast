@@ -3466,15 +3466,26 @@ impl Archive {
     /// WhatsApp's server acknowledged it, which incoming messages are stamped
     /// with too, so a reply never sorts above it when this computer's clock is
     /// ahead. Returns whether the stamp changed.
+    pub fn restamp_sent(&self, chat: &str, id: &str, timestamp: i64) -> Result<bool> {
+        self.restamp(chat, id, true, timestamp)
+    }
+
+    /// Moves a message to another time and returns whether that changed it.
     /// The chat's activity follows: an activity time this message set moves
     /// to the chat's newest message, and later activity stays.
-    pub fn restamp_sent(&self, chat: &str, id: &str, timestamp: i64) -> Result<bool> {
+    pub(crate) fn restamp(
+        &self,
+        chat: &str,
+        id: &str,
+        from_me: bool,
+        timestamp: i64,
+    ) -> Result<bool> {
         let transaction = Batch::begin(&self.connection)?;
         let Some(old) = transaction
             .query_row(
                 "SELECT timestamp FROM messages
-                 WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND timestamp != ?3",
-                params![chat, id, timestamp],
+                 WHERE chat = ?1 AND id = ?2 AND from_me = ?4 AND timestamp != ?3",
+                params![chat, id, timestamp, from_me],
                 |row| row.get::<_, i64>(0),
             )
             .optional()?

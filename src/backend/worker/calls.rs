@@ -1177,9 +1177,19 @@ impl Worker {
             forwarded: false,
             thumbnail: None,
         };
+        // An entry the call already has takes this one's time with the rest: a call first heard
+        // of as it ended was filed at its end.
         if let Err(error) = self
             .archive
             .insert_with_call_log_state(&message, None, backfill)
+            .and_then(|()| {
+                self.archive.restamp(
+                    &message.chat,
+                    &message.id,
+                    message.from_me,
+                    message.timestamp,
+                )
+            })
         {
             log::warn!("[CALL] a call entry could not be filed: {error}");
             return;
@@ -1366,9 +1376,26 @@ impl Worker {
         if matches!(call.from.server, whatsapp_rust::prelude::Server::Call) {
             return;
         }
+        let timestamp = call.timestamp.as_secs();
         // The notice only says that the call did not ring here. An entry the call already has
-        // knows at least that much, and can say that it was answered on the phone.
-        if !self.filed_call(&call.call_id).is_empty() {
+        // knows at least that much, and can say that it was answered on the phone. One filed
+        // from the call's end moves to when it rang, which only the notice tells.
+        let filed = self.filed_call(&call.call_id);
+        if !filed.is_empty() {
+            for mut message in filed {
+                let elsewhere = matches!(
+                    message.content,
+                    Content::Call {
+                        status: calls::CallOutcome::AnsweredElsewhere
+                            | calls::CallOutcome::DeclinedElsewhere,
+                        ..
+                    }
+                );
+                if elsewhere && timestamp < message.timestamp {
+                    message.timestamp = timestamp;
+                    self.refile_call(message);
+                }
+            }
             return;
         }
         let chat = self.canonical(&call.from);
@@ -1377,7 +1404,7 @@ impl Worker {
             caller: None,
             call_id: call.call_id.clone(),
             from_me: false,
-            timestamp: call.timestamp.as_secs(),
+            timestamp,
             video: false,
             status: calls::CallOutcome::Missed,
             duration: 0,
@@ -1419,7 +1446,12 @@ impl Worker {
             return;
         }
         for mut message in filed {
-            let Content::Call { status: was, .. } = &mut message.content else {
+            let Content::Call {
+                status: was,
+                participants,
+                ..
+            } = &mut message.content
+            else {
                 continue;
             };
             // Any other entry, such as the phone's own record, knows more.
@@ -1427,22 +1459,39 @@ impl Worker {
                 continue;
             }
             *was = status;
-            if let Err(error) = self
-                .archive
-                .insert_with_call_log_state(&message, None, false)
-            {
-                log::warn!("[CALL] a call answered elsewhere stays missed: {error}");
-                continue;
+            // A missed group call counted the others on it, not this account.
+            if account_was_on_call(status) {
+                *participants = participants.map(|count| count + 1);
             }
-            let chat = message.chat.clone();
-            self.emit(Event::Messages {
-                chat: chat.clone(),
-                messages: vec![message],
-                older: false,
-                complete: false,
-            });
-            self.emit_chat(&chat);
+            self.refile_call(message);
         }
+    }
+
+    /// Stores a changed call entry and shows it.
+    fn refile_call(&mut self, message: Message) {
+        if let Err(error) = self
+            .archive
+            .insert_with_call_log_state(&message, None, false)
+            .and_then(|()| {
+                self.archive.restamp(
+                    &message.chat,
+                    &message.id,
+                    message.from_me,
+                    message.timestamp,
+                )
+            })
+        {
+            log::warn!("[CALL] a call entry could not be corrected: {error}");
+            return;
+        }
+        let chat = message.chat.clone();
+        self.emit(Event::Messages {
+            chat: chat.clone(),
+            messages: vec![message],
+            older: false,
+            complete: false,
+        });
+        self.emit_chat(&chat);
     }
 
     /// ZapFast's own entries for the call `call_id`, whichever chat has them.
@@ -2729,6 +2778,10 @@ mod tests {
                 let filed = worker.archive.call_log(10).unwrap();
                 assert_eq!(filed.len(), 1, "{reason:?}, notice first: {notice_first}");
                 assert_eq!(filed[0].chat, caller.to_string());
+                assert_eq!(
+                    filed[0].timestamp, at,
+                    "{reason:?}, notice first: {notice_first}"
+                );
                 assert!(
                     matches!(filed[0].content, Content::Call { status, .. } if status == expected),
                     "{reason:?}, notice first: {notice_first}"
@@ -2756,18 +2809,21 @@ mod tests {
         record.start_time = Some(at);
         record.duration = Some(75);
         record.is_video = Some(true);
-        for record_first in [true, false] {
+        for (record_first, noticed) in [(true, true), (false, true), (false, false)] {
             let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
             if record_first {
                 worker.call_log_entry("CALLAWAY", Some(&caller), Some(false), &record, false);
             }
-            worker.missed_call_entry(&notice);
+            if noticed {
+                worker.missed_call_entry(&notice);
+            }
             worker.call_signaling(&end).await;
             if !record_first {
                 worker.call_log_entry("CALLAWAY", Some(&caller), Some(false), &record, false);
             }
             let filed = worker.archive.call_log(10).unwrap();
             assert_eq!(filed.len(), 1, "record first: {record_first}");
+            assert_eq!(filed[0].timestamp, at, "record first: {record_first}");
             assert!(
                 matches!(
                     filed[0].content,
@@ -2779,6 +2835,50 @@ mod tests {
                     }
                 ),
                 "record first: {record_first}"
+            );
+        }
+    }
+
+    /// A group call filed as missed counted only the others on it. Answered
+    /// on the phone, this account was on it too; declined, it was not.
+    #[tokio::test]
+    async fn a_missed_group_call_answered_on_the_phone_counts_this_account() {
+        use calls::CallOutcome as Status;
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let at = 1_700_000_000;
+        for (reason, known, expected) in [
+            ("accepted_elsewhere", Some(1), Some(2)),
+            ("rejected_elsewhere", Some(1), Some(1)),
+            ("accepted_elsewhere", None, None),
+        ] {
+            let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+            worker.file_call_entry(CallEntry {
+                chat: "120363000000000001@g.us".to_owned(),
+                caller: Some(caller.to_string()),
+                call_id: "CALLGROUP".to_owned(),
+                from_me: false,
+                timestamp: at,
+                video: false,
+                status: Status::Missed,
+                duration: 0,
+                group: true,
+                participants: known,
+            });
+            // Twice, as a stanza can be delivered again.
+            for _ in 0..2 {
+                worker
+                    .call_signaling(&terminate(&caller, "CALLGROUP", at + 5, Some(reason)))
+                    .await;
+            }
+            let filed = worker.archive.call_log(10).unwrap();
+            assert_eq!(filed.len(), 1, "{reason}");
+            assert!(
+                matches!(
+                    filed[0].content,
+                    Content::Call { group: true, participants, status, .. }
+                        if participants == expected && status != Status::Missed
+                ),
+                "{reason}, known: {known:?}"
             );
         }
     }
