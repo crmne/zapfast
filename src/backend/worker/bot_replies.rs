@@ -245,7 +245,7 @@ impl InlineEntity<'_> {
                     format!("[{label}]({url})")
                 }
             }
-            Self::Text(text) if wrapped.is_empty() => (*text).to_owned(),
+            Self::Text(text) if wrapped.trim().is_empty() => (*text).to_owned(),
             Self::Text(_) => wrapped.to_owned(),
         }
     }
@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_links_keep_their_address() {
+    fn inline_links_and_formulas_keep_what_they_stand_for() {
         let entities = serde_json::json!([
             { "key": "A", "metadata": { "__typename": "GenAIInlineLinkItem",
                 "url": "https://example.invalid/a", "display_name": "Site A" } },
@@ -798,7 +798,9 @@ mod tests {
             { "key": "C", "metadata": { "__typename": "GenAIInlineLinkItem",
                 "url": "javascript:alert(1)", "display_name": "Site C" } },
             { "key": "D", "metadata": { "__typename": "GenAIInlineLinkItem",
-                "url": "HTTPS://example.invalid/d" } }
+                "url": "HTTPS://example.invalid/d" } },
+            { "key": "E", "metadata": { "__typename": "GenAILatexItem",
+                "latex_expression": "a^2" } }
         ]);
         let entities = parse_inline_entities(Some(&entities));
         for (written, read) in [
@@ -823,6 +825,7 @@ mod tests {
             ),
             ("{{C}}{{/C}}", "Site C"),
             ("{{D}}guide{{/D}}", "[guide](HTTPS://example.invalid/d)"),
+            ("{{E}} {{/E}}", "a^2"),
             ("{{X}}as written{{/X}}", "as written"),
             ("{{/A}} {{A}} ação", "{{/A}} {{A}} ação"),
         ] {
