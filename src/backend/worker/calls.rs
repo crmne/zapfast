@@ -813,6 +813,13 @@ impl Worker {
             return;
         }
         if !calls::is_offer(action) {
+            // The end of a call that never rang here, such as one that came while ZapFast was
+            // closed. whatsapp-rust has no `CallEndedElsewhere` for it: only this stanza says
+            // that another device took the call.
+            if let (Some(outcome), Some(at)) = (calls::ended_elsewhere(action), incoming.timestamp)
+            {
+                self.elsewhere_call_entry(&incoming.from, action.call_id(), at.as_secs(), outcome);
+            }
             return;
         }
         // An offer for a call this account started on another device is not a call to answer here:
@@ -1359,6 +1366,11 @@ impl Worker {
         if matches!(call.from.server, whatsapp_rust::prelude::Server::Call) {
             return;
         }
+        // The notice only says that the call did not ring here. An entry the call already has
+        // knows at least that much, and can say that it was answered on the phone.
+        if !self.filed_call(&call.call_id).is_empty() {
+            return;
+        }
         let chat = self.canonical(&call.from);
         self.file_call_entry(CallEntry {
             chat,
@@ -1373,6 +1385,85 @@ impl Worker {
             // The notice names nobody on the call.
             participants: None,
         });
+    }
+
+    /// Files a call that never rang here and that another of the account's
+    /// devices answered or declined. The offer of a call that came while
+    /// ZapFast was closed is filed as missed when it arrives; this corrects
+    /// that entry.
+    pub(super) fn elsewhere_call_entry(
+        &mut self,
+        from: &Jid,
+        call_id: &str,
+        timestamp: i64,
+        status: calls::CallOutcome,
+    ) {
+        let filed = self.filed_call(call_id);
+        if filed.is_empty() {
+            // As for a missed call, `@call` is no chat to file it in.
+            if !matches!(from.server, whatsapp_rust::prelude::Server::Call) {
+                let chat = self.canonical(from);
+                self.file_call_entry(CallEntry {
+                    chat,
+                    caller: None,
+                    call_id: call_id.to_owned(),
+                    from_me: false,
+                    timestamp,
+                    video: false,
+                    status,
+                    duration: 0,
+                    group: false,
+                    participants: None,
+                });
+            }
+            return;
+        }
+        for mut message in filed {
+            let Content::Call { status: was, .. } = &mut message.content else {
+                continue;
+            };
+            // Any other entry, such as the phone's own record, knows more.
+            if *was != calls::CallOutcome::Missed {
+                continue;
+            }
+            *was = status;
+            if let Err(error) = self
+                .archive
+                .insert_with_call_log_state(&message, None, false)
+            {
+                log::warn!("[CALL] a call answered elsewhere stays missed: {error}");
+                continue;
+            }
+            let chat = message.chat.clone();
+            self.emit(Event::Messages {
+                chat: chat.clone(),
+                messages: vec![message],
+                older: false,
+                complete: false,
+            });
+            self.emit_chat(&chat);
+        }
+    }
+
+    /// ZapFast's own entries for the call `call_id`, whichever chat has them.
+    fn filed_call(&self, call_id: &str) -> Vec<Message> {
+        let id = format!("{}{call_id}", crate::model::CALL_ENTRY_PREFIX);
+        let filed = self
+            .archive
+            .call_entry_elsewhere(&id, "")
+            .and_then(|chats| {
+                chats
+                    .into_iter()
+                    .filter_map(|(chat, _)| {
+                        let message = self.archive.message(&chat, &id).transpose()?;
+                        Some(message.map(|message| Message { chat, ..message }))
+                    })
+                    .collect()
+            });
+        filed.unwrap_or_else(|error| {
+            log::warn!("[CALL] the call's entries could not be read: {error}");
+            Vec::new()
+        })
     }
 
     /// Files a call from the phone's call log: synced as it happens, or sent
@@ -2579,6 +2670,117 @@ mod tests {
         assert_eq!(filed.len(), 1, "{filed:?}");
         assert_eq!(filed[0].chat, peer);
         assert!(filed[0].from_me);
+    }
+
+    /// The end of a call as its stanza says it, with the reason it gives.
+    fn terminate(from: &Jid, call_id: &str, at: i64, reason: Option<&str>) -> IncomingCall {
+        IncomingCall::builder()
+            .from(from.clone())
+            .stanza_id("STANZA".to_owned())
+            .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
+            .offline(true)
+            .action(whatsapp_rust::types::call::CallAction::Terminate {
+                call_id: call_id.to_owned(),
+                call_creator: from.clone(),
+                reason: reason.map(str::to_owned),
+                duration: None,
+                audio_duration: None,
+            })
+            .build()
+    }
+
+    /// A call that came while ZapFast was closed and was answered or declined
+    /// on the phone is not left as missed: its offer is replayed as a missed
+    /// call's notice, and only the end that follows says what became of it.
+    #[tokio::test]
+    async fn a_call_dealt_with_on_the_phone_while_away_is_not_missed() {
+        use calls::CallOutcome as Status;
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let at = 1_700_000_000;
+        let notice = whatsapp_rust::types::call::MissedCall::new(
+            caller.clone(),
+            "CALLAWAY".to_owned(),
+            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            whatsapp_rust::types::call::MissedReason::Offline,
+        );
+        for (reason, expected) in [
+            (Some("accepted_elsewhere"), Status::AnsweredElsewhere),
+            (Some("rejected_elsewhere"), Status::DeclinedElsewhere),
+            (Some("timeout"), Status::Missed),
+            (None, Status::Missed),
+        ] {
+            for notice_first in [true, false] {
+                let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
+                let end = terminate(&caller, "CALLAWAY", at + 5, reason);
+                if notice_first {
+                    worker.missed_call_entry(&notice);
+                    let _ = events.try_iter().count();
+                    worker.call_signaling(&end).await;
+                    // The open chat is told only of an entry that changed.
+                    let told = events
+                        .try_iter()
+                        .filter(|event| matches!(event, Event::Messages { .. }))
+                        .count();
+                    assert_eq!(told, usize::from(expected != Status::Missed), "{reason:?}");
+                } else {
+                    worker.call_signaling(&end).await;
+                    worker.missed_call_entry(&notice);
+                }
+                let filed = worker.archive.call_log(10).unwrap();
+                assert_eq!(filed.len(), 1, "{reason:?}, notice first: {notice_first}");
+                assert_eq!(filed[0].chat, caller.to_string());
+                assert!(
+                    matches!(filed[0].content, Content::Call { status, .. } if status == expected),
+                    "{reason:?}, notice first: {notice_first}"
+                );
+            }
+        }
+    }
+
+    /// The phone's own record of a call says more than the notices about it:
+    /// neither a missed call's nor an end's writes over it, and it writes
+    /// over theirs.
+    #[tokio::test]
+    async fn the_phones_record_of_a_call_outlives_the_notices_about_it() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let at = 1_700_000_000;
+        let notice = whatsapp_rust::types::call::MissedCall::new(
+            caller.clone(),
+            "CALLAWAY".to_owned(),
+            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            whatsapp_rust::types::call::MissedReason::Offline,
+        );
+        let end = terminate(&caller, "CALLAWAY", at + 5, Some("accepted_elsewhere"));
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::CONNECTED);
+        record.start_time = Some(at);
+        record.duration = Some(75);
+        record.is_video = Some(true);
+        for record_first in [true, false] {
+            let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+            if record_first {
+                worker.call_log_entry("CALLAWAY", Some(&caller), Some(false), &record, false);
+            }
+            worker.missed_call_entry(&notice);
+            worker.call_signaling(&end).await;
+            if !record_first {
+                worker.call_log_entry("CALLAWAY", Some(&caller), Some(false), &record, false);
+            }
+            let filed = worker.archive.call_log(10).unwrap();
+            assert_eq!(filed.len(), 1, "record first: {record_first}");
+            assert!(
+                matches!(
+                    filed[0].content,
+                    Content::Call {
+                        status: calls::CallOutcome::Answered,
+                        duration: 75,
+                        video: true,
+                        ..
+                    }
+                ),
+                "record first: {record_first}"
+            );
+        }
     }
 
     /// A missed group call's notice names only who rang; once the phone's log

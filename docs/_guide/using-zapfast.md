@@ -842,9 +842,10 @@ screen still rings, under that number's own names.
 Every call takes its place among the chat's messages, as on the phone: who
 called, voice or video, how long it lasted, or that it was missed, declined, or
 not answered. Calls made here are filed when they end, and so are the phone's:
-the ones it reports as they happen, the calls missed while ZapFast was closed,
-and the call history it sends when the computer is linked. Right-click a call
-in a chat to call back from there.
+the ones it reports as they happen, the calls that came while ZapFast was
+closed (missed, or answered or declined on the phone), and the call history it
+sends when the computer is linked. Right-click a call in a chat to call back
+from there.
 
 **Calls** in the rail on the left of the chat list (`Ctrl+Shift+2`, Command
 on macOS) opens the **Calls** tab, laid out as in WhatsApp: the list shows
