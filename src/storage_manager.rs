@@ -6,6 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use crate::bidi::{self, PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -224,7 +225,21 @@ pub(crate) struct Manager {
     preview: Option<usize>,
     shown_bytes: u64,
 }
+pub(crate) fn removal_notice(locale: Locale, removed: usize, skipped: usize) -> String {
+    format!(
+        "{} {}   ·   {} {}",
+        gettext(locale, "Deleted"),
+        removed,
+        gettext(locale, "Skipped"),
+        skipped
+    )
+}
+
 impl Manager {
+    pub(crate) fn lists_chat(&self, id: &str) -> bool {
+        self.report.chats.values().any(|chat| chat == id)
+    }
+
     pub(crate) fn reset_preview(&mut self) {
         self.preview = None;
     }
@@ -283,9 +298,7 @@ pub(crate) fn start(app: &mut App, selected: Vec<Entry>) {
     a.backend.send(Command::BrowseCache { token, selected });
 }
 
-use egui::{
-    Align, Align2, Button, Color32, FontId, Label, Layout, Rect, RichText, Sense, Ui, pos2, vec2,
-};
+use egui::{Align, Align2, Button, Color32, FontId, Layout, Rect, RichText, Sense, Ui, pos2, vec2};
 
 fn display_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -316,7 +329,7 @@ fn visual(entry: &Entry, ui: &mut Ui, rect: Rect) {
                 } else {
                     "▶"
                 };
-                ui.painter().text(
+                ui.painter().bidi_text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     label,
@@ -354,8 +367,19 @@ fn caption(ui: &Ui, pos: egui::Pos2, width: f32, value: String, size: f32, color
     job.wrap.max_rows = 1;
     job.wrap.max_width = width.max(1.);
     job.wrap.break_anywhere = true;
-    let line = ui.painter().layout_job(job);
+    let line = ui.painter().bidi_layout_job(job);
     ui.painter().galley(pos, line, color);
+}
+
+fn selector_info(response: &egui::Response, name: &str, chat: &str, size: u64, selected: bool) {
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::CheckBox,
+            response.enabled(),
+            selected,
+            format!("{name} · {chat} · {}", bytes(size)),
+        )
+    });
 }
 
 fn media_grid(app: &App, ui: &mut Ui, s: &mut Manager, root: &Path, reset: bool) {
@@ -396,13 +420,13 @@ fn media_grid(app: &App, ui: &mut Ui, s: &mut Manager, root: &Path, reset: bool)
                 let source = chat
                     .map(|c| app.chat_title(c))
                     .unwrap_or_else(|| kind_label(app.locale, item.group));
-                let selected = s.selected.contains(&i);
+
                 let cover = Rect::from_min_size(origin, vec2(tile_width, height));
                 let id = ui.scope_id().with(("storage-card", i));
                 let action = ui
                     .interact(card, id, Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!(
+                    .bidi_hover_text(format!(
                         "{}\n{}  ·  {} {}",
                         file.display(),
                         source,
@@ -413,7 +437,7 @@ fn media_grid(app: &App, ui: &mut Ui, s: &mut Manager, root: &Path, reset: bool)
                 let toggle = ui
                     .interact(check.expand(3.), id.with("select"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(gettext(app.locale, "Select file").into_owned());
+                    .bidi_hover_text(gettext(app.locale, "Select file").into_owned());
                 if toggle.clicked() || (action.clicked() && !enabled) {
                     if !s.selected.remove(&i) {
                         s.selected.insert(i);
@@ -421,6 +445,9 @@ fn media_grid(app: &App, ui: &mut Ui, s: &mut Manager, root: &Path, reset: bool)
                 } else if action.clicked() {
                     s.preview = Some(i);
                 }
+                let selected = s.selected.contains(&i);
+                let name = display_name(&item.path);
+                selector_info(&toggle, &name, &source, item.size, selected);
                 let paint = ui.painter().clone();
                 let fill = if selected {
                     p.surface_active
@@ -471,7 +498,7 @@ fn media_grid(app: &App, ui: &mut Ui, s: &mut Manager, root: &Path, reset: bool)
                         1,
                         accent,
                     );
-                    paint.text(
+                    paint.bidi_text(
                         c + vec2(0., 9.),
                         Align2::CENTER_CENTER,
                         if ext.is_empty() { "FILE" } else { &ext },
@@ -502,7 +529,8 @@ fn media_grid(app: &App, ui: &mut Ui, s: &mut Manager, root: &Path, reset: bool)
                     );
                 }
                 let label = bytes(item.size);
-                let galley = paint.layout_no_wrap(label, FontId::proportional(12.), Color32::WHITE);
+                let galley =
+                    paint.bidi_layout_no_wrap(label, FontId::proportional(12.), Color32::WHITE);
                 let badge = Rect::from_min_size(
                     cover.right_bottom() - galley.size() - vec2(19., 13.),
                     galley.size() + vec2(12., 6.),
@@ -522,7 +550,7 @@ fn media_grid(app: &App, ui: &mut Ui, s: &mut Manager, root: &Path, reset: bool)
                     ui,
                     cover.left_bottom() + vec2(9., 6.),
                     tile_width - 18.,
-                    display_name(&item.path),
+                    name,
                     14.,
                     p.text,
                 );
@@ -550,7 +578,11 @@ fn content(app: &mut App, ui: &mut Ui) {
     let p = app.palette;
     ui.spacing_mut().item_spacing = vec2(8., 5.);
     ui.spacing_mut().button_padding = vec2(10., 6.);
+    let header = ui.available_rect_before_wrap();
+    let room = crate::ui::caption_room(ui.ctx(), header, 480.);
+    ui.add_space(room.top);
     ui.horizontal(|ui| {
+        ui.add_space(room.left);
         if ui
             .add(
                 Button::new(gettext(app.locale, "‹  Settings").into_owned())
@@ -561,6 +593,7 @@ fn content(app: &mut App, ui: &mut Ui) {
             close = true;
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(room.right);
             if !s.busy && !s.confirm {
                 if ui
                     .selectable_label(s.list_mode, gettext(app.locale, "List").into_owned())
@@ -594,14 +627,16 @@ fn content(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(6.);
     ui.horizontal_wrapped(|ui| {
-        ui.label(
+        bidi::label(
+            ui,
             RichText::new(gettext(app.locale, "Storage manager").into_owned())
                 .size(if narrow { 20. } else { 24. })
                 .strong(),
         );
         if !s.busy && !narrow {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
+                bidi::label(
+                    ui,
                     RichText::new(format!(
                         "{}  ·  {} {}",
                         bytes(s.report.stats.bytes_total()),
@@ -614,28 +649,30 @@ fn content(app: &mut App, ui: &mut Ui) {
             });
         }
     });
-    ui.add(
-        Label::new(
-            RichText::new(format!(
-                "{}  ·  {}",
-                app.account().display_label(app.locale),
-                gettext(app.locale, "Local copies on this computer")
-            ))
-            .color(p.secondary),
-        )
-        .truncate(),
-    );
+    ui.add(bidi::label_widget(
+        ui,
+        RichText::new(format!(
+            "{}  ·  {}",
+            app.account().display_label(app.locale),
+            gettext(app.locale, "Local copies on this computer")
+        ))
+        .color(p.secondary),
+        egui::TextWrapMode::Truncate,
+    ));
     ui.add_space(10.);
 
     if s.busy {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(gettext(app.locale, "Updating local media…").into_owned());
+            bidi::label(
+                ui,
+                gettext(app.locale, "Updating local media…").into_owned(),
+            );
         });
     } else {
         let rows = &s.report.rows;
         if !s.report.previews_ready {
-            ui.label(
+            bidi::label(ui,
                 gettext(
                     app.locale,
                     "Files are hidden until chat privacy and attachment details are available. Try Refresh.",
@@ -654,13 +691,7 @@ fn content(app: &mut App, ui: &mut Ui) {
             );
         }
         if let Some((removed, skipped)) = s.notice {
-            ui.label(format!(
-                "{} {}   ·   {} {}",
-                gettext(app.locale, "Deleted"),
-                removed,
-                gettext(app.locale, "Skipped"),
-                skipped
-            ));
+            bidi::label(ui, removal_notice(app.locale, removed, skipped));
         }
         if s.confirm {
             let size = s.selected.iter().map(|&i| rows[i].size).sum::<u64>();
@@ -670,7 +701,7 @@ fn content(app: &mut App, ui: &mut Ui) {
                 s.selected.len(),
                 bytes(size)
             ));
-            ui.label(gettext(app.locale,"Messages and separately saved files stay. Removed files may no longer be available to download again.").into_owned());
+            bidi::label(ui, gettext(app.locale,"Messages and separately saved files stay. Removed files may no longer be available to download again.").into_owned());
             let chosen: Vec<_> = rows
                 .iter()
                 .enumerate()
@@ -684,13 +715,16 @@ fn content(app: &mut App, ui: &mut Ui) {
                         let (_, r) = chosen[i];
                         ui.add_sized(
                             [ui.available_width(), 32.],
-                            Label::new(format!(
-                                "{}    {}",
-                                bytes(r.size),
-                                r.path.strip_prefix(&root).unwrap_or(&r.path).display()
-                            ))
-                            .halign(Align::Min)
-                            .truncate(),
+                            bidi::label_widget(
+                                ui,
+                                format!(
+                                    "{}    {}",
+                                    bytes(r.size),
+                                    r.path.strip_prefix(&root).unwrap_or(&r.path).display()
+                                ),
+                                egui::TextWrapMode::Truncate,
+                            )
+                            .halign(Align::Min),
                         );
                     }
                 });
@@ -715,16 +749,20 @@ fn content(app: &mut App, ui: &mut Ui) {
             let w = ui.available_width();
             ui.horizontal_wrapped(|ui| {
                 let search_width = if narrow { w - 26. } else { w - 317. };
-                s.dirty |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut s.search)
-                            .margin(egui::Margin::symmetric(11, 8))
-                            .hint_text(
-                                gettext(app.locale, "Search files or extensions").into_owned(),
-                            )
-                            .desired_width(search_width.max(60.)),
-                    )
-                    .changed();
+                let search = ui.add(
+                    egui::TextEdit::singleline(&mut s.search)
+                        .margin(egui::Margin::symmetric(11, 8))
+                        .bidi_hint_text(
+                            ui,
+                            gettext(app.locale, "Search files or extensions").into_owned(),
+                            egui::TextStyle::Body,
+                        )
+                        .desired_width(search_width.max(60.)),
+                );
+                s.dirty |= search.changed();
+                if std::mem::take(&mut app.focus_settings_search) {
+                    search.request_focus();
+                }
                 s.dirty |= egui::ComboBox::from_id_salt("storage-sort")
                     .width(140.)
                     .show_index(ui, &mut s.order, 4, |i| {
@@ -774,7 +812,7 @@ fn content(app: &mut App, ui: &mut Ui) {
                         egui::Checkbox::without_text(&mut all)
                             .indeterminate(marked > 0 && marked < s.visible.len()),
                     )
-                    .on_hover_text(
+                    .bidi_hover_text(
                         gettext(app.locale, "Select or deselect all visible results").into_owned(),
                     )
                     .changed()
@@ -798,7 +836,7 @@ fn content(app: &mut App, ui: &mut Ui) {
                             bytes(s.shown_bytes)
                         )
                     };
-                    ui.label(RichText::new(caption).color(p.secondary));
+                    bidi::label(ui, RichText::new(caption).color(p.secondary));
                 } else {
                     let total = s.selected.iter().map(|&i| rows[i].size).sum::<u64>();
                     ui.strong(format!(
@@ -832,7 +870,10 @@ fn content(app: &mut App, ui: &mut Ui) {
             });
             ui.separator();
             if s.visible.is_empty() {
-                ui.label(gettext(app.locale, "No matching local files.").into_owned());
+                bidi::label(
+                    ui,
+                    gettext(app.locale, "No matching local files.").into_owned(),
+                );
             }
             if !s.list_mode {
                 media_grid(app, ui, &mut s, &root, reset);
@@ -883,7 +924,7 @@ fn content(app: &mut App, ui: &mut Ui) {
                                 ui.scope_id().with(("media-name", i)),
                                 Sense::click(),
                             )
-                            .on_hover_text(&*full);
+                            .bidi_hover_text(&*full);
                         if checked || hit.hovered() {
                             ui.painter().rect_filled(
                                 row,
@@ -900,7 +941,7 @@ fn content(app: &mut App, ui: &mut Ui) {
                                 Rect::from_center_size(pos2(x + 15., y), vec2(26., 32.)),
                                 egui::Checkbox::without_text(&mut checked),
                             )
-                            .on_hover_text(gettext(app.locale, "Select file").into_owned());
+                            .bidi_hover_text(gettext(app.locale, "Select file").into_owned());
                         if tick.changed() {
                             if checked {
                                 s.selected.insert(i);
@@ -932,9 +973,9 @@ fn content(app: &mut App, ui: &mut Ui) {
                                 s.preview = Some(i);
                             }
                             tile_hit
-                                .on_hover_text(gettext(app.locale, "Open preview").into_owned());
+                                .bidi_hover_text(gettext(app.locale, "Open preview").into_owned());
                         } else {
-                            ui.painter().text(
+                            ui.painter().bidi_text(
                                 tile.center(),
                                 Align2::CENTER_CENTER,
                                 ext.chars().take(5).collect::<String>(),
@@ -945,13 +986,14 @@ fn content(app: &mut App, ui: &mut Ui) {
                                 s.selected.insert(i);
                             }
                         }
+                        selector_info(&tick, &name, &title, r.size, s.selected.contains(&i));
                         let left = tile.right() + 14.;
                         let right = row.right() - 14.;
                         let text = ui.painter().with_clip_rect(Rect::from_min_max(
                             pos2(left, row.top()),
                             pos2((right - 88.).max(left), row.bottom()),
                         ));
-                        text.text(
+                        text.bidi_text(
                             pos2(left, y - 11.),
                             Align2::LEFT_CENTER,
                             &name,
@@ -963,14 +1005,14 @@ fn content(app: &mut App, ui: &mut Ui) {
                         } else {
                             format!("{ext}  ·  {title}")
                         };
-                        text.text(
+                        text.bidi_text(
                             pos2(left, y + 12.),
                             Align2::LEFT_CENTER,
                             sub,
                             FontId::proportional(12.),
                             p.secondary,
                         );
-                        ui.painter().text(
+                        ui.painter().bidi_text(
                             pos2(right, y),
                             Align2::RIGHT_CENTER,
                             bytes(r.size),
@@ -997,22 +1039,26 @@ fn content(app: &mut App, ui: &mut Ui) {
                         ui.ctx(),
                         |ui| {
                             ui.set_width(wh.x);
-                            ui.add(
-                                Label::new(RichText::new(display_name(&r.path)).strong().size(16.))
-                                    .truncate(),
-                            );
+                            ui.add(bidi::label_widget(
+                                ui,
+                                RichText::new(display_name(&r.path)).strong().size(16.),
+                                egui::TextWrapMode::Truncate,
+                            ));
                             let (rect, _) = ui.allocate_exact_size(wh, Sense::hover());
                             visual(r, ui, rect);
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(format!(
-                                    "{}  ·  {}",
-                                    if r.group == 2 {
-                                        gettext(app.locale, "Video still").into_owned()
-                                    } else {
-                                        kind_label(app.locale, r.group)
-                                    },
-                                    bytes(r.size)
-                                ));
+                                bidi::label(
+                                    ui,
+                                    format!(
+                                        "{}  ·  {}",
+                                        if r.group == 2 {
+                                            gettext(app.locale, "Video still").into_owned()
+                                        } else {
+                                            kind_label(app.locale, r.group)
+                                        },
+                                        bytes(r.size)
+                                    ),
+                                );
                                 if ui
                                     .button(gettext(app.locale, "Close preview").into_owned())
                                     .clicked()
@@ -1033,7 +1079,9 @@ fn content(app: &mut App, ui: &mut Ui) {
     if !close {
         app.account_mut().manager = Some(s);
         if let Some(files) = request {
-            start(app, files);
+            let id = app.account().id.clone();
+            app.actions
+                .push(crate::model::Action::BrowseMediaCache(id, files));
         }
     }
 }
@@ -1081,6 +1129,11 @@ mod storage_manager_tests {
         report.restrict_to_visible(|id| id != "locked");
         assert_eq!(report.rows.len(), 1);
         assert_eq!(report.stats.bytes_total(), 10);
+        let mut manager = Manager::default();
+        manager.finish(report);
+        assert!(manager.lists_chat("ok"));
+        assert!(!manager.lists_chat("locked"));
+        let mut report = manager.report;
         report.previews_ready = false;
         report.restrict_to_visible(|_| true);
         assert!(report.rows.is_empty());

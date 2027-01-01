@@ -3670,6 +3670,13 @@ impl App {
     /// locked chat this discards the draft, because there is nothing left to
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
+        if self
+            .manager
+            .as_ref()
+            .is_some_and(|manager| manager.lists_chat(id))
+        {
+            self.manager = None;
+        }
         self.leave_chat(id);
         self.forward_titles.borrow_mut().clear();
         self.clear_chat_notifications(id);
@@ -5023,6 +5030,12 @@ impl App {
                     result.restrict_to_visible(|id| self.chat(id).is_some_and(|chat| !chat.locked));
                     if let Some(manager) = self.manager.as_mut() {
                         manager.finish(*result);
+                    } else if live && result.skipped > 0 {
+                        self.toast(crate::storage_manager::removal_notice(
+                            self.locale,
+                            result.removed.len(),
+                            result.skipped,
+                        ));
                     }
                 }
             }
@@ -12896,6 +12909,16 @@ impl App {
                 }
             }
             Action::RemoveAccount(id) => self.remove_account(id),
+            Action::BrowseMediaCache(id, files) => {
+                if self.page == Page::Settings
+                    && self.account().id == id
+                    && !self.storage_clearing
+                    && !self.app_lock.is_locked()
+                    && (files.is_empty() || self.manager.is_some())
+                {
+                    crate::storage_manager::start(self, files);
+                }
+            }
             Action::ClearMediaCache(id) => {
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
@@ -27397,6 +27420,26 @@ mod tests {
             forwarded: false,
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn closing_storage_does_not_hide_skipped_removals() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let token = app.storage_token;
+        let result = crate::storage_manager::Report {
+            skipped: 2,
+            ..Default::default()
+        };
+        app.apply_backend_event(
+            Event::CacheListing {
+                token,
+                result: Box::new(result),
+            },
+            true,
+        );
+        let notice = crate::storage_manager::removal_notice(app.locale, 0, 2);
+        assert!(app.toasts.iter().any(|toast| toast.message == notice));
     }
 
     /// Settings measures the account's media cache as it opens; Clear empties

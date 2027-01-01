@@ -1038,6 +1038,8 @@ fn sections(app: &App) -> Vec<Section> {
         vec![
             translated(locale, "Storage used"),
             translated(locale, "Media cache"),
+            translated(locale, "Manage…"),
+            translated(locale, "Storage manager"),
             translated(locale, "Images"),
             translated(locale, "Videos and GIFs"),
             translated(locale, "Stickers"),
@@ -1686,13 +1688,14 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
                     !clearing,
                     egui::Button::new(crate::i18n::gettext(locale, "Manage…").into_owned()),
                 )
-                .on_hover_text(
+                .bidi_hover_text(
                     crate::i18n::gettext(locale, "Browse and remove local media files")
                         .into_owned(),
                 )
                 .clicked()
             {
-                crate::storage_manager::start(app, vec![]);
+                let id = app.account().id.clone();
+                app.actions.push(Action::BrowseMediaCache(id, Vec::new()));
             }
             let label = crate::i18n::gettext(locale, "Clear…");
             let clear = ui

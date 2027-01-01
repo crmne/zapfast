@@ -4783,6 +4783,8 @@ pub enum Action {
     CancelAddAccount,
     /// Unlinks an account and deletes what is stored here for it.
     RemoveAccount(AccountId),
+    /// Open or refresh the cache listing, optionally removing reviewed copies first.
+    BrowseMediaCache(AccountId, Vec<crate::storage_manager::Entry>),
     /// Deletes one account's cached attachments, never its archive.
     ClearMediaCache(AccountId),
     /// Turns one account's desktop notifications on or off, from the account
