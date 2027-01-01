@@ -238,6 +238,10 @@ impl Section {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     super::banner(app, ui);
+    if app.manager.is_some() {
+        crate::storage_manager::show(app, ui);
+        return;
+    }
     let palette = app.palette;
     let locale = app.locale;
     // The caption buttons ZapFast draws, beside the column's title row when
@@ -1677,6 +1681,19 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
         );
         ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let clearing = app.storage_clearing;
+            if ui
+                .add_enabled(
+                    !clearing,
+                    egui::Button::new(crate::i18n::gettext(locale, "Manage…").into_owned()),
+                )
+                .on_hover_text(
+                    crate::i18n::gettext(locale, "Browse and remove local media files")
+                        .into_owned(),
+                )
+                .clicked()
+            {
+                crate::storage_manager::start(app, vec![]);
+            }
             let label = crate::i18n::gettext(locale, "Clear…");
             let clear = ui
                 .add_enabled_ui(measured && total > 0 && !clearing, |ui| {

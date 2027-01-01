@@ -2118,8 +2118,12 @@ impl Content {
     /// carousel card's picture. Files elsewhere, such as a chosen download
     /// folder, are kept.
     pub fn forget_files_in(&mut self, dir: &std::path::Path) {
+        self.forget_matching_files(|path| path.starts_with(dir));
+    }
+
+    pub(crate) fn forget_matching_files(&mut self, matches: impl Fn(&std::path::Path) -> bool) {
         let forget = |path: &mut Option<PathBuf>, state: &mut MediaState| {
-            if path.as_deref().is_some_and(|path| path.starts_with(dir)) {
+            if path.as_deref().is_some_and(&matches) {
                 *path = None;
                 *state = MediaState::Idle;
             }

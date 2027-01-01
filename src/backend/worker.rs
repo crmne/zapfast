@@ -9245,6 +9245,49 @@ impl Worker {
                     });
                 });
             }
+            Command::BrowseCache { token, selected } => {
+                let dir = self.dirs.media_cache_dir();
+                let commands = self.commands.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = Box::new(crate::storage_manager::run(&dir, selected));
+                    let _ = commands.send(Command::CacheReady { token, result });
+                });
+            }
+            Command::CacheReady { token, mut result } => {
+                if !result.removed.is_empty() {
+                    self.relocate_media();
+                }
+                if self.privacy_ready {
+                    result.previews_ready = result.rows.is_empty();
+                    if !result.rows.is_empty()
+                        && let (Ok(media), Ok(motion), Ok(carousel)) = (
+                            self.archive.media_paths(),
+                            self.archive.motion_paths(),
+                            self.archive.carousel_media_paths(),
+                        )
+                    {
+                        result.previews_ready = true;
+                        let mut link = |chat: String, path: std::path::PathBuf| {
+                            result
+                                .chats
+                                .entry(path)
+                                .and_modify(|known| {
+                                    if *known != chat {
+                                        known.clear();
+                                    }
+                                })
+                                .or_insert(chat);
+                        };
+                        for (chat, _, path) in media.into_iter().chain(motion) {
+                            link(chat, path);
+                        }
+                        for (chat, _, _, path) in carousel {
+                            link(chat, path);
+                        }
+                    }
+                }
+                self.emit(Event::CacheListing { token, result });
+            }
             Command::LoadStorageStats { token } => self.measure_storage(token, false),
             Command::ClearMediaCache { token } => self.measure_storage(token, true),
             Command::StorageMeasured {

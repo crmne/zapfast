@@ -63,6 +63,15 @@ has in its media cache, split into images, videos and GIFs, stickers, and other
 files. **Clear…** there deletes that account's cached attachments after asking:
 its messages, its other caches, and the other accounts' files stay, and so do
 files in a download folder you chose.
+
+Choose **Manage…** to browse cached attachments by size in a grid or list.
+Search by file name or extension, choose a file type, or show only files of
+10 MiB or more. Review the selection before deleting local copies. Selections
+carry across filters. Changed or missing files are skipped. Only files linked
+to a single visible, unlocked chat are listed, so the total can be smaller than
+**Storage used**. Keep a separate copy of anything you need, as older media
+may no longer be available to download.
+
 **Settings > Files > Change…** sends new downloads to another folder, leaving
 earlier ones in place. New downloads use one fixed layout inside that folder:
 `<account>/<chat name>/file`, where the account folder is the account's phone

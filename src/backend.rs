@@ -217,6 +217,14 @@ pub struct PendingFavorite {
 
 #[derive(Debug)]
 pub enum Command {
+    BrowseCache {
+        token: u64,
+        selected: Vec<crate::storage_manager::Entry>,
+    },
+    CacheReady {
+        token: u64,
+        result: Box<crate::storage_manager::Report>,
+    },
     FetchBlocklist,
     SetBlocked {
         chat: ChatId,
@@ -1505,6 +1513,10 @@ pub enum Command {
 
 #[derive(Debug)]
 pub enum Event {
+    CacheListing {
+        token: u64,
+        result: Box<crate::storage_manager::Report>,
+    },
     Blocklist {
         state: crate::blocking::Blocklist,
         error: Option<crate::blocking::Failure>,

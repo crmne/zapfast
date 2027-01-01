@@ -69,6 +69,7 @@ pub struct Account {
     pub storage_stats: Option<crate::model::StorageStats>,
     /// The measurement being waited for; an older answer is dropped.
     pub storage_token: u64,
+    pub(crate) manager: Option<Box<crate::storage_manager::Manager>>,
     /// Whether the media cache is being emptied.
     pub storage_clearing: bool,
     pub chat_export: Option<(u64, crate::archive::chat_export::Counts)>,
@@ -291,6 +292,7 @@ impl Account {
             open_draft_priority: false,
             storage_stats: None,
             storage_token: 0,
+            manager: None,
             storage_clearing: false,
             chat_export: None,
             chat_export_sequence: 0,

@@ -2571,6 +2571,7 @@ impl App {
 
     /// Drops App-owned pointers into the previous account's chats and media.
     fn clear_account_ui(&mut self) {
+        self.manager = None;
         self.invalidate_composer_undo();
         self.picture_reopen = None;
         self.gif_request = self.gif_request.wrapping_add(1);
@@ -3521,6 +3522,9 @@ impl App {
 
     /// Initializes a newly created window.
     pub fn attach(&mut self, ctx: &egui::Context) {
+        if let Some(manager) = self.manager.as_mut() {
+            manager.reset_preview();
+        }
         // Texture handles belong to the window's egui context. Keep the
         // underlying pictures and recreate handles for the new window.
         self.call_local_texture = None;
@@ -5001,6 +5005,27 @@ impl App {
 
     pub(crate) fn apply_backend_event(&mut self, event: Event, live: bool) {
         match event {
+            Event::CacheListing { token, mut result } => {
+                if !result.removed.is_empty() {
+                    for conversation in self.conversations.values_mut() {
+                        for message in &mut conversation.messages {
+                            message
+                                .content
+                                .forget_matching_files(|p| result.removed.contains(p));
+                        }
+                    }
+                }
+                if token == self.storage_token {
+                    self.storage_clearing = false;
+                    if !result.incomplete {
+                        self.storage_stats = Some(result.stats);
+                    }
+                    result.restrict_to_visible(|id| self.chat(id).is_some_and(|chat| !chat.locked));
+                    if let Some(manager) = self.manager.as_mut() {
+                        manager.finish(*result);
+                    }
+                }
+            }
             Event::StorageStats {
                 stats,
                 token,
@@ -7051,6 +7076,7 @@ impl App {
         if locked.is_empty() {
             return;
         }
+        self.manager = None;
         self.search_hits
             .retain(|message| !locked.contains(&message.chat));
         self.starred
@@ -7619,6 +7645,7 @@ impl App {
 
     /// Parks the open locked chat's draft before hiding its conversation and controls.
     fn hide_locked_chat(&mut self, id: &str) {
+        self.manager = None;
         // A locked chat still exists, so its unsent text waits as a draft.
         // Text emptied in the composer clears the stored copy too. A hidden
         // account's composer text is already parked among its drafts.
@@ -9686,9 +9713,12 @@ impl App {
                 // The cache grows with every download: measure it again
                 // whenever Settings opens.
                 if page == Page::Settings && self.page != Page::Settings {
-                    self.storage_token += 1;
-                    let token = self.storage_token;
-                    self.backend.send(Command::LoadStorageStats { token });
+                    self.manager = None;
+                    if !self.storage_clearing {
+                        self.storage_token += 1;
+                        let token = self.storage_token;
+                        self.backend.send(Command::LoadStorageStats { token });
+                    }
                 }
                 // The Calls page reads the account's calls as it opens, and
                 // opens on the call history rather than the new-call list.
@@ -9716,6 +9746,9 @@ impl App {
                         self.backend.send(Command::RefreshCommunities);
                     }
                     self.show_starred = false;
+                }
+                if page != Page::Settings {
+                    self.manager = None;
                 }
                 // Typed passwords do not wait in a form nobody sees.
                 if page != Page::Settings && !self.app_lock.checking() {
@@ -14604,6 +14637,9 @@ impl App {
     }
 
     pub fn frame_ui(&mut self, ui: &mut egui::Ui) {
+        if self.manager.is_some() && (self.page != Page::Settings || self.app_lock.is_locked()) {
+            self.manager = None;
+        }
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         // Some window managers leave a new window behind the last app (#755).
