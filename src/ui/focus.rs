@@ -1,6 +1,6 @@
 //! Deliberate Tab navigation for the main chat view. Message text and chat rows
-//! remain pointer/accessibility targets; phone links and mentions join the primary cycle, and
-//! the message list as a whole is one stop.
+//! remain pointer and accessibility targets. Phone links, mentions and announcement
+//! reply counts join the primary cycle. The message list as a whole is one stop.
 
 use egui::{Context, FocusDirection, Id, Response};
 
@@ -36,6 +36,8 @@ pub enum Stop {
     HistoryLink,
     /// The open chat's message list: one stop, the arrows walk its messages.
     Messages,
+    /// Announcement reply counts, in conversation order.
+    AnnouncementReplies(usize),
     /// The rail on the left, top to bottom, then the list header's Back
     /// and buttons. Show the chat list takes the rail's top while the
     /// list is hidden, and keeps Hide the chat list's place in the order.
@@ -74,7 +76,7 @@ pub enum Stop {
 
 #[derive(Clone, Copy, Debug)]
 struct Move {
-    from: Option<Stop>,
+    from: Option<(Stop, Id)>,
     steps: i32,
 }
 
@@ -128,6 +130,18 @@ pub(crate) fn message_link(response: Response) -> Response {
             .map_or(0, |index| index.saturating_add(1))
     });
     response.tab_stop(Stop::MessageLink(index))
+}
+
+/// Register reply counts in draw order, including those for earlier announcements.
+pub(crate) fn announcement_replies(response: Response) -> Response {
+    let index = response.ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Order>(order_id())
+            .controls
+            .iter()
+            .filter(|(stop, _)| matches!(stop, Stop::AnnouncementReplies(_)))
+            .count()
+    });
+    response.tab_stop(Stop::AnnouncementReplies(index))
 }
 
 /// The widget last registered for `stop`, such as an icon button without
@@ -205,7 +219,7 @@ pub fn begin(ctx: &Context, active: bool) {
                     .controls
                     .iter()
                     .find(|(_, id)| Some(*id) == focused)
-                    .map(|(stop, _)| *stop),
+                    .copied(),
                 steps,
             });
         }
@@ -267,18 +281,19 @@ fn next(controls: &[(Stop, Id)], movement: Move) -> Option<Id> {
     if controls.is_empty() {
         return None;
     }
-    let index = if let Some(index) = controls
-        .iter()
-        .position(|(stop, _)| Some(*stop) == movement.from)
+    // A reply count can change position while Tab is being handled. Follow
+    // the original widget, falling back to its stop if it disappeared.
+    let index = if let Some((_, id)) = movement.from
+        && let Some(index) = controls.iter().position(|(_, current)| *current == id)
     {
         index as i32 + movement.steps
     } else if movement.steps < 0 {
-        let before = movement.from.map_or(controls.len(), |from| {
+        let before = movement.from.map_or(controls.len(), |(from, _)| {
             controls.partition_point(|(stop, _)| *stop < from)
         });
         before as i32 + movement.steps
     } else {
-        let after = movement.from.map_or(0, |from| {
+        let after = movement.from.map_or(0, |(from, _)| {
             controls.partition_point(|(stop, _)| *stop <= from)
         });
         after as i32 + movement.steps.saturating_sub(1)
@@ -315,6 +330,7 @@ mod tests {
             (Some(Stop::Composer), 5, 2),
             (Some(Stop::Composer), -5, 1),
         ] {
+            let from = from.map(|stop| (stop, Id::unique(format!("{stop:?}"))));
             assert_eq!(
                 next(&controls, Move { from, steps }),
                 Some(controls[expected].1)
