@@ -493,7 +493,13 @@ pub fn can_play_video() -> bool {
 
 /// Starts building a call to `ffmpeg` or `ffprobe`. ZapFast has no console on
 /// Windows, so each call would otherwise open a console window of its own.
-fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(crate) fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(target_os = "macos")]
+    let program = tool_in(
+        program.as_ref(),
+        &std::env::var_os("PATH").unwrap_or_default(),
+        "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin".as_ref(),
+    );
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(program);
     #[cfg(windows)]
@@ -502,6 +508,36 @@ fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
     command
+}
+
+/// `program` from `path`, or else from `installed`, where Homebrew and MacPorts
+/// put it: macOS does not give an app opened from Finder the shell's `PATH`.
+#[cfg(target_os = "macos")]
+fn tool_in(
+    program: &std::ffi::OsStr,
+    path: &std::ffi::OsStr,
+    installed: &std::ffi::OsStr,
+) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::path::Path::new(program)
+        .parent()
+        .is_some_and(|parent| !parent.as_os_str().is_empty())
+    {
+        return program.into();
+    }
+    let find = |dirs| {
+        std::env::split_paths(dirs)
+            .map(|dir| dir.join(program))
+            .find(|file| {
+                std::fs::metadata(file)
+                    .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+            })
+    };
+    if find(path).is_some() {
+        return program.into();
+    }
+    find(installed).map_or_else(|| program.into(), Into::into)
 }
 
 /// Whether `ffmpeg` is available for other MP4 codecs.
@@ -1205,6 +1241,38 @@ mod tests {
         let playback = decode_gif(&bytes, MAX_FRAMES).unwrap();
         assert_eq!(playback.frames.len(), 2);
         assert_eq!(playback.frames[0].0.resolution(), [64, 2048]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_tool_missing_from_the_path_is_found_where_it_is_installed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (path, installed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let find = |program: &str| {
+            super::tool_in(
+                program.as_ref(),
+                path.path().as_os_str(),
+                installed.path().as_os_str(),
+            )
+        };
+        let make_exec = |file: &Path| {
+            std::fs::write(file, "").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        assert_eq!(find("ffmpeg"), "ffmpeg");
+        // Non-executable files are ignored.
+        let installed_bin = installed.path().join("ffmpeg");
+        std::fs::write(&installed_bin, "").unwrap();
+        std::fs::set_permissions(&installed_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(find("ffmpeg"), "ffmpeg");
+
+        make_exec(&installed_bin);
+        assert_eq!(find("ffmpeg"), installed_bin);
+        assert_eq!(find("./ffmpeg"), "./ffmpeg");
+
+        make_exec(&path.path().join("ffmpeg"));
+        assert_eq!(find("ffmpeg"), "ffmpeg");
     }
 
     /// Only video containers reach ffmpeg, each with its demuxer pinned:
