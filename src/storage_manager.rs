@@ -240,6 +240,10 @@ impl Manager {
         self.report.chats.values().any(|chat| chat == id)
     }
 
+    pub(crate) fn preview_open(&self) -> bool {
+        self.preview.is_some()
+    }
+
     pub(crate) fn reset_preview(&mut self) {
         self.preview = None;
     }
@@ -314,7 +318,9 @@ fn display_name(path: &Path) -> String {
 
 // Use the existing bounded image and video caches, never start playback.
 fn visual(entry: &Entry, ui: &mut Ui, rect: Rect) {
-    if entry.group == 2 {
+    // The generic image loader animates WebP. Request only the poster for
+    // videos, GIFs and stickers in the grid, list and enlarged preview.
+    if matches!(entry.group, 2 | 5) {
         match crate::animation::frame(ui, &entry.path, rect, false) {
             crate::animation::Frame::Ready(texture) => {
                 let size = texture.resolution_vec2();
@@ -326,6 +332,8 @@ fn visual(entry: &Entry, ui: &mut Ui, rect: Rect) {
             frame => {
                 let label = if matches!(frame, crate::animation::Frame::Pending) {
                     "…"
+                } else if entry.group == 5 {
+                    "WEBP"
                 } else {
                     "▶"
                 };
@@ -1122,6 +1130,58 @@ mod storage_manager_tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn escape_closes_only_the_storage_preview() {
+        use crate::model::{Chat, Page};
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        let chat = "fixture@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+        let dir = root.path().join("media");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("sticker.webp");
+        fs::write(&path, crate::demo::stock::ANIMATED_STICKER).unwrap();
+        let mut report = run(&dir, vec![]);
+        report.previews_ready = true;
+        report.chats.insert(path, chat.into());
+        let mut manager = Manager::default();
+        manager.finish(report);
+        manager.selected.insert(0);
+        manager.preview = Some(0);
+        app.manager = Some(Box::new(manager));
+
+        let ctx = egui::Context::default();
+        // Render the modal once so egui knows it is topmost on Escape.
+        for escape in [false, true] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1100., 740.))),
+                ..Default::default()
+            };
+            if escape {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                crate::ui::keys::handle(&mut app, ui.ctx());
+                show(&mut app, ui);
+            });
+            output.textures_delta.clear();
+            let manager = app.manager.as_ref().unwrap();
+            assert_eq!(manager.preview_open(), !escape);
+            assert!(manager.selected.contains(&0));
+            assert!(app.actions.is_empty());
+        }
+    }
 
     #[test]
     fn hidden_files_do_not_contribute_to_visible_totals() {

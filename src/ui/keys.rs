@@ -137,6 +137,18 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         sticker_view_keys(app, ctx);
         return;
     }
+    // The storage modal handles Escape in ModalResponse::should_close.
+    // Page shortcuts must not dismiss Settings and discard its selection.
+    if app.page == Page::Settings
+        && app.dialog.is_none()
+        && !app.show_update
+        && app
+            .manager
+            .as_ref()
+            .is_some_and(|manager| manager.preview_open())
+    {
+        return;
+    }
     let editing_text = ctx.text_edit_focused();
     let find = find_action(app);
     let archive = archive_action(app);
