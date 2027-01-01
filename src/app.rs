@@ -2537,6 +2537,7 @@ impl App {
         self.wallpaper_image.reload();
         self.show_account_theme();
         self.report_presence();
+        self.show_pending_removal();
         // Chats belong to the account that owns them; another account's chat
         // cannot be restored into this one.
         self.nav_history.clear();
@@ -2571,6 +2572,7 @@ impl App {
 
     /// Drops App-owned pointers into the previous account's chats and media.
     fn clear_account_ui(&mut self) {
+        self.manager = None;
         self.invalidate_composer_undo();
         self.picture_reopen = None;
         self.gif_request = self.gif_request.wrapping_add(1);
@@ -2776,6 +2778,7 @@ impl App {
             self.page = Page::Chats;
             self.wallpaper_image.reload();
             self.show_account_theme();
+            self.show_pending_removal();
             self.nav_history.clear();
         }
         self.save_roster();
@@ -3521,6 +3524,9 @@ impl App {
 
     /// Initializes a newly created window.
     pub fn attach(&mut self, ctx: &egui::Context) {
+        if let Some(manager) = self.manager.as_mut() {
+            manager.reset_preview();
+        }
         // Texture handles belong to the window's egui context. Keep the
         // underlying pictures and recreate handles for the new window.
         self.call_local_texture = None;
@@ -3666,6 +3672,13 @@ impl App {
     /// locked chat this discards the draft, because there is nothing left to
     /// send it to, and it clears `last_chat` so a restart does not reopen it.
     fn forget_chat(&mut self, id: &str) {
+        if self
+            .manager
+            .as_ref()
+            .is_some_and(|manager| manager.lists_chat(id))
+        {
+            self.manager = None;
+        }
         self.leave_chat(id);
         self.forward_titles.borrow_mut().clear();
         self.clear_chat_notifications(id);
@@ -4966,6 +4979,16 @@ impl App {
             .unwrap_or_default()
     }
 
+    fn show_pending_removal(&mut self) {
+        if let Some((removed, skipped)) = self.pending_removal.take() {
+            self.toast(crate::storage_manager::removal_notice(
+                self.locale,
+                removed,
+                skipped,
+            ));
+        }
+    }
+
     fn handle_events(&mut self) {
         let mut removed = Vec::new();
         let mut deferred = Vec::new();
@@ -5001,6 +5024,32 @@ impl App {
 
     pub(crate) fn apply_backend_event(&mut self, event: Event, live: bool) {
         match event {
+            Event::CacheListing { token, mut result } => {
+                if !result.removed.is_empty() {
+                    for conversation in self.conversations.values_mut() {
+                        for message in &mut conversation.messages {
+                            message
+                                .content
+                                .forget_matching_files(|p| result.removed.contains(p));
+                        }
+                    }
+                }
+                if token == self.storage_token {
+                    self.storage_clearing = false;
+                    if !result.incomplete {
+                        self.storage_stats = Some(result.stats);
+                    }
+                    result.restrict_to_visible(|id| self.chat(id).is_some_and(|chat| !chat.locked));
+                    if let Some(manager) = self.manager.as_mut() {
+                        manager.finish(*result);
+                    } else if result.skipped > 0 {
+                        self.pending_removal = Some((result.removed.len(), result.skipped));
+                        if live {
+                            self.show_pending_removal();
+                        }
+                    }
+                }
+            }
             Event::StorageStats {
                 stats,
                 token,
@@ -7051,6 +7100,7 @@ impl App {
         if locked.is_empty() {
             return;
         }
+        self.manager = None;
         self.search_hits
             .retain(|message| !locked.contains(&message.chat));
         self.starred
@@ -7619,6 +7669,7 @@ impl App {
 
     /// Parks the open locked chat's draft before hiding its conversation and controls.
     fn hide_locked_chat(&mut self, id: &str) {
+        self.manager = None;
         // A locked chat still exists, so its unsent text waits as a draft.
         // Text emptied in the composer clears the stored copy too. A hidden
         // account's composer text is already parked among its drafts.
@@ -9686,9 +9737,12 @@ impl App {
                 // The cache grows with every download: measure it again
                 // whenever Settings opens.
                 if page == Page::Settings && self.page != Page::Settings {
-                    self.storage_token += 1;
-                    let token = self.storage_token;
-                    self.backend.send(Command::LoadStorageStats { token });
+                    self.manager = None;
+                    if !self.storage_clearing {
+                        self.storage_token += 1;
+                        let token = self.storage_token;
+                        self.backend.send(Command::LoadStorageStats { token });
+                    }
                 }
                 // The Calls page reads the account's calls as it opens, and
                 // opens on the call history rather than the new-call list.
@@ -9716,6 +9770,9 @@ impl App {
                         self.backend.send(Command::RefreshCommunities);
                     }
                     self.show_starred = false;
+                }
+                if page != Page::Settings {
+                    self.manager = None;
                 }
                 // Typed passwords do not wait in a form nobody sees.
                 if page != Page::Settings && !self.app_lock.checking() {
@@ -12863,6 +12920,16 @@ impl App {
                 }
             }
             Action::RemoveAccount(id) => self.remove_account(id),
+            Action::BrowseMediaCache(id, files) => {
+                if self.page == Page::Settings
+                    && self.account().id == id
+                    && !self.storage_clearing
+                    && !self.app_lock.is_locked()
+                    && (files.is_empty() || self.manager.is_some())
+                {
+                    crate::storage_manager::start(self, files);
+                }
+            }
             Action::ClearMediaCache(id) => {
                 if let Some(account) = self.accounts.iter_mut().find(|known| known.id == id) {
                     account.storage_token += 1;
@@ -14604,6 +14671,9 @@ impl App {
     }
 
     pub fn frame_ui(&mut self, ui: &mut egui::Ui) {
+        if self.manager.is_some() && (self.page != Page::Settings || self.app_lock.is_locked()) {
+            self.manager = None;
+        }
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         // Some window managers leave a new window behind the last app (#755).
@@ -27361,6 +27431,55 @@ mod tests {
             forwarded: false,
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn skipped_removals_follow_the_inactive_account_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, events) = two_accounts_on_settings(root.path(), "fixture@s.whatsapp.net");
+        let first = app.accounts[0].id.clone();
+        let second = app.accounts[1].id.clone();
+        let result = crate::storage_manager::Report {
+            skipped: 2,
+            ..Default::default()
+        };
+        events
+            .send(Event::CacheListing {
+                token: app.accounts[1].storage_token,
+                result: Box::new(result),
+            })
+            .unwrap();
+        app.handle_events();
+        let notice = crate::storage_manager::removal_notice(app.locale, 0, 2);
+        assert!(!app.toasts.iter().any(|toast| toast.message == notice));
+        assert_eq!(app.accounts[1].pending_removal, Some((0, 2)));
+        app.switch_account(&second);
+        assert!(app.toasts.iter().any(|toast| toast.message == notice));
+        assert!(app.account().pending_removal.is_none());
+        app.toasts.clear();
+        app.switch_account(&first);
+        app.switch_account(&second);
+        assert!(!app.toasts.iter().any(|toast| toast.message == notice));
+    }
+
+    #[test]
+    fn closing_storage_does_not_hide_skipped_removals() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(AppDirs::under(root.path()), Settings::default());
+        let token = app.storage_token;
+        let result = crate::storage_manager::Report {
+            skipped: 2,
+            ..Default::default()
+        };
+        app.apply_backend_event(
+            Event::CacheListing {
+                token,
+                result: Box::new(result),
+            },
+            true,
+        );
+        let notice = crate::storage_manager::removal_notice(app.locale, 0, 2);
+        assert!(app.toasts.iter().any(|toast| toast.message == notice));
     }
 
     /// Settings measures the account's media cache as it opens; Clear empties

@@ -137,6 +137,39 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         sticker_view_keys(app, ctx);
         return;
     }
+    // Window shortcuts still work over the storage preview.
+    ctx.input_mut(|input| {
+        let mut key = |modifiers: Modifiers, key: Key, action: Action| {
+            if input.consume_key(modifiers, key) {
+                app.actions.push(action);
+            }
+        };
+        // Before Ctrl+L, which would also match it with Shift held.
+        if app.settings.app_lock_hash.is_some() {
+            key(
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::L,
+                Action::LockApp,
+            );
+        }
+        key(Modifiers::COMMAND, Key::W, Action::CloseWindow);
+        key(Modifiers::COMMAND, Key::Plus, Action::ZoomBy(0.1));
+        key(Modifiers::COMMAND, Key::Equals, Action::ZoomBy(0.1));
+        key(Modifiers::COMMAND, Key::Minus, Action::ZoomBy(-0.1));
+        key(Modifiers::COMMAND, Key::Num0, Action::ResetZoom);
+    });
+    // The storage modal handles Escape in ModalResponse::should_close.
+    // Page shortcuts must not dismiss Settings and discard its selection.
+    if app.page == Page::Settings
+        && app.dialog.is_none()
+        && !app.show_update
+        && app
+            .manager
+            .as_ref()
+            .is_some_and(|manager| manager.preview_open())
+    {
+        return;
+    }
     let editing_text = ctx.text_edit_focused();
     let find = find_action(app);
     let archive = archive_action(app);
@@ -214,14 +247,6 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             Action::FocusSearch,
         );
         key(Modifiers::COMMAND, Key::F, find);
-        // Before Ctrl+L, which would also match it with Shift held.
-        if app.settings.app_lock_hash.is_some() {
-            key(
-                Modifiers::COMMAND | Modifiers::SHIFT,
-                Key::L,
-                Action::LockApp,
-            );
-        }
         key(Modifiers::COMMAND, Key::K, Action::FocusSearch);
         if let Some(next_account) = next_account {
             key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A, next_account);
@@ -255,16 +280,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         }
         key(Modifiers::COMMAND, Key::B, Action::ToggleSidebar);
         key(Modifiers::COMMAND, Key::Comma, Action::ToggleSettings);
-        key(Modifiers::COMMAND, Key::W, Action::CloseWindow);
         key(
             Modifiers::COMMAND,
             Key::Slash,
             Action::ShowDialog(Dialog::Shortcuts),
         );
-        key(Modifiers::COMMAND, Key::Plus, Action::ZoomBy(0.1));
-        key(Modifiers::COMMAND, Key::Equals, Action::ZoomBy(0.1));
-        key(Modifiers::COMMAND, Key::Minus, Action::ZoomBy(-0.1));
-        key(Modifiers::COMMAND, Key::Num0, Action::ResetZoom);
         if jump_allowed {
             key(Modifiers::COMMAND, Key::End, Action::ScrollToBottom);
         }

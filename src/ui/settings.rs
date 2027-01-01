@@ -238,6 +238,10 @@ impl Section {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     super::banner(app, ui);
+    if app.manager.is_some() {
+        crate::storage_manager::show(app, ui);
+        return;
+    }
     let palette = app.palette;
     let locale = app.locale;
     // The caption buttons ZapFast draws, beside the column's title row when
@@ -1034,6 +1038,8 @@ fn sections(app: &App) -> Vec<Section> {
         vec![
             translated(locale, "Storage used"),
             translated(locale, "Media cache"),
+            translated(locale, "Manage…"),
+            translated(locale, "Storage manager"),
             translated(locale, "Images"),
             translated(locale, "Videos and GIFs"),
             translated(locale, "Stickers"),
@@ -1677,6 +1683,20 @@ fn storage_usage(ui: &mut egui::Ui, app: &mut App) {
         );
         ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let clearing = app.storage_clearing;
+            if ui
+                .add_enabled(
+                    !clearing,
+                    egui::Button::new(crate::i18n::gettext(locale, "Manage…").into_owned()),
+                )
+                .bidi_hover_text(
+                    crate::i18n::gettext(locale, "Browse and remove local media files")
+                        .into_owned(),
+                )
+                .clicked()
+            {
+                let id = app.account().id.clone();
+                app.actions.push(Action::BrowseMediaCache(id, Vec::new()));
+            }
             let label = crate::i18n::gettext(locale, "Clear…");
             let clear = ui
                 .add_enabled_ui(measured && total > 0 && !clearing, |ui| {

@@ -3561,6 +3561,31 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.typing.clear();
                 app.scroll_to_bottom = true;
             }
+            "storage-manager" => {
+                app.page = Page::Settings;
+                let dir = app.dirs.media_cache_dir().join("storage-demo");
+                for photo in [
+                    stock::ENGINE,
+                    stock::LAUNCH,
+                    stock::VENUE,
+                    stock::DUSK,
+                    stock::SPACEWALK,
+                ] {
+                    stock::save_photo(&dir, photo);
+                }
+                stock::save(&dir, "Launch.mp4", stock::VIDEO);
+                stock::save(&dir, "Orbit.webp", stock::ANIMATED_STICKER);
+                let mut report = crate::storage_manager::run(&dir, Vec::new());
+                report.previews_ready = true;
+                for row in &report.rows {
+                    report
+                        .chats
+                        .insert(row.path.clone(), SAMPLES[0].id.to_owned());
+                }
+                let mut manager = crate::storage_manager::Manager::default();
+                manager.finish(report);
+                app.manager = Some(Box::new(manager));
+            }
             "settings" => app.page = Page::Settings,
             // Settings' updates rows, after a check that went each way.
             "settings-update-checking" | "settings-update-current" | "settings-update-failed" => {
@@ -12509,6 +12534,7 @@ mod tests {
             "settings-search=Notifications",
             "settings-search=System",
             "settings-search=Storage",
+            "storage-manager",
             "settings-update-checking",
             "settings-update-current",
             "settings-update-failed",

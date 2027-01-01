@@ -25,6 +25,7 @@ src/ui/image_preview.rs
 src/ui/lock.rs
 src/notify.rs
 src/settings.rs
+src/storage_manager.rs
 src/main.rs
 src/account.rs
 src/backend/worker.rs
