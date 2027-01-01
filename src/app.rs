@@ -1026,6 +1026,8 @@ pub struct App {
     pub label_name: String,
     /// Colour the manager will use for the next label.
     pub label_color: String,
+    /// Whether the next label created in the manager syncs as a WhatsApp List.
+    pub label_create_synced: bool,
     /// Label being renamed, with the name being typed.
     pub label_editing: Option<(String, String)>,
     /// Label the chat list shows; `None` shows every chat.
@@ -1845,6 +1847,9 @@ impl App {
             account.backend.send(Command::SetKeepChatsArchived(
                 app.settings.keep_chats_archived,
             ));
+            account.backend.send(Command::SetSyncWhatsAppLists(
+                app.settings.sync_whatsapp_lists,
+            ));
         }
         // Sounds that still name a file of the person's own, saved by releases
         // before ZapFast kept copies, are copied off the startup path.
@@ -2175,6 +2180,7 @@ impl App {
             open_list_menu: None,
             label_name: String::new(),
             label_color: crate::archive::DEFAULT_COLOR.to_owned(),
+            label_create_synced: true,
             label_editing: None,
             label_filter: None,
             unread_kept: HashSet::new(),
@@ -2699,6 +2705,9 @@ impl App {
             .send(Command::SetPreferredDevices(self.settings.devices.clone()));
         account.backend.send(Command::SetKeepChatsArchived(
             self.settings.keep_chats_archived,
+        ));
+        account.backend.send(Command::SetSyncWhatsAppLists(
+            self.settings.sync_whatsapp_lists,
         ));
         self.account_before_adding = Some(self.account().id.clone());
         self.park_composer();
@@ -12003,7 +12012,22 @@ impl App {
             Action::SetChatLabels { chat, labels } => {
                 self.backend.send(Command::SetChatLabels { chat, labels });
             }
-            Action::CreateLabel { name, color_hex } => {
+            Action::ToggleChatLabel {
+                chat,
+                label,
+                assigned,
+            } => {
+                self.backend.send(Command::ToggleChatLabel {
+                    chat,
+                    label,
+                    assigned,
+                });
+            }
+            Action::CreateLabel {
+                name,
+                color_hex,
+                sync,
+            } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
                     return;
@@ -12022,7 +12046,11 @@ impl App {
                     self.toast_error(refusal);
                     return;
                 }
-                self.backend.send(Command::CreateLabel { name, color_hex });
+                self.backend.send(Command::CreateLabel {
+                    name,
+                    color_hex,
+                    sync: sync && self.settings.sync_whatsapp_lists,
+                });
                 self.label_name.clear();
                 self.label_color = crate::archive::DEFAULT_COLOR.to_owned();
             }
@@ -12044,6 +12072,12 @@ impl App {
                     name,
                     color_hex,
                 });
+            }
+            Action::ReorderLabel { id, up } => {
+                self.backend.send(Command::ReorderLabel { id, up });
+            }
+            Action::PromoteLabelToWhatsApp(id) => {
+                self.backend.send(Command::PromoteLabelToWhatsApp(id));
             }
             Action::DeleteLabel(id) => {
                 self.backend.send(Command::DeleteLabel(id));
@@ -12656,6 +12690,13 @@ impl App {
                 self.mark_settings_dirty();
                 for account in &self.accounts {
                     account.backend.send(Command::SetKeepChatsArchived(keep));
+                }
+            }
+            Action::SetSyncWhatsAppLists(enabled) => {
+                self.settings.sync_whatsapp_lists = enabled;
+                self.mark_settings_dirty();
+                for account in &self.accounts {
+                    account.backend.send(Command::SetSyncWhatsAppLists(enabled));
                 }
             }
             Action::SetProxy(value) => {
@@ -24814,6 +24855,7 @@ mod tests {
             name: name.to_owned(),
             color_hex: "#3b82f6".to_owned(),
             created_at: 1,
+            synced: false,
         }
     }
 
@@ -24922,6 +24964,7 @@ mod tests {
             Action::CreateLabel {
                 name: " work ".into(),
                 color_hex: "#3b82f6".into(),
+                sync: true,
             },
             &ctx,
         );
