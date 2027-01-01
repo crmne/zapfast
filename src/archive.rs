@@ -329,6 +329,16 @@ fn create_shared_index(connection: &Connection) -> Result<()> {
     ))
 }
 
+/// Keeps startup repair of unsupported wrapped album children off a scan of
+/// every raw message in the archive. The query must repeat this exact prefix
+/// predicate for SQLite to use the index.
+fn create_unsupported_index(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_unsupported_raw ON messages (chat, id)
+         WHERE raw IS NOT NULL AND substr(content, 1, 21) = '{\"kind\":\"unsupported\"';",
+    )
+}
+
 /// The second of a chat's `?2 + 1`th newest incoming message, from the index
 /// alone.
 const UNREAD_WINDOW_START: &str = "SELECT timestamp FROM messages INDEXED BY messages_incoming
@@ -640,6 +650,11 @@ fn searched_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     })
 }
 
+/// Stored rank for an attempted send left unconfirmed by an interruption.
+/// It reads back as `Delivery::Failed`, never `Sent`, but unlike a confirmed
+/// failure a later receipt or history row can advance it.
+const UNCERTAIN_FAILURE_RANK: i64 = -1;
+
 fn status_rank(status: Delivery) -> i64 {
     match status {
         Delivery::None => 0,
@@ -668,7 +683,7 @@ fn status_from_rank(rank: i64) -> Delivery {
         3 => Delivery::Delivered,
         4 => Delivery::Read,
         5 => Delivery::Played,
-        6 => Delivery::Failed,
+        UNCERTAIN_FAILURE_RANK | 6 => Delivery::Failed,
         _ => Delivery::None,
     }
 }
@@ -784,6 +799,7 @@ impl Archive {
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         create_shared_index(&connection)?;
+        create_unsupported_index(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
         Ok(Self { connection })
@@ -2224,6 +2240,8 @@ impl Archive {
                 sender_name = COALESCE(excluded.sender_name, sender_name),
                 content = excluded.content,
                 status = CASE
+                    WHEN messages.status = ?20 AND excluded.status <= ?21
+                    THEN messages.status
                     WHEN messages.status > excluded.status AND excluded.status <> ?18
                     THEN messages.status
                     ELSE excluded.status
@@ -2265,6 +2283,8 @@ impl Archive {
             // An explicit failure still writes over a further state.
             status_rank(Delivery::Failed),
             message.history_order,
+            UNCERTAIN_FAILURE_RANK,
+            status_rank(Delivery::Pending),
         ])?;
         if matches!(message.content, Content::Image { motion: None, .. }) {
             self.connection
@@ -2623,9 +2643,12 @@ impl Archive {
         kind: &str,
     ) -> Result<Vec<(String, String, Vec<u8>)>> {
         let mut statement = self.connection.prepare(
-            "SELECT chat, id, raw FROM messages WHERE raw IS NOT NULL AND json_valid(content)
-             AND json_extract(content, '$.kind') = 'unsupported'
-             AND json_extract(content, '$.what') = ?1",
+            "SELECT chat, id, raw FROM messages
+             WHERE raw IS NOT NULL
+               AND substr(content, 1, 21) = '{\"kind\":\"unsupported\"'
+               AND json_valid(content)
+               AND json_extract(content, '$.kind') = 'unsupported'
+               AND json_extract(content, '$.what') = ?1",
         )?;
         let rows =
             statement.query_map([kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
@@ -2673,6 +2696,54 @@ impl Archive {
     /// Atomically deletes a message and records a durable barrier against replay.
     pub fn delete_message(&self, chat: &str, id: &str) -> Result<bool> {
         self.delete_message_aliases(&[chat.to_owned()], id)
+    }
+
+    /// Removes a locally created message that was never dispatched, without
+    /// recording the deletion barrier a user deletion would keep. If the row
+    /// set the chat's activity, activity returns to the later of the chat's
+    /// activity before staging and its newest remaining row.
+    pub(crate) fn discard_local_message(
+        &self,
+        chat: &str,
+        id: &str,
+        baseline_activity: Option<i64>,
+    ) -> Result<bool> {
+        let transaction = Batch::begin(&self.connection)?;
+        let old = transaction
+            .query_row(
+                "SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let Some(old) = old else {
+            return Ok(false);
+        };
+        let previous: Option<i64> = transaction
+            .query_row(
+                "SELECT last_activity FROM chats WHERE id = ?1",
+                params![chat],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let deleted = transaction.execute(
+            "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
+            params![chat, id],
+        )? > 0;
+        if deleted && previous == Some(old) {
+            let remaining: Option<i64> = transaction.query_row(
+                "SELECT MAX(timestamp) FROM messages WHERE chat = ?1",
+                params![chat],
+                |row| row.get(0),
+            )?;
+            let activity = remaining.unwrap_or(0).max(baseline_activity.unwrap_or(0));
+            transaction.execute(
+                "UPDATE chats SET last_activity = ?2 WHERE id = ?1",
+                params![chat, activity],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(deleted)
     }
 
     /// Commits removal, barriers, and pending cleanup for every known identity.
@@ -3424,6 +3495,255 @@ impl Archive {
         }
     }
 
+    /// Returns the messages around `id` in `chat`, oldest first: up to
+    /// `limit` before it, `id` itself, and up to `limit` after it.
+    pub fn messages_around(&self, chat: &str, id: &str, limit: usize) -> Result<Vec<Message>> {
+        let map = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Message> {
+            let content: String = row.get(5)?;
+            let quoted: Option<String> = row.get(7)?;
+            let reactions: String = row.get(8)?;
+            let mentions: String = row.get(11)?;
+            Ok(Message {
+                id: row.get(0)?,
+                chat: chat.to_owned(),
+                sender: row.get(1)?,
+                sender_name: row.get(2)?,
+                from_me: row.get(3)?,
+                timestamp: row.get(4)?,
+                content: serde_json::from_str(&content).unwrap_or(Content::Unsupported {
+                    what: "unreadable".into(),
+                }),
+                status: status_from_rank(row.get(6)?),
+                delivered_at: row.get(13)?,
+                read_at: row.get(14)?,
+                quoted: quoted.and_then(|quoted| serde_json::from_str(&quoted).ok()),
+                reactions: serde_json::from_str(&reactions).unwrap_or_default(),
+                history_order: row.get(15)?,
+                edited: row.get(9)?,
+                mentions: serde_json::from_str(&mentions).unwrap_or_default(),
+                forwarded: row.get(12)?,
+                thumbnail: row.get(10)?,
+            })
+        };
+        // Read the anchor once, together with the ordering tuple the before
+        // and after queries bracket on, so a concurrent delete cannot drop it
+        // from the returned neighbourhood after the first query saw it.
+        let mut anchor_statement = self.connection.prepare(
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order,
+                    COALESCE(history_order, 9223372036854775807), rowid
+             FROM messages WHERE chat = ?1 AND id = ?2",
+        )?;
+        let anchor = anchor_statement
+            .query_row(params![chat, id], |row| {
+                let message = map(row)?;
+                let timestamp = message.timestamp;
+                let order = row.get::<_, i64>(16)?;
+                let rowid = row.get::<_, i64>(17)?;
+                Ok((message, timestamp, order, rowid))
+            })
+            .optional()?;
+        let Some((anchor, timestamp, order, rowid)) = anchor else {
+            return Ok(Vec::new());
+        };
+        // SQLite allows ORDER BY on rowid without selecting it; rowid breaks
+        // the final tie when timestamp and history_order are equal.
+        let mut before_statement = self.connection.prepare(
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+             FROM messages
+             WHERE chat = ?1 AND (timestamp < ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) < (?3, ?4)))
+             ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+             LIMIT ?5",
+        )?;
+        let mut around: Vec<Message> = before_statement
+            .query_map(params![chat, timestamp, order, rowid, limit as i64], &map)?
+            .collect::<Result<_>>()?;
+        around.reverse();
+        around.push(anchor);
+        let mut after_statement = self.connection.prepare(
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+             FROM messages
+             WHERE chat = ?1 AND (timestamp > ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) > (?3, ?4)))
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             LIMIT ?5",
+        )?;
+        let after: Vec<Message> = after_statement
+            .query_map(params![chat, timestamp, order, rowid, limit as i64], &map)?
+            .collect::<Result<_>>()?;
+        around.extend(after);
+        Ok(around)
+    }
+
+    /// Returns every message of one protocol album in `chat`, oldest first,
+    /// even when other messages sort between its children.
+    pub fn album_messages(
+        &self,
+        chat: &str,
+        album: &str,
+        sender: &str,
+        from_me: bool,
+        from_timestamp: i64,
+        until_timestamp: i64,
+    ) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {SEARCH_COLUMNS}
+             FROM messages
+             WHERE chat = ?1 AND sender = ?2 AND from_me = ?3
+               AND timestamp >= ?5 AND timestamp < ?6
+               AND json_valid(content)
+               AND json_extract(content, '$.kind') IN ('image', 'video')
+               AND COALESCE(json_extract(content, '$.note'), 0) != 1
+               AND json_extract(content, '$.media.album') = ?4
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC"
+        ))?;
+        let rows = statement.query_map(
+            params![
+                chat,
+                sender,
+                from_me,
+                album,
+                from_timestamp,
+                until_timestamp
+            ],
+            searched_message,
+        )?;
+        rows.collect()
+    }
+
+    /// Returns the first and last message ids of one protocol album within a
+    /// timestamp range, without materializing every member row.
+    pub fn album_edges(
+        &self,
+        chat: &str,
+        album: &str,
+        sender: &str,
+        from_me: bool,
+        from_timestamp: i64,
+        until_timestamp: i64,
+    ) -> Result<Option<(String, String)>> {
+        let filter = "WHERE chat = ?1 AND sender = ?2 AND from_me = ?3
+               AND timestamp >= ?5 AND timestamp < ?6
+               AND json_valid(content)
+               AND json_extract(content, '$.kind') IN ('image', 'video')
+               AND COALESCE(json_extract(content, '$.note'), 0) != 1
+               AND json_extract(content, '$.media.album') = ?4";
+        let first: Option<String> = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT id FROM messages {filter}
+                     ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+                     LIMIT 1"
+                ),
+                params![chat, sender, from_me, album, from_timestamp, until_timestamp],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let last: String = self.connection.query_row(
+            &format!(
+                "SELECT id FROM messages {filter}
+                 ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
+                 LIMIT 1"
+            ),
+            params![chat, sender, from_me, album, from_timestamp, until_timestamp],
+            |row| row.get(0),
+        )?;
+        Ok(Some((first, last)))
+    }
+
+    /// Returns the archive ordering tuple `(timestamp, history_order, rowid)`
+    /// of one message, for comparing positions without loading the chat.
+    pub fn message_order(&self, chat: &str, id: &str) -> Result<Option<(i64, i64, i64)>> {
+        self.connection
+            .query_row(
+                "SELECT timestamp, COALESCE(history_order, 9223372036854775807), rowid
+                 FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+    }
+
+    /// Returns the continuous archive range from `from_id` inclusive up to
+    /// `before` exclusive, oldest first, including intervening messages.
+    pub fn messages_from(
+        &self,
+        chat: &str,
+        from_id: &str,
+        before: (i64, &str),
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {SEARCH_COLUMNS}
+             FROM messages
+             WHERE chat = ?1
+               AND (timestamp > (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                    OR (timestamp = (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) >=
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?2)))
+               AND (timestamp < ?3
+                    OR (timestamp = ?3
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) <
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?4)))
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             LIMIT ?5"
+        ))?;
+        let rows = statement.query_map(
+            params![chat, from_id, before.0, before.1, limit as i64],
+            searched_message,
+        )?;
+        rows.collect()
+    }
+
+    /// Returns the continuous archive range after `after_id` (exclusive)
+    /// through `through_id` (inclusive), oldest first, capped at `limit`.
+    pub fn messages_after(
+        &self,
+        chat: &str,
+        after_id: &str,
+        through_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {SEARCH_COLUMNS}
+             FROM messages
+             WHERE chat = ?1
+               AND (timestamp > (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                    OR (timestamp = (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?2)
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) >
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?2)))
+               AND (timestamp < (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?3)
+                    OR (timestamp = (SELECT timestamp FROM messages WHERE chat = ?1 AND id = ?3)
+                        AND (COALESCE(history_order, 9223372036854775807), rowid) <=
+                            (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                             FROM messages WHERE chat = ?1 AND id = ?3)))
+             ORDER BY timestamp ASC, COALESCE(history_order, 9223372036854775807) ASC, rowid ASC
+             LIMIT ?4"
+        ))?;
+        let rows = statement.query_map(
+            params![chat, after_id, through_id, limit as i64],
+            searched_message,
+        )?;
+        rows.collect()
+    }
+
+    /// Returns the visible delivery state stored for one message.
+    pub fn message_status(&self, chat: &str, id: &str) -> Result<Option<Delivery>> {
+        self.connection
+            .query_row(
+                "SELECT status FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|rank| rank.map(status_from_rank))
+    }
+
     /// Returns a message's raw protobuf for attachment downloads.
     pub fn raw(&self, chat: &str, id: &str) -> Result<Option<Vec<u8>>> {
         self.connection
@@ -3459,6 +3779,24 @@ impl Archive {
                 params![chat, id, rank],
             )?
         };
+        Ok(changed > 0)
+    }
+
+    /// Marks a Pending outgoing row whose send attempt was interrupted before
+    /// its result was confirmed. It reads back as `Failed`, never `Sent`, but
+    /// remains distinguishable from a confirmed failure so later receipts can
+    /// advance it.
+    pub fn set_status_uncertain_failure(&self, chat: &str, id: &str) -> Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE messages SET status = ?3
+             WHERE chat = ?1 AND id = ?2 AND status = ?4",
+            params![
+                chat,
+                id,
+                UNCERTAIN_FAILURE_RANK,
+                status_rank(Delivery::Pending)
+            ],
+        )?;
         Ok(changed > 0)
     }
 
@@ -6888,6 +7226,88 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn uncertain_failure_advances_on_receipt_but_confirmed_failure_stays() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "A").expect("chat");
+        for (id, timestamp, status) in [
+            ("uncertain-earlier", 50, Delivery::Pending),
+            ("uncertain-receipt", 100, Delivery::Pending),
+            ("uncertain-history", 200, Delivery::Pending),
+            ("confirmed-failure", 300, Delivery::Failed),
+        ] {
+            let mut row = message(chat, id, timestamp, true);
+            row.status = status;
+            archive.insert_message(&row, None).expect("insert");
+        }
+        for id in [
+            "uncertain-earlier",
+            "uncertain-receipt",
+            "uncertain-history",
+        ] {
+            assert!(
+                archive
+                    .set_status_uncertain_failure(chat, id)
+                    .expect("uncertain")
+            );
+        }
+        assert_eq!(
+            archive
+                .message(chat, "uncertain-receipt")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Failed
+        );
+        assert!(
+            archive
+                .advance_statuses(chat, 400, Delivery::Read, 350)
+                .expect("advance")
+                .is_empty(),
+            "a later message's read receipt must not advance uncertain album rows"
+        );
+        assert!(
+            archive
+                .set_status(chat, "uncertain-receipt", Delivery::Delivered, 400)
+                .expect("receipt")
+        );
+        assert_eq!(
+            archive
+                .message(chat, "uncertain-receipt")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Delivered
+        );
+
+        let mut history = message(chat, "uncertain-history", 200, true);
+        history.status = Delivery::Read;
+        archive.insert_message(&history, None).expect("history");
+        assert_eq!(
+            archive
+                .message(chat, "uncertain-history")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Read
+        );
+
+        assert!(
+            !archive
+                .set_status(chat, "confirmed-failure", Delivery::Delivered, 500)
+                .expect("confirmed failure")
+        );
+        assert_eq!(
+            archive
+                .message(chat, "confirmed-failure")
+                .unwrap()
+                .unwrap()
+                .status,
+            Delivery::Failed
+        );
+    }
+
+    #[test]
     fn one_insert_keeps_the_furthest_status_and_the_stored_reactions() {
         let archive = Archive::in_memory().expect("opens");
         let chat = "1@s.whatsapp.net";
@@ -7135,6 +7555,104 @@ pub(crate) mod tests {
         assert_eq!(
             ids(archive.messages(chat, None, 10).unwrap()),
             ["mine", "reply"]
+        );
+    }
+
+    #[test]
+    fn restamping_an_album_child_keeps_each_acknowledgement_time() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "fixture@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        let album_picture = |id: &str, timestamp: i64| {
+            let mut row = message(chat, id, timestamp, true);
+            row.content = Content::Image {
+                caption: None,
+                motion: None,
+                media: Media {
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: None,
+                    height: None,
+                    album: Some("album-parent".into()),
+                    path: None,
+                    state: Default::default(),
+                },
+            };
+            row
+        };
+        for id in ["a0", "a1", "a2"] {
+            archive
+                .insert_message(&album_picture(id, 100), None)
+                .unwrap();
+        }
+        archive
+            .insert_message(&message(chat, "other", 210, false), None)
+            .unwrap();
+        assert!(archive.restamp_sent(chat, "a0", 200).unwrap());
+        assert!(archive.restamp_sent(chat, "a1", 230).unwrap());
+        assert!(archive.restamp_sent(chat, "a2", 220).unwrap());
+        assert_eq!(archive.message(chat, "a0").unwrap().unwrap().timestamp, 200);
+        assert_eq!(archive.message(chat, "a1").unwrap().unwrap().timestamp, 230);
+        assert_eq!(archive.message(chat, "a2").unwrap().unwrap().timestamp, 220);
+        let album = archive
+            .album_messages(
+                chat,
+                "album-parent",
+                &message(chat, "", 0, true).sender,
+                true,
+                0,
+                i64::MAX,
+            )
+            .unwrap();
+        assert_eq!(
+            album.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["a0", "a2", "a1"],
+            "the album lookup finds all children despite interleaving"
+        );
+    }
+
+    #[test]
+    fn discarding_an_aborted_row_restores_snapshot_activity() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "fixture@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .connection
+            .execute(
+                "UPDATE chats SET last_activity = 50 WHERE id = ?1",
+                params![chat],
+            )
+            .unwrap();
+        archive
+            .insert_message(&message(chat, "child", 300, true), None)
+            .unwrap();
+        assert_eq!(archive.chat(chat).unwrap().unwrap().last_activity, 300);
+        assert!(
+            archive
+                .discard_local_message(chat, "child", Some(50))
+                .unwrap()
+        );
+        assert_eq!(
+            archive.chat(chat).unwrap().unwrap().last_activity,
+            50,
+            "activity from the chat snapshot survives without messages"
+        );
+
+        archive
+            .insert_message(&message(chat, "child-later", 300, true), None)
+            .unwrap();
+        archive
+            .insert_message(&message(chat, "later", 400, false), None)
+            .unwrap();
+        assert!(
+            archive
+                .discard_local_message(chat, "child-later", Some(50))
+                .unwrap()
+        );
+        assert_eq!(
+            archive.chat(chat).unwrap().unwrap().last_activity,
+            400,
+            "later activity is not overwritten"
         );
     }
 
@@ -8993,5 +9511,40 @@ mod media_path_tests {
             );
         }
         assert_eq!(names(), ("New community".into(), "Renamed there".into()));
+    }
+
+    #[test]
+    fn messages_around_keeps_the_anchor_and_orders_same_timestamp_rows() {
+        use crate::archive::tests::message;
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        let mut first = message(chat, "first", 100, false);
+        first.history_order = Some(1);
+        let mut anchor = message(chat, "anchor", 100, false);
+        anchor.history_order = Some(5);
+        let mut after = message(chat, "after", 100, false);
+        after.history_order = Some(5);
+        let mut late = message(chat, "late", 100, false);
+        late.history_order = None;
+        for row in [&first, &anchor, &after, &late] {
+            archive.insert_message(row, None).unwrap();
+        }
+        let ids = |rows: Vec<Message>| rows.into_iter().map(|row| row.id).collect::<Vec<String>>();
+        assert_eq!(
+            ids(archive.messages_around(chat, "anchor", 10).unwrap()),
+            ["first", "anchor", "after", "late"]
+        );
+        assert_eq!(
+            ids(archive.messages_around(chat, "anchor", 1).unwrap()),
+            ["first", "anchor", "after"],
+            "the limit truncates each side around the anchor"
+        );
+        assert!(
+            archive
+                .messages_around(chat, "missing", 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

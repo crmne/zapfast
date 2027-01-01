@@ -301,6 +301,7 @@ impl Worker {
             message,
             expiration,
             None,
+            true,
         ));
     }
 }

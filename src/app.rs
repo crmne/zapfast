@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::account::Account;
 use crate::audio::{Player, Recorder};
-use crate::backend::{Backend, Command, Event, LinkStatus, Refusal, Unsent, Waker};
+use crate::backend::{Backend, Command, Event, ForwardMode, LinkStatus, Refusal, Unsent, Waker};
 use crate::i18n::Locale;
 use crate::image_preview::PreviewState;
 use crate::model::{
@@ -414,6 +414,44 @@ impl Conversation {
     fn sort(&mut self) {
         self.messages
             .sort_by_key(|message| (message.timestamp, message.history_order.unwrap_or(i64::MAX)));
+        // Protocol album children keep their individual timestamps for
+        // receipt ordering, but the transcript draws and forwards the album
+        // as one row at its earliest child, even when another message's
+        // timestamp falls between the children's acknowledgements.
+        type AlbumGroupKey = (String, String, bool, Option<jiff::civil::Date>);
+        let mut albums: HashMap<AlbumGroupKey, (i64, usize)> = HashMap::new();
+        for (index, message) in self.messages.iter().enumerate() {
+            if let Some(album) = crate::model::album_id(message) {
+                let key = (
+                    album.to_owned(),
+                    message.sender.clone(),
+                    message.from_me,
+                    crate::util::day_key(message.timestamp),
+                );
+                albums.entry(key).or_insert((message.timestamp, index));
+            }
+        }
+        let mut keyed: Vec<((i64, usize), Message)> = std::mem::take(&mut self.messages)
+            .into_iter()
+            .enumerate()
+            .map(|(index, message)| {
+                let key = crate::model::album_id(&message)
+                    .and_then(|album| {
+                        albums
+                            .get(&(
+                                album.to_owned(),
+                                message.sender.clone(),
+                                message.from_me,
+                                crate::util::day_key(message.timestamp),
+                            ))
+                            .copied()
+                    })
+                    .unwrap_or((message.timestamp, index));
+                (key, message)
+            })
+            .collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        self.messages = keyed.into_iter().map(|(_, message)| message).collect();
     }
 
     pub fn message_mut(&mut self, id: &str) -> Option<&mut Message> {
@@ -1012,6 +1050,8 @@ pub struct App {
     pub forward_reviewing: bool,
     /// How many recipients the forwarding dialog's messages may have.
     pub forward_limit: usize,
+    /// How the dialog's selection hands its messages to the worker.
+    pub forward_mode: ForwardMode,
     /// The group name being typed in the group info dialog.
     pub group_name_edit: Option<String>,
     /// The group description being typed in the info panel.
@@ -2167,6 +2207,7 @@ impl App {
             forward_recipients: Vec::new(),
             forward_reviewing: false,
             forward_limit: crate::model::FORWARD_LIMIT,
+            forward_mode: ForwardMode::Selection,
             group_name_edit: None,
             group_description_edit: None,
             new_contact_to_phone: true,
@@ -5457,6 +5498,9 @@ impl App {
                 if live && older {
                     self.settle_pending_follow(&chat, messages_empty, complete);
                 }
+                if live {
+                    self.order_selection(&chat);
+                }
                 if live && self.open_chat.as_deref() == Some(chat.as_str()) {
                     // A message asked for from search or a notification is
                     // gone to as soon as it is here; until then, or when it
@@ -5773,6 +5817,8 @@ impl App {
                         _ => Vec::new(),
                     };
                     let moved = existing.timestamp != message.timestamp;
+                    let regrouped =
+                        crate::model::album_id(existing) != crate::model::album_id(&message);
                     *existing = message;
                     for (index, state) in carousel_states.into_iter().enumerate() {
                         if let (Some(state), Some(media)) =
@@ -5794,8 +5840,8 @@ impl App {
                     {
                         motion.state = state;
                     }
-                    if moved {
-                        // Our own message, restamped with the server's time.
+                    if moved || regrouped {
+                        // Our own message restamped, or album membership changed.
                         restamped = Some(existing.chat.clone());
                         conversation.sort();
                     }
@@ -5983,6 +6029,10 @@ impl App {
                 }
                 if let Some(conversation) = self.conversations.get_mut(&chat) {
                     conversation.messages.retain(|message| message.id != id);
+                    conversation.sort();
+                }
+                if live {
+                    self.order_selection(&chat);
                 }
                 if live && self.editing.as_deref() == Some(id.as_str()) {
                     self.end_edit();
@@ -7177,6 +7227,7 @@ impl App {
         {
             let conversation = self.conversations.entry(id.to_owned()).or_default();
             conversation.messages.retain(kept);
+            conversation.sort();
             let unloaded_starred = kept_starred
                 && starred.as_ref().is_none_or(|ids| {
                     ids.is_empty() || ids.iter().any(|star| conversation.message(star).is_none())
@@ -7230,6 +7281,9 @@ impl App {
                 self.reaction_anchor = None;
                 self.picker = None;
             }
+        }
+        if live {
+            self.order_selection(id);
         }
         // The album the viewer is browsing was built from the rows that just
         // went: ask for it again, so it offers what the chat still has.
@@ -8496,15 +8550,92 @@ impl App {
         }
     }
 
+    /// How `messages` asks the worker to package its forward: complete
+    /// contiguous protocol album rows keep their whole-album choice so the
+    /// worker can refuse if that scope changes, while a deliberate partial,
+    /// mixed or interleaved selection stays standalone.
+    fn forward_selection_mode(&self, chat: &str, messages: &[String]) -> ForwardMode {
+        let Some(conversation) = self.conversations.get(chat) else {
+            return ForwardMode::Selection;
+        };
+        if messages.is_empty() {
+            return ForwardMode::Selection;
+        }
+        type AlbumGroupKey<'a> = (&'a str, &'a str, bool, Option<jiff::civil::Date>);
+        let mut groups: std::collections::HashMap<AlbumGroupKey<'_>, Vec<&str>> =
+            std::collections::HashMap::new();
+        let mut by_id: std::collections::HashMap<&str, &Message> =
+            std::collections::HashMap::with_capacity(conversation.messages.len());
+        for message in &conversation.messages {
+            by_id.insert(message.id.as_str(), message);
+            if let Some(album) = crate::model::album_id(message) {
+                groups
+                    .entry((
+                        album,
+                        message.sender.as_str(),
+                        message.from_me,
+                        crate::util::day_key(message.timestamp),
+                    ))
+                    .or_default()
+                    .push(message.id.as_str());
+            }
+        }
+        let mut album_batches = 0usize;
+        let mut has_non_album = false;
+        let mut index = 0;
+        while index < messages.len() {
+            let id = messages[index].as_str();
+            let Some(message) = by_id.get(id).copied() else {
+                return ForwardMode::Standalone;
+            };
+            let Some(album) = crate::model::album_id(message) else {
+                has_non_album = true;
+                index += 1;
+                continue;
+            };
+            let members = groups
+                .get(&(
+                    album,
+                    message.sender.as_str(),
+                    message.from_me,
+                    crate::util::day_key(message.timestamp),
+                ))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let selected_members = messages.get(index..index + members.len());
+            if members.len() > 1
+                && selected_members.is_some_and(|selected| {
+                    selected
+                        .iter()
+                        .map(String::as_str)
+                        .eq(members.iter().copied())
+                })
+            {
+                album_batches += 1;
+                index += members.len();
+            } else {
+                return ForwardMode::Standalone;
+            }
+        }
+        if album_batches == 0 {
+            ForwardMode::Selection
+        } else if has_non_album {
+            ForwardMode::Standalone
+        } else {
+            ForwardMode::Album
+        }
+    }
+
     /// The most recent own editable message in the open chat, for Arrow-Up
-    /// editing. Messages without editable text or captions are skipped.
+    /// editing. Messages without editable text or captions are skipped, and
+    /// chronological order decides rather than the displayed album rows.
     pub(crate) fn previous_own_editable(&self) -> Option<String> {
         let conversation = self.conversations.get(self.open_chat.as_deref()?)?;
         conversation
             .messages
             .iter()
-            .rev()
-            .find(|message| self.can_edit(message))
+            .filter(|message| self.can_edit(message))
+            .max_by_key(|message| (message.timestamp, message.history_order.unwrap_or(i64::MAX)))
             .map(|message| message.id.clone())
     }
 
@@ -10673,10 +10804,13 @@ impl App {
                     return;
                 }
                 let to_chats = std::mem::take(&mut self.forward_recipients);
+                let mode = self.forward_mode;
+                self.forward_mode = ForwardMode::Selection;
                 self.backend.send(Command::Forward {
                     from_chat: chat,
                     messages,
                     to_chats,
+                    mode,
                 });
                 self.follow_sent_chat();
                 self.dialog = None;
@@ -10839,12 +10973,23 @@ impl App {
                 }
             }
             Action::DeleteForEveryone { chat, id } => {
-                if let Some(message) = self
-                    .conversations
-                    .get_mut(&chat)
-                    .and_then(|conversation| conversation.message_mut(&id))
-                {
-                    message.content = Content::Revoked;
+                let regrouped = if let Some(conversation) = self.conversations.get_mut(&chat) {
+                    let regrouped = if let Some(message) = conversation.message_mut(&id) {
+                        let had_album = crate::model::album_id(message).is_some();
+                        message.content = Content::Revoked;
+                        had_album
+                    } else {
+                        false
+                    };
+                    if regrouped {
+                        conversation.sort();
+                    }
+                    regrouped
+                } else {
+                    false
+                };
+                if regrouped {
+                    self.order_selection(&chat);
                 }
                 self.prune_selection();
                 self.forget_star(&chat, &id);
@@ -11685,11 +11830,13 @@ impl App {
                 if matches!(&dialog, Dialog::SendLocation(_)) {
                     self.location_draft.clear();
                 }
+                self.forward_mode = ForwardMode::Selection;
                 if let Dialog::Forward { chat, messages } = &dialog {
                     self.forward_search.clear();
                     self.forward_titles.borrow_mut().clear();
                     self.forward_recipients.clear();
                     self.forward_reviewing = false;
+                    self.forward_mode = self.forward_selection_mode(chat, messages);
                     // Until the worker has read the messages' forwarding
                     // scores; it refuses a batch over the real limit anyway.
                     self.forward_limit = crate::model::FORWARD_LIMIT;
@@ -18291,6 +18438,7 @@ mod tests {
                     from_chat,
                     messages,
                     to_chats,
+                    ..
                 } => Some((from_chat, messages, to_chats)),
                 _ => None,
             })
@@ -18302,6 +18450,138 @@ mod tests {
             chat: "source".into(),
             messages: messages.iter().map(|id| (*id).to_owned()).collect(),
         }
+    }
+
+    fn forward_album_message(chat: &str, id: &str, timestamp: i64, album: &str) -> Message {
+        let mut row = message(chat, id, timestamp);
+        row.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: Media {
+                mime: "image/jpeg".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: Some(album.into()),
+                path: None,
+                state: MediaState::Idle,
+            },
+        };
+        row
+    }
+
+    #[test]
+    fn interleaved_complete_album_rows_stay_standalone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "source";
+        let messages = vec![
+            "a0".to_owned(),
+            "b0".to_owned(),
+            "a1".to_owned(),
+            "b1".to_owned(),
+        ];
+        let rows = || {
+            vec![
+                forward_album_message(chat, "a0", 1, "album-a"),
+                forward_album_message(chat, "b0", 2, "album-b"),
+                forward_album_message(chat, "a1", 3, "album-a"),
+                forward_album_message(chat, "b1", 4, "album-b"),
+            ]
+        };
+        app.conversations.entry(chat.into()).or_default().messages = rows();
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: messages.clone(),
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Standalone);
+
+        // Contiguous complete rows, in conversation order, keep album intent.
+        let mut ordered = rows();
+        ordered.swap(1, 2);
+        app.conversations.get_mut(chat).unwrap().messages = ordered;
+        let ordered_messages = vec![
+            "a0".to_owned(),
+            "a1".to_owned(),
+            "b0".to_owned(),
+            "b1".to_owned(),
+        ];
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: ordered_messages,
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Album);
+    }
+
+    #[test]
+    fn forwarding_preserves_partial_standalone_intent_and_resets_to_album() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let chat = "source";
+        app.chats.push(Chat::new(chat.into(), "Source".into()));
+        app.chats.push(Chat::new("target".into(), "Target".into()));
+        app.conversations.entry(chat.into()).or_default().messages = vec![
+            forward_album_message(chat, "a0", 1, "album-1"),
+            forward_album_message(chat, "a1", 2, "album-1"),
+            forward_album_message(chat, "a2", 3, "album-1"),
+        ];
+        let collect_forwards = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::Forward { messages, mode, .. } => Some((messages, mode)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: vec!["a0".into(), "a1".into()],
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Standalone);
+        // Removing the unselected member would let the two confirmed ids match
+        // a complete row, but the partial selection stays explicitly standalone.
+        app.conversations
+            .get_mut(chat)
+            .unwrap()
+            .messages
+            .retain(|message| message.id != "a2");
+        app.apply(Action::ToggleForwardRecipient("target".into()), &ctx);
+        app.apply(Action::ConfirmForward, &ctx);
+        assert_eq!(
+            collect_forwards(&mut commands),
+            [(
+                vec!["a0".to_owned(), "a1".to_owned()],
+                ForwardMode::Standalone
+            )]
+        );
+
+        // Reopening with the now complete row resets the captured mode.
+        app.apply(
+            Action::ShowDialog(Dialog::Forward {
+                chat: chat.into(),
+                messages: vec!["a0".into(), "a1".into()],
+            }),
+            &ctx,
+        );
+        assert_eq!(app.forward_mode, ForwardMode::Album);
+        app.apply(Action::ToggleForwardRecipient("target".into()), &ctx);
+        app.apply(Action::ConfirmForward, &ctx);
+        assert_eq!(
+            collect_forwards(&mut commands),
+            [(vec!["a0".to_owned(), "a1".to_owned()], ForwardMode::Album)]
+        );
     }
 
     #[test]
@@ -27538,6 +27818,55 @@ mod tests {
         assert_eq!(media.state, MediaState::Idle);
     }
 
+    #[test]
+    fn interleaved_album_children_sort_together_for_the_transcript_and_forward() {
+        let chat = "fixture@s.whatsapp.net";
+        let album_picture = |id: &str, timestamp: i64| {
+            let mut row = message(chat, id, timestamp);
+            row.content = Content::Image {
+                caption: None,
+                motion: None,
+                media: Media {
+                    mime: "image/jpeg".into(),
+                    size: 100,
+                    width: None,
+                    height: None,
+                    album: Some("album-1".into()),
+                    path: None,
+                    state: MediaState::Idle,
+                },
+            };
+            row
+        };
+        let mut conversation = Conversation::default();
+        conversation.merge(
+            vec![
+                album_picture("a0", 100),
+                message(chat, "between", 150),
+                album_picture("a1", 200),
+            ],
+            false,
+        );
+        let ids: Vec<&str> = conversation
+            .messages
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a0", "a1", "between"]);
+        assert_eq!(
+            crate::ui::conversation::row_starts(&conversation.messages, false),
+            [0, 2]
+        );
+        for id in ["a0", "a1"] {
+            let targets = crate::ui::conversation::forward_request(
+                &conversation.messages,
+                conversation.message(id).unwrap(),
+            )
+            .expect("forwardable");
+            assert_eq!(targets, ["a0", "a1"]);
+        }
+    }
+
     /// Checks that clicking a pending video note resumes playback only after its download arrives.
     #[test]
     fn a_video_note_clicked_before_download_plays_once_it_arrives() {
@@ -29634,6 +29963,33 @@ mod tests {
             },
         );
         assert_eq!(app.previous_own_editable().as_deref(), Some("photo"));
+    }
+
+    #[test]
+    fn previous_own_editable_follows_timestamps_not_album_display_order() {
+        let mut app = app();
+        let chat = "fixture@s.whatsapp.net";
+        let now = crate::util::now();
+        let editable = |id: &str, timestamp: i64| {
+            let mut row = message(chat, id, timestamp);
+            row.from_me = true;
+            row.content = Content::text(id);
+            row
+        };
+        app.open_chat = Some(chat.into());
+        app.conversations.insert(
+            chat.into(),
+            Conversation {
+                messages: vec![
+                    editable("album-old", now - 20),
+                    editable("album-new", now - 5),
+                    editable("text-middle", now - 10),
+                ],
+                requested: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.previous_own_editable().as_deref(), Some("album-new"));
     }
 
     #[test]

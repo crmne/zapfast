@@ -3858,6 +3858,41 @@ pub enum Scroll {
     Bottom,
 }
 
+/// Protocol album parent carried by pictures and ordinary videos.
+pub fn album_id(message: &Message) -> Option<&str> {
+    match &message.content {
+        Content::Image { media, .. }
+        | Content::Video {
+            media, note: false, ..
+        } => media.album.as_deref().filter(|id| !id.is_empty()),
+        _ => None,
+    }
+}
+
+/// The consecutive messages belonging to the protocol album around `index`:
+/// the same non-empty album id, sender, direction and local calendar day.
+/// `None` when the message has no album id or stands alone.
+pub fn protocol_album_at(messages: &[Message], index: usize) -> Option<(usize, &[Message])> {
+    let first = messages.get(index)?;
+    let album = album_id(first)?;
+    let continues = |earlier: &Message, later: &Message| {
+        album_id(earlier) == Some(album)
+            && album_id(later) == Some(album)
+            && earlier.from_me == later.from_me
+            && earlier.sender == later.sender
+            && crate::util::day_key(earlier.timestamp) == crate::util::day_key(later.timestamp)
+    };
+    let mut start = index;
+    while start > 0 && continues(&messages[start - 1], &messages[start]) {
+        start -= 1;
+    }
+    let mut end = index + 1;
+    while end < messages.len() && continues(&messages[end - 1], &messages[end]) {
+        end += 1;
+    }
+    (end > start + 1).then(|| (start, &messages[start..end]))
+}
+
 /// How many chats a message may be forwarded to at once, as on WhatsApp.
 pub const FORWARD_LIMIT: usize = 5;
 
@@ -6291,5 +6326,43 @@ mod tests {
         assert_eq!(listed.links.len(), MEDIA_LIST_LIMIT, "cut to what is shown");
         assert!(listed.links_truncated, "600 addresses do not fit");
         assert!(!listed.media_truncated && !listed.docs_truncated);
+    }
+
+    #[test]
+    fn an_empty_album_id_is_not_a_protocol_album() {
+        let picture = |id: &str| super::Message {
+            id: id.into(),
+            chat: "chat@example".into(),
+            sender: "alice".into(),
+            sender_name: None,
+            from_me: false,
+            timestamp: 1,
+            history_order: None,
+            content: super::Content::Image {
+                motion: None,
+                caption: None,
+                media: super::Media {
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: Some(640),
+                    height: Some(480),
+                    album: Some(String::new()),
+                    path: None,
+                    state: super::MediaState::Idle,
+                },
+            },
+            status: super::Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail: None,
+        };
+        let rows = vec![picture("one"), picture("two")];
+        assert_eq!(super::album_id(&rows[0]), None);
+        assert!(super::protocol_album_at(&rows, 0).is_none());
     }
 }
