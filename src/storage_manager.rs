@@ -290,6 +290,7 @@ impl Manager {
     }
 }
 pub(crate) fn start(app: &mut App, selected: Vec<Entry>) {
+    app.focus_settings_search = false;
     let a = app.account_mut();
     a.storage_token += 1;
     let token = a.storage_token;
@@ -579,6 +580,8 @@ fn content(app: &mut App, ui: &mut Ui) {
     let Some(mut s) = app.account_mut().manager.take() else {
         return;
     };
+    // Consume Ctrl+F even when loading or confirming hides the search field.
+    let focus_search = std::mem::take(&mut app.focus_settings_search);
     let root = app.account().dirs.media_cache_dir();
     let mut request = None;
     let mut close = false;
@@ -766,7 +769,7 @@ fn content(app: &mut App, ui: &mut Ui) {
                         .desired_width(search_width.max(60.)),
                 );
                 s.dirty |= search.changed();
-                if std::mem::take(&mut app.focus_settings_search) {
+                if focus_search {
                     search.request_focus();
                 }
                 let orders = [
@@ -1130,6 +1133,31 @@ mod storage_manager_tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn storage_search_focus_stays_with_the_visible_field() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = crate::model::Page::Settings;
+        app.focus_settings_search = true;
+        start(&mut app, vec![]);
+        assert!(!app.focus_settings_search);
+
+        let ctx = egui::Context::default();
+        for (busy, confirm) in [(true, false), (false, true), (false, false)] {
+            let manager = app.manager.as_mut().unwrap();
+            manager.busy = busy;
+            manager.confirm = confirm;
+            app.focus_settings_search = true;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui));
+            output.textures_delta.clear();
+            assert!(!app.focus_settings_search);
+            assert_eq!(ctx.memory(|m| m.focused().is_some()), !busy && !confirm);
+        }
+    }
 
     #[test]
     fn storage_preview_keeps_window_shortcuts() {
