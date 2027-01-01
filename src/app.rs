@@ -2537,6 +2537,7 @@ impl App {
         self.wallpaper_image.reload();
         self.show_account_theme();
         self.report_presence();
+        self.show_pending_removal();
         // Chats belong to the account that owns them; another account's chat
         // cannot be restored into this one.
         self.nav_history.clear();
@@ -2777,6 +2778,7 @@ impl App {
             self.page = Page::Chats;
             self.wallpaper_image.reload();
             self.show_account_theme();
+            self.show_pending_removal();
             self.nav_history.clear();
         }
         self.save_roster();
@@ -4977,6 +4979,16 @@ impl App {
             .unwrap_or_default()
     }
 
+    fn show_pending_removal(&mut self) {
+        if let Some((removed, skipped)) = self.pending_removal.take() {
+            self.toast(crate::storage_manager::removal_notice(
+                self.locale,
+                removed,
+                skipped,
+            ));
+        }
+    }
+
     fn handle_events(&mut self) {
         let mut removed = Vec::new();
         let mut deferred = Vec::new();
@@ -5030,12 +5042,11 @@ impl App {
                     result.restrict_to_visible(|id| self.chat(id).is_some_and(|chat| !chat.locked));
                     if let Some(manager) = self.manager.as_mut() {
                         manager.finish(*result);
-                    } else if live && result.skipped > 0 {
-                        self.toast(crate::storage_manager::removal_notice(
-                            self.locale,
-                            result.removed.len(),
-                            result.skipped,
-                        ));
+                    } else if result.skipped > 0 {
+                        self.pending_removal = Some((result.removed.len(), result.skipped));
+                        if live {
+                            self.show_pending_removal();
+                        }
                     }
                 }
             }
@@ -27420,6 +27431,35 @@ mod tests {
             forwarded: false,
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn skipped_removals_follow_the_inactive_account_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, events) = two_accounts_on_settings(root.path(), "fixture@s.whatsapp.net");
+        let first = app.accounts[0].id.clone();
+        let second = app.accounts[1].id.clone();
+        let result = crate::storage_manager::Report {
+            skipped: 2,
+            ..Default::default()
+        };
+        events
+            .send(Event::CacheListing {
+                token: app.accounts[1].storage_token,
+                result: Box::new(result),
+            })
+            .unwrap();
+        app.handle_events();
+        let notice = crate::storage_manager::removal_notice(app.locale, 0, 2);
+        assert!(!app.toasts.iter().any(|toast| toast.message == notice));
+        assert_eq!(app.accounts[1].pending_removal, Some((0, 2)));
+        app.switch_account(&second);
+        assert!(app.toasts.iter().any(|toast| toast.message == notice));
+        assert!(app.account().pending_removal.is_none());
+        app.toasts.clear();
+        app.switch_account(&first);
+        app.switch_account(&second);
+        assert!(!app.toasts.iter().any(|toast| toast.message == notice));
     }
 
     #[test]

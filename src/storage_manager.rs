@@ -583,11 +583,10 @@ fn content(app: &mut App, ui: &mut Ui) {
     ui.add_space(room.top);
     ui.horizontal(|ui| {
         ui.add_space(room.left);
+        let settings = gettext(app.locale, "‹  Settings");
         if ui
-            .add(
-                Button::new(gettext(app.locale, "‹  Settings").into_owned())
-                    .frame_when_inactive(false),
-            )
+            .add(Button::new(bidi::atom(&*settings)).frame_when_inactive(false))
+            .bidi_name(&settings)
             .clicked()
         {
             close = true;
@@ -595,30 +594,32 @@ fn content(app: &mut App, ui: &mut Ui) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(room.right);
             if !s.busy && !s.confirm {
+                let list = gettext(app.locale, "List");
                 if ui
-                    .selectable_label(s.list_mode, gettext(app.locale, "List").into_owned())
+                    .selectable_label(s.list_mode, bidi::atom(&*list))
+                    .bidi_name(&list)
                     .clicked()
                 {
                     s.list_mode = true;
                 }
+                let grid = gettext(app.locale, "Grid");
                 if ui
-                    .selectable_label(!s.list_mode, gettext(app.locale, "Grid").into_owned())
+                    .selectable_label(!s.list_mode, bidi::atom(&*grid))
+                    .bidi_name(&grid)
                     .clicked()
                 {
                     s.list_mode = false;
                 }
                 if !s.list_mode && ui.available_width() > 176. {
-                    ui.checkbox(
-                        &mut s.big_tiles,
-                        gettext(app.locale, "Large tiles").into_owned(),
-                    );
+                    let large_tiles = gettext(app.locale, "Large tiles");
+                    ui.checkbox(&mut s.big_tiles, bidi::atom(&*large_tiles))
+                        .bidi_name(&large_tiles);
                 }
             }
+            let refresh = gettext(app.locale, "Refresh");
             if ui
-                .add_enabled(
-                    !s.busy,
-                    Button::new(gettext(app.locale, "Refresh").into_owned()).corner_radius(9),
-                )
+                .add_enabled(!s.busy, Button::new(bidi::atom(&*refresh)).corner_radius(9))
+                .bidi_name(&refresh)
                 .clicked()
             {
                 request = Some(vec![]);
@@ -729,17 +730,14 @@ fn content(app: &mut App, ui: &mut Ui) {
                     }
                 });
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(gettext(app.locale, "Cancel").into_owned())
-                    .clicked()
-                {
+                let cancel = gettext(app.locale, "Cancel");
+                if ui.button(bidi::atom(&*cancel)).bidi_name(&cancel).clicked() {
                     s.confirm = false;
                 }
+                let delete = gettext(app.locale, "Delete local copies");
                 if ui
-                    .button(
-                        RichText::new(gettext(app.locale, "Delete local copies").into_owned())
-                            .color(p.danger),
-                    )
+                    .button(bidi::atom(RichText::new(&*delete).color(p.danger)))
+                    .bidi_name(&delete)
                     .clicked()
                 {
                     request = Some(s.selected.iter().map(|&i| rows[i].clone()).collect());
@@ -763,32 +761,43 @@ fn content(app: &mut App, ui: &mut Ui) {
                 if std::mem::take(&mut app.focus_settings_search) {
                     search.request_focus();
                 }
-                s.dirty |= egui::ComboBox::from_id_salt("storage-sort")
+                let orders = [
+                    gettext(app.locale, "Largest first"),
+                    gettext(app.locale, "Smallest first"),
+                    gettext(app.locale, "Newest first"),
+                    gettext(app.locale, "Name"),
+                ];
+                egui::ComboBox::from_id_salt("storage-sort")
                     .width(140.)
-                    .show_index(ui, &mut s.order, 4, |i| {
-                        match i {
-                            0 => gettext(app.locale, "Largest first"),
-                            1 => gettext(app.locale, "Smallest first"),
-                            2 => gettext(app.locale, "Newest first"),
-                            _ => gettext(app.locale, "Name"),
+                    .selected_text(bidi::atom(&*orders[s.order]))
+                    .show_ui(ui, |ui| {
+                        for (i, label) in orders.iter().enumerate() {
+                            if ui
+                                .selectable_label(i == s.order, bidi::atom(label.as_ref()))
+                                .bidi_name(label)
+                                .clicked()
+                            {
+                                s.order = i;
+                                s.dirty = true;
+                            }
                         }
-                        .into_owned()
                     })
-                    .changed();
+                    .response
+                    .bidi_selected(&orders[s.order]);
+                let large_files = gettext(app.locale, "10 MiB or larger");
                 s.dirty |= ui
-                    .checkbox(
-                        &mut s.large,
-                        gettext(app.locale, "10 MiB or larger").into_owned(),
-                    )
+                    .checkbox(&mut s.large, bidi::atom(&*large_files))
+                    .bidi_name(&large_files)
                     .changed();
             });
             ui.add_space(3.);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 for i in 0..7 {
-                    let tab = Button::selectable(i == s.group, kind_label(app.locale, i))
+                    let label = kind_label(app.locale, i);
+                    let tab = Button::selectable(i == s.group, bidi::atom(label.as_str()))
                         .corner_radius(12);
-                    if ui.add(tab).clicked() {
+                    if ui.add(tab).bidi_name(&label).clicked() {
                         s.group = i;
                         s.dirty = true;
                     }
@@ -845,23 +854,21 @@ fn content(app: &mut App, ui: &mut Ui) {
                         gettext(app.locale, "selected"),
                         bytes(total)
                     ));
+                    let deselect = gettext(app.locale, "Deselect all");
                     if ui
-                        .add(
-                            Button::new(gettext(app.locale, "Deselect all").into_owned())
-                                .frame_when_inactive(false),
-                        )
+                        .add(Button::new(bidi::atom(&*deselect)).frame_when_inactive(false))
+                        .bidi_name(&deselect)
                         .clicked()
                     {
                         s.selected.clear();
                     }
+                    let review = gettext(app.locale, "Review deletion…");
                     if ui
                         .add_enabled(
                             !s.selected.is_empty(),
-                            Button::new(
-                                RichText::new(gettext(app.locale, "Review deletion…").into_owned())
-                                    .color(p.danger),
-                            ),
+                            Button::new(bidi::atom(RichText::new(&*review).color(p.danger))),
                         )
+                        .bidi_name(&review)
                         .clicked()
                     {
                         s.confirm = true;
@@ -1059,8 +1066,10 @@ fn content(app: &mut App, ui: &mut Ui) {
                                         bytes(r.size)
                                     ),
                                 );
+                                let close_preview = gettext(app.locale, "Close preview");
                                 if ui
-                                    .button(gettext(app.locale, "Close preview").into_owned())
+                                    .button(bidi::atom(&*close_preview))
+                                    .bidi_name(&close_preview)
                                     .clicked()
                                 {
                                     s.preview = None;
