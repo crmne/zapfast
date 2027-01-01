@@ -205,6 +205,12 @@ impl Archive {
             "UPDATE favorite_changes SET chat = ?2 WHERE chat = ?1",
             params![from, to],
         )?;
+        // Only rewrite the alias being moved. A different JID supplied
+        // by the phone for the existing favorite belongs to that row.
+        transaction.execute(
+            "UPDATE favorites SET jid = ?2 WHERE chat = ?2 AND jid = ?1",
+            params![from, to],
+        )?;
         Ok(moved)
     }
 }

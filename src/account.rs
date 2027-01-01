@@ -30,6 +30,8 @@ pub struct Account {
     pub settings: AccountSettings,
     pub(crate) settings_dirty: bool,
     pub backend: Backend,
+    /// Resolve clicks on desktop notifications issued before a merge.
+    pub(crate) merged_chats: HashMap<ChatId, ChatId>,
     pub link: LinkStatus,
     /// Its number was unlinked and its chats are gone, until one is linked
     /// again. A link that cannot start meanwhile does not change that.
@@ -228,6 +230,178 @@ pub struct StatusDraft {
 }
 
 impl Account {
+    /// Follows merged privacy-id aliases to the canonical chat id.
+    pub(crate) fn canonical_chat(&self, chat: &str) -> ChatId {
+        let mut current = chat;
+        for _ in 0..self.merged_chats.len() {
+            match self.merged_chats.get(current) {
+                Some(next) if next != current => current = next.as_str(),
+                _ => break,
+            }
+        }
+        current.to_owned()
+    }
+
+    /// Keep this account's open chat and unsent work with a late identity mapping.
+    pub fn merge_chat_state(
+        &mut self,
+        from: &str,
+        to: &str,
+        retention: &crate::backend::MergeRetention,
+    ) {
+        if from == to {
+            return;
+        }
+        for alias in self.merged_chats.values_mut() {
+            if alias == from {
+                *alias = to.to_owned();
+            }
+        }
+        self.merged_chats.insert(from.to_owned(), to.to_owned());
+        self.contacts.remove(from);
+        self.avatar_revalidations.retain(|(id, _), _| id != from);
+        self.avatars.remove(from);
+        self.avatars_full.remove(from);
+        self.avatar_requests.remove(from);
+        self.avatar_full_requests.remove(from);
+        self.chats.retain(|chat| chat.id != from);
+        if let Some(conversation) = self.conversations.remove(from) {
+            self.conversations.entry(to.to_owned()).or_default().absorb(
+                conversation,
+                from,
+                to,
+                retention,
+            );
+        }
+        if self.open_chat.as_deref() == Some(from) {
+            self.open_chat = Some(to.to_owned());
+        }
+        for upload in &mut self.uploads {
+            if upload.chat == from {
+                upload.chat = to.to_owned();
+            }
+        }
+        if self.scroll_chat_into_view.as_deref() == Some(from) {
+            self.scroll_chat_into_view = Some(to.to_owned());
+        }
+        if self.search_selected.as_deref() == Some(from) {
+            self.search_selected = Some(to.to_owned());
+        }
+        // A draft already stored for the phone-number chat wins: text the
+        // reader has on screen lives in the composer, not in either map.
+        if self.settled_drafts.get_mut().remove(from) {
+            self.settled_drafts.get_mut().insert(to.to_owned());
+        }
+        let mentions = self.draft_mentions.remove(from);
+        if let Some(draft) = self.drafts.remove(from)
+            && !self.drafts.contains_key(to)
+        {
+            self.drafts.insert(to.to_owned(), draft);
+            if let Some(mentions) = mentions {
+                self.draft_mentions.insert(to.to_owned(), mentions);
+            }
+        }
+        if let Some(mut attachments) = self.attachment_drafts.remove(from) {
+            attachments.rename_chat(from, to);
+            match self.attachment_drafts.get_mut(to) {
+                Some(existing) => existing.merge(attachments),
+                None => {
+                    self.attachment_drafts.insert(to.to_owned(), attachments);
+                }
+            }
+        }
+        let moved_edits: Vec<_> = self
+            .unsent_edits
+            .iter()
+            .filter(|((chat, _), _)| chat == from)
+            .map(|((_, message), _)| message.clone())
+            .collect();
+        for message in moved_edits {
+            if let Some(text) = self
+                .unsent_edits
+                .remove(&(from.to_owned(), message.clone()))
+            {
+                self.unsent_edits
+                    .entry((to.to_owned(), message))
+                    .or_insert(text);
+            }
+        }
+        if let Some((chat, _)) = &mut self.unsent_voice
+            && chat == from
+        {
+            *chat = to.to_owned();
+        }
+        if let Some(presence) = self.presence.remove(from) {
+            self.presence.entry(to.to_owned()).or_insert(presence);
+        }
+        for message in &mut self.search_hits {
+            message.rename_chat(from, to);
+        }
+        dedupe_messages(&mut self.search_hits);
+        if let Some(stars) = self.stars.remove(from) {
+            self.stars.entry(to.to_owned()).or_default().extend(stars);
+        }
+        if let Some(pins) = self.pins.remove(from) {
+            self.pins.entry(to.to_owned()).or_default().extend(pins);
+        }
+        if let Some(rows) = self.chat_pins.remove(from) {
+            let known = self.chat_pins.entry(to.to_owned()).or_default();
+            for mut row in rows {
+                if row.chat == from {
+                    row.chat = to.to_owned();
+                }
+                match known.iter_mut().find(|known| known.id == row.id) {
+                    Some(existing) => *existing = row,
+                    None => known.push(row),
+                }
+            }
+        }
+        self.poll_voting = std::mem::take(&mut self.poll_voting)
+            .into_iter()
+            .map(|(chat, poll)| (if chat == from { to.to_owned() } else { chat }, poll))
+            .collect();
+        self.interactive_sending = std::mem::take(&mut self.interactive_sending)
+            .into_iter()
+            .map(|(chat, message)| (if chat == from { to.to_owned() } else { chat }, message))
+            .collect();
+
+        if let Some((chat, message)) = self.reply_when_loaded.take() {
+            self.reply_when_loaded =
+                Some((if chat == from { to.to_owned() } else { chat }, message));
+        }
+        if let Some((chat, message)) = self.picked_call.take() {
+            self.picked_call = Some((if chat == from { to.to_owned() } else { chat }, message));
+        }
+        for entry in &mut self.starred {
+            entry.message.rename_chat(from, to);
+        }
+        let mut seen = HashSet::new();
+        self.starred
+            .retain(|entry| seen.insert((entry.message.chat.clone(), entry.message.id.clone())));
+        for message in &mut self.call_log {
+            message.rename_chat(from, to);
+        }
+        dedupe_messages(&mut self.call_log);
+        self.call_log
+            .sort_by_key(|message| std::cmp::Reverse(message.timestamp));
+        if let Some(draft) = &mut self.new_group {
+            if draft.existing.remove(from) {
+                draft.existing.insert(to.to_owned());
+            }
+            for member in draft.members.iter_mut().chain(draft.adding.iter_mut()) {
+                if member == from {
+                    *member = to.to_owned();
+                }
+            }
+            let mut seen = HashSet::new();
+            draft.members.retain(|id| seen.insert(id.clone()));
+        }
+        if self.settings.last_chat.as_deref() == Some(from) {
+            self.settings.last_chat = Some(to.to_owned());
+            self.mark_settings_dirty();
+        }
+    }
+
     /// The composer's status draft as it is now.
     pub fn status_draft(&self) -> StatusDraft {
         StatusDraft {
@@ -268,6 +442,7 @@ impl Account {
             dirs,
             settings,
             settings_dirty: false,
+            merged_chats: HashMap::new(),
             backend,
             link: LinkStatus::Starting,
             emptied: false,
@@ -545,6 +720,11 @@ impl Account {
             log::warn!("could not save account settings: {error}");
         }
     }
+}
+
+fn dedupe_messages(messages: &mut Vec<Message>) {
+    let mut seen = HashSet::new();
+    messages.retain(|message| seen.insert((message.chat.clone(), message.id.clone())));
 }
 
 fn resolve_wallpaper_path(dirs: &AccountDirs, settings: &mut AccountSettings) {

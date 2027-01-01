@@ -690,6 +690,11 @@ pub fn is_bot(id: &str) -> bool {
         .is_some_and(|(_, server)| server == "bot")
 }
 
+/// A direct chat still addressed by a privacy id.
+pub fn is_lid_chat(id: &str) -> bool {
+    id.ends_with("@lid") || id.ends_with("@hosted.lid")
+}
+
 /// Extracts digits from a `<phone>@s.whatsapp.net` id.
 pub fn phone_of(id: &str) -> Option<&str> {
     let (user, server) = id.split_once('@')?;
@@ -773,6 +778,25 @@ pub struct ComposedPreview {
 }
 
 impl Message {
+    /// Moves a message that was filed under a privacy-id chat to the
+    /// phone-number chat the privacy id resolved to.
+    pub fn rename_chat(&mut self, from: &str, to: &str) {
+        if self.chat == from {
+            self.chat = to.to_owned();
+        }
+        if self.sender == from {
+            self.sender = to.to_owned();
+        }
+        if let Some(quoted) = &mut self.quoted {
+            if quoted.chat.as_deref() == Some(from) {
+                quoted.chat = Some(to.to_owned());
+            }
+            if quoted.sender == from {
+                quoted.sender = to.to_owned();
+            }
+        }
+    }
+
     /// Whether WhatsApp also holds this row under an id it can be named by. A
     /// send still pending or failed here may never have reached it, and a
     /// disappearing-timer notice is filed under an id it never issued. Neither
@@ -904,6 +928,16 @@ impl ChatMedia {
     /// Whether any list was cut.
     pub fn truncated(&self) -> bool {
         self.media_truncated || self.docs_truncated || self.links_truncated
+    }
+
+    /// Moves a listing taken for a privacy-id chat to the chat it merged into.
+    pub fn rename_chat(&mut self, from: &str, to: &str) {
+        if self.chat == from {
+            self.chat = to.to_owned();
+        }
+        for message in self.media.iter_mut().chain(self.docs.iter_mut()) {
+            message.rename_chat(from, to);
+        }
     }
 }
 
@@ -3726,6 +3760,44 @@ pub enum Dialog {
     },
 }
 
+impl Dialog {
+    /// Moves a dialog that concerns a chat to the phone-number chat a
+    /// privacy id resolved to, so it does not act on a chat that is gone.
+    pub fn rename_chat(&mut self, from: &str, to: &str) {
+        fn move_chat(chat: &mut ChatId, from: &str, to: &str) {
+            if chat == from {
+                *chat = to.to_owned();
+            }
+        }
+        match self {
+            Self::ConfirmLockChat(chat)
+            | Self::SendContact(chat)
+            | Self::ConfirmRemoveContact(chat)
+            | Self::ConfirmDeleteChat(chat)
+            | Self::ConfirmClearChat(chat)
+            | Self::ConfirmLeaveGroup(chat)
+            | Self::CreatePoll(chat)
+            | Self::SendLocation(chat)
+            | Self::AddGroupMembers(chat)
+            | Self::ConfirmResetInviteLink(chat) => move_chat(chat, from, to),
+            Self::ConfirmBlock { chat, .. }
+            | Self::ExportChat { chat, .. }
+            | Self::ConfirmDeleteMessage { chat, .. }
+            | Self::ConfirmDeleteSelection { chat, .. }
+            | Self::Forward { chat, .. }
+            | Self::PollResults { chat, .. }
+            | Self::InteractiveList { chat, .. }
+            | Self::ConfirmCallWithoutProxy { chat, .. }
+            | Self::MessageInfo { chat, .. } => move_chat(chat, from, to),
+            Self::ConfirmRemoveMember { chat, member } => {
+                move_chat(chat, from, to);
+                move_chat(member, from, to);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One recipient's receipts for one of our group messages.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipient {
@@ -4183,6 +4255,7 @@ pub enum Action {
     /// Starts, cancels, or sends a voice recording.
     StartRecording,
     CancelRecording,
+    NextRecordingDraft,
     SendRecording,
     /// Pauses the voice recording, keeping what it has so far, or records
     /// again after a pause.
@@ -4272,6 +4345,7 @@ pub enum Action {
         message: String,
     },
     CancelReply,
+    NextReplyDraft,
     /// Stops sending the file with this upload id.
     CancelUpload(u64),
     /// Takes away the link preview above the composer, for its link only:

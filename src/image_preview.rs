@@ -189,6 +189,13 @@ pub struct PreviewState {
 }
 
 impl PreviewState {
+    /// Moves the album to the chat a privacy id resolved to.
+    pub fn rename_chat(&mut self, from: &str, to: &str) {
+        if self.chat == from {
+            self.chat = to.to_owned();
+        }
+    }
+
     const MIN_ZOOM: f32 = 0.25;
     const MAX_ZOOM: f32 = 4.0;
     pub const ZOOM_STEP: f32 = 1.25;

@@ -1503,11 +1503,37 @@ pub enum Command {
     },
 }
 
+/// Which cached messages from a merged privacy-id chat match the archive's
+/// clear boundary and star preservation rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergeRetention {
+    /// Combined `chat_removals.through` of both chats, read before merging.
+    pub through: Option<i64>,
+    /// Message ids starred in the source chat before stars moved.
+    pub starred: std::collections::HashSet<String>,
+}
+
+impl MergeRetention {
+    /// Mirrors `Archive::merge_alias`: keep rows newer than the combined clear
+    /// boundary, or starred in the source chat.
+    pub fn keeps(&self, message: &Message) -> bool {
+        message.timestamp > self.through.unwrap_or(-1) || self.starred.contains(&message.id)
+    }
+}
+
 #[derive(Debug)]
 pub enum Event {
     Blocklist {
         state: crate::blocking::Blocklist,
         error: Option<crate::blocking::Failure>,
+    },
+    /// Drop the former id and install the canonical chat, including its lock,
+    /// in the same turn, without reloading every conversation.
+    ChatMerged {
+        from: ChatId,
+        to: ChatId,
+        snapshot: Option<Box<Chat>>,
+        retention: MergeRetention,
     },
     /// Apply a privacy-id mapping together with its chat locks and blocklist.
     BlocklistMapped {
@@ -1515,6 +1541,7 @@ pub enum Event {
         to: ChatId,
         chats: Vec<Chat>,
         state: crate::blocking::Blocklist,
+        retention: MergeRetention,
     },
     /// The phone's "Disable link previews", sent at start and on every change.
     LinkPreviewsDisabled(bool),

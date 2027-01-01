@@ -57,6 +57,7 @@ mod favorite_chats;
 mod group_admin;
 mod group_invites;
 mod interactive;
+mod lid;
 mod link_preview;
 mod link_preview_setting;
 mod link_watch;
@@ -1464,6 +1465,7 @@ pub async fn run(
         pin_generation: HashMap::new(),
         reactions_sending: HashMap::new(),
         withheld_pages: Vec::new(),
+        withheld_merges: Vec::new(),
         dirs,
         events,
         commands,
@@ -1481,6 +1483,7 @@ pub async fn run(
         me_name: None,
         me_about: None,
         lid_to_pn: HashMap::new(),
+        lid_lookups: lid::Lookups::default(),
         contacts: HashMap::new(),
         status: LinkStatus::Starting,
         pairing_phone: None,
@@ -1697,6 +1700,7 @@ pub async fn run(
                 worker.pump_favorite_chats();
                 worker.pump_poll_votes();
                 worker.pump_poll_history();
+                worker.pump_lids();
                 worker.pump_prefetch();
                 worker.expire_timer_acks();
                 worker.prune_waiting_receipts();
@@ -1757,6 +1761,7 @@ impl Worker {
     /// Handles one event from the protocol runtime.
     async fn runtime_event(&mut self, event: RuntimeEvent) {
         match event {
+            RuntimeEvent::LidLookup(answer) => self.finish_lids(answer),
             RuntimeEvent::WhatsApp { session, event } => {
                 self.whatsapp_event(session, event).await;
             }
@@ -1804,6 +1809,7 @@ const EVENT_BATCH: usize = 500;
 const EVENT_BATCH_TIME: Duration = Duration::from_millis(250);
 
 enum RuntimeEvent {
+    LidLookup(lid::Answer),
     /// A callback from a connection's event handler, under the session that
     /// started it.
     WhatsApp {
@@ -1820,16 +1826,24 @@ enum RuntimeEvent {
         succeeded: bool,
     },
     /// A contact's presence could not be asked for.
-    PresenceNotSubscribed { chat: ChatId },
+    PresenceNotSubscribed {
+        chat: ChatId,
+    },
     PreferencesRecovered {
         generation: u64,
         locks: bool,
         complete: bool,
     },
     /// The one-time read of the phone's favorite chats finished.
-    FavoriteChatsRead { generation: u64, complete: bool },
+    FavoriteChatsRead {
+        generation: u64,
+        complete: bool,
+    },
     /// The one-time read of the phone's link preview setting finished.
-    LinkPreviewsRead { generation: u64, complete: bool },
+    LinkPreviewsRead {
+        generation: u64,
+        complete: bool,
+    },
 }
 
 /// The id a contact's presence is asked for under: the privacy id when the
@@ -1976,6 +1990,15 @@ enum WithheldPage {
     Media(ChatId, u64),
 }
 
+/// A chat merge completed while private content was withheld, replayed before
+/// the replacement chat list so reopened chats follow their new id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WithheldMerge {
+    from: ChatId,
+    to: ChatId,
+    retention: crate::backend::MergeRetention,
+}
+
 /// What a deletion did to this account's copy of a message, for the log.
 #[derive(Debug, PartialEq)]
 enum RemovalHere {
@@ -2114,6 +2137,8 @@ struct Worker {
     /// answers never reached the interface, which still waits for them, so
     /// they are read again once content is shown (#180).
     withheld_pages: Vec<WithheldPage>,
+    /// Privacy-id merges applied while private content was withheld.
+    withheld_merges: Vec<WithheldMerge>,
     read_sync: ReadSync,
     /// Sending favorite chats to the phone, and reading its list once.
     favorite_chats: favorite_chats::FavoriteChats,
@@ -2170,6 +2195,7 @@ struct Worker {
     me_about: Option<String>,
     /// Privacy-id user part to phone-number user part.
     lid_to_pn: HashMap<String, String>,
+    lid_lookups: lid::Lookups,
     contacts: HashMap<String, Contact>,
     status: LinkStatus,
     pairing_phone: Option<String>,
@@ -2664,6 +2690,7 @@ impl Worker {
             && matches!(
                 event,
                 Event::Blocklist { .. }
+                    | Event::ChatMerged { .. }
                     | Event::BlocklistMapped { .. }
                     | Event::Chats(_)
                     | Event::Drafts(_)
@@ -3018,7 +3045,10 @@ impl Worker {
         self.emit_chats_mapped(None);
     }
 
-    fn emit_chats_mapped(&mut self, mapping: Option<(ChatId, ChatId)>) {
+    fn emit_chats_mapped(
+        &mut self,
+        mapping: Option<(ChatId, ChatId, crate::backend::MergeRetention)>,
+    ) {
         match self.archive.chats() {
             Ok(mut chats) => {
                 // Early preference sync can create an empty privacy-id row.
@@ -3029,11 +3059,12 @@ impl Worker {
                 }
                 self.prefetch.set_chats(&chats);
                 self.emit(match mapping {
-                    Some((from, to)) => Event::BlocklistMapped {
+                    Some((from, to, retention)) => Event::BlocklistMapped {
                         from,
                         to,
                         chats,
                         state: self.blocklist.clone(),
+                        retention,
                     },
                     None => Event::Chats(chats),
                 });
@@ -3358,6 +3389,7 @@ impl Worker {
             // nothing new to tell the window.
             let mut blocks_changed = false;
             if !status.is_connected() {
+                self.lid_lookups.disconnect();
                 blocks_changed = self.blocklist.loading || self.blocklist.pending;
                 self.blocklist.invalidate();
                 if matches!(status, LinkStatus::LoggedOut) {
@@ -4408,6 +4440,17 @@ impl Worker {
             return;
         }
         self.privacy_ready = true;
+        // Replay withheld identity merges before emitting the replacement chat
+        // list so open and saved chats move to their canonical ids instead of
+        // being closed as missing.
+        for merge in std::mem::take(&mut self.withheld_merges) {
+            self.emit(Event::ChatMerged {
+                from: merge.from,
+                to: merge.to,
+                snapshot: None,
+                retention: merge.retention,
+            });
+        }
         self.load_state();
         self.publish_blocklist(None);
         self.emit(Event::Syncing(self.syncing));
@@ -4464,27 +4507,73 @@ impl Worker {
         if self.lid_to_pn.get(lid).is_some_and(|known| known == pn) {
             return;
         }
+        self.merge_privacy_chat(
+            &format!("{lid}@lid"),
+            &format!("{pn}@s.whatsapp.net"),
+            Some((lid, pn)),
+        );
+    }
+
+    fn merge_privacy_chat(&mut self, from: &str, to: &str, pair: Option<(&str, &str)>) {
+        if from == to {
+            return;
+        }
         // Statuses filed under the privacy id move to the number with it.
-        let statuses_moved = self
-            .archive
-            .has_statuses_from(&format!("{lid}@lid"))
-            .unwrap_or(false);
+        let statuses_moved = self.archive.has_statuses_from(from).unwrap_or(false);
         // A receipt filed under the privacy id joins the audience entry under
         // the number, which can complete a group message's ticks.
         let received = self
             .archive
-            .group_messages_received_by(&format!("{lid}@lid"))
+            .group_messages_received_by(from)
             .unwrap_or_default();
-        let changed = match self.archive.put_lid(lid, pn) {
+        // Capture retention rules before put_lid/merge_alias purge source rows
+        // and move source stars.
+        let through = [from, to]
+            .into_iter()
+            .filter_map(|chat| match self.archive.removal_point(chat) {
+                Ok(through) => through,
+                Err(error) => {
+                    log::warn!("could not read a chat clear boundary before merging: {error}");
+                    None
+                }
+            })
+            .max();
+        let starred = match self.archive.starred_ids(from) {
+            Ok(ids) => ids,
+            Err(error) => {
+                log::warn!("could not read starred messages before merging: {error}");
+                HashSet::new()
+            }
+        };
+        let retention = crate::backend::MergeRetention { through, starred };
+        let result = match pair {
+            Some((lid, pn)) => self.archive.put_lid(lid, pn),
+            None => self
+                .archive
+                .merge_alias(from.to_owned(), to.to_owned(), None),
+        };
+        let changed = match result {
             Ok(changed) => changed,
             Err(error) => {
                 log::warn!("could not remember an id mapping: {error}");
                 return;
             }
         };
-        self.lid_to_pn.insert(lid.to_owned(), pn.to_owned());
-        let chat = format!("{pn}@s.whatsapp.net");
-        let lid_chat = format!("{lid}@lid");
+        if let Some((lid, pn)) = pair {
+            self.lid_to_pn.insert(lid.to_owned(), pn.to_owned());
+            self.lid_lookups.forget(lid);
+        }
+        let lid_chat = from.to_owned();
+        let chat = to.to_owned();
+        self.migrate_lid_chat_state(from, to);
+        if changed {
+            self.move_avatar(from, to);
+            self.contacts.remove(from);
+            if let Ok(Some(contact)) = self.archive.contact(to) {
+                self.contacts.insert(chat.clone(), contact.clone());
+                self.emit(Event::Contacts(vec![contact]));
+            }
+        }
         // What is sent next still follows what is on its way.
         for line in [
             &mut self.send_turns,
@@ -4502,10 +4591,32 @@ impl Worker {
             }
             removed
         });
-        if changed || blocks_changed {
+        if !self.privacy_ready && (blocks_changed || changed) {
+            self.withheld_merges.push(WithheldMerge {
+                from: lid_chat.clone(),
+                to: chat.clone(),
+                retention: retention.clone(),
+            });
+        }
+        if blocks_changed {
             // Separate events could expose either the old or the new id
             // without its lock for one frame. Apply both snapshots together.
-            self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
+            self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone(), retention)));
+        } else if changed {
+            self.cancel_chat_export_for(from);
+            let mut snapshot = self.archive.chat(to).unwrap_or_default();
+            if let Some(row) = &mut snapshot {
+                if row.locked {
+                    self.cancel_chat_export_for(to);
+                }
+                self.polish_chat(row);
+            }
+            self.emit(Event::ChatMerged {
+                from: lid_chat.clone(),
+                to: chat.clone(),
+                snapshot: snapshot.map(Box::new),
+                retention,
+            });
         }
         if statuses_moved {
             self.emit_statuses();
@@ -4693,6 +4804,7 @@ impl Worker {
                 Err(_) => log::warn!("could not resolve privacy mapping"),
             }
         }
+        self.queue_lid(jid);
         self.canonical(jid)
     }
 
@@ -4708,6 +4820,7 @@ impl Worker {
             return;
         }
         let Some(client) = self.client.clone() else {
+            self.queue_lid(chat);
             return;
         };
         match client.get_lid_pn_entry(chat).await {
@@ -4715,6 +4828,7 @@ impl Worker {
             Ok(None) => log::debug!("privacy mapping not yet available for a message's chat"),
             Err(_) => log::warn!("could not resolve privacy mapping"),
         }
+        self.queue_lid(chat);
     }
 
     fn jid_of(id: &str) -> Option<Jid> {
@@ -5222,6 +5336,8 @@ impl Worker {
                 self.remember_identity(pn, lid, name);
                 self.drop_own_chat_calls();
                 self.set_status(LinkStatus::Connected);
+                self.lid_lookups.disconnect();
+                self.repair_lid_chats();
                 self.fetch_blocklist();
                 self.retry_message_removals();
                 self.refresh_communities();
@@ -5376,11 +5492,13 @@ impl Worker {
             }
             E::Messages(batch) => {
                 for inbound in batch.messages.iter() {
+                    self.learn_source(&inbound.info.source);
                     self.resolve_lid_chat(&inbound.info.source.chat).await;
                     self.ingest(&inbound.message, &inbound.info);
                 }
             }
             E::UndecryptableMessage(undecryptable) => {
+                self.learn_source(&undecryptable.info.source);
                 self.resolve_lid_chat(&undecryptable.info.source.chat).await;
                 self.ingest_undecryptable(
                     &undecryptable.info,
@@ -5878,6 +5996,7 @@ impl Worker {
             .archive
             .set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete");
         self.lid_to_pn.clear();
+        self.lid_lookups.clear();
         self.contacts.clear();
         self.group_info_requested.clear();
         self.group_info_queue.clear();
@@ -5969,6 +6088,7 @@ impl Worker {
         self.emit(Event::LinkPreviewsDisabled(true));
         // Reads for the unlinked account must not be answered for the next.
         self.withheld_pages.clear();
+        self.withheld_merges.clear();
         self.early.clear();
         // Downloads still running belong to the account that went away.
         self.status_downloads.clear();
@@ -7728,6 +7848,13 @@ impl Worker {
                         );
                     }
                 }
+                for chat in &parsed.chats {
+                    if chat.pn_jid.is_none()
+                        && let Some(jid) = Self::jid_of(&chat.id)
+                    {
+                        self.resolve_lid_chat(&jid).await;
+                    }
+                }
                 let filed = self.apply_history(parsed, !on_demand);
                 if on_demand {
                     self.answer_older(filed, session.as_deref());
@@ -7840,10 +7967,11 @@ impl Worker {
             }
         }
         for chat in &parsed.chats {
-            if let (Some(lid), Some(pn)) = (&chat.lid_jid, &chat.pn_jid)
-                && let (Some(lid), Some(pn)) = (Self::jid_of(lid), Self::jid_of(pn))
-            {
-                self.learn_pair(&lid, &pn);
+            if let Some(jid) = Self::jid_of(&chat.id) {
+                let lid = chat.lid_jid.as_deref().and_then(Self::jid_of);
+                let pn = chat.pn_jid.as_deref().and_then(Self::jid_of);
+                self.learn_pair(lid.as_ref().unwrap_or(&jid), pn.as_ref().unwrap_or(&jid));
+                self.queue_lid(&jid);
             }
         }
         let mut filed = Vec::new();
@@ -8305,6 +8433,7 @@ impl Worker {
         // the warning that it may not be no longer holds for any chat.
         self.retract_phone_silence();
         for (chat, count, more_on_phone) in filed {
+            let chat = self.canonical_str(&chat);
             let more = count > 0 && more_on_phone != Some(false);
             if count > 0 {
                 // The phone answers for this chat again; a later silence is news.
@@ -8483,6 +8612,7 @@ impl Worker {
     /// `background` marks a prefetch request: it never moves the view and its
     /// failures stay quiet. Returns whether a request was sent.
     fn fetch_older(&mut self, chat: ChatId, explicit: bool, background: bool) -> bool {
+        let chat = self.canonical_str(&chat);
         if let Some(request) = self.pending_older.get_mut(&chat) {
             // The reader scrolled up while an automatic request was waiting.
             request.explicit |= explicit;
@@ -8508,6 +8638,7 @@ impl Worker {
         }
         // Chats without messages request history from the current time.
         let (id, from_me, timestamp) = match self.archive.oldest(&chat) {
+            Ok(None) if !explicit && crate::model::is_lid_chat(&chat) => return false,
             Ok(Some(oldest)) => (oldest.id, oldest.from_me, oldest.timestamp),
             _ => (String::new(), false, crate::util::now()),
         };
@@ -8621,6 +8752,7 @@ impl Worker {
     /// Records the id a history request went out under, so its answer can be
     /// matched to it.
     fn older_sent(&mut self, chat: ChatId, serial: u64, request: String) {
+        let chat = self.canonical_str(&chat);
         if let Some(pending) = self
             .pending_older
             .get_mut(&chat)
@@ -8639,6 +8771,7 @@ impl Worker {
     /// A history request that could not be sent. Only the request it belongs
     /// to is finished: a newer request for the same chat keeps waiting.
     fn older_failed(&mut self, chat: ChatId, serial: u64, error: String) {
+        let chat = self.canonical_str(&chat);
         if !self
             .pending_older
             .get(&chat)
@@ -8912,6 +9045,7 @@ impl Worker {
                 message,
                 requested,
             } => {
+                let chat = self.canonical_str(&chat);
                 self.poll_history
                     .fail(&chat, &message, requested, Instant::now());
                 self.emit_message(&chat, &message);
@@ -26210,6 +26344,7 @@ mod receipt_tests {
             pin_generation: HashMap::new(),
             reactions_sending: HashMap::new(),
             withheld_pages: Vec::new(),
+            withheld_merges: Vec::new(),
             dirs: crate::paths::AppDirs::under(&root).as_account(),
             events,
             commands,
@@ -26227,6 +26362,7 @@ mod receipt_tests {
             me_name: None,
             me_about: None,
             lid_to_pn: HashMap::new(),
+            lid_lookups: lid::Lookups::default(),
             contacts: HashMap::new(),
             status: LinkStatus::Connected,
             pairing_phone: None,
