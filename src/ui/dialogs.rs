@@ -55,6 +55,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ExportChat { .. } => {
                     380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
                 }
+                Dialog::SavingFiles => {
+                    460.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
+                }
                 Dialog::ConfirmBlock { .. } => 380.0,
                 Dialog::BlockedContacts => {
                     420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
@@ -120,6 +123,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     chat,
                     include_media,
                 } => super::chat_export::show(app, ui, &chat, include_media),
+                Dialog::SavingFiles => super::saving_files::show(app, ui),
                 Dialog::BlockedContacts => super::blocking::list(app, ui),
                 Dialog::ConfirmBlock { chat, blocked, .. } => {
                     super::blocking::confirmation(app, ui, &chat, blocked)
@@ -1271,7 +1275,7 @@ pub(crate) fn forwardable(chat: &crate::model::Chat) -> bool {
     chat.can_send() && !chat.locked
 }
 
-fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
+pub(super) fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
     let palette = app.palette;
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::bold(18.0), palette.text);

@@ -477,6 +477,24 @@ pub(crate) fn can_select(content: &Content) -> bool {
     )
 }
 
+/// How a run of saving files ended.
+pub(crate) fn files_saved(locale: crate::i18n::Locale, saved: usize, count: usize) -> String {
+    if saved == count {
+        crate::i18n::ngettext(
+            locale,
+            "Saved {count} file",
+            "Saved {count} files",
+            count as u32,
+        )
+        .replace("{count}", &count.to_string())
+    } else {
+        crate::a11y::fill(
+            &crate::i18n::gettext(locale, "Saved {saved} of {count} files"),
+            &[("saved", &saved.to_string()), ("count", &count.to_string())],
+        )
+    }
+}
+
 /// Adds the messages from `anchor` to `to` to a selection, in either
 /// direction, keeping the chat's order and skipping content that cannot
 /// be forwarded.
@@ -5047,6 +5065,11 @@ impl App {
             } => {
                 self.rekey_typing(&from, &to);
                 self.rekey_pending_notifications(&from, &to);
+                if let Some(saving) = &mut self.saving_files
+                    && saving.chat == from
+                {
+                    saving.chat.clone_from(&to);
+                }
                 if !self.events_hidden
                     && let Some(Dialog::ConfirmBlock { chat, .. }) = &mut self.dialog
                     && chat == &from
@@ -5711,6 +5734,7 @@ impl App {
                     }
                 }
             }
+            Event::SavingFiles(saving) => self.saving_files_changed(saving.map(|s| *s), live),
             Event::MessageUpdated(message) => {
                 let message = *message;
                 self.update_pending_notification(&message);
@@ -10435,6 +10459,30 @@ impl App {
             Action::SaveAttachments { files } => {
                 self.backend.send(Command::SaveAttachments { files });
             }
+            Action::SaveSelectedFiles { chat, messages } => {
+                self.backend
+                    .send(Command::SaveSelectedFiles { chat, messages });
+            }
+            Action::RetrySavingFiles => {
+                self.retract_saving_failure();
+                // At once, or closing the dialog now would still end the run.
+                for file in self
+                    .saving_files
+                    .iter_mut()
+                    .flat_map(|saving| &mut saving.files)
+                {
+                    if matches!(file.state, crate::model::SavingState::Failed(_)) {
+                        file.state = crate::model::SavingState::Waiting;
+                    }
+                }
+                self.backend.send(Command::RetrySavingFiles);
+            }
+            Action::StopSavingFiles => {
+                // What is being written is still counted, and said at the end.
+                self.saving_files_unseen = false;
+                self.dialog = None;
+                self.backend.send(Command::StopSavingFiles);
+            }
             Action::ShowFileInFolder {
                 chat,
                 message,
@@ -11652,6 +11700,12 @@ impl App {
                 }
                 self.backend.send(Command::SetFavorite(chat, favorite));
             }
+            Action::ShowDialog(Dialog::SavingFiles) if self.saving_files_private() => {
+                self.toast(crate::i18n::gettext(
+                    self.locale,
+                    "Files from a locked chat are still being saved. Open your locked chats to see them.",
+                ));
+            }
             Action::ShowDialog(dialog) => {
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
@@ -11714,6 +11768,19 @@ impl App {
                 self.dialog = Some(dialog);
             }
             Action::CloseDialog => {
+                // Closed while files are still being saved, they go on
+                // without it. Once only failures are left, it was their end.
+                if self.dialog == Some(Dialog::SavingFiles) {
+                    self.retract_saving_failure();
+                    self.saving_files_unseen = false;
+                    if self
+                        .saving_files
+                        .as_ref()
+                        .is_some_and(crate::model::SavingFiles::finished)
+                    {
+                        self.backend.send(Command::StopSavingFiles);
+                    }
+                }
                 if matches!(self.dialog, Some(Dialog::ExportChat { .. }))
                     && self.chat_export.is_some()
                 {
@@ -13161,6 +13228,120 @@ impl App {
                 self.actions.push(Action::OpenFolder(folder.to_owned()));
             }
         }
+    }
+
+    /// Follows the selected files on their way to their folder. The window
+    /// shows them while something has to be fetched first, and once some could
+    /// not be saved; files that were all here only leave a message.
+    fn saving_files_changed(&mut self, saving: Option<crate::model::SavingFiles>, live: bool) {
+        let before = self.saving_files.take();
+        let shown = live && self.dialog == Some(Dialog::SavingFiles);
+        let Some(saving) = saving else {
+            // Stopped. Files given up earlier were already named.
+            self.saving_files_unseen = false;
+            if shown {
+                self.dialog = None;
+            }
+            if let Some(before) = before.filter(|before| before.stopped || !before.finished()) {
+                self.toast(files_saved(self.locale, before.saved(), before.files.len()));
+            }
+            return;
+        };
+        let fetching = saving.files.iter().any(|file| file.state.fetching());
+        let new = before
+            .as_ref()
+            .is_none_or(|before| before.request != saving.request);
+        if new {
+            self.saving_files_offered = false;
+            if live
+                && self
+                    .selection
+                    .as_ref()
+                    .is_some_and(|(chat, _)| *chat == saving.chat)
+            {
+                self.selection = None;
+                self.sweep = None;
+            }
+        }
+        // The bubbles show the same downloads.
+        if let Some(conversation) = self.conversations.get_mut(&saving.chat) {
+            for file in saving.files.iter().filter(|file| file.state.fetching()) {
+                if let Some(media) = conversation
+                    .message_mut(&file.message)
+                    .and_then(|message| message.content.media_mut())
+                    && media.path.is_none()
+                {
+                    media.state = MediaState::Downloading;
+                }
+            }
+        }
+        let (saved, count, finished) = (saving.saved(), saving.files.len(), saving.finished());
+        if finished && saved == count {
+            self.saving_files_unseen = false;
+            if shown {
+                self.dialog = None;
+            }
+            self.toast(files_saved(self.locale, saved, count));
+            return;
+        }
+        if saving.stopped {
+            // How far it got is said once its last copy is written.
+            self.saving_files = Some(saving);
+            return;
+        }
+        if finished || (fetching && !self.saving_files_offered) {
+            self.saving_files_unseen = true;
+            self.saving_files_offered = true;
+        }
+        self.saving_files = Some(saving);
+        if live {
+            self.offer_saving_files();
+        }
+        // Said at once where the dialog has to wait.
+        if finished && !(live && self.dialog == Some(Dialog::SavingFiles)) {
+            self.toast_error(files_saved(self.locale, saved, count));
+        }
+    }
+
+    /// Opens the dialog of the files being saved while it has news and nothing
+    /// is in its way. Only the reader closing it makes that old news, so it
+    /// comes back after a switch to another account. A locked chat's files wait
+    /// for its folder: not even their names may show outside it.
+    fn offer_saving_files(&mut self) {
+        let private = self.saving_files_private();
+        if private && self.dialog == Some(Dialog::SavingFiles) {
+            self.dialog = None;
+            self.saving_files_unseen = true;
+        }
+        if self.saving_files_unseen
+            && self.saving_files.is_some()
+            && self.dialog.is_none()
+            && !private
+            && !self.app_lock.is_locked()
+        {
+            self.dialog = Some(Dialog::SavingFiles);
+        }
+    }
+
+    /// Takes back the toast that some files could not be saved, once the
+    /// reader has seen which.
+    fn retract_saving_failure(&mut self) {
+        if let Some(saving) = &self.saving_files {
+            let said = files_saved(self.locale, saving.saved(), saving.files.len());
+            self.toasts
+                .retain(|toast| toast.kind != ToastKind::Error || toast.message != said);
+        }
+    }
+
+    /// Whether the files being saved come from a locked chat whose folder is
+    /// closed, so that not even their names may show.
+    pub(crate) fn saving_files_private(&self) -> bool {
+        !self.locked_folder_open()
+            && self
+                .saving_files
+                .as_ref()
+                // One that just moved to its phone number is not known yet.
+                .is_some_and(|saving| self.chat(&saving.chat).is_none_or(|chat| chat.locked))
     }
 
     pub fn toast_error(&mut self, message: impl Into<String>) {
@@ -14611,6 +14792,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         self.settle_pending_reply();
+        self.offer_saving_files();
         self.copy_rows
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -19450,6 +19632,127 @@ mod tests {
         );
         assert_eq!(app.account().id.as_str(), "1");
         assert!(app.actions.is_empty());
+    }
+
+    /// The window shows files that have to be fetched first and those that
+    /// failed; files that were all here only leave a message.
+    #[test]
+    fn saving_files_opens_its_dialog_only_when_there_is_something_to_say() {
+        use crate::model::{SavingFile, SavingFiles, SavingState as State};
+        let chat = "15550007777@s.whatsapp.net";
+        let run = |request, states: &[State]| {
+            Event::SavingFiles(Some(Box::new(SavingFiles {
+                request,
+                chat: chat.into(),
+                stopped: false,
+                files: states
+                    .iter()
+                    .enumerate()
+                    .map(|(index, state)| SavingFile {
+                        message: format!("m{index}"),
+                        name: format!("{index}.pdf"),
+                        state: state.clone(),
+                    })
+                    .collect(),
+            })))
+        };
+        let failed = || State::Failed("no answer".into());
+        let stopped = |event| match event {
+            Event::SavingFiles(Some(mut saving)) => {
+                saving.stopped = true;
+                Event::SavingFiles(Some(saving))
+            }
+            other => other,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+
+        app.chats.push(Chat::new(chat.into(), "Ada".into()));
+
+        // All here: the selection ends once the folder is picked, no dialog.
+        app.selection = Some((chat.into(), vec!["m0".into()]));
+        app.apply_backend_event(run(1, &[State::Copying, State::Copying]), true);
+        assert!(app.selection.is_none() && app.dialog.is_none());
+        app.apply_backend_event(run(1, &[State::Saved, State::Saved]), true);
+        assert!(app.dialog.is_none() && app.saving_files.is_none());
+        assert_eq!(app.toasts.last().unwrap().message, "Saved 2 files");
+
+        // Something to fetch: the dialog shows it, and goes when it is done.
+        app.apply_backend_event(run(2, &[State::Saved, State::Downloading]), true);
+        assert_eq!(app.dialog, Some(Dialog::SavingFiles));
+        app.apply_backend_event(run(2, &[State::Saved, State::Saved]), true);
+        assert!(app.dialog.is_none());
+
+        // Closed, the files go on without it. It comes back for a failure.
+        app.apply_backend_event(run(3, &[State::Saved, State::AskingPhone]), true);
+        app.apply(Action::CloseDialog, &ctx);
+        assert!(app.dialog.is_none() && app.saving_files.is_some());
+        app.apply_backend_event(run(3, &[State::Saved, State::Downloading]), true);
+        assert!(app.dialog.is_none(), "once closed it stays closed");
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::StopSavingFiles))
+        );
+        app.apply_backend_event(run(3, &[State::Saved, failed()]), true);
+        assert_eq!(app.dialog, Some(Dialog::SavingFiles));
+        // Closing that ends the run.
+        app.apply(Action::CloseDialog, &ctx);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::StopSavingFiles))
+        );
+        app.apply_backend_event(Event::SavingFiles(None), true);
+        assert!(app.saving_files.is_none());
+
+        // The files that are here come first; the dialog opens once one of the
+        // later ones has to be fetched.
+        app.apply_backend_event(run(5, &[State::Copying, State::Waiting]), true);
+        assert!(app.dialog.is_none());
+        app.apply_backend_event(run(5, &[State::Saved, State::Downloading]), true);
+        assert_eq!(app.dialog, Some(Dialog::SavingFiles));
+        // Trying again counts at once, so that closing the dialog right after
+        // lets the files go on.
+        app.apply_backend_event(run(5, &[State::Saved, failed()]), true);
+        std::iter::from_fn(|| commands.try_recv().ok()).for_each(drop);
+        app.apply(Action::RetrySavingFiles, &ctx);
+        app.apply(Action::CloseDialog, &ctx);
+        assert!(
+            !std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, Command::StopSavingFiles))
+        );
+        app.apply_backend_event(Event::SavingFiles(None), true);
+
+        // Stopped, it says how far it got once its last copy is written, also
+        // when the rest had failed before.
+        app.apply_backend_event(run(7, &[State::Copying, failed()]), true);
+        app.apply(Action::StopSavingFiles, &ctx);
+        app.toasts.clear();
+        app.apply_backend_event(stopped(run(7, &[State::Saved, failed()])), true);
+        assert!(app.dialog.is_none() && app.toasts.is_empty());
+        app.apply_backend_event(Event::SavingFiles(None), true);
+        assert_eq!(app.toasts.last().unwrap().message, "Saved 1 of 2 files");
+        assert!(app.saving_files.is_none());
+
+        // A dialog in use is not taken away: the failure is said at once, and
+        // the files are named when it closes.
+        app.dialog = Some(Dialog::About);
+        app.apply_backend_event(run(6, &[State::Saved, failed()]), true);
+        assert_eq!(app.dialog, Some(Dialog::About));
+        assert_eq!(error_toasts(&app), ["Saved 1 of 2 files"]);
+        app.apply(Action::CloseDialog, &ctx);
+        app.offer_saving_files();
+        assert_eq!(app.dialog, Some(Dialog::SavingFiles));
+        // Another account came on screen, whose switch closes every dialog.
+        app.dialog = None;
+        app.offer_saving_files();
+        assert_eq!(app.dialog, Some(Dialog::SavingFiles));
+        app.apply(Action::CloseDialog, &ctx);
+        app.offer_saving_files();
+        assert!(app.dialog.is_none(), "the reader has seen it");
+        assert!(error_toasts(&app).is_empty());
     }
 
     #[test]

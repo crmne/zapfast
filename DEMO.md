@@ -181,3 +181,6 @@ python3 scripts/render-demo.py raw.mp4 tour.json whats-new.mp4 --scale 1.5
 
 `--demo-page export-chat` shows the synthetic export dialog;
 `--demo-page export-chat-progress` shows its saved-message and attachment counts.
+`--demo-page save-files` selects several documents;
+`--demo-page saving-files` shows them on their way to a folder, and
+`--demo-page saving-files-failed` the ones that could not be saved.

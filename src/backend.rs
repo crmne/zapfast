@@ -23,6 +23,7 @@ pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
+pub use worker::Copied;
 pub(crate) use worker::whatsapp_video_mime;
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
 
@@ -973,6 +974,38 @@ pub enum Command {
     SaveAttachments {
         files: Vec<(std::path::PathBuf, String)>,
     },
+    /// Asks for a folder, then saves the files of these messages into it,
+    /// in the chat's order, downloading what is not here.
+    SaveSelectedFiles {
+        chat: ChatId,
+        messages: Vec<String>,
+    },
+    /// Internal: the folder picked for them, with a free name for each file.
+    /// `None` when the picker was cancelled.
+    SaveFolderPicked {
+        request: u64,
+        picked: Option<(PathBuf, Vec<String>)>,
+    },
+    /// Internal: what the download of a file being saved is doing now.
+    SavingStage {
+        request: u64,
+        index: usize,
+        state: crate::model::SavingState,
+    },
+    /// Internal: a file was copied into the folder, or was not.
+    SavingCopied {
+        request: u64,
+        index: usize,
+        result: Copied,
+    },
+    /// Internal: a stopped run waited long enough for its last copies.
+    SavingStopped {
+        request: u64,
+    },
+    /// Tries the files that could not be saved once more.
+    RetrySavingFiles,
+    /// Ends saving the selected files, finished or not.
+    StopSavingFiles,
     /// Reads and decodes an image file off the UI thread for clipboard writing.
     PrepareClipboardImage(PathBuf),
     /// Deletes an imported pack directory.
@@ -1654,6 +1687,8 @@ pub enum Event {
         request: u64,
         result: Result<Option<(PathBuf, crate::archive::chat_export::Counts)>, String>,
     },
+    /// How far saving the selected files has got; `None` once it was stopped.
+    SavingFiles(Option<Box<crate::model::SavingFiles>>),
     /// The account's media cache as measured, `None` when it could not be
     /// read. `cleared` says the cache was just emptied, so files the
     /// interface still points into it are gone.

@@ -35,6 +35,7 @@ src/backend/worker/group_invites.rs
 src/backend/worker/interactive/replies.rs
 src/backend/worker/new_group.rs
 src/backend/worker/polls.rs
+src/backend/worker/save_files.rs
 src/backend/worker/statuses.rs
 src/backend/worker/stickers.rs
 src/opener.rs
@@ -42,6 +43,7 @@ src/ui/accounts.rs
 src/ui/info.rs
 src/ui/login.rs
 src/ui/rail.rs
+src/ui/saving_files.rs
 src/ui/mod.rs
 src/ui/new_group.rs
 src/group_admin.rs
