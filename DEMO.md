@@ -77,6 +77,13 @@ without a camera. `typing`, `mention`, and
 everyone suggestion at the top of the composer list.
 Use `--demo-page blocked` to preview a blocked conversation, `blocked-contacts`
 for the privacy list, or `block-confirm` for its confirmation.
+Use `--demo-page translation` for two sample translations with links to
+show each original message.
+Use `translation-draft` for the one-click Portuguese reply button in the composer.
+The `translation-picker`, `translation-search` and `translation-conflict`
+pages show the language dialog, filtered dropdown and same-language warning.
+Use `translation-no-pairs` for TranslateLocally before the first download
+and `translation-paused` for a saved chat after removing the translator.
 Use `--demo-page chat-menu` to preview the compact chat context menu,
 `--demo-page archive-failed` to simulate a failed archive request while
 keeping the chat open and showing the retry error,

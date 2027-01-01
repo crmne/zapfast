@@ -2669,6 +2669,7 @@ impl Worker {
                     | Event::Drafts(_)
                     | Event::ChatHits { .. }
                     | Event::ChatUpdated(_)
+                    | Event::TranslationCache { .. }
                     | Event::Messages { .. }
                     | Event::MessageUpdated(_)
                     | Event::Incoming { .. }
@@ -9395,6 +9396,43 @@ impl Worker {
                     log::warn!("could not store the chat's voice speed: {error}");
                 }
                 self.emit_chat(&chat);
+            }
+            Command::SetChatTranslation { chat, choice } => {
+                let chat = self.canonical_str(&chat);
+                if self
+                    .archive
+                    .set_chat_translation(&chat, choice.as_ref())
+                    .is_err()
+                {
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Couldn’t save auto-translate for this chat.",
+                        )
+                        .into_owned(),
+                    ));
+                }
+                self.emit_chat(&chat);
+            }
+            Command::LoadTranslations {
+                chat,
+                request,
+                keys,
+            } => {
+                let hits = self
+                    .archive
+                    .cached_translations(&chat, &keys)
+                    .unwrap_or_default();
+                self.emit(Event::TranslationCache {
+                    chat,
+                    request,
+                    hits,
+                });
+            }
+            Command::CacheTranslations { chat, rows } => {
+                if self.archive.cache_translations(&chat, &rows).is_err() {
+                    log::warn!("could not cache translations");
+                }
             }
             Command::PickChatSound(chat) => {
                 let root = crate::sounds::chat_root(&self.dirs.state);

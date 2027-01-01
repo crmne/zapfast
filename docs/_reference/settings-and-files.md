@@ -16,7 +16,7 @@ On Linux:
 | Account list | `~/.config/zapfast/accounts.json` | Which numbers are linked here and which one is showing |
 | Session keys | `~/.local/state/zapfast/accounts/<id>/session.db` | Deleting it unlinks that number |
 | Message archive | `~/.local/state/zapfast/accounts/<id>/archive.db` | Encrypted; the only copy of history WhatsApp will not send again |
-| Per-number settings | `~/.local/state/zapfast/accounts/<id>/settings.json` | Notifications, receipts, typing, automatic downloads, background history, the last open chat, the chat-list chip or label, the theme, and the wallpaper |
+| Per-number settings | `~/.local/state/zapfast/accounts/<id>/settings.json` | Notifications, receipts, typing, automatic downloads, background history, the last open chat, the last translation destination, the chat-list chip or label, the theme, and the wallpaper |
 | Stickers and packs | `~/.local/state/zapfast/accounts/<id>/stickers/` | Plain WebP files; each pack is a folder |
 | Wallpaper image | `~/.local/state/zapfast/accounts/<id>/wallpaper.jpg` | Copy of the chosen picture (or `.png`, `.webp`, `.gif`) |
 | Notification sounds | `~/.local/state/zapfast/sounds/` | Copies of the chosen message and mention sounds |
@@ -42,6 +42,11 @@ file location. Launching from outside the package can show a separate profile.
 To use the original profile, set the three variables above to its existing
 folders. Do not move the archive or reset the link. Removing the launcher can
 also remove its private files.
+
+The encrypted archive also holds each chat's auto-translate choice and up
+to 8,192 recent translation results per account. Older results can be
+translated again when you scroll back. Turning off auto-translate in a
+chat clears its saved choice and cached results.
 
 Back up the archive if you need its history. WhatsApp sends only recent
 history to a new device, although ZapFast can request some older messages from
@@ -177,7 +182,8 @@ name or description, in the interface language or in English.
   Indonesian, Javanese, Sundanese, Dutch, Polish, Czech, Arabic, and Hebrew are
   available; otherwise English. Auto picks Brazilian Portuguese for a Brazilian
   system and European Portuguese for any other Portuguese one.
-  Message contents, names, and logs are never translated. In Arabic and
+  This setting leaves messages, names and logs unchanged. You can
+  [translate messages](/using-zapfast/#translating-messages) in a chat. In Arabic and
   Hebrew the interface is mirrored to read from the right: the chat list sits
   on the right, rows start with their picture on the right, and back arrows
   point right. Your messages sit on the left. The desktop's own window buttons

@@ -1030,6 +1030,10 @@ pub struct AccountSettings {
     #[serde(alias = "auto_download_images")]
     pub auto_download: bool,
     pub last_chat: Option<String>,
+    /// Last confirmed reading language, like the last chat. Never store
+    /// translations, detected languages, or a chat-to-language mapping.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_translation_language: Option<String>,
     pub notifications: bool,
     /// Which chats notify once, then stay quiet for ten minutes.
     pub limit_notifications: NotificationLimit,
@@ -1116,6 +1120,7 @@ impl Default for AccountSettings {
             send_typing: true,
             auto_download: true,
             last_chat: None,
+            last_translation_language: None,
             notifications: true,
             limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: true,
@@ -1137,6 +1142,7 @@ impl AccountSettings {
             send_typing: settings.send_typing,
             auto_download: settings.auto_download,
             last_chat: settings.last_chat.clone(),
+            last_translation_language: None,
             notifications: settings.notifications,
             limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: settings.save_contacts_to_phone,

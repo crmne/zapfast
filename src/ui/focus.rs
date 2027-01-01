@@ -8,6 +8,7 @@ use egui::{Context, FocusDirection, Id, Response};
 pub enum Stop {
     Composer,
     ViewOnce,
+    TranslateDraft,
     Send,
     Attach,
     Emoji,

@@ -12,6 +12,7 @@ src/ui/updates.rs
 src/ui/call.rs
 src/ui/calls.rs
 src/app/calls.rs
+src/app/draft_translation.rs
 src/ui/widgets.rs
 src/ui/message_info.rs
 src/app.rs

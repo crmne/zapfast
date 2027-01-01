@@ -63,6 +63,7 @@ pub mod theme;
 pub mod timestretch;
 pub mod tls;
 pub mod transcript;
+mod translation;
 pub mod transport;
 pub mod ui;
 pub mod updates;
