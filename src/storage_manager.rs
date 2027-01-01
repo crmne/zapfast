@@ -1132,6 +1132,54 @@ mod storage_manager_tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn storage_preview_keeps_window_shortcuts() {
+        use crate::model::{Action, Page};
+        use egui::{Key, Modifiers};
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        );
+        app.page = Page::Settings;
+        app.settings.app_lock_hash = Some(crate::app_lock::verifier("fixture"));
+        app.manager = Some(Box::new(Manager {
+            preview: Some(0),
+            ..Default::default()
+        }));
+        let ctx = egui::Context::default();
+        let cmd = Modifiers::COMMAND;
+        for (key, modifiers, expected) in [
+            (Key::L, cmd | Modifiers::SHIFT, Action::LockApp),
+            (Key::W, cmd, Action::CloseWindow),
+            (Key::Plus, cmd, Action::ZoomBy(0.1)),
+            (Key::Equals, cmd, Action::ZoomBy(0.1)),
+            (Key::Minus, cmd, Action::ZoomBy(-0.1)),
+            (Key::Num0, cmd, Action::ResetZoom),
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| crate::ui::keys::handle(&mut app, ui.ctx()),
+            );
+            output.textures_delta.clear();
+            assert_eq!(app.actions, [expected]);
+            app.actions.clear();
+        }
+    }
+
+    #[test]
     fn escape_closes_only_the_storage_preview() {
         use crate::model::{Chat, Page};
         let root = tempfile::tempdir().unwrap();
