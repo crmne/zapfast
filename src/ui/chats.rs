@@ -1144,7 +1144,8 @@ fn starred_row_ltr(
     // named, the way the chat list previews one. Color emoji and wrapping go
     // through the same line helper as chat text.
     let summary = message.content.full_summary_in(app.locale);
-    let words = crate::markup::plain(&app.resolve_mention_tokens(&summary), &[]);
+    let words =
+        crate::markup::plain_by(&app.resolve_mention_tokens(&summary), message.author(), &[]);
     let body = widgets::line(
         ui,
         &words,
@@ -2233,15 +2234,17 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             // The row runs the message's lines together, as WhatsApp and
             // Telegram do, so a short first line reads on to an ellipsis
             // instead of looking like the whole message.
-            let text = crate::markup::plain(
+            let text = crate::markup::plain_by(
                 &app.resolve_mention_tokens(&last.preview_text_in(app.locale)),
+                last.author(),
                 &[],
             );
-            let accessible =
-                crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[])
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
+            let full = crate::markup::plain_by(
+                &app.resolve_mention_tokens(&last.full_in(app.locale)),
+                last.author(),
+                &[],
+            );
+            let accessible = full.split_whitespace().collect::<Vec<_>>().join(" ");
             let words = widgets::line(
                 ui,
                 &preview_words(locale, &text),
@@ -2265,7 +2268,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     pos2(left, line_y - 4.0),
                     pos2(badge_right, line_y + words.size().y.max(16.0) + 4.0),
                 );
-                full_preview = Some((area, prefix, last.full_in(app.locale).into_owned()));
+                full_preview = Some((area, prefix, full));
             }
             words
         } else {
@@ -2558,11 +2561,9 @@ fn full_preview_tooltip(
     egui::Tooltip::for_enabled(&hover)
         .width(FULL_PREVIEW_WIDTH)
         .show(|ui| {
+            // Cut as it reads: a cut through a link's address would show it raw.
             let full: String = full.chars().take(FULL_PREVIEW_CHARS).collect();
-            let text = format!(
-                "{prefix}{}",
-                crate::markup::plain(&app.resolve_mention_tokens(&full), &[])
-            );
+            let text = format!("{prefix}{full}");
             let color = ui.visuals().text_color();
             let line = widgets::line(
                 ui,

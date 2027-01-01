@@ -432,7 +432,9 @@ protocol. These notes are for coding agents and new contributors.
   and in the `fastframe_icons::icons!` table; an icon fastframe-icons already
   ships is named there as `lucide "name"` instead of copied.
 - `src/markup.rs` turns WhatsApp's text markup, links, and mentions into an
-  egui `LayoutJob`; `src/emoji.rs` hands emoji to fastframe-emoji, which
+  egui `LayoutJob`, and an AI bot's `[label](address)` links too: text shown
+  from a message goes through `layout_by`/`plain_by` with its `author()`, since
+  WhatsApp leaves a person's as typed; `src/emoji.rs` hands emoji to fastframe-emoji, which
   swaps every emoji for a placeholder glyph at layout time and paints the
   platform's picture over it afterwards (Apple Color Emoji, Segoe UI Emoji
   through DirectWrite, or the desktop's bitmap emoji font, with the bundled

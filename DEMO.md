@@ -108,7 +108,8 @@ with `app-lock` (the password is `demo-password`), `app-lock-wrong`,
 chat's New group with two people picked and a search, `new-group-name` the
 group being named, and `new-group-creating` it on its way; `group-info`,
 `group-info-rename`, `group-info-saving`, and `group-info-locked` a group's
-editable info; `meta-ai` a Meta AI reply with code and a table.
+editable info; `meta-ai` a Meta AI reply with code and a table;
+`bot-links` an AI agent's replies with named links.
 The editable group includes a multiline description; the locked group has none.
 `archived-unread-120` archives that many unread chats, for the rail's count.
 For deterministic theme screenshots, `--demo-page settings,omarchy` and
