@@ -5231,15 +5231,20 @@ impl Worker {
                 }
             }
             E::CallEndedElsewhere(call) => {
-                self.call_resolved(
-                    &call.call_id,
-                    Some(match call.outcome {
-                        whatsapp_rust::types::call::ElsewhereOutcome::Rejected => {
-                            crate::calls::CallOutcome::DeclinedElsewhere
-                        }
-                        _ => crate::calls::CallOutcome::AnsweredElsewhere,
-                    }),
-                );
+                let outcome = match call.outcome {
+                    whatsapp_rust::types::call::ElsewhereOutcome::Rejected => {
+                        crate::calls::CallOutcome::DeclinedElsewhere
+                    }
+                    _ => crate::calls::CallOutcome::AnsweredElsewhere,
+                };
+                if !self.call_resolved(&call.call_id, Some(outcome)) {
+                    self.elsewhere_call_entry(
+                        &call.from,
+                        &call.call_id,
+                        call.timestamp.as_secs(),
+                        outcome,
+                    );
+                }
             }
             E::PairingQrCode(qr) => {
                 // The prefix lets the phone camera open WhatsApp at Linked devices.

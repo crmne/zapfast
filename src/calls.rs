@@ -445,6 +445,20 @@ pub fn is_offer(action: &CallAction) -> bool {
     matches!(action, CallAction::Offer { .. })
 }
 
+/// How another of the account's devices dealt with the call this stanza ends; `None` for any
+/// other stanza, and for an end that says nothing about them.
+pub fn ended_elsewhere(action: &CallAction) -> Option<CallOutcome> {
+    let CallAction::Terminate { reason, .. } = action else {
+        return None;
+    };
+    let outcome = termination_outcome(reason.as_deref(), false);
+    matches!(
+        outcome,
+        CallOutcome::AnsweredElsewhere | CallOutcome::DeclinedElsewhere
+    )
+    .then_some(outcome)
+}
+
 // ---------------------------------------------------------------------------
 // Device discovery
 // ---------------------------------------------------------------------------
