@@ -3781,6 +3781,7 @@ impl Dialog {
             | Self::ConfirmStartOver
             | Self::StickerPack
             | Self::StickerMaker
+            | Self::ConfirmDeleteStatus(_)
             | Self::ConfirmJoinCallLink { .. } => None,
         }
     }
