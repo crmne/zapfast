@@ -168,41 +168,59 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette, rtl: bool) {
 /// The labels a chat wears, as a submenu of the chat's context menu.
 pub fn chat_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
     let locale = app.locale;
-    let manage = gettext(locale, "Manage labels…");
     super::menu::submenu(ui, Icon::Tag, &gettext(locale, "Labels"), |ui| {
-        let labels: Vec<(String, String, bool)> = app
-            .labels
-            .iter()
-            .map(|label| {
-                (
-                    label.id.clone(),
-                    label.name.clone(),
-                    app.chat_wears(chat, &label.id),
-                )
-            })
-            .collect();
-        for (id, name, worn) in labels {
-            let icon = if worn { Some(Icon::Check) } else { None };
-            if super::menu::item(ui, icon, &name) {
-                let mut next: Vec<String> = chat.labels.clone();
-                if worn {
-                    next.retain(|label| label != &id);
-                } else {
-                    next.push(id);
-                }
-                app.actions.push(Action::SetChatLabels {
-                    chat: chat.id.clone(),
-                    labels: next,
-                });
-            }
-        }
-        if !app.labels.is_empty() {
-            ui.separator();
-        }
-        if super::menu::item(ui, Some(Icon::Pencil), &manage) {
-            app.actions.push(Action::ShowDialog(Dialog::Labels));
-        }
+        chat_items(app, ui, chat, false);
     });
+}
+
+/// Both the chat row and the keyboard shortcut use the same checks and actions.
+pub(super) fn chat_items(
+    app: &mut App,
+    ui: &mut fastframe_ui::MenuUi<'_>,
+    chat: &Chat,
+    keyboard: bool,
+) {
+    let manage = gettext(app.locale, "Manage labels…");
+    let selected = app
+        .pending_labels
+        .get(&chat.id)
+        .map_or(&chat.labels, |(_, labels)| labels);
+    let space = keyboard
+        && ui
+            .ui()
+            .ctx()
+            .input(|input| input.key_pressed(egui::Key::Space));
+    let mut assignment = None;
+    for label in &app.labels {
+        let worn = selected.contains(&label.id);
+        let mut row = fastframe_ui::MenuItem::new(label.name.as_str());
+        if space {
+            row = row.keep_open();
+        }
+        if super::menu::add_item(ui, worn.then_some(Icon::Check), row).clicked() {
+            let mut next = selected.clone();
+            if worn {
+                next.retain(|id| id != &label.id);
+            } else {
+                next.push(label.id.clone());
+            }
+            assignment = Some(next);
+        }
+    }
+    if let Some(labels) = assignment {
+        let account = app.account().id.clone();
+        app.actions.push(Action::SetChatLabels {
+            account,
+            chat: chat.id.clone(),
+            labels,
+        });
+    }
+    if !app.labels.is_empty() {
+        ui.separator();
+    }
+    if super::menu::item(ui, Some(Icon::Pencil), &manage) {
+        app.actions.push(Action::ShowDialog(Dialog::Labels));
+    }
 }
 
 /// The manager: create, rename, recolour and delete labels.

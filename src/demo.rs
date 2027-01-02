@@ -5231,6 +5231,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "archived" => app.show_archived = true,
             "labels" | "label-chips" => labels_sample(app),
+            "label-menu" => {
+                labels_sample(app);
+                app.open_label_menu = app.open_chat.clone();
+            }
             "label-filter" => {
                 labels_sample(app);
                 app.label_filter = Some("label-work".into());
@@ -14584,6 +14588,201 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    #[test]
+    fn label_shortcut_toggles_the_open_chats_labels_without_sending_the_draft() {
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        labels_sample(&mut app);
+        let chat = app.open_chat.clone().unwrap();
+        app.composer = "unfinished".into();
+        render(&mut app, &ctx);
+        app.backend.record_demo_commands();
+        let shortcut = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (down, expected) in [
+            (false, vec!["label-follow-up"]),
+            (true, vec!["label-work", "label-follow-up", "label-family"]),
+        ] {
+            press_key(&mut app, &ctx, Key::T, shortcut);
+            release_key(&mut app, &ctx, Key::T);
+            assert!(egui::Popup::is_any_open(&ctx));
+            if down {
+                press_key(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+            }
+            press_key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+            release_key(&mut app, &ctx, Key::Enter);
+            assert!(!egui::Popup::is_any_open(&ctx));
+            assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
+                crate::backend::Command::SetChatLabels { chat: target, labels } if target == &chat && labels == &expected
+            )));
+            app.apply_backend_event(
+                crate::backend::Event::ChatLabelsSettled(chat.clone(), None),
+                true,
+            );
+            assert_eq!(app.composer, "unfinished");
+        }
+    }
+
+    #[test]
+    fn label_shortcut_retries_failed_writes_without_losing_newer_toggles() {
+        use crate::backend::{Command, Event};
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        labels_sample(&mut app);
+        let chat = app.open_chat.clone().unwrap();
+        let stored = app.chat(&chat).unwrap().clone();
+        render(&mut app, &ctx);
+        app.backend.record_demo_commands();
+        press_key(
+            &mut app,
+            &ctx,
+            Key::T,
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        );
+        release_key(&mut app, &ctx, Key::T);
+        for expected in [
+            vec!["label-follow-up"],
+            vec!["label-follow-up", "label-family"],
+        ] {
+            if expected.len() == 2 {
+                press_key(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+                release_key(&mut app, &ctx, Key::ArrowDown);
+            }
+            press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+            release_key(&mut app, &ctx, Key::Space);
+            assert!(
+                app.backend
+                    .take_demo_commands()
+                    .iter()
+                    .any(|cmd| matches!(cmd,
+                        Command::SetChatLabels { labels, .. } if labels == &expected
+                    ))
+            );
+        }
+        // Both saves fail. The first reload must not clear the second request.
+        for remaining in [1, 0] {
+            app.apply_backend_event(Event::ChatUpdated(Box::new(stored.clone())), true);
+            app.apply_backend_event(Event::ChatLabelsSettled(chat.clone(), None), true);
+            assert_eq!(app.pending_labels.get(&chat).map_or(0, |p| p.0), remaining);
+            if remaining == 1 {
+                assert_eq!(
+                    app.pending_labels[&chat].1,
+                    ["label-follow-up", "label-family"]
+                );
+            }
+        }
+        assert!(egui::Popup::is_any_open(&ctx));
+        press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+        assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
+            Command::SetChatLabels { labels, .. } if labels == &["label-work", "label-follow-up", "label-family"]
+        )));
+    }
+
+    #[test]
+    fn label_shortcut_keeps_a_committed_toggle_when_reload_fails() {
+        use crate::backend::{Command, Event};
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        labels_sample(&mut app);
+        let chat = app.open_chat.clone().unwrap();
+        render(&mut app, &ctx);
+        app.backend.record_demo_commands();
+        press_key(
+            &mut app,
+            &ctx,
+            Key::T,
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        );
+        release_key(&mut app, &ctx, Key::T);
+        press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+        release_key(&mut app, &ctx, Key::Space);
+        app.apply_backend_event(
+            Event::ChatLabelsSettled(chat.clone(), Some(vec!["label-follow-up".into()])),
+            true,
+        );
+        assert!(!app.pending_labels.contains_key(&chat));
+        press_key(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+        press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+        assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
+            Command::SetChatLabels { labels, .. } if labels == &["label-follow-up", "label-family"]
+        )));
+    }
+
+    #[test]
+    fn label_shortcut_space_accumulates_changes_until_escape() {
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        labels_sample(&mut app);
+        let chat = app.open_chat.clone().unwrap();
+        app.composer = "unfinished".into();
+        render(&mut app, &ctx);
+        app.backend.record_demo_commands();
+        press_key(
+            &mut app,
+            &ctx,
+            Key::T,
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        );
+        release_key(&mut app, &ctx, Key::T);
+        for expected in [
+            vec!["label-follow-up"],
+            vec!["label-follow-up", "label-family"],
+        ] {
+            press_key(&mut app, &ctx, Key::Space, Modifiers::NONE);
+            release_key(&mut app, &ctx, Key::Space);
+            assert!(egui::Popup::is_any_open(&ctx));
+            assert!(app.backend.take_demo_commands().iter().any(|cmd| matches!(cmd,
+                crate::backend::Command::SetChatLabels { chat: target, labels } if target == &chat && labels == &expected
+            )));
+            press_key(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+            release_key(&mut app, &ctx, Key::ArrowDown);
+        }
+        press_key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(
+            !app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, crate::backend::Command::SetChatLabels { .. }))
+        );
+        assert_eq!(app.composer, "unfinished");
+    }
+
+    #[test]
+    fn label_shortcut_respects_escape_and_dialogs() {
+        use egui::{Key, Modifiers};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let chat = app.open_chat.clone();
+        let shortcut = Modifiers::COMMAND | Modifiers::SHIFT;
+        press_key(&mut app, &ctx, Key::T, Modifiers::COMMAND);
+        release_key(&mut app, &ctx, Key::T);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        press_key(&mut app, &ctx, Key::T, shortcut);
+        release_key(&mut app, &ctx, Key::T);
+        assert!(egui::Popup::is_any_open(&ctx));
+        press_key(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!(app.open_chat, chat);
+        press_key(&mut app, &ctx, Key::T, shortcut);
+        release_key(&mut app, &ctx, Key::T);
+        press_key(&mut app, &ctx, Key::Enter, Modifiers::NONE);
+        release_key(&mut app, &ctx, Key::Enter);
+        assert!(matches!(app.dialog, Some(Dialog::Labels)));
+        press_key(&mut app, &ctx, Key::T, shortcut);
+        release_key(&mut app, &ctx, Key::T);
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 
     /// A starred row is dated when its message was sent, not when it was

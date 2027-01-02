@@ -1316,6 +1316,27 @@ fn find_action(app: &App) -> Action {
     }
 }
 
+/// Leave plain T and AltGr combinations to the text field.
+pub(super) fn take_label_shortcut(input: &mut egui::InputState) -> bool {
+    let mut open = false;
+    input.events.retain(|event| {
+        if let egui::Event::Key {
+            key: Key::T,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } = event
+            && modifiers.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT)
+        {
+            open = true;
+            return false;
+        }
+        true
+    });
+    open
+}
+
 /// Ctrl+E archives the open chat, or unarchives an archived one, as in
 /// WhatsApp. Archiving closes the chat, as the chat menus do.
 fn archive_action(app: &App) -> Option<Action> {
@@ -1420,6 +1441,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Dismiss the current action, close the chat, or return from search, Calls, Starred or Archived",
     ),
     ("Ctrl+N", "New chat or message yourself"),
+    ("Ctrl+Shift+T", "Labels for the open chat"),
     ("Ctrl+E", "Archive or unarchive the open chat"),
     ("Ctrl+Shift+A", "Switch to the next linked number"),
     (
@@ -1511,6 +1533,7 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
             )
         }
         "New chat or message yourself" => gettext(locale, "New chat or message yourself"),
+        "Labels for the open chat" => gettext(locale, "Labels for the open chat"),
         "Archive or unarchive the open chat" => {
             gettext(locale, "Archive or unarchive the open chat")
         }

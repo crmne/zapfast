@@ -880,6 +880,8 @@ pub struct App {
     /// Demo/test: keep the open chat's header menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_header_menu: Option<ChatId>,
+    /// Open the active chat's label menu from the keyboard this frame.
+    pub open_label_menu: Option<ChatId>,
     /// Demo/test: keep the call screen's microphone or camera menu open.
     #[cfg(any(test, feature = "demo"))]
     pub open_call_device_menu: Option<crate::calls::DeviceKind>,
@@ -2125,6 +2127,7 @@ impl App {
             open_chat_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_header_menu: None,
+            open_label_menu: None,
             #[cfg(any(test, feature = "demo"))]
             open_call_device_menu: None,
             #[cfg(any(test, feature = "demo"))]
@@ -5210,6 +5213,22 @@ impl App {
             Event::Labels(labels) => {
                 self.labels = labels;
                 self.prune_labels();
+            }
+            Event::ChatLabelsSettled(chat, fallback) => {
+                if let Some(mut labels) = fallback {
+                    labels.retain(|id| self.labels.iter().any(|label| &label.id == id));
+                    if let Some(stored) = self.chat_mut(&chat) {
+                        stored.labels = labels;
+                    }
+                }
+                // The worker processes writes in order. Only the last reload
+                // can replace the menu's pending selection.
+                if let Some((count, _)) = self.pending_labels.get_mut(&chat) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.pending_labels.remove(&chat);
+                    }
+                }
             }
             Event::Communities(communities) => {
                 self.communities = communities;
@@ -12049,8 +12068,18 @@ impl App {
                     });
                 }
             }
-            Action::SetChatLabels { chat, labels } => {
-                self.backend.send(Command::SetChatLabels { chat, labels });
+            Action::SetChatLabels {
+                account,
+                chat,
+                labels,
+            } => {
+                // An account switch can precede this menu action in the queue.
+                if self.account().id == account {
+                    let pending = self.pending_labels.entry(chat.clone()).or_default();
+                    pending.0 += 1;
+                    pending.1.clone_from(&labels);
+                    self.backend.send(Command::SetChatLabels { chat, labels });
+                }
             }
             Action::CreateLabel { name, color_hex } => {
                 let name = name.trim().to_owned();
@@ -25009,6 +25038,22 @@ mod tests {
             ChatFilter::All,
             "a label replaces what the chips were filtering"
         );
+    }
+
+    #[test]
+    fn label_shortcut_does_not_write_to_another_account() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.backend.record_demo_commands();
+        app.apply(
+            Action::SetChatLabels {
+                account: crate::model::AccountId("other-account".into()),
+                chat: "1@s.whatsapp.net".into(),
+                labels: vec!["label-1".into()],
+            },
+            &ctx,
+        );
+        assert!(app.backend.take_demo_commands().is_empty());
     }
 
     #[test]

@@ -4574,6 +4574,7 @@ pub enum Action {
     },
     /// Replaces the labels worn by one chat.
     SetChatLabels {
+        account: AccountId,
         chat: ChatId,
         labels: Vec<String>,
     },

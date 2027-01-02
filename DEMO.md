@@ -86,6 +86,7 @@ keeping the chat open and showing the retry error,
 the bubble, `motion-preview` opens the photo in the full-window viewer, and
 `motion-viewer` plays its clip there over the photo. `carousel-viewer` opens a
 carousel card's picture in the viewer, among the card's other pictures.
+`--demo-page label-menu` opens the keyboard label menu for the current chat.
 `--demo-page group-admin-message-menu` shows a member's recent message in a
 group we run with its menu open, where **Delete for everyone** is offered.
 `--demo-page private-reply-menu` shows a group message's menu with **Reply
