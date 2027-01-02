@@ -26,6 +26,19 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<f32>, String> {
 
 /// [`decode`], refusing a file that decodes to more than `limit` samples.
 fn decode_at_most(bytes: &[u8], limit: usize) -> Result<Vec<f32>, String> {
+    decode_channels(bytes, limit, false).map(|(samples, _)| samples)
+}
+
+/// Interleaved playback samples at RATE, with the original channel count.
+pub(crate) fn decode_for_playback(bytes: &[u8], limit: usize) -> Result<(Vec<f32>, u16), String> {
+    decode_channels(bytes, limit, true)
+}
+
+fn decode_channels(
+    bytes: &[u8],
+    limit: usize,
+    preserve_stereo: bool,
+) -> Result<(Vec<f32>, u16), String> {
     let bytes = without_stray_first_pages(bytes);
     let mut reader = ogg::PacketReader::new(Cursor::new(&bytes[..]));
     let mut stream: Option<Stream> = None;
@@ -50,29 +63,33 @@ fn decode_at_most(bytes: &[u8], limit: usize) -> Result<Vec<f32>, String> {
             .decoder
             .decode_float(&packet.data, &mut scratch, false)
             .map_err(|error| format!("bad Opus packet: {error}"))?;
-        let decoded = &scratch[..frames * current.channels];
-        let mono: Vec<f32> = if current.channels == 2 {
-            decoded
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|[left, right]| (left + right) * 0.5)
-                .collect()
-        } else {
-            decoded.to_vec()
-        };
-        // Remove the encoder lookahead from the decoded output.
-        let skip = current.skip.min(mono.len());
+        // Pre-skip and clip limits count frames, regardless of the number of channels.
+        let skip = current.skip.min(frames);
         current.skip -= skip;
-        if out.len() + mono.len() - skip > limit {
+        let decoded = &scratch[skip * current.channels..frames * current.channels];
+        let channels = if preserve_stereo { current.channels } else { 1 };
+        if out.len() / channels + frames - skip > limit {
             return Err("the audio is too long to play".to_owned());
         }
-        out.extend_from_slice(&mono[skip..]);
+        if channels == current.channels {
+            out.extend_from_slice(decoded);
+        } else {
+            out.extend(
+                decoded
+                    .chunks_exact(2)
+                    .map(|frame| (frame[0] + frame[1]) * 0.5),
+            );
+        }
     }
-    if stream.is_none() {
-        return Err("not an OGG stream".to_owned());
-    }
-    Ok(out)
+    let stream = stream.ok_or_else(|| "not an OGG stream".to_owned())?;
+    Ok((
+        out,
+        if preserve_stereo {
+            stream.channels as u16
+        } else {
+            1
+        },
+    ))
 }
 
 /// The OGG file without the beginning-of-stream pages that repeat one of
@@ -272,21 +289,32 @@ pub fn mono_at_rate(interleaved: &[f32], channels: u16, rate: u32) -> Vec<f32> {
         .chunks_exact(channels)
         .map(|frame| frame.iter().sum::<f32>() / channels as f32)
         .collect();
-    if rate == RATE || rate == 0 || mono.is_empty() {
-        return mono;
+    resample_at_rate(mono, 1, rate)
+}
+
+/// Resamples complete interleaved frames to RATE without mixing channels.
+pub(crate) fn resample_at_rate(mut samples: Vec<f32>, channels: usize, rate: u32) -> Vec<f32> {
+    let frames = samples.len() / channels;
+    samples.truncate(frames * channels);
+    if rate == RATE || rate == 0 || frames == 0 {
+        return samples;
     }
     let ratio = f64::from(rate) / f64::from(RATE);
-    let count = (mono.len() as f64 / ratio).floor() as usize;
-    (0..count)
-        .map(|index| {
-            let position = index as f64 * ratio;
-            let left = position.floor() as usize;
-            let t = (position - left as f64) as f32;
-            let a = mono[left.min(mono.len() - 1)];
-            let b = mono.get(left + 1).copied().unwrap_or(a);
-            a + (b - a) * t
-        })
-        .collect()
+    let count = (frames as f64 / ratio).floor() as usize;
+    let mut out = Vec::with_capacity(count * channels);
+    for index in 0..count {
+        let position = index as f64 * ratio;
+        let at = position.floor() as usize;
+        let t = (position - at as f64) as f32;
+        let left = at.min(frames - 1) * channels;
+        let right = (at + 1).min(frames - 1) * channels;
+        for channel in 0..channels {
+            let a = samples[left + channel];
+            let b = samples[right + channel];
+            out.push(a + (b - a) * t);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -318,6 +346,49 @@ mod tests {
         let end = decoded.len().min(original.len());
         let (before, after) = (rms(&original[4800..end]), rms(&decoded[4800..end]));
         assert!((before - after).abs() < 0.08, "{before} in, {after} out");
+    }
+
+    #[test]
+    fn stereo_opus_keeps_channels_and_counts_frames_after_pre_skip() {
+        use ogg::PacketWriteEndInfo::{EndPage, EndStream, NormalPacket};
+        let mut encoder =
+            opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio).unwrap();
+        encoder.set_bitrate(opus::Bitrate::Bits(96_000)).unwrap();
+        let skip = encoder.get_lookahead().unwrap() as usize;
+        let mut head = opus_head(skip as u16);
+        head[9] = 2;
+        let mut writer = ogg::PacketWriter::new(Vec::new());
+        writer.write_packet(head, 1, EndPage, 0).unwrap();
+        writer.write_packet(opus_tags(), 1, EndPage, 0).unwrap();
+        let samples = tone(0.2);
+        let mut packet = [0; 4000];
+        for (index, left) in samples.chunks_exact(FRAME).enumerate() {
+            let frame: Vec<_> = left.iter().flat_map(|sample| [*sample, 0.0]).collect();
+            let bytes = encoder.encode_float(&frame, &mut packet).unwrap();
+            let end = if (index + 1) * FRAME == samples.len() {
+                EndStream
+            } else {
+                NormalPacket
+            };
+            writer
+                .write_packet(
+                    packet[..bytes].to_vec(),
+                    1,
+                    end,
+                    ((index + 1) * FRAME) as u64,
+                )
+                .unwrap();
+        }
+        let bytes = writer.into_inner();
+        let frames = samples.len() - skip;
+        let (played, channels) = decode_for_playback(&bytes, frames).unwrap();
+        assert_eq!(channels, 2);
+        assert_eq!(played.len(), frames * 2);
+        let left: Vec<_> = played.iter().step_by(2).copied().collect();
+        let right: Vec<_> = played.iter().skip(1).step_by(2).copied().collect();
+        assert!(rms(&left) > 0.2 && rms(&right) < 0.05);
+        assert!(decode_for_playback(&bytes, frames - 1).is_err());
+        assert_eq!(decode(&bytes).unwrap().len(), frames);
     }
 
     #[test]
