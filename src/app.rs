@@ -5005,8 +5005,12 @@ impl App {
                 stats,
                 token,
                 cleared,
+                failed,
             } => {
                 if cleared {
+                    // Settings reopened meanwhile asked for a newer
+                    // measurement, but this is still the clear's answer.
+                    self.storage_clearing = false;
                     // The files are gone whichever measurement this answers:
                     // what is on screen downloads again rather than drawing
                     // as broken.
@@ -5016,19 +5020,19 @@ impl App {
                             message.content.forget_files_in(&dir);
                         }
                     }
-                    if live {
+                    if live && failed {
+                        self.toast_error(crate::i18n::gettext(
+                            self.locale,
+                            "Some cached files could not be deleted",
+                        ));
+                    } else if live {
                         let done = crate::i18n::gettext(self.locale, "Media cache cleared");
                         self.toast(done.into_owned());
                     }
                 }
-                if token == self.storage_token {
-                    if cleared {
-                        self.storage_clearing = false;
-                    }
-                    // A failed measurement leaves the last numbers in place.
-                    if stats.is_some() {
-                        self.storage_stats = stats;
-                    }
+                // A failed measurement leaves the last numbers in place.
+                if (cleared || token == self.storage_token) && stats.is_some() {
+                    self.storage_stats = stats;
                 }
             }
             Event::Blocklist { state, error } => {
@@ -27442,6 +27446,7 @@ mod tests {
                     stats: Some(stats),
                     token,
                     cleared,
+                    failed: false,
                 })
                 .unwrap();
         }
@@ -27450,6 +27455,35 @@ mod tests {
         assert!(!app.storage_clearing);
         let shown = &app.conversations[chat].messages[0];
         assert_eq!(shown.content.media().unwrap().path, None);
+    }
+
+    /// Settings reopened during a clear asks for a newer measurement: the
+    /// clear's own answer still frees the button, and says what failed.
+    #[test]
+    fn a_clear_outrun_by_a_new_measurement_still_finishes() {
+        let mut app = app();
+        app.storage_clearing = true;
+        app.storage_token = 2;
+        app.apply_backend_event(
+            Event::StorageStats {
+                stats: None,
+                token: 1,
+                cleared: true,
+                failed: true,
+            },
+            true,
+        );
+        assert!(!app.storage_clearing);
+        assert!(
+            app.toasts
+                .iter()
+                .all(|toast| toast.message != "Media cache cleared")
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message == "Some cached files could not be deleted")
+        );
     }
 
     /// Home moves to the oldest loaded message first; Home again there asks

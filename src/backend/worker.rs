@@ -3504,7 +3504,8 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let commands = self.commands.clone();
         tokio::task::spawn_blocking(move || {
-            if clear && clear_media(&dir).is_err() {
+            let failed = clear && clear_media(&dir).is_err();
+            if failed {
                 log::warn!("could not delete every cached attachment");
             }
             let stats = match measure_media(&dir) {
@@ -3518,6 +3519,7 @@ impl Worker {
                 stats,
                 token,
                 cleared: clear,
+                failed,
             });
         });
     }
@@ -9251,6 +9253,7 @@ impl Worker {
                 stats,
                 token,
                 cleared,
+                failed,
             } => {
                 if cleared {
                     // The archive forgets the files that are gone, so they
@@ -9261,6 +9264,7 @@ impl Worker {
                     stats,
                     token,
                     cleared,
+                    failed,
                 });
             }
             Command::Picked {
@@ -29229,6 +29233,7 @@ mod receipt_tests {
                 stats: Some(measure_media(&cache).expect("measured")),
                 token: 7,
                 cleared: true,
+                failed: false,
             })
             .await;
         let path = |id: &str| {
@@ -29250,7 +29255,7 @@ mod receipt_tests {
         assert!(kept.exists());
         assert!(events.try_iter().any(|event| matches!(
             event,
-            Event::StorageStats { token: 7, cleared: true, stats: Some(stats) }
+            Event::StorageStats { token: 7, cleared: true, failed: false, stats: Some(stats) }
                 if stats.files_total() == 0
         )));
     }

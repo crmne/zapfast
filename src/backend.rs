@@ -1317,6 +1317,8 @@ pub enum Command {
         stats: Option<StorageStats>,
         token: u64,
         cleared: bool,
+        /// Some files of a cache being cleared could not be deleted.
+        failed: bool,
     },
     /// Internal file-picker result.
     Picked {
@@ -1656,11 +1658,13 @@ pub enum Event {
     },
     /// The account's media cache as measured, `None` when it could not be
     /// read. `cleared` says the cache was just emptied, so files the
-    /// interface still points into it are gone.
+    /// interface still points into it are gone; `failed` that some of them
+    /// could not be deleted.
     StorageStats {
         stats: Option<StorageStats>,
         token: u64,
         cleared: bool,
+        failed: bool,
     },
     /// Files selected for the composer, to go as documents when `documents`.
     Picked {
