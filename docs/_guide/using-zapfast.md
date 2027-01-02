@@ -1303,6 +1303,14 @@ wearing it, channels included. A label is one more chip: picking it lets go of
 the other chips, it does not narrow search or the archive. Click the active
 label chip again, or **All**, to see every chat.
 
+Chats wearing one or more labels also display compact coloured label pills under
+their message preview in the chat list, with a **+N** badge when more labels
+overflow the row width or exceed your chosen limit. You can turn these card
+badges off in **Settings > Chats > Show label badges in chat list** to keep
+every chat row compact, or cap how many pills appear per row under **Settings >
+Chats > Maximum label badges per chat** (**Auto**, **1**, **2**, or **3**;
+**Auto** fits as many as the row width allows).
+
 A thin rail runs down the left of the chat list: **Chats**, **Calls**,
 **Updates** and **Communities** (`Ctrl+Shift+1` to `Ctrl+Shift+4`, Command on
 macOS) at the top; **Unread in every account** (while two or more numbers are
