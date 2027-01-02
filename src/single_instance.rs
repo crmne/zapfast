@@ -61,6 +61,8 @@ pub enum ControlCommand {
     OpenChat(crate::target::Request),
     /// Opens the invite dialog for the group a link named.
     OpenInvite(String),
+    /// Opens the chat picker to share text into a chosen chat's composer.
+    ShareText(String),
 }
 
 type Queue = Arc<Mutex<Vec<ControlCommand>>>;
@@ -253,6 +255,9 @@ fn parse(verb: &str) -> Option<ControlCommand> {
         // Held to the rule a clicked link meets, not trusted as it arrives.
         let url = format!("https://chat.whatsapp.com/{code}");
         return crate::safety::group_invite_code(&url).map(ControlCommand::OpenInvite);
+    }
+    if let Some(encoded) = verb.strip_prefix("share ") {
+        return crate::target::share_from_verb(encoded).map(ControlCommand::ShareText);
     }
     match verb {
         "show" => Some(ControlCommand::Show),
@@ -463,6 +468,14 @@ mod tests {
         );
         assert_eq!(parse("invite ../evil"), None);
         assert_eq!(parse("invite short"), None);
+        assert_eq!(
+            parse("share Hello%0Ahttps%3A%2F%2Fmaps.example%2Fplace"),
+            Some(ControlCommand::ShareText(
+                "Hello\nhttps://maps.example/place".into()
+            ))
+        );
+        assert_eq!(parse("share "), None);
+        assert_eq!(parse("share %20%0A"), None);
         // A chat this copy would not have opened is declined, not acted on.
         assert_eq!(parse("open 20123456789@lid"), None);
         assert_eq!(parse("open"), None);
@@ -548,6 +561,10 @@ mod tests {
         assert!(matches!(fall_back(INVITE, || false), Outcome::Unanswered));
         assert!(matches!(
             fall_back("open 20123456789@s.whatsapp.net", || true),
+            Outcome::Outdated
+        ));
+        assert!(matches!(
+            fall_back("share Hello", || true),
             Outcome::Outdated
         ));
     }

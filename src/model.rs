@@ -3675,6 +3675,8 @@ pub enum Dialog {
         /// Message ids, in the order they appear in the chat.
         messages: Vec<String>,
     },
+    /// Chooses a chat to place text from a share link into its composer.
+    ShareText(String),
     CreatePoll(ChatId),
     /// Picks the spot to send, from coordinates or a map link.
     SendLocation(ChatId),
@@ -4060,6 +4062,9 @@ pub enum Action {
         chat: ChatId,
         text: String,
     },
+    /// Opens the chat picker to share text from a link without a recipient
+    /// phone number. Picking a chat prefills its composer without sending.
+    ShareText(String),
     /// Opens a chat at a message search result.
     OpenMessage {
         chat: ChatId,

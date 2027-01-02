@@ -101,8 +101,8 @@ struct Cli {
     #[arg(long, value_name = "WxH")]
     demo_size: Option<String>,
 
-    /// A number, a `wa.me` link, or a `whatsapp://` URI naming the chat to
-    /// open. Brings the running copy's window forward on that chat.
+    /// A number, a `wa.me` link, a `whatsapp://` URI, or a share link naming
+    /// a chat, group invite, or text to share. Brings the running copy forward.
     #[arg(value_name = "TARGET")]
     target: Option<String>,
 
@@ -236,11 +236,20 @@ fn run() -> eframe::Result<()> {
         .target
         .as_deref()
         .and_then(zapfast::safety::group_invite_code);
+    // A share link carrying `text=` without a phone number opens a chat picker
+    // and places the text in the chosen chat's composer unsent.
+    let share = target
+        .is_none()
+        .then(|| cli.target.as_deref().and_then(zapfast::target::parse_share))
+        .flatten();
     if let Some(argument) = cli.target.as_deref()
         && target.is_none()
         && invite.is_none()
+        && share.is_none()
     {
-        eprintln!("ZapFast cannot read a phone number or group invite link from {argument}");
+        eprintln!(
+            "ZapFast cannot read a phone number, share link, or group invite link from {argument}"
+        );
         std::process::exit(2);
     }
     let waker = backend::Waker::default();
@@ -253,16 +262,17 @@ fn run() -> eframe::Result<()> {
         None
     } else {
         // A hidden start must not surface a copy that is already running.
-        let verb = match (&target, &invite) {
-            (Some(request), _) => request.verb(),
-            (None, Some(code)) => format!("invite {code}"),
-            (None, None) if cli.start_hidden => "ping".to_owned(),
-            (None, None) => "show".to_owned(),
+        let verb = match (&target, &invite, &share) {
+            (Some(request), _, _) => request.verb(),
+            (None, Some(code), _) => format!("invite {code}"),
+            (None, None, Some(text)) => zapfast::target::share_verb(text),
+            (None, None, None) if cli.start_hidden => "ping".to_owned(),
+            (None, None, None) => "show".to_owned(),
         };
         match single_instance::acquire(&discovered.runtime, &waker, &verb) {
             single_instance::Outcome::Only(guard) => Some(guard),
             single_instance::Outcome::Surfaced
-                if cli.start_hidden && target.is_none() && invite.is_none() =>
+                if cli.start_hidden && target.is_none() && invite.is_none() && share.is_none() =>
             {
                 eprintln!("ZapFast is already running");
                 return Ok(());
@@ -274,6 +284,8 @@ fn run() -> eframe::Result<()> {
                         "open the chat"
                     } else if invite.is_some() {
                         "show the group invite"
+                    } else if share.is_some() {
+                        "share the text"
                     } else {
                         "show its window"
                     }
@@ -416,6 +428,10 @@ fn run() -> eframe::Result<()> {
             "https://chat.whatsapp.com/{code}"
         )));
     }
+    if let Some(text) = &share {
+        app.actions
+            .push(zapfast::model::Action::ShareText(text.clone()));
+    }
     #[cfg(feature = "demo")]
     if demo {
         zapfast::demo::populate(&mut app);
@@ -446,7 +462,7 @@ fn run() -> eframe::Result<()> {
     // named would otherwise open behind a tray nobody is looking at.
     let start_hidden = start_hidden(
         cli.start_hidden,
-        target.is_some() || invite.is_some(),
+        target.is_some() || invite.is_some() || share.is_some(),
         demo,
         update_receipt.is_some(),
     );
@@ -1120,6 +1136,22 @@ mod target_cli_tests {
         assert_eq!(
             zapfast::target::Request::from_verb(verb.strip_prefix("open ").unwrap()),
             Some(request)
+        );
+    }
+
+    #[test]
+    fn a_share_argument_carries_its_text() {
+        let argument = "whatsapp://send/?text=Coffee%20Shop%0Ahttps%3A%2F%2Fmaps.example%2Fplace&type=custom_url&app_absent=0";
+        let cli = Cli::try_parse_from(["zapfast", argument]).unwrap();
+        let raw = cli.target.as_deref().unwrap();
+        assert_eq!(zapfast::target::parse(raw), None);
+        assert_eq!(zapfast::safety::group_invite_code(raw), None);
+        let text = zapfast::target::parse_share(raw).unwrap();
+        assert_eq!(text, "Coffee Shop\nhttps://maps.example/place");
+        let verb = zapfast::target::share_verb(&text);
+        assert_eq!(
+            zapfast::target::share_from_verb(verb.strip_prefix("share ").unwrap()).as_deref(),
+            Some(text.as_str())
         );
     }
 

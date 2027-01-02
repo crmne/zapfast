@@ -231,6 +231,8 @@ pub enum Deferred {
     Chat(crate::target::Request),
     /// The code of a group invite a link named.
     Invite(String),
+    /// Shared text from a link with no destination chat yet.
+    ShareText(String),
 }
 
 /// The lock's state while the app runs.

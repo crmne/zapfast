@@ -115,7 +115,7 @@ pub fn group_invite_code(value: &str) -> Option<String> {
         return None;
     }
     if let Ok(url) = reqwest::Url::parse(trimmed)
-        && matches!(url.scheme(), "whatsapp" | "whatsapp-send")
+        && matches!(url.scheme(), "whatsapp" | "whatsapp-send" | "wa")
     {
         let host = url.host_str().unwrap_or_default();
         if host.eq_ignore_ascii_case("chat") {
@@ -351,6 +351,8 @@ mod tests {
             format!("whatsapp://chat?code={code}"),
             format!("whatsapp-send://chat?code={code}"),
             format!("whatsapp://invite/{code}"),
+            format!("wa://chat/?code={code}"),
+            format!("wa://invite/{code}"),
         ] {
             assert_eq!(group_invite_code(&link).as_deref(), Some(code), "{link}");
         }

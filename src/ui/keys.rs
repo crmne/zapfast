@@ -112,9 +112,60 @@ fn swallow_drag_escape(ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(id, drag));
 }
 
+/// Marks Enter as held after a picker selection so key repeats from the same
+/// press cannot trigger the newly focused composer's send shortcut.
+pub(super) fn hold_enter_until_released(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("held-enter"), true));
+}
+
+/// Drops repeated Enter events from a press that already acted in a picker
+/// until Enter is released.
+fn swallow_held_enter(ctx: &egui::Context) {
+    let id = egui::Id::unique("held-enter");
+    let mut held = ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+    if !held {
+        return;
+    }
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            if !held {
+                return true;
+            }
+            match event {
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                } => false,
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: false,
+                    ..
+                }
+                | egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } => {
+                    held = false;
+                    true
+                }
+                _ => true,
+            }
+        });
+        if !input.key_down(Key::Enter) {
+            held = false;
+        }
+    });
+    ctx.data_mut(|data| data.insert_temp(id, held));
+}
+
 /// Routes keyboard commands to actions, respecting overlays and text focus.
 pub fn handle(app: &mut App, ctx: &egui::Context) {
     swallow_drag_escape(ctx);
+    swallow_held_enter(ctx);
     // A focused menu takes what is typed before any shortcut sees it.
     super::widgets::menu_letters(ctx);
     if ctx.input_mut(take_quit) {
@@ -908,7 +959,7 @@ pub(crate) fn take_plain(input: &mut egui::InputState, key: Key) -> bool {
 /// [`take_plain`] for a key that acts once however long it is held: its
 /// first press counts, and a repeat is taken without acting, so nothing
 /// else acts on it either.
-fn take_plain_once(input: &mut egui::InputState, key: Key) -> bool {
+pub(super) fn take_plain_once(input: &mut egui::InputState, key: Key) -> bool {
     let mut taken = None;
     input.events.retain(|event| {
         if taken.is_some() {
