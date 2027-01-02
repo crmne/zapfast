@@ -2135,7 +2135,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                     });
                                 });
                                 let focus_pending = ui.ctx().data(|data| data.get_temp::<bool>(focus_pending_id));
-                                if let Some(menu) = shown_menu {
+                                // A menu closed in this pass was still drawn. Holding
+                                // focus to it would disable the field in the next
+                                // pass, which takes the focus handed back below.
+                                if let Some(menu) = shown_menu
+                                    && egui::Popup::is_id_open(ui.ctx(), menu_id)
+                                {
                                     if focus_pending.is_some() {
                                         ui.memory_mut(|memory| memory.set_modal_layer(menu.response.layer_id));
                                     }
