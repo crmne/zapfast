@@ -6014,6 +6014,59 @@ mod tests {
         app
     }
 
+    #[test]
+    fn a_wheel_notch_moves_the_draft_a_little() {
+        let mut app = app();
+        let draft = "line\n".repeat(30);
+        app.composer = draft.clone();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let drawn = |app: &mut App, events: Vec<egui::Event>| {
+            let mut output = render_events(app, &ctx, events);
+            for _ in 0..30 {
+                output = render_events(app, &ctx, Vec::new());
+            }
+            let mut stack: Vec<_> = output
+                .shapes
+                .iter()
+                .map(|s| (&s.shape, s.clip_rect))
+                .collect();
+            while let Some((shape, clip)) = stack.pop() {
+                match shape {
+                    egui::Shape::Vec(shapes) => stack.extend(shapes.iter().map(|s| (s, clip))),
+                    egui::Shape::Text(text) if text.galley.text() == draft => {
+                        return (text.pos.y, clip.center());
+                    }
+                    _ => {}
+                }
+            }
+            panic!("the draft is painted");
+        };
+        let (before, over_field) = drawn(&mut app, Vec::new());
+        // One notch towards whichever end is further away.
+        let notch = |direction: f32| {
+            vec![
+                egui::Event::PointerMoved(over_field),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, direction),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ]
+        };
+        let (mut after, _) = drawn(&mut app, notch(1.0));
+        if after == before {
+            (after, _) = drawn(&mut app, notch(-1.0));
+        }
+        let moved = (after - before).abs();
+        assert!(
+            moved > 1.0 && moved < 60.0,
+            "one notch moved the draft {moved} points"
+        );
+    }
+
     /// Lays out several frames without a display to catch view panics.
     pub(super) fn render(app: &mut App, ctx: &egui::Context) {
         for _ in 0..3 {
