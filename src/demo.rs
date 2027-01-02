@@ -4996,6 +4996,67 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     }
                 }
             }
+            // With "voice": its first voice message is the paused previous
+            // clip and the second is playing in the same chat.
+            "voice-previous" => {
+                let open = app.open_chat.clone().unwrap_or_default();
+                let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
+                app.player.hold_paused_in(&open, "ada-voice");
+                app.player
+                    .toggle_in(&open, "you-voice", &path, true)
+                    .expect("the synthetic voice file starts loading");
+                app.player.stop_active();
+                app.player.hold_playing_in(&open, "you-voice");
+                app.play_clip_from(&open);
+            }
+            // With "voice": another chat plays a synthetic voice message while
+            // the bar shows the paused previous clip from the first chat.
+            "voice-previous-bar" => {
+                let open = app.open_chat.clone().unwrap_or_default();
+                let other = app
+                    .chats
+                    .iter()
+                    .map(|chat| chat.id.clone())
+                    .find(|id| *id != open)
+                    .unwrap_or_default();
+                let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
+                let mut row = app
+                    .conversations
+                    .get(&open)
+                    .and_then(|conversation| conversation.message("ada-voice"))
+                    .cloned()
+                    .expect("the synthetic voice fixture has ada-voice");
+                row.id = "other-voice".into();
+                row.chat = other.clone();
+                row.sender = other.clone();
+                row.sender_name = None;
+                row.from_me = false;
+                row.timestamp = crate::util::now() - 30;
+                row.status = Delivery::None;
+                row.delivered_at = None;
+                row.read_at = None;
+                row.quoted = None;
+                row.reactions.clear();
+                row.history_order = None;
+                row.edited = false;
+                row.mentions.clear();
+                row.forwarded = false;
+                row.thumbnail = None;
+                app.conversations
+                    .entry(other.clone())
+                    .or_default()
+                    .messages
+                    .push(row);
+                app.player.hold_paused_in(&open, "ada-voice");
+                app.player
+                    .toggle_in(&other, "other-voice", &path, true)
+                    .expect("the synthetic voice file starts loading");
+                app.player.stop_active();
+                app.player.hold_playing_in(&other, "other-voice");
+                app.play_clip_from(&other);
+                app.open_chat = Some(other);
+                app.scroll_to_bottom = true;
+            }
             "recording" => app.recording = Some(crate::audio::Recorder::rehearsal()),
             "recording-paused" => {
                 app.recording = Some(crate::audio::Recorder::paused_rehearsal());
@@ -5380,6 +5441,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.sticker_view = app.stickers_received.first().map(|path| {
                     let mut view = crate::image_preview::StickerPreview::new(path.clone());
                     view.sound = Some("ada-audio-sticker".to_owned());
+                    view.sound_chat = Some(SAMPLES[0].id.to_owned());
                     view
                 });
             }
@@ -9466,6 +9528,137 @@ mod tests {
         render(&mut app, &ctx);
         render(&mut app, &ctx);
         assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    /// In another chat, the bar shows the previous clip paused at its saved
+    /// place with its own chat title, time and progress, even while the
+    /// current chat's clip is on screen.
+    #[test]
+    fn the_voice_bar_shows_a_paused_previous_clip_in_another_chat() {
+        let mut app = app();
+        apply_flags(&mut app, Some("voice"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let open = app.open_chat.clone().expect("the sample opens a chat");
+        let other = app
+            .chats
+            .iter()
+            .map(|chat| chat.id.clone())
+            .find(|id| *id != open)
+            .expect("another chat");
+        let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
+        app.player.hold_paused_in(&other, "other-voice");
+        app.player
+            .toggle_in(&open, "you-voice", &path, true)
+            .expect("switches from the other chat's clip");
+        app.player.stop_active();
+        app.player.hold_paused_in(&open, "you-voice");
+        app.play_clip_from(&open);
+        assert_eq!(
+            app.voice_elsewhere(),
+            Some((other.clone(), "other-voice".into()))
+        );
+        let kept = app.player.status_for(&other, "other-voice");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, std::time::Duration::from_secs(1));
+        assert_eq!(kept.total, std::time::Duration::from_secs(4));
+        render(&mut app, &ctx);
+        assert_eq!(
+            app.voice_elsewhere(),
+            Some((other, "other-voice".into())),
+            "the bar stays on the paused previous clip"
+        );
+    }
+
+    /// With no chat open, a paused previous clip has no bar; active playback
+    /// keeps its existing no-chat bar.
+    #[test]
+    fn a_paused_previous_clip_has_no_bar_without_a_chat() {
+        let mut app = app();
+        apply_flags(&mut app, Some("voice"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let open = app.open_chat.clone().expect("the sample opens a chat");
+        let other = app
+            .chats
+            .iter()
+            .map(|chat| chat.id.clone())
+            .find(|id| *id != open)
+            .expect("another chat");
+        app.player.hold_paused_in(&open, "ada-voice");
+        app.player
+            .toggle_in(
+                &other,
+                "other-clip",
+                std::path::Path::new("missing.ogg"),
+                true,
+            )
+            .expect("switches from the open chat's clip");
+        app.player.stop_active();
+        assert_eq!(
+            app.player.status_for(&open, "ada-voice").state,
+            crate::audio::State::Paused
+        );
+        app.open_chat = None;
+        assert_eq!(app.voice_elsewhere(), None);
+        render(&mut app, &ctx);
+        assert_eq!(app.voice_elsewhere(), None);
+    }
+
+    /// A paused previous voice message's bubble shows its saved place and
+    /// its play button resumes from there, not from the start.
+    #[test]
+    fn a_paused_previous_voice_bubble_shows_its_place_and_resumes_from_it() {
+        let mut app = app();
+        apply_flags(&mut app, Some("voice"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let open = app.open_chat.clone().expect("the sample opens a chat");
+        let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
+        app.player.hold_paused_in(&open, "ada-voice");
+        app.player
+            .toggle_in(&open, "you-voice", &path, true)
+            .expect("switches from the first voice message");
+        app.player.stop_active();
+        app.player.hold_paused_in(&open, "you-voice");
+        app.play_clip_from(&open);
+        render(&mut app, &ctx);
+        let kept = app.player.status_for(&open, "ada-voice");
+        assert_eq!(kept.state, crate::audio::State::Paused);
+        assert_eq!(kept.position, std::time::Duration::from_secs(1));
+        assert_eq!(kept.total, std::time::Duration::from_secs(4));
+        let controls = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(
+                    crate::ui::conversation::bubble_id(&open, "ada-voice").with("player-controls"),
+                )
+            })
+            .expect("the paused bubble draws its controls");
+        let play = egui::pos2(controls.left() + 18.0, controls.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: play,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(play)]);
+        frame_with(&mut app, &ctx, vec![button(true)]);
+        frame_with(&mut app, &ctx, vec![button(false)]);
+        render(&mut app, &ctx);
+        assert!(
+            app.player.is_active(&open, "ada-voice"),
+            "the paused bubble's play button resumes it"
+        );
+        let status = app.player.status_for(&open, "ada-voice");
+        if status.state == crate::audio::State::Loading {
+            assert_eq!(app.player.decoding_start(), Some(0.25));
+        } else {
+            assert!(
+                status.position >= std::time::Duration::from_millis(1_500),
+                "resumes from the saved second, not 0:00: {:?}",
+                status.position
+            );
+        }
     }
 
     /// One frame with the window focused or not, as the platform reports it.

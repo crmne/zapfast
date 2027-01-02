@@ -425,6 +425,22 @@ fn wake_all(wakers: &mut Vec<Weak<dyn Fn() + Send + Sync>>) {
     });
 }
 
+/// A connected sink on an in-memory mixer, so tests can play without a device.
+#[cfg(test)]
+pub(crate) fn synthetic_output() -> (Output, rodio::Player) {
+    let (mut mix, slot) = Mix::new(None);
+    mix.configure(48_000, 2);
+    let mixer = slot.take().expect("configuring makes a mixer");
+    let sink = rodio::Player::connect_new(&mixer);
+    let output = Output {
+        mixer,
+        generation: 0,
+        current: Arc::new(AtomicU64::new(0)),
+        _wake: None,
+    };
+    (output, sink)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,12 +510,15 @@ mod tests {
         let double = Arc::new(vec![0.5; 24_000]);
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
+            chat: String::new(),
             message: "clip".to_owned(),
             samples: Arc::clone(&samples),
             buffer: Arc::clone(&double),
             factor: 2.0,
             base: Duration::ZERO,
             paused: false,
+            keep_place: true,
+            pending_previous: None,
         });
         player.stretches.push((2.0, Arc::clone(&double)));
         player.output = Some((
@@ -547,12 +566,15 @@ mod tests {
         let samples = Arc::new(vec![0.5; 480_000]);
         let mut player = Player::new(crate::backend::Waker::default());
         player.loaded = Some(Loaded {
+            chat: String::new(),
             message: "clip".to_owned(),
             buffer: Arc::clone(&samples),
             samples,
             factor: 2.0,
             base: Duration::from_secs(1),
             paused: false,
+            keep_place: true,
+            pending_previous: None,
         });
         player.output = Some((
             Output {
