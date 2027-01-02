@@ -12,18 +12,8 @@ use super::widgets;
 
 const TILE: f32 = 56.0;
 
-/// Keep each chat and account's file selection independent.
-fn selection_key(app: &App) -> egui::Id {
-    egui::Id::unique(("attachment-review", &app.account().id, &app.open_chat))
-}
-
-/// Resolve the selected attachment by identity after additions and removals.
-fn selected(app: &App, ctx: &egui::Context) -> usize {
-    let id = ctx.data(|data| data.get_temp::<u64>(selection_key(app)));
-    app.pending
-        .iter()
-        .position(|item| Some(item.id) == id)
-        .unwrap_or(0)
+fn selected(app: &App, _ctx: &egui::Context) -> usize {
+    app.selected_pending_index().unwrap_or(0)
 }
 
 /// Name a file without exposing its directory.
@@ -90,11 +80,11 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
 /// Bottom file strip and Send. The composer consumes the click through its normal send path.
 pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
     let palette = app.palette;
-    let selection_key = selection_key(app);
     let selected = selected(app, ui.ctx());
     let locale = app.locale;
     let mut send = false;
     let mut remove = None;
+    let mut select = None;
     let mut add = false;
     egui::Panel::bottom("attachment-review-strip")
         .show_separator_line(false)
@@ -139,9 +129,7 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                                         if removed {
                                             remove = Some(index);
                                         } else if clicked {
-                                            ui.ctx().data_mut(|data| {
-                                                data.insert_temp(selection_key, item.id)
-                                            });
+                                            select = Some(item.id);
                                         }
                                     }
                                     let button = add_tile(ui, &palette);
@@ -175,6 +163,9 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
                 .clicked();
             });
         });
+    if let Some(id) = select {
+        app.actions.push(Action::SelectPending(id));
+    }
     if let Some(index) = remove {
         app.actions.push(Action::RemovePending(index));
     }

@@ -571,6 +571,8 @@ pub enum Command {
         mentions: Vec<String>,
         /// The message the first file replies to.
         quoting: Option<crate::model::ReplyTarget>,
+        /// Original display caption, for a refused staged send.
+        draft_caption: Option<crate::app::CaptionDraft>,
     },
     /// Sends a clipboard image as straight-alpha RGBA.
     SendImage {
@@ -583,6 +585,8 @@ pub enum Command {
         caption: Option<String>,
         mentions: Vec<String>,
         quoting: Option<crate::model::ReplyTarget>,
+        /// Original display caption, for a refused staged send.
+        draft_caption: Option<crate::app::CaptionDraft>,
     },
     /// Syncs chat mute state. `Some(0)` is indefinite and `None` unmutes.
     SetMuted(ChatId, Option<i64>),
@@ -2149,6 +2153,7 @@ pub enum Unsent {
         documents: bool,
         view_once: bool,
         caption: Option<String>,
+        draft_caption: Option<crate::app::CaptionDraft>,
     },
     Image {
         width: u32,
@@ -2156,6 +2161,7 @@ pub enum Unsent {
         rgba: Vec<u8>,
         view_once: bool,
         caption: Option<String>,
+        draft_caption: Option<crate::app::CaptionDraft>,
     },
     Sticker,
     Gif,

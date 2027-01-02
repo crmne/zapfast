@@ -190,6 +190,7 @@ impl Worker {
                 view_once,
                 caption,
                 quoting,
+                draft_caption,
                 ..
             } => (
                 chat,
@@ -199,6 +200,7 @@ impl Worker {
                     documents,
                     view_once,
                     caption,
+                    draft_caption,
                 },
             ),
             Command::SendImage {
@@ -209,6 +211,7 @@ impl Worker {
                 view_once,
                 caption,
                 quoting,
+                draft_caption,
                 ..
             } => (
                 chat,
@@ -219,6 +222,7 @@ impl Worker {
                     rgba,
                     view_once,
                     caption,
+                    draft_caption,
                 },
             ),
             Command::SendVoice {

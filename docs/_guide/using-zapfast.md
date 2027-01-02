@@ -347,11 +347,14 @@ a tile along the bottom to review another file, or **+** to add more. The
 normal composer stays below the preview for your caption, emoji and mentions;
 Send is at the right of the file strip. Enter still follows your send-key
 setting. To reply with an attachment, start a reply and then attach the file.
-When sending several files, the caption and reply quote belong to the first
-one. Hover a tile to remove that file. Click the review area's close button or
-press Escape to remove all staged files. If emoji or mention suggestions are
-open, Escape closes those first. Press Escape again to remove the files. Any
-text, mentions and reply quote stay in the composer.
+When sending several files, select each tile and type its own caption, emoji
+and mentions. The reply quote still belongs to the first file. Hover a tile to
+remove that file and its caption. Click the review area's close button or press
+Escape to remove all staged files. If emoji or mention suggestions are open,
+Escape closes those first. Press Escape again to remove the files. The current
+caption, mentions and reply quote stay in the composer, or the first nonempty
+caption if the current one is empty. An ordinary draft typed since a refused
+send is restored instead if one is waiting.
 
 With exactly one supported photo (JPEG, PNG, or WebP) or one MP4 video staged,
 select the **View once** icon (a 1 inside a dashed circle) beside the caption.
@@ -384,7 +387,7 @@ front as it sends the video, without changing its picture or sound.
 Audio works the same way as video: MP3, M4A, AAC, AMR, and OGG go as audio
 messages, other formats as documents.
 
-Staged attachments stay with their chat, along with their caption and reply,
+Staged attachments stay with their chat, along with their individual captions and reply,
 when you switch chats or accounts, and come back when you return. Unlike text
 drafts, they are kept only while ZapFast runs. A refused attachment send goes
 back to the chat it was meant for.
