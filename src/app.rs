@@ -10278,8 +10278,15 @@ impl App {
                 card,
             } => {
                 if crate::image_preview::can_view(&path) && path.is_file() {
+                    let animation = self
+                        .conversations
+                        .get(&chat)
+                        .and_then(|conversation| conversation.message(&message))
+                        .is_some_and(|row| matches!(row.content, Content::Video { gif: true, .. }));
                     self.open_viewer(
-                        PreviewState::new(Some(path), chat, message).with_card(card),
+                        PreviewState::new(Some(path), chat, message)
+                            .with_card(card)
+                            .with_animation(animation),
                         ctx,
                     );
                 } else {
@@ -14033,7 +14040,7 @@ impl App {
     fn open_viewer(&mut self, preview: PreviewState, ctx: &egui::Context) {
         // The viewer takes the screen: a clip playing in the chat behind it
         // would keep its sound over whatever opens here.
-        if self.video.message() != Some(preview.message()) {
+        if self.video.message() != Some(preview.message()) || preview.shows_animation(&[]) {
             self.video.stop();
         }
         self.viewer_media.clear();
@@ -22832,6 +22839,7 @@ mod tests {
                 id: format!("m{index}"),
                 timestamp: index as i64,
                 video: false,
+                animation: false,
                 path: Some(PathBuf::from(format!("/fixture/{index}.png"))),
                 thumbnail: None,
                 sender: String::new(),
@@ -23346,6 +23354,7 @@ mod tests {
             id: id.into(),
             timestamp: 0,
             video: false,
+            animation: false,
             path: Some(PathBuf::from(format!("/fixture/{id}.png"))),
             thumbnail: None,
             sender: String::new(),
@@ -24521,6 +24530,7 @@ mod tests {
                 card: None,
                 timestamp: 1,
                 video: false,
+                animation: false,
                 path: Some(path_a),
                 thumbnail: None,
                 sender: String::new(),
@@ -24531,6 +24541,7 @@ mod tests {
                 card: None,
                 timestamp: 2,
                 video: false,
+                animation: false,
                 path: Some(path_b),
                 thumbnail: None,
                 sender: String::new(),
@@ -24541,6 +24552,7 @@ mod tests {
                 card: None,
                 timestamp: 3,
                 video: false,
+                animation: false,
                 path: Some(path_c),
                 thumbnail: None,
                 sender: String::new(),

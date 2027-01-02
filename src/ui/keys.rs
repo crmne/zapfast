@@ -974,7 +974,9 @@ fn preview_keys(app: &mut App, ctx: &egui::Context) {
         }
         if input.events.iter().any(is_copy_event)
             && let Some(preview) = &app.image_preview
-            && let Some(action) = if preview.shows_video(&app.viewer_media) {
+            && let Some(action) = if preview.shows_video(&app.viewer_media)
+                || preview.shows_animation(&app.viewer_media)
+            {
                 preview
                     .clip_path()
                     .map(|path| Action::CopyFile(path.to_owned()))

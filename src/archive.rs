@@ -3161,8 +3161,8 @@ impl Archive {
     /// again instead of drawing a dead frame, and the strip never has to ask
     /// the filesystem again for a thumbnail it is drawing.
     ///
-    /// The SQL carries no `LIMIT`: a row the filtering drops (a GIF, which is
-    /// an inline animation, or a file the viewer cannot draw) would otherwise
+    /// The SQL carries no `LIMIT`: a row the filtering drops (such as a
+    /// file the viewer cannot draw) would otherwise
     /// take a place in the page and push older items out of it.
     fn gallery_query(
         &self,
