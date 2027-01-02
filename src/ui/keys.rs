@@ -1276,6 +1276,9 @@ fn video_keys(app: &mut App, ctx: &egui::Context) {
         if input.consume_key(Modifiers::NONE, Key::M) {
             actions.push(Action::ToggleVideoSound);
         }
+        if let Some(volume) = crate::video::volume_keys(input, app.video.volume()) {
+            actions.push(Action::SetVideoVolume(volume));
+        }
         if input.consume_key(Modifiers::NONE, Key::S) {
             actions.push(Action::CycleVideoSpeed);
         }

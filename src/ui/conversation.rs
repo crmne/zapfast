@@ -13092,8 +13092,8 @@ fn video(
             (Some(status), Some(path)) => {
                 // Controls show while paused and while the pointer is over
                 // the video, as in other players.
-                if status.state == State::Paused
-                    || (status.state == State::Playing && ui.rect_contains_pointer(rect))
+                if video_controls_visible(ui, &message.id, rect, status.state)
+                    || (status.state == State::Playing && response.has_focus())
                 {
                     video_controls(
                         ui,
@@ -13230,6 +13230,31 @@ pub(crate) struct VideoControls<'a> {
     pub window: bool,
 }
 
+fn video_controls_id(ui: &egui::Ui, message: &str) -> egui::Id {
+    ui.scope_id().with(("video-controls", message))
+}
+
+/// Keep the inline controls alive until a volume gesture finishes, even
+/// when the pointer leaves the picture on the last movement or release.
+fn video_controls_visible(
+    ui: &egui::Ui,
+    message: &str,
+    rect: Rect,
+    state: crate::video::State,
+) -> bool {
+    use crate::video::State;
+    let id = video_controls_id(ui, message);
+    let slider = id.with("volume-slider");
+    state == State::Paused
+        || (state == State::Playing
+            && (ui.rect_contains_pointer(rect)
+                || ui.ctx().is_being_dragged(slider)
+                || ui.ctx().drag_stopped_id() == Some(slider)
+                || ui.memory(|memory| {
+                    memory.has_focus(slider) || memory.has_focus(id.with("sound"))
+                })))
+}
+
 /// Play/pause, the time, a seek bar, a sound switch, and the switch between
 /// the message and the whole window, along the bottom of a playing video.
 pub(crate) fn video_controls(
@@ -13252,7 +13277,7 @@ pub(crate) fn video_controls(
         },
         Color32::from_black_alpha(150),
     );
-    let id = ui.scope_id().with(("video-controls", message));
+    let id = video_controls_id(ui, message);
     let toggle = Rect::from_center_size(pos2(bar.left() + 18.0, bar.center().y), Vec2::splat(26.0));
     let playing = status.state == crate::video::State::Playing;
     theme::paint_icon(
@@ -13319,7 +13344,8 @@ pub(crate) fn video_controls(
         window.center().x
     };
     let sound = Rect::from_center_size(pos2(sound_x, bar.center().y), Vec2::splat(26.0));
-    let muted = controls.player.muted();
+    let volume_level = controls.player.volume();
+    let muted = controls.player.muted() || volume_level <= 0.0;
     theme::paint_icon(
         ui,
         if muted { Icon::VolumeX } else { Icon::Volume2 },
@@ -13332,13 +13358,159 @@ pub(crate) fn video_controls(
     } else {
         crate::i18n::gettext(controls.locale, "Mute")
     };
-    if ui
+    let sound_response = ui
         .interact(sound, id.with("sound"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .bidi_hover_text(tooltip.as_ref())
-        .clicked()
-    {
+        .bidi_hover_text(tooltip.as_ref());
+    sound_response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip.as_ref())
+    });
+    theme::reveal_focus(&sound_response);
+    if sound_response.clicked() {
         actions.push(Action::ToggleVideoSound);
+    }
+    let popup_id = id.with("volume-popup");
+    let slider_id = id.with("volume-slider");
+    let popup_height = (bar.top() - 4.0 - (rect.top() + 4.0)).clamp(48.0, 92.0);
+    let popup_rect = Rect::from_min_max(
+        pos2(sound.center().x - 14.0, bar.top() - 4.0 - popup_height),
+        pos2(sound.center().x + 14.0, bar.top() - 4.0),
+    );
+    let hover_zone = Rect::from_min_max(
+        pos2(popup_rect.left() - 4.0, popup_rect.top() - 4.0),
+        pos2(popup_rect.right() + 4.0, sound.bottom() + 2.0),
+    );
+    let was_open = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(popup_id).unwrap_or(false));
+    let pointer_pos = ui
+        .ctx()
+        .pointer_hover_pos()
+        .or_else(|| ui.ctx().pointer_interact_pos());
+    let dragging_slider =
+        ui.ctx().is_being_dragged(slider_id) || ui.ctx().drag_stopped_id() == Some(slider_id);
+    let over_sound = sound_response.hovered() || ui.rect_contains_pointer(sound);
+    let in_hover_zone = pointer_pos.is_some_and(|p| hover_zone.contains(p));
+    let focused = sound_response.has_focus() || ui.memory(|m| m.has_focus(slider_id));
+    let open = dragging_slider || over_sound || focused || (was_open && in_hover_zone);
+    ui.ctx().data_mut(|data| data.insert_temp(popup_id, open));
+    if open {
+        ui.painter()
+            .rect_filled(popup_rect, 14.0, Color32::from_black_alpha(190));
+        ui.painter().rect_stroke(
+            popup_rect,
+            14.0,
+            Stroke::new(1.0, Color32::from_white_alpha(35)),
+            egui::StrokeKind::Inside,
+        );
+        let vol_response = ui
+            .interact(popup_rect, slider_id, Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let track_line = Rect::from_min_max(
+            pos2(popup_rect.center().x - 1.5, popup_rect.top() + 12.0),
+            pos2(popup_rect.center().x + 1.5, popup_rect.bottom() - 12.0),
+        );
+        let pointed_vol = vol_response
+            .interact_pointer_pos()
+            .map(|p| ((track_line.bottom() - p.y) / track_line.height()).clamp(0.0, 1.0));
+        let adjust =
+            vol_response.clicked() || vol_response.dragged() || vol_response.drag_stopped();
+        // A release outside the picture also ends egui's implicit focus.
+        // Keep the manipulated slider ready for subsequent keyboard input.
+        if adjust && pointed_vol.is_some() {
+            vol_response.request_focus();
+        }
+        let displayed_vol = match pointed_vol {
+            Some(level) if adjust => level,
+            _ => volume_level,
+        };
+        ui.painter()
+            .rect_filled(track_line, 1.5, Color32::from_white_alpha(90));
+        let knob = pos2(
+            track_line.center().x,
+            track_line.bottom() - displayed_vol * track_line.height(),
+        );
+        if displayed_vol > 0.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(track_line.left(), knob.y), track_line.max),
+                1.5,
+                Color32::WHITE,
+            );
+        }
+        ui.painter().circle_filled(knob, 4.5, Color32::WHITE);
+        let volume_label = crate::i18n::gettext(controls.locale, "Volume");
+        vol_response.widget_info(|| {
+            egui::WidgetInfo::slider(
+                ui.is_enabled(),
+                f64::from((displayed_vol * 100.0).round()),
+                volume_label.as_ref(),
+            )
+        });
+        theme::reveal_focus(&vol_response);
+        theme::focus_outline(ui, slider_id, popup_rect, 14.0);
+        let focus = if vol_response.has_focus() {
+            Some(slider_id)
+        } else if sound_response.has_focus() {
+            Some(sound_response.id)
+        } else {
+            None
+        };
+        let mut next_volume = if adjust { pointed_vol } else { None };
+        // Egui's keyboard navigation must not move focus away on a volume key.
+        if let Some(focus) = focus {
+            ui.memory_mut(|memory| {
+                memory.set_focus_lock_filter(
+                    focus,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+            next_volume = ui
+                .input_mut(|input| crate::video::volume_keys(input, volume_level))
+                .or(next_volume);
+        }
+        ui.ctx().accesskit_node_builder(slider_id, |node| {
+            use egui::accesskit::Action;
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(100.0);
+            node.set_numeric_value_step(10.0);
+            node.add_action(Action::SetValue);
+            if displayed_vol < 1.0 {
+                node.add_action(Action::Increment);
+            }
+            if displayed_vol > 0.0 {
+                node.add_action(Action::Decrement);
+            }
+        });
+        let accessible_volume = ui.input(|input| {
+            use egui::accesskit::{Action, ActionData};
+            input
+                .accesskit_action_requests(slider_id, Action::SetValue)
+                .filter_map(|request| match request.data {
+                    Some(ActionData::NumericValue(value)) if value.is_finite() => {
+                        Some((value / 100.0).clamp(0.0, 1.0) as f32)
+                    }
+                    _ => None,
+                })
+                .last()
+                .or_else(|| {
+                    let up = input
+                        .accesskit_action_requests(slider_id, Action::Increment)
+                        .count();
+                    let down = input
+                        .accesskit_action_requests(slider_id, Action::Decrement)
+                        .count();
+                    (up != down)
+                        .then(|| crate::video::step_volume(volume_level, up as f32 - down as f32))
+                })
+        });
+        next_volume = accessible_volume.or(next_volume);
+        vol_response.bidi_hover_text(format!("{}%", (displayed_vol * 100.0).round() as u32));
+        if let Some(level) = next_volume {
+            actions.push(Action::SetVideoVolume(level));
+        }
     }
     // The playback speed, cycled by a click as the voice message chip is.
     let speed_label = crate::audio::speed_label(controls.player.speed());
@@ -14551,6 +14723,146 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn video_volume_drag_finishes_outside_a_playing_video() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let mut player = crate::video::Player::new(crate::backend::Waker::default());
+        let status = crate::video::Status {
+            state: crate::video::State::Playing,
+            position: Duration::from_secs(1),
+            total: Duration::from_secs(5),
+            frame: None,
+        };
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0));
+        let rect = Rect::from_min_max(pos2(100.0, 100.0), pos2(420.0, 300.0));
+        // With the window button, the speaker is 46 points from the right.
+        let sound = pos2(374.0, 284.0);
+        let top = pos2(374.0, 184.0);
+        let middle = pos2(374.0, 218.0);
+        let outside = pos2(460.0, 330.0);
+        let clock = std::cell::Cell::new(0.0);
+        let slider = std::cell::Cell::new(None);
+        let frame = |events: Vec<egui::Event>, player: &mut crate::video::Player| {
+            clock.set(clock.get() + 0.05);
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(clock.get()),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // Exercise the same outer visibility guard as a video
+                    // in the transcript, not just the slider's own drawing.
+                    if video_controls_visible(ui, "fixture", rect, status.state) {
+                        slider.set(Some(video_controls_id(ui, "fixture").with("volume-slider")));
+                        video_controls(
+                            ui,
+                            &VideoControls {
+                                player,
+                                locale: crate::i18n::Locale::English,
+                                accent: Color32::GREEN,
+                                expanded: false,
+                                window: true,
+                            },
+                            "fixture",
+                            Path::new("synthetic.mp4"),
+                            rect,
+                            &status,
+                            &mut actions,
+                        );
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            let mut updates = Vec::new();
+            for action in actions {
+                if let Action::SetVideoVolume(level) = action {
+                    player.set_volume(level);
+                    updates.push(level);
+                }
+            }
+            updates
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Widgets must have been laid out on an earlier pass for egui hit
+        // testing; move into the popup while the sound switch is hovered.
+        for at in [sound, sound, top, top] {
+            frame(vec![egui::Event::PointerMoved(at)], &mut player);
+        }
+        frame(vec![button(top, true)], &mut player);
+        let updates = frame(vec![egui::Event::PointerMoved(middle)], &mut player);
+        assert!(
+            !updates.is_empty(),
+            "dragging adjusts volume before release"
+        );
+        assert!(player.volume() > 0.0 && player.volume() < 1.0);
+        let updates = frame(
+            vec![egui::Event::PointerMoved(outside), button(outside, false)],
+            &mut player,
+        );
+        assert_eq!(updates, [0.0], "the release outside the picture must mute");
+        assert!(player.muted());
+        let up = egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: Some(egui::Key::ArrowUp),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // The still-focused slider accepts the next key even when the
+        // pointer is no longer over the video.
+        let updates = frame(vec![up], &mut player);
+        assert_eq!(updates, [0.1]);
+        assert!(!player.muted());
+
+        use egui::accesskit::{Action as AccessibleAction, ActionData, ActionRequest, TreeId};
+        let slider = slider.get().unwrap();
+        let request = |action, data| {
+            egui::Event::AccessKitActionRequest(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: slider.accesskit_id(),
+                data,
+            })
+        };
+        let updates = frame(
+            vec![request(
+                AccessibleAction::SetValue,
+                Some(ActionData::NumericValue(35.0)),
+            )],
+            &mut player,
+        );
+        assert_eq!(updates, [0.35]);
+        let updates = frame(
+            vec![request(AccessibleAction::Increment, None)],
+            &mut player,
+        );
+        assert_eq!(updates, [0.45]);
+        let updates = frame(
+            vec![request(AccessibleAction::Decrement, None)],
+            &mut player,
+        );
+        assert_eq!(updates, [0.35]);
+        let updates = frame(
+            vec![request(
+                AccessibleAction::SetValue,
+                Some(ActionData::NumericValue(f64::NAN)),
+            )],
+            &mut player,
+        );
+        assert!(updates.is_empty());
+        assert_eq!(player.volume(), 0.35);
+    }
 
     /// Each reason the keyboard menu speaks for an unavailable card button
     /// goes through gettext as its own literal, so extraction finds it and
