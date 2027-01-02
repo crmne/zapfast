@@ -876,16 +876,20 @@ pub enum Command {
     PickNewGroupPicture,
     /// Creates a group with us as its admin, answered by `Event::GroupCreated`.
     /// `members` are canonical chat ids; `picture` a staged JPEG from
-    /// `PickNewGroupPicture`, set once the group exists.
+    /// `PickNewGroupPicture`, set once the group exists. When `community` is
+    /// set, creates a subgroup linked to that community (initial `members` may
+    /// be empty).
     CreateGroup {
         request: u64,
         subject: String,
         members: Vec<ChatId>,
         picture: Option<std::path::PathBuf>,
+        community: Option<ChatId>,
     },
     /// Internal: WhatsApp answered `CreateGroup`.
     GroupCreated {
         request: u64,
+        session: u64,
         result: Result<CreatedGroup, crate::new_group::CreateFailure>,
         picture: Option<std::path::PathBuf>,
     },
@@ -2097,6 +2101,8 @@ pub struct CreatedGroup {
     /// The people picked whom WhatsApp did not add. Empty when the members
     /// could not be confirmed.
     pub unadded: Vec<ChatId>,
+    /// Parent community JID when created as a community subgroup.
+    pub community: Option<ChatId>,
 }
 
 /// Where a channel's picture lives on WhatsApp's media servers, as the

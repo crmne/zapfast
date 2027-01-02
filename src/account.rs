@@ -438,6 +438,24 @@ impl Account {
         chat.is_parent_group || self.communities.iter().any(|c| c.id == chat.id)
     }
 
+    /// Whether this account has admin rights to manage `community_id`.
+    pub fn can_manage_community(&self, community_id: &str) -> bool {
+        if self
+            .chats
+            .iter()
+            .find(|chat| chat.id == community_id)
+            .is_some_and(Chat::can_manage_group)
+        {
+            return true;
+        }
+        self.communities
+            .iter()
+            .find(|community| community.id == community_id)
+            .and_then(crate::model::CommunityInfo::announcements)
+            .and_then(|announce| self.chats.iter().find(|chat| chat.id == announce.id))
+            .is_some_and(Chat::can_manage_group)
+    }
+
     /// The taskbar count: unarchived, unmuted, unlocked chats the Unread
     /// filter lists, so the count never points at one that cannot be found.
     /// WhatsApp counts chats here, not the messages inside them.

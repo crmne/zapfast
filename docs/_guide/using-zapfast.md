@@ -1332,6 +1332,9 @@ account's archive; the refresh button in the list's header reads them again.
 - Click **Announcements** or a group to open its chat beside the list, or a
   group you have not joined to join it. Click a community to see its
   description and every group, with **Join** beside the ones you are not in.
+  If you are an admin of the community, **New group** creates a new group
+  inside it using the same steps as **New group**, with initial members
+  optional.
 - Communities are listed by the latest activity in their groups. Right-click
   one, or press `Shift+F10` on its row, and choose **Pin community** to keep it
   at the top with a pin on its row. **Move up** and **Move down** in the same

@@ -1481,6 +1481,7 @@ pub async fn run(
         archive_sequence: 0,
         account_session: 0,
         communities_refresh_generation: 0,
+        recently_added_subgroups: HashMap::new(),
         early_acks: HashMap::new(),
         pin_generation: HashMap::new(),
         reactions_sending: HashMap::new(),
@@ -2230,6 +2231,9 @@ struct Worker {
     /// Bumped on every `refresh_communities` call so older snapshots cannot
     /// overwrite a newer refresh within the same account session.
     communities_refresh_generation: u64,
+    /// Subgroups created in this session that may lag behind WhatsApp's
+    /// `get_subgroups` index during an immediate refresh.
+    recently_added_subgroups: HashMap<(ChatId, ChatId), (crate::model::CommunitySubgroup, Instant)>,
     /// Description notices must outlive metadata requested before they arrived.
     description_generation: HashMap<String, u64>,
     /// Superseded metadata operations cannot update the archive or retry queue.
@@ -5961,6 +5965,7 @@ impl Worker {
         self.group_info_retry.clear();
         self.presence_subscribed.clear();
         self.presence_waiting.clear();
+        self.recently_added_subgroups.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
         // Sounds and favorites still downloading belong to the account that
@@ -9668,12 +9673,20 @@ impl Worker {
                 subject,
                 members,
                 picture,
-            } => self.create_group(request, subject, members, picture),
+                community,
+            } => self.create_group(request, subject, members, picture, community),
             Command::GroupCreated {
                 request,
+                session,
                 result,
                 picture,
-            } => self.group_created(request, result, picture),
+            } => {
+                // A completion from a departed session belongs to the account
+                // that left; it must not recreate cleared archive state.
+                if session == self.account_session {
+                    self.group_created(request, result, picture);
+                }
+            }
             Command::GroupEdited {
                 chat,
                 edit,
@@ -11180,16 +11193,48 @@ impl Worker {
                     is_parent_group,
                     is_default_sub_group,
                 );
+                self.recently_added_subgroups.retain(|(cid, sg_id), _| {
+                    sg_id != &chat || parent_group_jid.as_deref() == Some(cid.as_str())
+                });
             }
             Command::CommunitiesLoaded {
                 session,
                 generation,
-                communities,
+                mut communities,
             } => {
                 if session != self.account_session
                     || generation != self.communities_refresh_generation
                 {
                     return;
+                }
+                let now = Instant::now();
+                const PENDING_SUBGROUP_TTL: Duration = Duration::from_secs(30);
+                self.recently_added_subgroups.retain(|_, (_, added_at)| {
+                    now.duration_since(*added_at) < PENDING_SUBGROUP_TTL
+                });
+                for (community, subgroups_loaded) in &mut communities {
+                    if !*subgroups_loaded {
+                        continue;
+                    }
+                    let present: HashSet<String> =
+                        community.subgroups.iter().map(|sg| sg.id.clone()).collect();
+                    self.recently_added_subgroups
+                        .retain(|(cid, sg_id), _| cid != &community.id || !present.contains(sg_id));
+                    let mut merged = false;
+                    for ((cid, _), (subgroup, _)) in &self.recently_added_subgroups {
+                        if cid == &community.id {
+                            community.subgroups.push(subgroup.clone());
+                            merged = true;
+                        }
+                    }
+                    if merged {
+                        community.subgroups.sort_by(|a, b| {
+                            b.is_default_sub_group
+                                .cmp(&a.is_default_sub_group)
+                                .then_with(|| b.is_general_chat.cmp(&a.is_general_chat))
+                                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                        });
+                    }
                 }
                 if let Err(error) = self.archive.save_communities(&communities) {
                     log::warn!("could not save communities: {error}");
@@ -11553,6 +11598,11 @@ impl Worker {
                 // Metadata asked for before now may still name the old subject.
                 *self.subject_generation.entry(chat.clone()).or_default() += 1;
                 let renamed_in_community = self.archive.rename_chat(&chat, &name).unwrap_or(false);
+                for ((_, subgroup_id), (subgroup, _)) in &mut self.recently_added_subgroups {
+                    if subgroup_id == &chat {
+                        subgroup.name = name.clone();
+                    }
+                }
                 self.emit_chat(&chat);
                 if renamed_in_community {
                     self.emit_communities();
@@ -26569,6 +26619,7 @@ mod receipt_tests {
             archive_sequence: 0,
             account_session: 0,
             communities_refresh_generation: 0,
+            recently_added_subgroups: HashMap::new(),
             early_acks: HashMap::new(),
             pin_generation: HashMap::new(),
             reactions_sending: HashMap::new(),

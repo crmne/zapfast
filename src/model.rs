@@ -3704,6 +3704,8 @@ pub enum Dialog {
     },
     /// Picks people to add to a group, with New group's check boxes.
     AddGroupMembers(ChatId),
+    /// Creates a new subgroup inside a community, with New group's steps.
+    NewCommunityGroup(ChatId),
     /// Confirms revoking a group's invite link for a new one.
     ConfirmResetInviteLink(ChatId),
     /// Confirms removing someone from a group.

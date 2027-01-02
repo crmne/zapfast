@@ -971,8 +971,8 @@ fn overview(app: &mut App, ui: &mut egui::Ui) {
                     ui.spacing_mut().item_spacing.y = 0.0;
 
                     // Action bar
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         if let Some(announce) = visible_announcements(app, &community) {
                             let joined_announce = is_joined(app, &announce.id);
                             let btn = theme::pill_button(
@@ -991,6 +991,29 @@ fn overview(app: &mut App, ui: &mut egui::Ui) {
                                         subgroup: announce.id.clone(),
                                     });
                                 }
+                            }
+                        }
+                        if app.can_manage_community(&community.id) {
+                            let connected = app.is_connected();
+                            let new_group_btn = ui
+                                .add_enabled_ui(connected, |ui| {
+                                    theme::pill_button(
+                                        ui,
+                                        &palette,
+                                        gettext(locale, "New group").as_ref(),
+                                        false,
+                                    )
+                                    .bidi_disabled_hover_text(
+                                        gettext(locale, "Connect to WhatsApp to create a group."),
+                                    )
+                                })
+                                .inner
+                                .tab_stop(next_stop(&mut overview_stop, Stop::CommunityOverview));
+                            theme::reveal_focus(&new_group_btn);
+                            if connected && new_group_btn.clicked() {
+                                app.actions.push(Action::ShowDialog(
+                                    crate::model::Dialog::NewCommunityGroup(community.id.clone()),
+                                ));
                             }
                         }
                         let refresh_label = if app.communities_loading {
@@ -2299,5 +2322,210 @@ mod tests {
         // the newer one.
         app.chats[0].left = true;
         assert_eq!(subgroup_title(&app, &sg), "Stale Snapshot Name");
+    }
+
+    #[test]
+    fn community_new_group_uses_new_group_draft_and_handles_back_and_unadded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _events) = App::headless(AppDirs::under(dir.path()), Settings::default());
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        app.link = crate::backend::LinkStatus::Connected;
+        app.communities = vec![CommunityInfo {
+            id: "comm@g.us".into(),
+            name: "Builders".into(),
+            description: None,
+            participant_count: Some(2),
+            subgroups: vec![CommunitySubgroup {
+                id: "ann@g.us".into(),
+                name: "Announcements".into(),
+                participant_count: Some(2),
+                is_default_sub_group: true,
+                is_general_chat: false,
+                is_hidden_group: false,
+            }],
+        }];
+        let mut ann = Chat::new("ann@g.us".into(), "Announcements".into());
+        ann.parent_group_jid = Some("comm@g.us".into());
+        ann.is_default_sub_group = true;
+        app.chats.push(ann);
+
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let run_action = |app: &mut App, action: Action| {
+            app.actions.push(action);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+        };
+
+        // Non-admin cannot open the dialog.
+        assert!(!app.can_manage_community("comm@g.us"));
+        run_action(
+            &mut app,
+            Action::ShowDialog(crate::model::Dialog::NewCommunityGroup("comm@g.us".into())),
+        );
+        assert!(app.dialog.is_none());
+        assert!(app.new_group.is_none());
+
+        // Admin opens NewCommunityGroup with Draft::in_community and can advance with 0 members.
+        app.chats[0].admin = true;
+        assert!(app.can_manage_community("comm@g.us"));
+        run_action(
+            &mut app,
+            Action::ShowDialog(crate::model::Dialog::NewCommunityGroup("comm@g.us".into())),
+        );
+        assert_eq!(
+            app.dialog,
+            Some(crate::model::Dialog::NewCommunityGroup("comm@g.us".into()))
+        );
+        assert_eq!(
+            app.new_group.as_ref().and_then(|d| d.community.as_deref()),
+            Some("comm@g.us")
+        );
+
+        run_action(&mut app, Action::NewGroupNext);
+        assert_eq!(
+            app.new_group.as_ref().map(|d| d.stage),
+            Some(crate::new_group::Stage::Naming)
+        );
+        // Back returns to Choosing, then closes the standalone dialog.
+        run_action(&mut app, Action::NewGroupBack);
+        assert_eq!(
+            app.new_group.as_ref().map(|d| d.stage),
+            Some(crate::new_group::Stage::Choosing)
+        );
+        run_action(&mut app, Action::NewGroupBack);
+        assert!(app.new_group.is_none());
+        // Run one more frame to drain Action::CloseDialog queued by NewGroupBack.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.frame_ui(ui));
+        output.textures_delta.clear();
+        assert!(app.dialog.is_none());
+
+        // Creating with zero members sends Command::CreateGroup with community set.
+        run_action(
+            &mut app,
+            Action::ShowDialog(crate::model::Dialog::NewCommunityGroup("comm@g.us".into())),
+        );
+        run_action(&mut app, Action::NewGroupNext);
+        app.new_group.as_mut().unwrap().name = "Backend".into();
+        run_action(&mut app, Action::CreateGroup);
+        let request = std::iter::from_fn(|| commands.try_recv().ok())
+            .find_map(|command| match command {
+                crate::backend::Command::CreateGroup {
+                    request,
+                    subject,
+                    members,
+                    picture: None,
+                    community,
+                } => {
+                    assert_eq!(subject, "Backend");
+                    assert!(members.is_empty());
+                    assert_eq!(community.as_deref(), Some("comm@g.us"));
+                    Some(request)
+                }
+                _ => None,
+            })
+            .expect("expected CreateGroup command");
+
+        app.apply_backend_event(
+            crate::backend::Event::GroupCreated {
+                request,
+                result: Ok(crate::new_group::Created {
+                    chat: "sub@g.us".into(),
+                    unadded: vec!["15550000001@s.whatsapp.net".into()],
+                    community: Some("comm@g.us".into()),
+                }),
+            },
+            true,
+        );
+        assert!(app.dialog.is_none());
+        assert!(app.new_group.is_none());
+        assert!(app.actions.contains(&Action::OpenChat("sub@g.us".into())));
+        assert!(
+            app.conversations
+                .get("sub@g.us")
+                .is_some_and(|conv| conv.phone_exhausted),
+            "new community subgroup should mark phone history exhausted"
+        );
+
+        // Closing a subgroup dialog invalidates ownership so a late completion
+        // does not clobber a replacement dialog or steal focus, while still
+        // marking phone_exhausted and reporting unadded members when live.
+        app.actions.clear();
+        app.toasts.clear();
+        run_action(
+            &mut app,
+            Action::ShowDialog(crate::model::Dialog::NewCommunityGroup("comm@g.us".into())),
+        );
+        run_action(&mut app, Action::NewGroupNext);
+        app.new_group.as_mut().unwrap().name = "First".into();
+        run_action(&mut app, Action::CreateGroup);
+        let dismissed_request = std::iter::from_fn(|| commands.try_recv().ok())
+            .find_map(|command| match command {
+                crate::backend::Command::CreateGroup { request, .. } => Some(request),
+                _ => None,
+            })
+            .expect("expected CreateGroup command");
+        run_action(&mut app, Action::CloseDialog);
+        run_action(
+            &mut app,
+            Action::ShowDialog(crate::model::Dialog::NewCommunityGroup("comm@g.us".into())),
+        );
+        app.apply_backend_event(
+            crate::backend::Event::GroupCreated {
+                request: dismissed_request,
+                result: Ok(crate::new_group::Created {
+                    chat: "sub2@g.us".into(),
+                    unadded: vec!["15550000001@s.whatsapp.net".into()],
+                    community: Some("comm@g.us".into()),
+                }),
+            },
+            true,
+        );
+        assert!(matches!(
+            app.dialog,
+            Some(crate::model::Dialog::NewCommunityGroup(_))
+        ));
+        assert!(app.new_group.is_some());
+        assert!(!app.actions.contains(&Action::OpenChat("sub2@g.us".into())));
+        assert!(
+            app.toasts
+                .iter()
+                .any(|toast| toast.message.contains("could not be added")),
+            "dismissed live subgroup completion should still report unadded members"
+        );
+        assert!(
+            app.conversations
+                .get("sub2@g.us")
+                .is_some_and(|conv| conv.phone_exhausted),
+            "dismissed subgroup completion should still mark phone history exhausted"
+        );
+
+        // Inactive-account completion still marks phone_exhausted without touching UI.
+        app.toasts.clear();
+        app.apply_backend_event(
+            crate::backend::Event::GroupCreated {
+                request: dismissed_request.wrapping_add(99),
+                result: Ok(crate::new_group::Created {
+                    chat: "sub3@g.us".into(),
+                    unadded: vec!["15550000001@s.whatsapp.net".into()],
+                    community: Some("comm@g.us".into()),
+                }),
+            },
+            false,
+        );
+        assert!(app.toasts.is_empty());
+        assert!(
+            app.conversations
+                .get("sub3@g.us")
+                .is_some_and(|conv| conv.phone_exhausted),
+            "inactive-account subgroup completion should still mark phone history exhausted"
+        );
     }
 }

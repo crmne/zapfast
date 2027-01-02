@@ -2783,6 +2783,7 @@ fn communities_sample(app: &mut App) {
         if chat.id == announce_id {
             chat.parent_group_jid = Some(community_id.clone());
             chat.is_default_sub_group = true;
+            chat.admin = true;
         } else if chat.id == rust_id {
             chat.parent_group_jid = Some(community_id.clone());
         }
@@ -5252,6 +5253,21 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     "communities-chat" => app.open_chat = Some(SAMPLES[1].id.to_owned()),
                     _ => {}
                 }
+            }
+            // Creating a new group inside a community: optional member picker
+            // and naming step.
+            "community-new-group" | "community-new-group-name" => {
+                communities_sample(app);
+                app.page = Page::Communities;
+                app.open_chat = None;
+                app.selected_community = Some(COMMUNITY.into());
+                app.dialog = Some(Dialog::NewCommunityGroup(COMMUNITY.into()));
+                let mut draft = crate::new_group::Draft::in_community(COMMUNITY.into());
+                if part == "community-new-group-name" {
+                    draft.stage = crate::new_group::Stage::Naming;
+                    draft.name = "Systems Study".into();
+                }
+                app.new_group = Some(draft);
             }
             // Several communities in the list, one pinned and one collapsed.
             "communities-pinned" => {
@@ -12618,6 +12634,9 @@ mod tests {
             "archived",
             "communities",
             "communities,light",
+            "community-new-group",
+            "community-new-group,light",
+            "community-new-group-name",
             "communities-list",
             "communities-chat",
             "communities-pinned",
@@ -31870,6 +31889,8 @@ mod tests {
             "new-chat",
             "new-group",
             "new-group-name",
+            "community-new-group",
+            "community-new-group-name",
             "location",
         ] {
             let mut app = app();

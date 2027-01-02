@@ -74,6 +74,16 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
         .new_group
         .as_ref()
         .is_some_and(|draft| draft.adding.is_some());
+    let community_name = app
+        .new_group
+        .as_ref()
+        .and_then(|draft| draft.community.as_deref())
+        .and_then(|id| app.community(id))
+        .map(|community| community.name.clone());
+    let in_community = app
+        .new_group
+        .as_ref()
+        .is_some_and(|draft| draft.community.is_some());
     let busy = app.new_group.as_ref().is_some_and(|draft| draft.creating);
     let members = app
         .new_group
@@ -81,7 +91,7 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
         .map(|draft| draft.members.clone())
         .unwrap_or_default();
     body(ui, "choose-group-members", |ui, height| {
-        member_picker(app, ui, &members, adding, height);
+        member_picker(app, ui, &members, adding, community_name.as_deref(), height);
     });
     ui.add_space(8.0);
     let ready = app.new_group.as_ref().is_some_and(|draft| {
@@ -95,18 +105,18 @@ fn choosing(app: &mut App, ui: &mut egui::Ui) {
         if busy {
             theme::spinner(ui, 16.0, palette.accent);
         }
-        theme::text(
-            ui,
+        let status = if in_community && members.is_empty() {
+            crate::i18n::gettext(app.locale, "Members are optional").into_owned()
+        } else {
             crate::i18n::ngettext(
                 app.locale,
                 "{count} selected",
                 "{count} selected",
                 members.len() as u32,
             )
-            .replace("{count}", &members.len().to_string()),
-            theme::regular(13.5),
-            palette.secondary,
-        );
+            .replace("{count}", &members.len().to_string())
+        };
+        theme::text(ui, status, theme::regular(13.5), palette.secondary);
         ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
             let next = if adding {
                 crate::i18n::pgettext(app.locale, "add group members", "Add")
@@ -143,7 +153,14 @@ fn body<R>(ui: &mut egui::Ui, id: &str, contents: impl FnOnce(&mut egui::Ui, f32
         .inner
 }
 
-fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: bool, height: f32) {
+fn member_picker(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    members: &[String],
+    adding: bool,
+    community_name: Option<&str>,
+    height: f32,
+) {
     let palette = app.palette;
     let top = ui.cursor().top();
     let heading = if adding {
@@ -152,6 +169,10 @@ fn member_picker(app: &mut App, ui: &mut egui::Ui, members: &[String], adding: b
         crate::i18n::gettext(app.locale, "Add group members")
     };
     header(app, ui, &heading);
+    if let Some(community_name) = community_name {
+        theme::text(ui, community_name, theme::regular(13.0), palette.secondary);
+        ui.add_space(4.0);
+    }
     if !members.is_empty() {
         egui::ScrollArea::vertical()
             .id_salt("new-group-picked-members")
@@ -373,6 +394,14 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
     let palette = app.palette;
     let heading = crate::i18n::gettext(app.locale, "New group");
     header(app, ui, &heading);
+    if let Some(community_name) = draft
+        .community
+        .as_deref()
+        .and_then(|id| app.community(id))
+        .map(|community| community.name.clone())
+    {
+        theme::text(ui, &community_name, theme::regular(13.0), palette.secondary);
+    }
     ui.add_space(4.0);
     // The photo, optional: the group dialog's picking and cropping.
     ui.vertical_centered(|ui| {
@@ -513,28 +542,37 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
         .iter()
         .map(|id| app.display_name(id))
         .collect();
-    theme::text(
-        ui,
-        crate::i18n::ngettext(
-            app.locale,
-            "{count} member besides you",
-            "{count} members besides you",
-            names.len() as u32,
-        )
-        .replace("{count}", &names.len().to_string()),
-        theme::medium(13.5),
-        palette.text,
-    );
-    let list = super::widgets::line(
-        ui,
-        &names.join(", "),
-        theme::regular(13.0),
-        palette.secondary,
-        ui.available_width(),
-        2,
-    );
-    let (spot, _) = ui.allocate_exact_size(list.size(), Sense::hover());
-    list.paint(ui, spot.min, palette.secondary);
+    if names.is_empty() {
+        theme::text(
+            ui,
+            crate::i18n::gettext(app.locale, "No other members yet"),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+    } else {
+        theme::text(
+            ui,
+            crate::i18n::ngettext(
+                app.locale,
+                "{count} member besides you",
+                "{count} members besides you",
+                names.len() as u32,
+            )
+            .replace("{count}", &names.len().to_string()),
+            theme::medium(13.5),
+            palette.text,
+        );
+        let list = super::widgets::line(
+            ui,
+            &names.join(", "),
+            theme::regular(13.0),
+            palette.secondary,
+            ui.available_width(),
+            2,
+        );
+        let (spot, _) = ui.allocate_exact_size(list.size(), Sense::hover());
+        list.paint(ui, spot.min, palette.secondary);
+    }
     submitted
 }
 

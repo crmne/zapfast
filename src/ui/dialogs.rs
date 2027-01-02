@@ -40,7 +40,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmLeaveGroup(_) => 380.0,
                 Dialog::PairWithPhone => 380.0,
                 Dialog::NewContact => 380.0,
-                Dialog::NewChat | Dialog::AddGroupMembers(_) if app.new_group.is_some() => {
+                Dialog::NewChat | Dialog::AddGroupMembers(_) | Dialog::NewCommunityGroup(_)
+                    if app.new_group.is_some() =>
+                {
                     420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(1.0))
                 }
                 Dialog::NewChat => 420.0,
@@ -79,7 +81,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     420.0_f32.min((ui.ctx().content_rect().width() - 64.0).max(180.0))
                 }
                 Dialog::Labels => 460.0,
-                Dialog::AddGroupMembers(_) => 420.0,
+                Dialog::AddGroupMembers(_) | Dialog::NewCommunityGroup(_) => 420.0,
                 Dialog::ConfirmResetInviteLink(_)
                 | Dialog::ConfirmRemoveMember { .. }
                 | Dialog::ConfirmCallWithoutProxy { .. }
@@ -147,7 +149,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::MessageInfo { chat, message } => {
                     super::message_info::show(app, ui, &chat, &message)
                 }
-                Dialog::AddGroupMembers(_) => {
+                Dialog::AddGroupMembers(_) | Dialog::NewCommunityGroup(_) => {
                     if app.new_group.is_some() {
                         super::new_group::show(app, ui);
                     } else {

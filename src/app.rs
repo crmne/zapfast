@@ -9773,6 +9773,10 @@ impl App {
                 if matches!(self.dialog, Some(Dialog::NewContact)) {
                     self.cancel_contact_dialog_request();
                 }
+                if matches!(self.dialog, Some(Dialog::NewCommunityGroup(_))) {
+                    self.new_group_request = None;
+                    self.new_group = None;
+                }
                 if self.page != page {
                     // A menu asked for on the page being left is not opened
                     // later.
@@ -11702,6 +11706,9 @@ impl App {
                 self.backend.send(Command::SetFavorite(chat, favorite));
             }
             Action::ShowDialog(dialog) => {
+                if matches!(self.dialog, Some(Dialog::NewCommunityGroup(_))) {
+                    self.new_group_request = None;
+                }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
                 if dialog == Dialog::BlockedContacts {
@@ -11714,6 +11721,7 @@ impl App {
                 if dialog == Dialog::NewChat {
                     self.new_chat_search.clear();
                     self.new_group = None;
+                    self.new_group_request = None;
                 }
                 if let Dialog::AddGroupMembers(chat) = &dialog {
                     let Some(existing) = self
@@ -11725,6 +11733,14 @@ impl App {
                     };
                     self.new_chat_search.clear();
                     self.new_group = Some(crate::new_group::Draft::adding(chat.clone(), existing));
+                }
+                if let Dialog::NewCommunityGroup(community) = &dialog {
+                    if !self.can_manage_community(community) {
+                        return;
+                    }
+                    self.new_chat_search.clear();
+                    self.new_group = Some(crate::new_group::Draft::in_community(community.clone()));
+                    self.new_group_request = None;
                 }
                 self.emoji_start = None;
                 self.mention_start = None;
@@ -11767,6 +11783,9 @@ impl App {
                     && self.chat_export.is_some()
                 {
                     self.backend.send(Command::CancelChatExport);
+                }
+                if matches!(self.dialog, Some(Dialog::NewCommunityGroup(_))) {
+                    self.new_group_request = None;
                 }
                 self.cancel_contact_dialog_request();
                 self.clear_chat_lock_entry();
@@ -12582,18 +12601,18 @@ impl App {
                 }
             }
             Action::NewGroupBack => {
-                let adding = self
+                let standalone = self
                     .new_group
                     .as_ref()
-                    .is_some_and(|draft| draft.adding.is_some());
+                    .is_some_and(|draft| draft.adding.is_some() || draft.community.is_some());
                 if self
                     .new_group
                     .as_mut()
                     .is_some_and(|draft| draft.back() == crate::new_group::Step::Leave)
                 {
                     self.new_group = None;
-                    // Add members has no plain list to step back to.
-                    if adding {
+                    // Add members and New community group have no plain list to step back to.
+                    if standalone {
                         self.actions.push(Action::CloseDialog);
                     }
                 }
@@ -12977,6 +12996,7 @@ impl App {
         let subject = draft.subject().to_owned();
         let members = draft.members.clone();
         let picture = draft.picture.clone();
+        let community = draft.community.clone();
         self.new_group_sequence = self.new_group_sequence.wrapping_add(1);
         let request = self.new_group_sequence;
         self.new_group_request = Some(request);
@@ -12985,6 +13005,7 @@ impl App {
             subject,
             members,
             picture,
+            community,
         });
     }
 
@@ -12997,21 +13018,39 @@ impl App {
         result: Result<crate::new_group::Created, crate::new_group::CreateFailure>,
         live: bool,
     ) {
-        if self.new_group_request != Some(request) {
-            return;
+        // A brand-new community subgroup has no earlier history on the phone.
+        // Mark it before checking dialog ownership or live status so inactive
+        // accounts and dismissed dialogs never ask the phone for older messages.
+        if let Ok(created) = &result
+            && created.community.is_some()
+        {
+            self.conversations
+                .entry(created.chat.clone())
+                .or_default()
+                .phone_exhausted = true;
         }
-        self.new_group_request = None;
+        let owned = self.new_group_request == Some(request);
+        if owned {
+            self.new_group_request = None;
+        }
         match result {
             Ok(created) => {
-                self.new_group = None;
+                if owned {
+                    self.new_group = None;
+                }
                 if !live {
                     return;
                 }
-                if self.dialog == Some(Dialog::NewChat) {
-                    self.dialog = None;
+                if owned {
+                    if matches!(
+                        self.dialog,
+                        Some(Dialog::NewChat | Dialog::NewCommunityGroup(_))
+                    ) {
+                        self.dialog = None;
+                    }
+                    self.actions.push(Action::OpenChat(created.chat));
                 }
-                self.actions.push(Action::OpenChat(created.chat));
-                if !created.unadded.is_empty() {
+                if !created.unadded.is_empty() && (owned || created.community.is_some()) {
                     let names: Vec<String> = created
                         .unadded
                         .iter()
@@ -13022,6 +13061,9 @@ impl App {
                 }
             }
             Err(failure) => {
+                if !owned {
+                    return;
+                }
                 if let Some(draft) = self.new_group.as_mut() {
                     draft.creating = false;
                 }
@@ -26156,6 +26198,7 @@ mod tests {
                 subject,
                 members,
                 picture: None,
+                community: None,
             }) => {
                 assert_eq!(subject, "Book club");
                 assert_eq!(members, [ada, grace]);
@@ -26195,6 +26238,7 @@ mod tests {
                 result: Ok(Created {
                     chat: chat.into(),
                     unadded: Vec::new(),
+                    community: None,
                 }),
             },
             true,
@@ -26206,6 +26250,7 @@ mod tests {
                 result: Ok(Created {
                     chat: chat.into(),
                     unadded: vec![grace.into()],
+                    community: None,
                 }),
             },
             true,
