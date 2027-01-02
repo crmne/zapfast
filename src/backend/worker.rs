@@ -1583,6 +1583,7 @@ pub async fn run(
     worker.backfill_group_invites();
     worker.backfill_wrapped_stickers();
     worker.backfill_extended_polls();
+    worker.backfill_read_as_text();
     worker.backfill_media_albums();
     worker.backfill_video_notes();
     worker.backfill_view_once();
@@ -3825,6 +3826,54 @@ impl Worker {
         let _ = self.archive.set_meta(KEY, "1");
         if updated > 0 {
             log::info!("marked {updated} archived messages as view once");
+            self.emit_chats();
+        }
+    }
+
+    /// Shows comments and poll results filed as unsupported messages before
+    /// they were read.
+    fn backfill_read_as_text(&mut self) {
+        const KEY: &str = "comments_and_poll_results";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+            return;
+        }
+        let rows = match self.archive.unsupported_with_raw() {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("could not read archived unsupported messages: {error}");
+                return;
+            }
+        };
+        let mut updated = 0;
+        let mut failed = false;
+        for (chat, id, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let Some(content @ Content::Text { .. }) = classify(&message) else {
+                continue;
+            };
+            let base = message.base_message();
+            match self.archive.set_derived(
+                &chat,
+                &id,
+                &content,
+                &self.mentions_of(&recorded_mention_ids(base)),
+                thumbnail_of(base).as_deref(),
+                forwarded_of(base),
+            ) {
+                Ok(_) => updated += 1,
+                Err(error) => {
+                    log::warn!("could not reclassify an archived message: {error}");
+                    failed = true;
+                }
+            }
+        }
+        if !failed {
+            let _ = self.archive.set_meta(KEY, "1");
+        }
+        if updated > 0 {
+            log::info!("reclassified {updated} archived comments and poll results");
             self.emit_chats();
         }
     }
@@ -16409,6 +16458,17 @@ fn classify(message: &wa::Message) -> Option<Content> {
     Some(content)
 }
 
+/// A finished poll's shared results, a line for the question and one for each
+/// option with its votes. Nobody can vote in them, so they read as text.
+fn poll_results_text(results: &wa::message::PollResultSnapshotMessage) -> Option<String> {
+    let votes = results.poll_votes.iter().filter_map(|vote| {
+        let option = non_empty(&vote.option_name)?;
+        Some(format!("{option}: {}", vote.option_vote_count.unwrap_or(0)))
+    });
+    let lines: Vec<String> = non_empty(&results.name).into_iter().chain(votes).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// [`classify`] for a message with its wrappers already removed.
 fn classify_base(base: &wa::Message) -> Option<Content> {
     if let Some(inner) = bot_replies::invoked(base) {
@@ -16566,6 +16626,13 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
                 .map(|option| option.option_name.clone().unwrap_or_default())
                 .collect(),
         });
+    }
+    if let Some(results) = base
+        .poll_result_snapshot_message
+        .as_option()
+        .or(base.poll_result_snapshot_message_v3.as_option())
+    {
+        return Some(Content::text(&poll_results_text(results)?));
     }
     if base.placeholder_message.is_set() {
         // The phone masks some messages from linked devices, live locations
@@ -21555,6 +21622,61 @@ mod tests {
             classify(&message),
             Some(Content::Poll { question, .. }) if question == "Fixture poll"
         ));
+    }
+
+    #[test]
+    fn archived_comments_and_poll_results_become_readable_once() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        let chat = "fixture@g.us";
+        let mut results = wa::message::PollResultSnapshotMessage::default();
+        results.name = Some("Lunch?".into());
+        for (name, count) in [("Pizza", 3), ("Pasta", 0)] {
+            let mut vote = wa::message::poll_result_snapshot_message::PollVote::default();
+            vote.option_name = Some(name.into());
+            vote.option_vote_count = Some(count);
+            results.poll_votes.push(vote);
+        }
+        let mut snapshot = wa::Message::default();
+        snapshot.poll_result_snapshot_message_v3 = MessageField::some(results);
+        let mut comment = wa::message::CommentMessage::default();
+        comment.message = MessageField::some({
+            let mut inner = wa::Message::default();
+            inner.conversation = Some("Fixture comment".into());
+            inner
+        });
+        let mut commented = wa::Message::default();
+        commented.comment_message = MessageField::some(comment);
+        let unknown = wa::Message::default();
+        for (id, raw) in [
+            ("results", &snapshot),
+            ("comment", &commented),
+            ("unknown", &unknown),
+        ] {
+            let mut row = crate::archive::tests::message(chat, id, 100, false);
+            row.content = Content::Unsupported {
+                what: "message".into(),
+            };
+            worker
+                .archive
+                .insert_message(&row, Some(&raw.encode_to_vec()))
+                .unwrap();
+        }
+        worker.backfill_read_as_text();
+        let content = |id: &str| worker.archive.message(chat, id).unwrap().unwrap().content;
+        assert_eq!(
+            content("results"),
+            Content::text("Lunch?\nPizza: 3\nPasta: 0")
+        );
+        assert_eq!(content("comment"), Content::text("Fixture comment"));
+        assert!(matches!(content("unknown"), Content::Unsupported { .. }));
+        assert_eq!(
+            worker
+                .archive
+                .meta("comments_and_poll_results")
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
     }
 
     #[tokio::test]
