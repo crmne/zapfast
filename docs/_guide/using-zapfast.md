@@ -908,8 +908,9 @@ a status is not supported yet.
 
 ## Copying
 
-Select and copy any message text. You can begin dragging in the padding around
-the text instead of landing precisely on a letter. In long chats, the view
+Select and copy any message text. In the Messages theme, selected text has
+a dark blue highlight in your own bubbles. You can begin dragging in the
+padding around the text instead of landing precisely on a letter. In long chats, the view
 stays in place while you select text. Hold the pointer near the top or bottom
 edge to scroll and extend the selection; messages that leave the screen remain
 included when you copy. On a touchscreen, dragging a finger over messages
