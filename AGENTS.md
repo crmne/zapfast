@@ -577,8 +577,10 @@ protocol. These notes are for coding agents and new contributors.
   (#405): the picker fetches through `sticker_pace`, two at a time, and a
   failed one is not asked again that session. Download failures never toast; they live in the bubble as
   "... · click to retry". Copied text is refined by
-  `transcript::refine`: emoji placeholders map back through each row's
-  `placements`.
+  `transcript::refine`: while text is selected, `transcript::register` gives
+  each emoji a character of its own in the selectable text, which maps back
+  to the rows' `placements`. The shared placeholder could not say which
+  emoji was copied.
 - History sync can bring a chat with a name and no messages at all; a
   history request for such a chat is anchored at the present with an
   empty message id (`worker::fetch_older`). With Fetch older history on,

@@ -11322,7 +11322,7 @@ fn rich_body(
         link: palette.link,
         mention: palette.accent,
     };
-    let laid = markup::layout(ui, text, &mentions, &style, width);
+    let mut laid = markup::layout(ui, text, &mentions, &style, width);
     let rtl = crate::bidi::message_rtl(text);
     let last_row = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
     // Right-aligned text ends at the block's edge. Like official WhatsApp,
@@ -11338,11 +11338,7 @@ fn rich_body(
         // Span the card width and keep the text left-aligned in own bubbles.
         allocation.x = allocation.x.max(span);
     }
-    let selection_alive = ui.input(|input| input.pointer.primary_down())
-        || ui
-            .ctx()
-            .plugin_opt::<egui::text_selection::LabelSelectionState>()
-            .is_some_and(|plugin| plugin.lock().has_selection());
+    let selection_alive = crate::transcript::selecting(ui);
     // Register the body for transcript formatting when copying across messages.
     if let Some(copy_rows) = view.copy_rows {
         let mut row = transcript_row(
@@ -11353,10 +11349,7 @@ fn rich_body(
         );
         // Only a selection can be copied from here.
         row.source = selection_alive.then(|| markup::source(text, &mentions));
-        copy_rows
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(row);
+        crate::transcript::register(ui, copy_rows, row, &mut laid.galley);
     }
     // Click links and drag to select text.
     // Text selection and web links do not need a sequential Tab stop.

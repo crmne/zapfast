@@ -329,7 +329,7 @@ pub fn selectable_rich_text(
     color: Color32,
 ) -> egui::Response {
     let width = ui.available_width().max(1.0);
-    let line = line(ui, text, font, color, width, 1);
+    let mut line = line(ui, text, font, color, width, 1);
     let (rect, response) = ui.allocate_exact_size(line.size(), Sense::CLICK | Sense::DRAG);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     // Register emoji placements so copied text restores the original sequences.
@@ -338,14 +338,13 @@ pub fn selectable_rich_text(
             egui::Id::unique("copy-rows"),
         )
     }) {
-        rows.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(crate::transcript::Row {
-                header: String::new(),
-                body: line.galley.text().to_owned(),
-                placements: line.placements.clone(),
-                ..Default::default()
-            });
+        let row = crate::transcript::Row {
+            header: String::new(),
+            body: line.galley.text().to_owned(),
+            placements: line.placements.clone(),
+            ..Default::default()
+        };
+        crate::transcript::register(ui, &rows, row, &mut line.galley);
     }
     if ui.is_rect_visible(rect) {
         egui::text_selection::LabelSelectionState::label_text_selection(
