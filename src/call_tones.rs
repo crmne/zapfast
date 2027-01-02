@@ -117,6 +117,13 @@ impl Playing {
         let spawned = std::thread::Builder::new()
             .name("call-tone".into())
             .spawn(move || {
+                if tone == Tone::Ringtone
+                    && (crate::notify::desktop_silenced()
+                        // Answered or declined while the desktop was asked.
+                        || stopped.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected))
+                {
+                    return;
+                }
                 let mut retry = RETRY;
                 loop {
                     let device = match crate::audio::open_output(None) {
