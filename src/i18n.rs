@@ -39,6 +39,8 @@ pub enum Locale {
     ChineseTraditional,
     #[serde(rename = "tr")]
     Turkish,
+    #[serde(rename = "az")]
+    Azerbaijani,
     #[serde(rename = "id")]
     Indonesian,
     #[serde(rename = "jv")]
@@ -59,7 +61,7 @@ pub enum Locale {
 
 impl Locale {
     /// Every locale shown in the language picker, in a stable order.
-    pub const ALL: [Locale; 20] = [
+    pub const ALL: [Locale; 21] = [
         Self::English,
         Self::PortugueseBrazil,
         Self::PortuguesePortugal,
@@ -72,6 +74,7 @@ impl Locale {
         Self::ChineseSimplified,
         Self::ChineseTraditional,
         Self::Turkish,
+        Self::Azerbaijani,
         Self::Indonesian,
         Self::Javanese,
         Self::Sundanese,
@@ -103,6 +106,7 @@ impl Locale {
             Self::ChineseSimplified => "简体中文",
             Self::ChineseTraditional => "繁體中文",
             Self::Turkish => "Türkçe",
+            Self::Azerbaijani => "Azərbaycanca",
             Self::Indonesian => "Bahasa Indonesia",
             Self::Javanese => "Basa Jawa",
             Self::Sundanese => "Basa Sunda",
@@ -142,6 +146,7 @@ impl Locale {
             "ru" => Self::Russian,
             "uk" => Self::Ukrainian,
             "tr" => Self::Turkish,
+            "az" => Self::Azerbaijani,
             "id" => Self::Indonesian,
             "jv" => Self::Javanese,
             "su" => Self::Sundanese,
@@ -183,6 +188,7 @@ impl fastframe_i18n::Locale for Locale {
             Self::ChineseSimplified => Some(&zh_hans::Translator),
             Self::ChineseTraditional => Some(&zh_hant::Translator),
             Self::Turkish => Some(&tr::Translator),
+            Self::Azerbaijani => Some(&az::Translator),
             Self::Indonesian => Some(&id::Translator),
             Self::Javanese => Some(&jv::Translator),
             Self::Sundanese => Some(&su::Translator),
@@ -578,6 +584,8 @@ mod tests {
         );
         assert_eq!(Locale::from_system("tr-TR"), Some(Locale::Turkish));
         assert_eq!(Locale::from_system("tr"), Some(Locale::Turkish));
+        assert_eq!(Locale::from_system("az-AZ"), Some(Locale::Azerbaijani));
+        assert_eq!(Locale::from_system("az"), Some(Locale::Azerbaijani));
         assert_eq!(Locale::from_system("id-ID"), Some(Locale::Indonesian));
         assert_eq!(Locale::from_system("id"), Some(Locale::Indonesian));
         assert_eq!(Locale::from_system("jv-ID"), Some(Locale::Javanese));
@@ -1037,6 +1045,26 @@ mod tests {
         for (count, expected) in [(1, "{} üye"), (2, "{} üye"), (5, "{} üye")] {
             assert_eq!(
                 ngettext(Locale::Turkish, "{} member", "{} members", count),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn azerbaijani_catalog_translates() {
+        assert_eq!(Locale::Azerbaijani.label(), "Azərbaycanca");
+        assert_eq!(gettext(Locale::Azerbaijani, "Chats"), "Söhbətlər");
+        assert_eq!(gettext(Locale::Azerbaijani, "Search"), "Axtar");
+        assert_eq!(gettext(Locale::Azerbaijani, "Settings"), "Parametrlər");
+        assert_eq!(gettext(Locale::Azerbaijani, "Type a message"), "Mesaj yaz");
+        assert_eq!(gettext(Locale::Azerbaijani, "Today"), "Bu gün");
+    }
+
+    #[test]
+    fn azerbaijani_plural_rules_cover_singular_and_plural() {
+        for (count, expected) in [(1, "{} üzv"), (2, "{} üzv"), (5, "{} üzv")] {
+            assert_eq!(
+                ngettext(Locale::Azerbaijani, "{} member", "{} members", count),
                 expected
             );
         }

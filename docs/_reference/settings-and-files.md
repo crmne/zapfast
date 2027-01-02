@@ -174,9 +174,9 @@ name or description, in the interface language or in English.
 - **Language**: the interface language, or **Auto** to follow the system.
   Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
   Russian, Ukrainian, Simplified Chinese, Traditional Chinese, Turkish,
-  Indonesian, Javanese, Sundanese, Dutch, Polish, Czech, Arabic, and Hebrew are
-  available; otherwise English. Auto picks Brazilian Portuguese for a Brazilian
-  system and European Portuguese for any other Portuguese one.
+  Azerbaijani, Indonesian, Javanese, Sundanese, Dutch, Polish, Czech, Arabic,
+  and Hebrew are available; otherwise English. Auto picks Brazilian Portuguese
+  for a Brazilian system and European Portuguese for any other Portuguese one.
   Message contents, names, and logs are never translated. In Arabic and
   Hebrew the interface is mirrored to read from the right: the chat list sits
   on the right, rows start with their picture on the right, and back arrows
