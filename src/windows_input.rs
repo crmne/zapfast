@@ -1,4 +1,4 @@
-//! Restore the Windows layout's text for Ctrl+Alt+Q, and the keyboard focus a
+//! Restore the Windows layout's text for AltGr+Q or AltGr+W, and the keyboard focus a
 //! window loses while it opens.
 
 use egui::{Event, Key, RawInput};
@@ -9,8 +9,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 #[cfg(windows)]
-pub(super) fn restore_at(input: &mut RawInput) {
-    restore_at_if(input, layout_types_at);
+pub(super) fn restore_layout_text(input: &mut RawInput) {
+    restore_layout_text_if(input, layout_types);
 }
 
 /// Gives the keyboard focus to `window` when it is this thread's active window
@@ -32,28 +32,38 @@ pub(super) fn restore_focus(window: isize) {
     }
 }
 
-fn restore_at_if(input: &mut RawInput, layout_types_at: impl Fn() -> bool) {
+fn restore_layout_text_if(input: &mut RawInput, layout_types: impl Fn(u32, u8) -> bool) {
     for index in (0..input.events.len()).rev() {
-        if matches!(
-            &input.events[index],
-            Event::Key {
-                physical_key: Some(Key::Q),
-                pressed: true,
-                modifiers,
-                ..
-            } if modifiers.ctrl && modifiers.alt && !modifiers.shift
-        ) && !matches!(input.events.get(index + 1), Some(Event::Text(_)))
-            && layout_types_at()
+        let Event::Key {
+            physical_key: Some(key),
+            pressed: true,
+            modifiers,
+            ..
+        } = &input.events[index]
+        else {
+            continue;
+        };
+        if !modifiers.ctrl || !modifiers.alt || modifiers.shift {
+            continue;
+        }
+        let (scan_code, ascii) = match key {
+            Key::Q => (0x10, b'@'),
+            Key::W => (0x11, b'?'),
+            _ => continue,
+        };
+        if !matches!(input.events.get(index + 1), Some(Event::Text(_)))
+            && layout_types(scan_code, ascii)
         {
             // egui-winit leaves the key event but drops its text when Ctrl is down.
-            input.events.insert(index + 1, Event::Text("@".into()));
+            input
+                .events
+                .insert(index + 1, Event::Text(char::from(ascii).to_string()));
         }
     }
 }
 
 #[cfg(windows)]
-fn layout_types_at() -> bool {
-    const PHYSICAL_Q: u32 = 0x10;
+fn layout_types(scan_code: u32, ascii: u8) -> bool {
     // Ask Windows about the same physical key and the event's modifiers without
     // changing the dead-key state or relying on which modifiers are still held.
     let mut state = [0; 256];
@@ -64,10 +74,10 @@ fn layout_types_at() -> bool {
     // SAFETY: Both arrays are initialized and valid for the lengths used by Win32.
     let length = unsafe {
         let layout = GetKeyboardLayout(0);
-        let key = MapVirtualKeyExW(PHYSICAL_Q, MAPVK_VSC_TO_VK_EX, layout);
+        let key = MapVirtualKeyExW(scan_code, MAPVK_VSC_TO_VK_EX, layout);
         ToUnicodeEx(
             key,
-            PHYSICAL_Q,
+            scan_code,
             state.as_ptr(),
             text.as_mut_ptr(),
             text.len() as i32,
@@ -75,7 +85,7 @@ fn layout_types_at() -> bool {
             layout,
         )
     };
-    length == 1 && text[0] == u16::from(b'@')
+    length == 1 && text[0] == u16::from(ascii)
 }
 
 #[cfg(test)]
@@ -149,9 +159,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        restore_at_if(&mut input, || true);
+        restore_layout_text_if(&mut input, |scan, ascii| (scan, ascii) == (0x10, b'@'));
         // Also covers a backend that supplies the character itself.
-        restore_at_if(&mut input, || true);
+        restore_layout_text_if(&mut input, |scan, ascii| (scan, ascii) == (0x10, b'@'));
 
         let mut output = ctx.run_ui(input, |ui| {
             ui.add(egui::TextEdit::singleline(&mut text).id(field));
@@ -177,8 +187,35 @@ mod tests {
                 events: vec![event.clone()],
                 ..Default::default()
             };
-            restore_at_if(&mut input, || layout_types_at);
+            restore_layout_text_if(&mut input, |_, _| layout_types_at);
             assert_eq!(input.events, [event]);
+        }
+    }
+
+    #[test]
+    fn altgr_w_restores_question_mark_only_on_a_matching_layout() {
+        for (modifiers, layout_has_question_mark, expected) in [
+            (Modifiers::CTRL | Modifiers::ALT, true, Some("?")),
+            (Modifiers::CTRL | Modifiers::ALT, false, None),
+            (Modifiers::CTRL, true, None),
+        ] {
+            let event = Event::Key {
+                key: Key::W,
+                physical_key: Some(Key::W),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let mut input = RawInput {
+                events: vec![event.clone()],
+                ..Default::default()
+            };
+            restore_layout_text_if(&mut input, |scan, ascii| {
+                layout_has_question_mark && (scan, ascii) == (0x11, b'?')
+            });
+            let mut events = vec![event];
+            events.extend(expected.map(|text| Event::Text(text.to_owned())));
+            assert_eq!(input.events, events);
         }
     }
 }
