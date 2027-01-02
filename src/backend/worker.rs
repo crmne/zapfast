@@ -15677,13 +15677,33 @@ fn remembered_save_dir(save_dir: &Arc<std::sync::Mutex<Option<PathBuf>>>) -> Opt
         .clone()
 }
 
-/// Copy `source` to `target`, skipping a target that is the source itself:
-/// `fs::copy` truncates the destination first, which would empty the file.
+/// Copy `source` to `target`, skipping a target that is the source itself.
+/// The copy is made beside the target and then takes its place, so one that
+/// fails halfway leaves the file that was there, and a hard link to the
+/// source is replaced rather than emptied.
 fn copy_unless_same_file(source: &Path, target: &Path) -> std::io::Result<()> {
     if is_same_file(source, target) {
         return Ok(());
     }
-    std::fs::copy(source, target)?;
+    // A link chosen as the target keeps pointing at the file it names.
+    let place = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    let folder = place
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    match tempfile::NamedTempFile::new_in(folder.unwrap_or(Path::new("."))) {
+        Ok(staged) => {
+            let staged = staged.into_temp_path();
+            std::fs::copy(source, &staged)?;
+            staged.persist(&place)?;
+        }
+        // A folder that takes no new files may still let this one be written.
+        Err(_) if place.exists() => {
+            std::fs::copy(source, &place)?;
+        }
+        Err(error) => return Err(error),
+    }
     crate::downloaded::mark(target);
     Ok(())
 }
@@ -19226,6 +19246,30 @@ mod tests {
         let other = root.path().join("other.pdf");
         copy_unless_same_file(&source, &other).unwrap();
         assert_eq!(std::fs::read(&other).unwrap(), b"synthetic");
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_file_it_would_have_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("kept.pdf");
+        std::fs::write(&target, b"mine").unwrap();
+        assert!(copy_unless_same_file(&root.path().join("gone.pdf"), &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+        // Nothing is left behind beside it.
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+
+        let source = root.path().join("new.pdf");
+        std::fs::write(&source, b"new").unwrap();
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link.pdf");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            copy_unless_same_file(&source, &link).unwrap();
+            assert!(link.is_symlink());
+        }
+        #[cfg(not(unix))]
+        copy_unless_same_file(&source, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
     #[test]
