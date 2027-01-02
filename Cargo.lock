@@ -3220,6 +3220,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "heifer"
+version = "1.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f32dbef92e909f25706a1fd12eb01591d7d59ec08ec278cbdd51369492128817"
+dependencies = [
+ "heifer-core",
+ "heifer-hevc-dec",
+ "heifer-isobmff",
+]
+
+[[package]]
+name = "heifer-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69f566f7f2ffc36fd7b038bcef0eccbec2a1175aad786059c39c25ef67244bba"
+
+[[package]]
+name = "heifer-hevc-dec"
+version = "1.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7887c4a152045cdfd03d7a067bacb9b4e819b83898d0fef43ec3bca55303973e"
+
+[[package]]
+name = "heifer-isobmff"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2740bc52818f80ac96d600fda537464079201bad0d18bacb58458dee868d9bae"
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9401,6 +9430,7 @@ dependencies = [
  "fastframe-update",
  "gethostname",
  "getrandom 0.4.4",
+ "heifer",
  "hkdf",
  "hmac 0.13.0",
  "http",
