@@ -763,7 +763,7 @@ msgstr "Aquí aparecen los chats archivados."
 
 #: src/ui/chats.rs:1339
 msgid "No private chats"
-msgstr "No hay chats individuales"
+msgstr "No hay chats privados"
 
 #: src/ui/chats.rs:1340
 msgid "No channels"
@@ -1127,7 +1127,7 @@ msgstr "Escribe un mensaje"
 
 #: src/ui/conversation.rs:1972
 msgid "Add a caption"
-msgstr "Añade un título"
+msgstr "Añade una descripción"
 
 #: src/ui/conversation.rs:2078
 msgctxt "composer field"
@@ -1169,13 +1169,13 @@ msgid ""
 "Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V "
 "pastes a picture"
 msgstr ""
-"Enter envía · Shift+Enter para nueva línea · *negrita* _cursiva_ ~tachado~ · "
+"Intro envía · Mayús+Intro para nueva línea · *negrita* _cursiva_ ~tachado~ · "
 "Ctrl+V pega una imagen"
 
 #: src/ui/conversation.rs:2307
 msgid "Ctrl+Enter sends · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture"
 msgstr ""
-"Ctrl+Enter envía · *negrita* _cursiva_ ~tachado~ · Ctrl+V pega una imagen"
+"Ctrl+Intro envía · *negrita* _cursiva_ ~tachado~ · Ctrl+V pega una imagen"
 
 #: src/ui/conversation.rs:2318
 msgid "Hide shortcut hints (bring them back from Keyboard shortcuts)"
@@ -1222,7 +1222,7 @@ msgstr "Descartar mensaje de voz"
 #: src/ui/conversation.rs:2649
 #, rust-format
 msgid "Cancel sending {name}"
-msgstr "Cancelar envío {name}"
+msgstr "Cancelar envío de {name}"
 
 #: src/ui/conversation.rs:2657
 #, rust-format
@@ -2240,7 +2240,7 @@ msgid ""
 "This unlinks the number on this computer and deletes its local chats. Other "
 "accounts stay."
 msgstr ""
-"Esto desvincula el número en este equipo y borra los chats locales. Las "
+"Esto desvincula el número en este ordenador y borra los chats locales. Las "
 "demás cuentas se quedan."
 
 #: src/ui/dialogs.rs:2079
@@ -2332,7 +2332,7 @@ msgstr "¿Salir de este grupo?"
 msgid ""
 "You will not receive new messages. The local history stays on this computer."
 msgstr ""
-"No vas a recibir mensajes nuevos. El historial local queda en este equipo."
+"No vas a recibir mensajes nuevos. El historial local queda en este ordenador."
 
 #: src/ui/dialogs.rs:2309
 msgid "Leave channel and archive"
@@ -2352,8 +2352,8 @@ msgid ""
 "sign or leading zero. You will get a code to enter on the phone."
 msgstr ""
 "Escribe el número de teléfono de WhatsApp con su código de país. No escribas "
-"un símbolo más o cero a la izquierda. Recibirás un código para entrar desde "
-"tu teléfono."
+"un símbolo más o cero a la izquierda. Recibirás un código que deberás "
+"escribir en tu teléfono."
 
 #: src/ui/dialogs.rs:2399
 msgid "Enter the whole number, starting with the country code"
@@ -2361,7 +2361,7 @@ msgstr "Escribe el número completo, comenzando por el código de país"
 
 #: src/ui/dialogs.rs:2406
 msgid "Get a code"
-msgstr "Solicita un código"
+msgstr "Solicitar un código"
 
 #: src/ui/dialogs.rs:2432
 msgid "New contact"
@@ -2443,7 +2443,7 @@ msgstr "Buscar en los ajustes"
 
 #: src/ui/settings.rs:378
 msgid "Follow system uses your Omarchy colours."
-msgstr "«Seguir el sistema» usa tus colores de Omarchy."
+msgstr "«Según el sistema» usa tus colores de Omarchy."
 
 #: src/ui/settings.rs:386
 msgid "Each account keeps its own theme."
@@ -3731,7 +3731,7 @@ msgstr "Fijado durante 30 días"
 
 #: src/app.rs:5320
 msgid "Pin removed"
-msgstr "Mensaje sin fijar"
+msgstr "Se dejó de fijar este mensaje"
 
 #: src/app.rs:5702
 #, rust-format
@@ -3774,7 +3774,7 @@ msgstr "ZapFast {} está disponible"
 
 #: src/app.rs:6634 src/app.rs:13119 src/backend/worker.rs:9787
 msgid "This file is no longer on this computer. Download it again."
-msgstr "Este archivo ya no existe en este equipo. Descárgalo de nuevo."
+msgstr "Este archivo ya no existe en este ordenador. Descárgalo de nuevo."
 
 #: src/app.rs:6638 src/app.rs:11640
 msgid "This chat already has three pinned messages"
@@ -3863,8 +3863,8 @@ msgid ""
 "Not sent: the message you’re replying to isn’t available on this computer. "
 "Cancel the reply to send without a quote."
 msgstr ""
-"No enviado: el mensaje al que respondes no está disponible en este equipo. "
-"Cancela la respuesta para enviarlo sin cita."
+"No enviado: el mensaje al que respondes no está disponible en este "
+"ordenador. Cancela la respuesta para enviarlo sin cita."
 
 #: src/app.rs:7765 src/app.rs:8963
 msgid "Not sent: view-once mode is available for one photo or video at a time."
@@ -4585,7 +4585,7 @@ msgstr "Nadie"
 #: src/privacy.rs:143
 msgctxt "privacy"
 msgid "Same as last seen"
-msgstr "Igual que la última vez"
+msgstr "Igual que «Última vez»"
 
 #: src/privacy.rs:144
 msgctxt "privacy"
@@ -6130,11 +6130,12 @@ msgstr "Conectando a WhatsApp…"
 
 #: src/ui/login.rs:140
 msgid "Linked. Waiting for your chats…"
-msgstr "Vinculado. Esperando mensajes…"
+msgstr "Vinculado. Esperando tus chats…"
 
 #: src/ui/login.rs:149
 msgid "This computer was unlinked from your phone. Requesting a new code."
-msgstr "Este equipo se desvinculó de tu teléfono. Solicitando un código nuevo."
+msgstr ""
+"Este ordenador se desvinculó de tu teléfono. Solicitando un código nuevo."
 
 #: src/ui/login.rs:158
 msgid "Requesting a new code…"
@@ -6161,11 +6162,11 @@ msgstr ""
 
 #: src/ui/login.rs:250
 msgid "Link this computer"
-msgstr "Vincular este equipo"
+msgstr "Vincular este ordenador"
 
 #: src/ui/login.rs:264 src/ui/login.rs:320
 msgid "Open WhatsApp on your phone"
-msgstr "Abrir WhatsApp en tu teléfono"
+msgstr "Abre WhatsApp en tu teléfono"
 
 #: src/ui/login.rs:265 src/ui/login.rs:321
 msgid "Tap Menu or Settings, then Linked devices"
@@ -6386,7 +6387,9 @@ msgstr ""
 #: src/group_admin.rs:295
 #, rust-format
 msgid "{names} left the group recently and cannot be added back yet."
-msgstr "{names} salió del grupo recientemente y no puede ser añadido aún."
+msgstr ""
+"No se pudo añadir a {names} por haber salido del grupo recientemente. "
+"Inténtalo más tarde."
 
 #: src/group_admin.rs:297
 #, rust-format
@@ -6401,7 +6404,7 @@ msgstr "No se pudo añadir a {names} al grupo."
 #: src/group_admin.rs:308
 #, rust-format
 msgid "{name} is now a group admin."
-msgstr "{name} es el nuevo admin. del grupo."
+msgstr "{name} ahora es admin. del grupo."
 
 #: src/group_admin.rs:309
 #, rust-format
@@ -6666,7 +6669,7 @@ msgstr "entregado"
 
 #: src/a11y.rs:387
 msgid "read"
-msgstr "visto"
+msgstr "leído"
 
 #: src/a11y.rs:388
 msgid "played"
@@ -6825,7 +6828,7 @@ msgstr "Prueba con otro nombre de comunidad o grupo."
 
 #: src/ui/communities.rs:352
 msgid "Pinned"
-msgstr "Fijado"
+msgstr "Fijada"
 
 #: src/ui/communities.rs:377 src/ui/communities.rs:628
 msgid "Expand"
