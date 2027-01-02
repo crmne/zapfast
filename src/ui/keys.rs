@@ -696,7 +696,8 @@ pub fn focused_message(app: &App, ctx: &egui::Context) -> Option<(ChatId, String
 /// Shift+F10 opens the menu itself: egui never reports the Applications
 /// key. Enter opens no message's menu: only a call, whose menu is all it
 /// offers, opens it on Space or Enter too. A key whose item the menu does
-/// not offer does nothing, except Shift+Delete, which says why.
+/// not offer does nothing. Shift+Delete says why when the chat has another
+/// recipient.
 fn message_keys(app: &mut App, ctx: &egui::Context, chat: &str, id: &str) -> Vec<Action> {
     use crate::ui::conversation as view;
     // Every key below is a press: a frame without one has nothing to take.
@@ -763,9 +764,11 @@ fn message_keys(app: &mut App, ctx: &egui::Context, chat: &str, id: &str) -> Vec
         } else if take_delete(input, Modifiers::SHIFT) {
             // Never a deletion: the confirmation that "Delete for everyone"
             // opens, where the menu offers it.
-            match view::revoke_blocker(message, crate::util::now(), moderator) {
-                None => actions.push(view::delete_for_everyone_action(chat, id)),
-                Some(blocker) => revoke_refused = Some(blocker),
+            if !app.is_self_chat(chat) {
+                match view::revoke_blocker(message, crate::util::now(), moderator) {
+                    None => actions.push(view::delete_for_everyone_action(chat, id)),
+                    Some(blocker) => revoke_refused = Some(blocker),
+                }
             }
         } else if take_delete(input, Modifiers::NONE) {
             // Never a deletion: the confirmation that "Delete for me" opens.
@@ -1889,6 +1892,26 @@ mod tests {
                 .message("two")
                 .is_some_and(|message| !matches!(message.content, crate::model::Content::Revoked)),
             "nothing deleted"
+        );
+    }
+
+    #[test]
+    fn self_chat_delete_only_opens_the_delete_for_me_confirmation() {
+        let (_root, mut app, chat, ctx) = focused_list();
+        own_recent(&mut app, &chat);
+        app.me = Some(chat.clone());
+        app.me_lid = Some("1234@lid".into());
+        assert!(app.is_self_chat("1234@lid"));
+        assert!(!app.is_self_chat("2@s.whatsapp.net"));
+
+        ctx.memory_mut(|memory| {
+            memory.request_focus(crate::ui::conversation::messages_list_id(&chat));
+        });
+        assert!(!press(&mut app, &ctx, Key::Delete, Modifiers::SHIFT));
+        assert!(app.actions.is_empty());
+        assert_eq!(
+            press_in_list(&mut app, &ctx, &chat, Key::Delete),
+            [crate::ui::conversation::delete_for_me_action(&chat, "two")]
         );
     }
 

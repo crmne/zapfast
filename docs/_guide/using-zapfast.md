@@ -181,6 +181,10 @@ offered only when every selected message can still be revoked. The
 confirmation shows how many messages it deletes, and each is deleted as it
 would be on its own.
 
+In your chat with yourself, **Delete for me** is the only deletion option for
+individual or selected notes and syncs with your linked devices. Shift+Delete
+is unavailable in that chat.
+
 **Delete chat** and **Clear chat** sync too, as described under
 [Chats](#chats).
 
