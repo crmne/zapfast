@@ -5324,8 +5324,10 @@ impl App {
             Event::Pins { chat, items } => {
                 // A pin carries the message's own words, so a locked chat
                 // keeps them off the window until its folder is open, the
-                // way its messages do.
-                if self.locked_folder_open() || !self.chat(&chat).is_some_and(|known| known.locked)
+                // way its messages do. The open folder is the account's on
+                // screen, not one that waits behind it.
+                if (live && self.locked_folder_open())
+                    || !self.chat(&chat).is_some_and(|known| known.locked)
                 {
                     self.pins.insert(
                         chat.clone(),
@@ -5378,7 +5380,8 @@ impl App {
                     .map(|chat| chat.id.clone())
                     .collect();
                 self.chats = chats;
-                if !self.locked_folder_open() {
+                // The open folder is the account's on screen.
+                if !live || !self.locked_folder_open() {
                     for id in &newly_locked {
                         self.hide_locked_chat(id);
                     }
@@ -7041,7 +7044,7 @@ impl App {
         }
         // Inside the authenticated folder the chat stays open; otherwise a
         // lock closes and clears everything it left behind.
-        if chat.locked && !self.locked_folder_open() {
+        if chat.locked && (!live || !self.locked_folder_open()) {
             self.hide_locked_chat(&chat.id);
         }
         if remembered && self.is_community_parent(&chat) {
@@ -9217,14 +9220,12 @@ impl App {
         // painting its mark and stops offering Unpin.
         let stamp = crate::util::now();
         let account = &mut **self;
-        for (chat, rows) in &account.chat_pins {
-            let Some(ids) = account.pins.get_mut(chat) else {
-                continue;
-            };
-            ids.retain(|id| {
-                rows.iter()
-                    .any(|row| row.id == *id && row.expires_at > stamp)
-            });
+        for (chat, rows) in &mut account.chat_pins {
+            // The notice in the transcript goes with it.
+            rows.retain(|row| row.expires_at > stamp);
+            if let Some(ids) = account.pins.get_mut(chat) {
+                ids.retain(|id| rows.iter().any(|row| row.id == *id));
+            }
         }
     }
 
@@ -26413,6 +26414,36 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_accounts_locked_chat_keeps_no_pins_when_another_accounts_locked_folder_is_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        app.settings.chat_lock_code_hash = Some("synthetic verifier".into());
+        app.enter_locked_folder();
+        assert!(app.locked_folder_open());
+
+        let chat = "1@s.whatsapp.net";
+        let mut locked = Chat::new(chat.into(), "Secret".into());
+        locked.locked = true;
+        app.accounts[1].chats.push(locked);
+        let (backend, events) = Backend::detached();
+        app.accounts[1].backend = backend;
+
+        events
+            .send(Event::Pins {
+                chat: chat.into(),
+                items: vec![pinned_row(chat, "m1")],
+            })
+            .unwrap();
+        app.handle_events();
+
+        assert!(
+            !app.accounts[1].chat_pins.contains_key(chat),
+            "Account 1's open locked folder must not admit Account 2's locked pins"
+        );
+        assert!(!app.accounts[1].pins.contains_key(chat));
+    }
+
+    #[test]
     fn an_expired_pin_does_not_count_toward_the_cap() {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
@@ -26451,6 +26482,29 @@ mod tests {
             ),
             "expired rows leave a free slot"
         );
+    }
+
+    /// The transcript's notice reads the same rows as the line under the
+    /// header, so an open chat drops it when the pin runs out.
+    #[test]
+    fn an_expired_pin_leaves_the_open_chat() {
+        let mut app = app();
+        let chat = "1@s.whatsapp.net";
+        let mut gone = pinned_row(chat, "gone");
+        gone.expires_at = 200;
+        app.chat_pins
+            .insert(chat.into(), vec![gone, pinned_row(chat, "live")]);
+        app.pins.insert(
+            chat.into(),
+            HashSet::from(["gone".to_owned(), "live".to_owned()]),
+        );
+        app.tick(&egui::Context::default());
+        let left: Vec<&str> = app.chat_pins[chat]
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(left, ["live"]);
+        assert_eq!(app.pins[chat], HashSet::from(["live".to_owned()]));
     }
 
     #[test]
@@ -26561,6 +26615,8 @@ mod tests {
             id: id.to_owned(),
             pinned_at: 1,
             expires_at: i64::MAX,
+            stored: true,
+            labelled: false,
             text: format!("message {id}"),
             from_me: false,
             sent_at: 1,
@@ -35299,6 +35355,70 @@ mod tests {
         app.handle_chat_updated(background_parent, false);
         assert_eq!(app.open_chat, None);
         assert_eq!(app.composer, "active account text");
+    }
+
+    #[test]
+    fn locking_a_hidden_chat_drops_its_already_cached_pins() {
+        for snapshot in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (mut app, _) = two_accounts(directory.path());
+            app.settings.chat_lock_code_hash = Some("synthetic verifier".into());
+            app.enter_locked_folder();
+            assert!(app.locked_folder_open());
+
+            let chat = "1@s.whatsapp.net";
+            let second = &mut app.accounts[1];
+            second.chats.push(Chat::new(chat.into(), "Secret".into()));
+            second
+                .chat_pins
+                .insert(chat.into(), vec![pinned_row(chat, "m1")]);
+            second
+                .pins
+                .insert(chat.into(), HashSet::from(["m1".to_owned()]));
+            let (backend, events) = Backend::detached();
+            second.backend = backend;
+
+            let mut locked = Chat::new(chat.into(), "Secret".into());
+            locked.locked = true;
+            let event = if snapshot {
+                Event::Chats(vec![locked])
+            } else {
+                Event::ChatUpdated(Box::new(locked))
+            };
+            events.send(event).unwrap();
+            app.handle_events();
+
+            assert!(!app.accounts[1].chat_pins.contains_key(chat), "{snapshot}");
+            assert!(!app.accounts[1].pins.contains_key(chat), "{snapshot}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_accounts_new_locked_chat_from_history_keeps_no_pins() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = two_accounts(directory.path());
+        app.settings.chat_lock_code_hash = Some("synthetic verifier".into());
+        app.enter_locked_folder();
+        assert!(app.locked_folder_open());
+
+        let chat = "1@s.whatsapp.net";
+        let (backend, events) = Backend::detached();
+        app.accounts[1].backend = backend;
+
+        // Exact order `file_history` emits for a brand-new locked chat.
+        events
+            .send(Event::Pins {
+                chat: chat.into(),
+                items: vec![pinned_row(chat, "m1")],
+            })
+            .unwrap();
+        let mut locked = Chat::new(chat.into(), "Secret".into());
+        locked.locked = true;
+        events.send(Event::ChatUpdated(Box::new(locked))).unwrap();
+        app.handle_events();
+
+        assert!(!app.accounts[1].chat_pins.contains_key(chat));
+        assert!(!app.accounts[1].pins.contains_key(chat));
     }
 }
 

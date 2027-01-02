@@ -42,9 +42,15 @@ impl Archive {
              ON CONFLICT(chat, id) DO UPDATE SET
                 pinned = excluded.pinned, pinned_at = excluded.pinned_at,
                 expires_at = excluded.expires_at, by_me = excluded.by_me, sender = excluded.sender
-             WHERE excluded.pinned_at > message_pins.pinned_at",
-            params![source, target],
+             WHERE excluded.pinned_at > message_pins.pinned_at
+                OR (excluded.pinned_at = message_pins.pinned_at AND excluded.expires_at = ?3
+                    AND excluded.pinned AND message_pins.pinned)",
+            // The same pin, known by one of the two to last for always.
+            params![source, target, i64::MAX],
         )?;
+        // They moved: nothing left here may read as an unpin when the same
+        // mapping is applied again.
+        transaction.execute("DELETE FROM message_pins WHERE chat = ?1", [source])?;
         transaction.execute(
             "INSERT OR IGNORE INTO motion_clips (chat, parent, sender, raw)
              SELECT ?2, c.parent,

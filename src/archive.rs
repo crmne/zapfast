@@ -25,6 +25,7 @@ pub use favorites::Favorite;
 mod labels;
 pub use labels::{DEFAULT_COLOR, LABEL_LIMIT, NAME_LIMIT};
 mod pins;
+use pins::{END_CLEARED, MADE_BEFORE_CLEAR};
 pub use pins::{Pinned, Pinner};
 mod polls;
 #[cfg(test)]
@@ -206,7 +207,8 @@ CREATE TABLE IF NOT EXISTS chat_removals (
     chat TEXT PRIMARY KEY,
     through INTEGER NOT NULL,
     muted_until INTEGER,
-    mute_updated_at INTEGER
+    mute_updated_at INTEGER,
+    removed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS message_removals (
     account TEXT NOT NULL DEFAULT '',
@@ -364,6 +366,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     // A removed chat keeps its mute so it stays quiet when someone writes again.
     ("chat_removals", "muted_until", "INTEGER"),
     ("chat_removals", "mute_updated_at", "INTEGER"),
+    // When the chat was cleared or deleted. `through` is the time of a message.
+    ("chat_removals", "removed_at", "INTEGER"),
     ("messages", "history_order", "INTEGER"),
     ("messages", "thumbnail", "BLOB"),
     ("messages", "mentions", "TEXT NOT NULL DEFAULT '[]'"),
@@ -785,6 +789,12 @@ impl Archive {
                 ))?;
             }
         }
+        // Older versions did not say when a chat was cleared. It was before
+        // now, so a pin made from now on is not one the clear took.
+        connection.execute(
+            "UPDATE chat_removals SET removed_at = ?1 WHERE removed_at IS NULL",
+            [crate::util::now()],
+        )?;
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         create_shared_index(&connection)?;
@@ -1774,10 +1784,15 @@ impl Archive {
             params![lid, pn],
         )?;
         self.connection.execute(
-            "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at)
-             SELECT ?2, through, muted_until, mute_updated_at FROM chat_removals WHERE chat = ?1
+            "INSERT INTO chat_removals (chat, through, muted_until, mute_updated_at, removed_at)
+             SELECT ?2, through, muted_until, mute_updated_at, removed_at
+             FROM chat_removals WHERE chat = ?1
              ON CONFLICT(chat) DO UPDATE SET
                 through = MAX(through, excluded.through),
+                removed_at = CASE WHEN excluded.through > through THEN excluded.removed_at
+                    WHEN excluded.through < through THEN removed_at
+                    ELSE COALESCE(MAX(removed_at, excluded.removed_at),
+                        removed_at, excluded.removed_at) END,
                 muted_until = CASE
                     WHEN (excluded.muted_until IS NOT NULL OR excluded.mute_updated_at IS NOT NULL)
                      AND ((chat_removals.muted_until IS NULL
@@ -1837,6 +1852,11 @@ impl Archive {
         // Statuses filed under the privacy id join the phone-number poster.
         self.connection.execute(
             "UPDATE statuses SET sender = ?2 WHERE sender = ?1",
+            params![lid_chat, phone_chat],
+        )?;
+        // So do the pins they made, in any chat: the notice names them.
+        self.connection.execute(
+            "UPDATE message_pins SET sender = ?2 WHERE sender = ?1",
             params![lid_chat, phone_chat],
         )?;
         let removed = self.connection.execute(
@@ -2856,7 +2876,12 @@ impl Archive {
     /// Atomically removes only the range the linked device knew about, keeping
     /// newer messages and a durable barrier against replay after restart.
     pub fn remove_chat_through(&self, chat: &str, through: i64, delete: bool) -> Result<Removed> {
-        self.remove_chat_range(chat, through, delete, delete)
+        self.remove_chat_range(chat, through, None, delete, delete)
+    }
+
+    /// The same for a deletion the phone made at `at`.
+    pub fn remove_chat_at(&self, chat: &str, through: i64, at: i64) -> Result<Removed> {
+        self.remove_chat_range(chat, through, Some(at), true, true)
     }
 
     /// Clears messages through `through` while keeping the chat listed and
@@ -2867,24 +2892,51 @@ impl Archive {
         through: i64,
         delete_starred: bool,
     ) -> Result<Removed> {
-        self.remove_chat_range(chat, through, false, delete_starred)
+        self.remove_chat_range(chat, through, None, false, delete_starred)
+    }
+
+    /// The same for a clear the phone made at `at`.
+    pub fn clear_chat_at(
+        &self,
+        chat: &str,
+        through: i64,
+        at: i64,
+        delete_starred: bool,
+    ) -> Result<Removed> {
+        self.remove_chat_range(chat, through, Some(at), false, delete_starred)
     }
 
     fn remove_chat_range(
         &self,
         chat: &str,
         through: i64,
+        at: Option<i64>,
         delete: bool,
         delete_starred: bool,
     ) -> Result<Removed> {
         let transaction = Batch::begin(&self.connection)?;
-        let barrier = self
-            .removal_point(chat)?
-            .map_or(through, |old| old.max(through));
+        // One made here comes after every pin known by now, also where this
+        // computer's clock is behind.
+        let at = match at {
+            Some(at) if at > 0 => at,
+            _ => self
+                .connection
+                .query_row(
+                    "SELECT MAX(pinned_at) FROM message_pins WHERE chat = ?1 AND pinned = 1",
+                    params![chat],
+                    |row| row.get::<_, Option<i64>>(0),
+                )?
+                .map_or(crate::util::now(), |last| last.max(crate::util::now())),
+        };
+        // The time belongs to the widest range. A later clear of less says
+        // nothing of the messages beyond it.
         self.connection.execute(
-            "INSERT INTO chat_removals (chat, through) VALUES (?1, ?2)
-             ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through)",
-            params![chat, barrier],
+            "INSERT INTO chat_removals (chat, through, removed_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(chat) DO UPDATE SET through = MAX(through, excluded.through),
+                removed_at = CASE WHEN excluded.through > through THEN excluded.removed_at
+                    WHEN excluded.through < through THEN removed_at
+                    ELSE MAX(COALESCE(removed_at, 0), excluded.removed_at) END",
+            params![chat, through, at],
         )?;
         let keep_starred = !delete && !delete_starred;
         let newer: bool = self.connection.query_row(
@@ -2909,12 +2961,17 @@ impl Archive {
                 "m.chat = ?1 AND m.timestamp <= ?2"
             };
             let mut media = self.cached_media(filter, params![chat, through])?;
+            // With nothing newer than the boundary, a pin whose message never
+            // got here is from before the clear as well.
             self.connection.execute(
                 &format!(
-                    "DELETE FROM message_pins WHERE chat = ?1 AND id IN
-                     (SELECT m.id FROM messages m WHERE {filter})"
+                    "UPDATE message_pins SET {END_CLEARED}
+                     WHERE chat = ?1 AND pinned = 1
+                       AND pinned_at - CASE WHEN by_me THEN 60 ELSE 0 END <= ?4
+                       AND (id IN (SELECT m.id FROM messages m WHERE {filter})
+                         OR (?3 AND id NOT IN (SELECT id FROM messages WHERE chat = ?1)))"
                 ),
-                params![chat, through],
+                params![chat, through, !newer, at],
             )?;
             if !keep_starred {
                 self.connection.execute(
@@ -3054,7 +3111,8 @@ impl Archive {
         })
     }
 
-    /// Drops every chat-scoped row outside the `chats` table itself.
+    /// Drops every chat-scoped row outside the `chats` table itself, but for
+    /// what keeps ended pins from coming back.
     fn purge_chat_rows(&self, chat: &str) -> Result<()> {
         for table in [
             "messages",
@@ -3066,13 +3124,18 @@ impl Archive {
             "local_chat_labels",
             "drafts",
             "stars",
-            "message_pins",
         ] {
             self.connection.execute(
                 &format!("DELETE FROM {table} WHERE chat = ?1"),
                 params![chat],
             )?;
         }
+        self.connection.execute(
+            &format!(
+                "UPDATE message_pins SET {END_CLEARED} WHERE chat = ?1 AND {MADE_BEFORE_CLEAR}"
+            ),
+            params![chat],
+        )?;
         self.connection
             .execute("DELETE FROM poll_votes WHERE chat = ?1", params![chat])?;
         Ok(())
@@ -3658,7 +3721,8 @@ impl Archive {
             params![chat, id],
         )?;
         if changed > 0 {
-            self.delete_pin(chat, id)?;
+            // For good: the row that refuses the pin again can be cleared.
+            self.unpin(chat, id, i64::MAX)?;
             batch.execute(
                 "DELETE FROM motion_clips WHERE chat = ?1 AND parent = ?2",
                 params![chat, id],
@@ -4795,10 +4859,10 @@ pub(crate) mod tests {
         archive.pin("1@s.whatsapp.net", "a", 10, 1_000).unwrap();
         archive.pin("1@s.whatsapp.net", "b", 20, 1_000).unwrap();
         archive.pin("1@s.whatsapp.net", "c", 30, 1_000).unwrap();
-        assert!(archive.pin_full("1@s.whatsapp.net", "d", 50).unwrap());
-        assert!(!archive.pin_full("1@s.whatsapp.net", "a", 50).unwrap());
+        assert!(archive.pin_full("1@s.whatsapp.net", "d", 50, []).unwrap());
+        assert!(!archive.pin_full("1@s.whatsapp.net", "a", 50, []).unwrap());
         archive.unpin("1@s.whatsapp.net", "b", 35).unwrap();
-        assert!(!archive.pin_full("1@s.whatsapp.net", "d", 50).unwrap());
+        assert!(!archive.pin_full("1@s.whatsapp.net", "d", 50, []).unwrap());
         archive.pin("1@s.whatsapp.net", "d", 40, 1_000).unwrap();
         let ids = archive.pinned_ids("1@s.whatsapp.net", 50).unwrap();
         assert!(ids.contains("a") && ids.contains("c") && ids.contains("d"));
@@ -4823,11 +4887,230 @@ pub(crate) mod tests {
         archive.pin("1@s.whatsapp.net", "ghost", 3, 1_000).unwrap();
         let rows = archive.chat_pins("1@s.whatsapp.net", 50).unwrap();
         let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-        assert_eq!(ids, vec!["new", "old"]);
-        assert_eq!(rows[0].text, "message new");
-        assert!(rows[0].from_me);
-        assert!(rows[0].pinner.by_me, "a pin made here says so");
-        assert!(rows[0].pinner.sender.is_empty());
+        assert_eq!(ids, vec!["ghost", "new", "old"]);
+        assert!(!rows[0].stored, "its message never reached this computer");
+        assert!(rows[0].text.is_empty());
+        assert!(rows[1].stored);
+        assert_eq!(rows[1].text, "message new");
+        assert!(rows[1].from_me);
+        assert!(rows[1].pinner.by_me, "a pin made here says so");
+        assert!(rows[1].pinner.sender.is_empty());
+    }
+
+    /// A chat can pin a message from before this computer was linked. The pin
+    /// takes one of the chat's three slots, so the line has to show it.
+    #[test]
+    fn a_pin_waits_for_a_message_that_is_not_stored_here() {
+        let chat = "1-2@g.us";
+        let by = Pinner {
+            by_me: false,
+            sender: "2@s.whatsapp.net".into(),
+        };
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        for (id, at) in [("a", 210), ("b", 220), ("c", 230)] {
+            archive.pin_from(chat, id, at, 9_000, &by).unwrap();
+        }
+        assert!(archive.pin_full(chat, "d", 300, []).unwrap());
+        let rows = archive.chat_pins(chat, 300).unwrap();
+        assert_eq!(rows.len(), 3, "the line shows what fills the slots");
+        assert!(rows.iter().all(|row| !row.stored && row.pinner == by));
+
+        // Older history brings one of them.
+        archive
+            .insert_message(&message(chat, "c", 100, false), None)
+            .unwrap();
+        let rows = archive.chat_pins(chat, 300).unwrap();
+        assert!(rows[0].stored);
+        assert_eq!(rows[0].text, "message c");
+        assert_eq!(rows[0].sent_at, 100);
+        assert!(!rows[1].stored);
+    }
+
+    /// A pin from before a clear went with it, whether or not its message was
+    /// here. One made after the clear stands.
+    #[test]
+    fn a_clear_takes_the_pins_of_messages_not_stored_here() {
+        let chat = "1-2@g.us";
+        for newer in [false, true] {
+            let archive = Archive::in_memory().unwrap();
+            archive.ensure_chat(chat, "Fixture").unwrap();
+            archive
+                .insert_message(&message(chat, "old", 100, false), None)
+                .unwrap();
+            archive.star(chat, "old", 110).unwrap();
+            archive.pin(chat, "missing", 150, 9_000).unwrap();
+            if newer {
+                archive
+                    .insert_message(&message(chat, "new", 300, false), None)
+                    .unwrap();
+            }
+            assert!(!archive.pinned_ids(chat, 400).unwrap().is_empty());
+            archive.clear_chat_through(chat, 200, false).unwrap();
+            assert!(archive.pinned_ids(chat, 400).unwrap().is_empty());
+            assert!(!archive.pin(chat, "missing", 150, 9_000).unwrap());
+
+            assert!(archive.pin(chat, "missing", 350, 9_000).unwrap());
+            assert_eq!(archive.chat_pins(chat, 400).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn deleting_a_message_that_is_not_stored_here_ends_its_pin() {
+        let chat = "1-2@g.us";
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive.pin(chat, "missing", 100, 9_000).unwrap();
+        assert!(archive.is_pinned(chat, "missing").unwrap());
+        archive.delete_message(chat, "missing").unwrap();
+        assert!(!archive.is_pinned(chat, "missing").unwrap());
+        assert!(archive.chat_pins(chat, 200).unwrap().is_empty());
+        // The same pin again, as a reconnect can send it.
+        assert!(!archive.pin(chat, "missing", 100, 9_000).unwrap());
+    }
+
+    /// The boundary of a clear is the time of a message, and its pin can be
+    /// later than that. The pin still went with the message.
+    #[test]
+    fn a_replay_cannot_restore_a_pin_that_a_clear_took() {
+        let chat = "1-2@g.us";
+        // Cleared whole, beside a newer message, and beside a starred one.
+        for kept in [None, Some("newer"), Some("starred")] {
+            let archive = Archive::in_memory().unwrap();
+            archive.ensure_chat(chat, "Fixture").unwrap();
+            let mut messages = vec![("old", 100)];
+            messages.extend(kept.map(|id| (id, if id == "newer" { 300 } else { 90 })));
+            for (id, at) in messages {
+                archive
+                    .insert_message(&message(chat, id, at, false), None)
+                    .unwrap();
+            }
+            archive.star(chat, "starred", 95).unwrap();
+            archive.pin(chat, "old", 250, 9_000).unwrap();
+            archive.clear_chat_through(chat, 200, false).unwrap();
+            assert!(archive.chat_pins(chat, 400).unwrap().is_empty());
+
+            assert!(!archive.pin(chat, "old", 250, 9_000).unwrap(), "{kept:?}");
+            assert!(archive.chat_pins(chat, 400).unwrap().is_empty());
+        }
+    }
+
+    /// A clear also takes the row that said the message was deleted for
+    /// everyone. Its pin must not come back as one of a missing message.
+    #[test]
+    fn a_clear_does_not_bring_back_the_pin_of_a_deleted_message() {
+        let chat = "1-2@g.us";
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "m", 100, false), None)
+            .unwrap();
+        archive.pin(chat, "m", 250, i64::MAX).unwrap();
+        archive
+            .set_content(chat, "m", &Content::Revoked, false)
+            .unwrap();
+        archive.clear_chat_at(chat, 100, 400, true).unwrap();
+        assert!(archive.message(chat, "m").unwrap().is_none());
+        assert!(!archive.pin(chat, "m", 250, i64::MAX).unwrap());
+        assert!(archive.chat_pins(chat, 500).unwrap().is_empty());
+    }
+
+    /// The pin of a message deleted for everyone ends at the end of time. A
+    /// clear made after that is not from then.
+    #[test]
+    fn a_clear_beside_a_deleted_message_leaves_later_pins_alone() {
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 400,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let chat = "1-2@g.us";
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive.unpin(chat, "deleted", i64::MAX).unwrap();
+        archive.clear_chat_through(chat, 200, false).unwrap();
+        let by = Pinner {
+            by_me: false,
+            sender: "2@s.whatsapp.net".into(),
+        };
+        assert!(archive.pin_from(chat, "old", 910, 9_000, &by).unwrap());
+        assert!(!archive.end_cleared_pin(chat, "old").unwrap());
+        assert_eq!(archive.chat_pins(chat, 950).unwrap().len(), 1);
+        // Nor does a pin made here undo the deletion.
+        let at = archive.next_pin_time(chat, "deleted", 920).unwrap();
+        assert!(!archive.pin(chat, "deleted", at, 9_000).unwrap());
+    }
+
+    /// An archive from before clears were dated knows only that the clear was
+    /// before this version. Pins made since are not the clear's.
+    #[test]
+    fn a_clear_from_an_older_version_leaves_later_pins_alone() {
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_000,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let chat = "1-2@g.us";
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(SCHEMA).unwrap();
+        connection
+            .execute(
+                "INSERT INTO chat_removals (chat, through) VALUES (?1, 200)",
+                [chat],
+            )
+            .unwrap();
+        let archive = Archive::prepare(connection).unwrap();
+        let by = Pinner {
+            by_me: false,
+            sender: "2@s.whatsapp.net".into(),
+        };
+        for (id, at, ends) in [("before", 900, true), ("since", 1_100, false)] {
+            assert_eq!(archive.made_before_clear(chat, at, &by).unwrap(), ends);
+            archive.pin_from(chat, id, at, 9_000, &by).unwrap();
+            assert_eq!(archive.end_cleared_pin(chat, id).unwrap(), ends);
+        }
+    }
+
+    #[test]
+    fn a_deleted_chat_forgets_who_pinned_in_it() {
+        let chat = "1-2@g.us";
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        let by = Pinner {
+            by_me: false,
+            sender: "2@s.whatsapp.net".into(),
+        };
+        archive.pin_from(chat, "m", 100, 9_000, &by).unwrap();
+        archive.remove_chat_through(chat, 200, true).unwrap();
+        let named: i64 = archive
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM message_pins WHERE sender <> ''",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(named, 0);
+    }
+
+    /// A clear that keeps only starred messages takes every other pin, those
+    /// of messages that never got here included.
+    #[test]
+    fn a_clear_that_keeps_a_star_takes_the_pins_of_missing_messages() {
+        let chat = "1-2@g.us";
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "starred", 100, false), None)
+            .unwrap();
+        archive.star(chat, "starred", 110).unwrap();
+        archive.pin(chat, "starred", 120, 9_000).unwrap();
+        archive.pin(chat, "missing", 130, 9_000).unwrap();
+        archive.clear_chat_through(chat, 100, false).unwrap();
+        assert_eq!(
+            archive.pinned_ids(chat, 400).unwrap(),
+            std::collections::HashSet::from(["starred".to_owned()])
+        );
     }
 
     #[test]
@@ -4879,12 +5162,12 @@ pub(crate) mod tests {
         for id in ["a", "b", "c"] {
             archive.pin("1@s.whatsapp.net", id, 10, 9_000).unwrap();
         }
-        assert!(archive.pin_full("1@s.whatsapp.net", "d", 50).unwrap());
+        assert!(archive.pin_full("1@s.whatsapp.net", "d", 50, []).unwrap());
 
         // Deleted here: the pin goes with the message, so the slot is free
         // rather than held for the rest of the pin's seven days.
         archive.delete_message("1@s.whatsapp.net", "c").unwrap();
-        assert!(!archive.pin_full("1@s.whatsapp.net", "d", 50).unwrap());
+        assert!(!archive.pin_full("1@s.whatsapp.net", "d", 50, []).unwrap());
         assert_eq!(
             archive.chat_pins("1@s.whatsapp.net", 50).unwrap().len(),
             2,
@@ -4895,7 +5178,7 @@ pub(crate) mod tests {
         archive
             .set_content("1@s.whatsapp.net", "b", &Content::Revoked, false)
             .unwrap();
-        assert!(!archive.pin_full("1@s.whatsapp.net", "d", 50).unwrap());
+        assert!(!archive.pin_full("1@s.whatsapp.net", "d", 50, []).unwrap());
         assert_eq!(archive.chat_pins("1@s.whatsapp.net", 50).unwrap().len(), 1);
     }
 
@@ -4936,7 +5219,7 @@ pub(crate) mod tests {
             std::collections::HashSet::from(["a".to_owned()]),
             "only the message still here counts"
         );
-        assert!(!archive.pin_full(chat, "d", 50).unwrap());
+        assert!(!archive.pin_full(chat, "d", 50, []).unwrap());
         // A barrier from before the pin row existed counts the same.
         archive.delete_message(chat, "a").unwrap();
         archive
@@ -4983,7 +5266,7 @@ pub(crate) mod tests {
                     .insert_message(&message(chat, "d", 300, false), None)
                     .unwrap();
             }
-            assert!(!archive.pin_full(chat, "d", 400).unwrap());
+            assert!(!archive.pin_full(chat, "d", 400, []).unwrap());
             assert!(archive.pin(chat, "d", 310, 9_000).unwrap());
             archive.remove_chat_through(chat, 250, false).unwrap();
             assert!(archive.pinned_ids(chat, 400).unwrap().contains("d"));
@@ -8413,6 +8696,60 @@ pub(crate) mod tests {
         archive.put_lid("42", "15550000001").expect("mapped");
         let sender = archive.statuses().expect("read")[0].sender.clone();
         assert_eq!(sender, "15550000001@s.whatsapp.net");
+    }
+
+    #[test]
+    fn clearing_a_chat_blocks_same_second_and_lagging_clock_replays_and_allows_later_pins() {
+        let chat = "1-2@g.us";
+        // 1. Replay must fail even when local clock is behind or in the same second.
+        for clock_now in [240, 250] {
+            for kept in [None, Some("newer"), Some("starred")] {
+                let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+                    now: clock_now,
+                    zone: jiff::tz::TimeZone::UTC,
+                    twelve_hour: false,
+                });
+                let archive = Archive::in_memory().unwrap();
+                archive.ensure_chat(chat, "Fixture").unwrap();
+                let mut messages = vec![("old", 100)];
+                messages.extend(kept.map(|id| (id, if id == "newer" { 300 } else { 90 })));
+                for (id, at) in messages {
+                    archive
+                        .insert_message(&message(chat, id, at, false), None)
+                        .unwrap();
+                }
+                archive.star(chat, "starred", 95).unwrap();
+                archive.pin(chat, "old", 250, 9_000).unwrap();
+                archive.clear_chat_through(chat, 200, false).unwrap();
+
+                assert!(
+                    !archive.pin(chat, "old", 250, 9_000).unwrap(),
+                    "clock_now={clock_now}, kept={kept:?}: replay must not resurrect cleared pin"
+                );
+                assert!(archive.chat_pins(chat, 400).unwrap().is_empty());
+            }
+        }
+
+        // 2. A later genuine pin in the group must still work even if our clock
+        //    was ahead (or the clear synced late).
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_000,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: false,
+        });
+        let archive = Archive::in_memory().unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        archive
+            .insert_message(&message(chat, "old", 100, false), None)
+            .unwrap();
+        archive.pin(chat, "old", 110, 9_000).unwrap();
+        archive.clear_chat_through(chat, 200, false).unwrap();
+
+        assert!(
+            archive.pin(chat, "old", 910, 9_000).unwrap(),
+            "a genuine later pin must not be rejected by a leading local clock"
+        );
+        assert_eq!(archive.chat_pins(chat, 950).unwrap().len(), 1);
     }
 }
 
