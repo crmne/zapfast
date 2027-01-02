@@ -1,7 +1,7 @@
 //! The picker above the composer: emoji, GIFs, and stickers.
 //! Also the full emoji picker used to react to a message.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -1340,6 +1340,8 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
 
 /// Side of one tab in the sticker tab strip.
 const SHELF_TAB: f32 = 34.0;
+/// The same dark disc as the speaker over an audio sticker in a chat.
+const SOUND_BADGE_FILL: egui::Color32 = egui::Color32::from_black_alpha(140);
 
 /// What a click or the right-click menu asked of a sticker tile.
 #[derive(Default)]
@@ -1496,6 +1498,8 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         locale,
         animate: app.window_focused,
         local: &local,
+        favorites: &app.stickers_saved,
+        with_sound: &app.stickers_with_sound,
     };
     let mut choices = StickerChoices::default();
     let mut delete_pack = None;
@@ -1865,6 +1869,9 @@ struct GridContext<'a> {
     animate: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
+    /// Search can show favorites beside silent copies of the same picture.
+    favorites: &'a [PathBuf],
+    with_sound: &'a HashSet<PathBuf>,
 }
 
 /// Sticker tiles. Click sends; right-click saves, removes, or files the tile
@@ -1894,13 +1901,27 @@ fn sticker_grid(
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
                 paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                if ui.is_rect_visible(rect) && grid.with_sound.contains(path) {
+                    // Only a marker. Clicking the speaker still sends the sticker.
+                    let badge = Rect::from_min_size(rect.min + vec2(2.0, 2.0), Vec2::splat(20.0));
+                    ui.painter()
+                        .circle_filled(badge.center(), 10.0, SOUND_BADGE_FILL);
+                    theme::paint_icon(ui, Icon::Volume2, badge, 14.0, egui::Color32::WHITE);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            gettext(grid.locale, "Send sticker with sound"),
+                        )
+                    });
+                }
                 fastframe_ui::Menu::new().show_context(&response, |ui| {
                     // Lottie is receive-only; picker send/favorite/pack
                     // actions currently assume raw WebP bytes.
                     if path.extension().is_some_and(|extension| extension == "was") {
                         return;
                     }
-                    if shelf == Shelf::Favorites {
+                    if shelf == Shelf::Favorites || grid.favorites.contains(path) {
                         if super::menu::item(ui, Some(Icon::StarOff), &remove_label) {
                             choices.forget = Some(path.clone());
                         }
@@ -2256,17 +2277,21 @@ mod pack_tests {
     }
 
     fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        click_with(pos, egui::PointerButton::Primary)
+    }
+
+    fn click_with(pos: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
         vec![
             egui::Event::PointerMoved(pos),
             egui::Event::PointerButton {
                 pos,
-                button: egui::PointerButton::Primary,
+                button,
                 pressed: true,
                 modifiers: egui::Modifiers::NONE,
             },
             egui::Event::PointerButton {
                 pos,
-                button: egui::PointerButton::Primary,
+                button,
                 pressed: false,
                 modifiers: egui::Modifiers::NONE,
             },
@@ -2274,7 +2299,7 @@ mod pack_tests {
     }
 
     /// Draws one frame of the sticker tab.
-    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
         let palette = app.palette;
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 420.0));
         let mut output = ctx.run_ui(
@@ -2286,6 +2311,7 @@ mod pack_tests {
             |ui| sticker_tab(app, ui, &palette),
         );
         output.textures_delta.clear();
+        output
     }
 
     #[test]
@@ -2328,6 +2354,43 @@ mod pack_tests {
     }
 
     #[test]
+    fn a_favorites_speaker_marks_the_sound_and_still_sends_on_click() {
+        let directory = tempfile::tempdir().expect("temp");
+        let (mut app, _events) = App::headless(
+            crate::paths::AppDirs::under(directory.path()),
+            crate::settings::Settings::default(),
+        );
+        let loud = directory.path().join("loud.webp");
+        let silent = directory.path().join("silent.webp");
+        for path in [&loud, &silent] {
+            std::fs::write(path, b"RIFF0000WEBP").expect("writes");
+        }
+        app.sticker_shelf = StickerShelf::Favorites;
+        app.stickers_saved = vec![loud.clone(), silent];
+        app.stickers_with_sound.insert(loud.clone());
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let output = frame(&mut app, &ctx, Vec::new());
+        let tile = ctx
+            .data(|data| data.get_temp::<Rect>(first_tile_id()))
+            .expect("favorite");
+        let speakers: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Circle(circle) if circle.fill == SOUND_BADGE_FILL => {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(speakers.len(), 1);
+        assert!(tile.contains(speakers[0]));
+        frame(&mut app, &ctx, click(speakers[0]));
+        assert!(app.actions.contains(&Action::SendSticker(loud)));
+    }
+
+    #[test]
     fn typing_in_search_lists_matching_stickers_instead_of_the_shelf() {
         let directory = tempfile::tempdir().expect("creates a temporary directory");
         let (mut app, _events) = App::headless(
@@ -2340,6 +2403,7 @@ mod pack_tests {
         app.sticker_emojis = [(sticker.clone(), vec!["🦆".to_owned()])].into();
         app.sticker_search = "duck".into();
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         app.attach(&ctx);
         frame(&mut app, &ctx, Vec::new());
         let tile = ctx
@@ -2347,6 +2411,23 @@ mod pack_tests {
             .expect("a result is drawn");
         frame(&mut app, &ctx, click(tile.center()));
         assert!(app.actions.contains(&Action::SendSticker(sticker)));
+
+        // A favorite found through search must not offer to save its picture
+        // again, which could replace a saved sound with silence.
+        frame(
+            &mut app,
+            &ctx,
+            click_with(tile.center(), egui::PointerButton::Secondary),
+        );
+        let menu = frame(&mut app, &ctx, Vec::new());
+        let tree = menu.platform_output.accesskit_update.unwrap();
+        let offers = |label| {
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(label))
+        };
+        assert!(offers("Remove from favorites"));
+        assert!(!offers("Add to favorites"));
     }
 }
 
