@@ -4,9 +4,7 @@ use egui::{Align, Frame, Key, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
 use crate::bidi::{PainterExt as _, ResponseExt as _};
-use crate::model::{
-    Action, Chat, ChatActivity, ChatFilter, ChatId, Contact, Dialog, Message, Page,
-};
+use crate::model::{Action, Chat, ChatActivity, ChatFilter, ChatId, Dialog, Message, Page};
 use crate::theme::{self, Icon, Palette};
 
 use super::conversation;
@@ -1595,8 +1593,11 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     let chat_order = app.visible_chat_indices();
-    let hits: Vec<Message> = app.search_hits.clone();
-    let contacts: Vec<Contact> = app.matching_contacts().into_iter().cloned().collect();
+    let contacts: Vec<_> = app
+        .matching_contacts()
+        .into_iter()
+        .map(|contact| contact.id.clone())
+        .collect();
     let needle = crate::util::search_key(app.search.trim());
     let offer_self = !needle.is_empty()
         && app.offers_self(&needle)
@@ -1606,7 +1607,7 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
     let link = pasted_link(app);
     if link.is_none()
         && chat_order.is_empty()
-        && hits.is_empty()
+        && app.search_hits.is_empty()
         && contacts.is_empty()
         && !offer_self
     {
@@ -1681,21 +1682,24 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
             }
-            if !hits.is_empty() {
+            if !app.search_hits.is_empty() {
                 section(ui, &palette, &crate::i18n::gettext(locale, "Messages"));
+                // Rows can request avatars and queue actions. The actions run
+                // after this frame, so lend the hits to the list without
+                // cloning every message and its attachment preview.
+                let hits = std::mem::take(&mut app.search_hits);
                 for hit in &hits {
                     ui.push_id(("hit", &hit.chat, &hit.id), |ui| hit_row(app, ui, hit));
                 }
+                app.search_hits = hits;
             }
             if !contacts.is_empty() || offer_self {
                 section(ui, &palette, &crate::i18n::gettext(locale, "Contacts"));
                 if offer_self {
                     ui.push_id("self", |ui| self_row(app, ui));
                 }
-                for contact in &contacts {
-                    ui.push_id(("contact", &contact.id), |ui| {
-                        contact_row(app, ui, &contact.id, false)
-                    });
+                for id in &contacts {
+                    ui.push_id(("contact", id), |ui| contact_row(app, ui, id, false));
                 }
             }
             ui.add_space(8.0);
@@ -1777,10 +1781,6 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
 
 fn hit_row_ltr(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
     let palette = app.palette;
-    let title = match app.chat(&hit.chat) {
-        Some(chat) => app.chat_title(&chat.clone()),
-        None => app.display_name_or(&hit.chat, None),
-    };
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), theme::ROW_HEIGHT),
         Sense::click(),
@@ -1792,6 +1792,10 @@ fn hit_row_ltr(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
         }
         let avatar_rect =
             Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(48.0));
+        let title = match app.chat(&hit.chat) {
+            Some(chat) => app.chat_title(chat),
+            None => app.display_name_or(&hit.chat, None),
+        };
         let picture = app.avatar(&hit.chat);
         widgets::paint_avatar(
             ui,
@@ -4125,6 +4129,26 @@ mod tests {
         let center = compact_badge_center(avatar);
         assert!(center.x + width / 2.0 <= rail.right(), "{width} too wide");
         assert!(center.y - 10.0 >= rail.top(), "the badge fits its cell");
+    }
+
+    #[test]
+    fn painting_message_results_keeps_the_hits_and_their_previews() {
+        let (_directory, mut app, _, ctx) = rail_app(0);
+        crate::demo::populate(&mut app);
+        crate::demo::apply_flags(&mut app, Some("search"));
+        assert!(!app.search_hits.is_empty());
+        app.search_hits[0].thumbnail = Some(vec![17; 4096]);
+        let hits = app.search_hits.clone();
+        let preview = app.search_hits[0].thumbnail.as_ref().unwrap().as_ptr();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| results(&mut app, ui));
+            output.textures_delta.clear();
+            assert_eq!(app.search_hits, hits);
+            assert_eq!(
+                app.search_hits[0].thumbnail.as_ref().unwrap().as_ptr(),
+                preview
+            );
+        }
     }
 
     /// Frame cost of the chat list search over a busy account with more
