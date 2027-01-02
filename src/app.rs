@@ -3719,21 +3719,11 @@ impl App {
         if self.image_preview.as_ref().map(PreviewState::chat) == Some(id) {
             self.image_preview = None;
         }
-        if matches!(
-            &self.dialog,
-            Some(
-                Dialog::CreatePoll(chat)
-                    | Dialog::SendLocation(chat)
-                    | Dialog::SendContact(chat)
-                    | Dialog::ConfirmDeleteChat(chat)
-                    | Dialog::ConfirmRemoveContact(chat)
-                    | Dialog::ConfirmClearChat(chat)
-            ) if chat == id
-        ) || matches!(
-            &self.dialog,
-            Some(Dialog::Forward { chat, .. } | Dialog::ConfirmDeleteMessage { chat, .. } | Dialog::ConfirmDeleteSelection { chat, .. })
-                if chat == id
-        ) {
+        if self.dialog.as_ref().and_then(Dialog::chat) == Some(id) {
+            if matches!(self.dialog, Some(Dialog::ExportChat { .. })) && self.chat_export.is_some()
+            {
+                self.backend.send(Command::CancelChatExport);
+            }
             self.dialog = None;
             self.poll_creating = false;
         }
@@ -33678,6 +33668,36 @@ mod tests {
         app.settings.set_chat_lock_code(Some("fixture-code"));
         app.handle_link(LinkStatus::LoggedOut, true);
         assert!(app.settings.chat_lock_code_hash.is_none());
+    }
+
+    #[test]
+    fn a_dialog_about_a_chat_closes_when_the_chat_goes_out_of_reach() {
+        let chat = || "fixture@g.us".to_owned();
+        for dialog in [
+            Dialog::ConfirmLeaveGroup(chat()),
+            Dialog::AddGroupMembers(chat()),
+            Dialog::ConfirmResetInviteLink(chat()),
+            Dialog::ExportChat {
+                chat: chat(),
+                include_media: false,
+            },
+            Dialog::MessageInfo {
+                chat: chat(),
+                message: "m".into(),
+            },
+            Dialog::PollResults {
+                chat: chat(),
+                message: "m".into(),
+            },
+        ] {
+            let mut app = app();
+            // It need not be the chat on screen.
+            app.dialog = Some(dialog.clone());
+            app.leave_chat("another@g.us");
+            assert_eq!(app.dialog, Some(dialog));
+            app.leave_chat("fixture@g.us");
+            assert_eq!(app.dialog, None);
+        }
     }
 
     #[test]

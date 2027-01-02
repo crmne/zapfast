@@ -3726,6 +3726,53 @@ pub enum Dialog {
     },
 }
 
+impl Dialog {
+    /// The chat this dialog is about. It closes once that chat is locked or
+    /// gone, so a dialog naming a chat belongs here.
+    pub fn chat(&self) -> Option<&str> {
+        match self {
+            Self::ConfirmLockChat(chat)
+            | Self::ConfirmBlock { chat, .. }
+            | Self::ConfirmRemoveContact(chat)
+            | Self::ConfirmDeleteChat(chat)
+            | Self::ConfirmClearChat(chat)
+            | Self::ExportChat { chat, .. }
+            | Self::ConfirmLeaveGroup(chat)
+            | Self::ConfirmDeleteMessage { chat, .. }
+            | Self::ConfirmDeleteSelection { chat, .. }
+            | Self::Forward { chat, .. }
+            | Self::CreatePoll(chat)
+            | Self::SendLocation(chat)
+            | Self::SendContact(chat)
+            | Self::PollResults { chat, .. }
+            | Self::InteractiveList { chat, .. }
+            | Self::MessageInfo { chat, .. }
+            | Self::AddGroupMembers(chat)
+            | Self::ConfirmResetInviteLink(chat)
+            | Self::ConfirmRemoveMember { chat, .. }
+            | Self::ConfirmCallWithoutProxy { chat, .. } => Some(chat),
+            Self::Shortcuts
+            | Self::About
+            | Self::ConfirmUnlink
+            | Self::ConfirmRemoveAccount(_)
+            | Self::ConfirmClearMediaCache(_)
+            | Self::ConfirmClearCallLog(_)
+            | Self::PairWithPhone
+            | Self::NewChat
+            | Self::NewContact
+            | Self::UnlockLockedChats
+            | Self::BlockedContacts
+            | Self::Labels
+            | Self::ConfirmRemoveStickerPack { .. }
+            | Self::JoinGroup
+            | Self::ConfirmStartOver
+            | Self::StickerPack
+            | Self::StickerMaker
+            | Self::ConfirmJoinCallLink { .. } => None,
+        }
+    }
+}
+
 /// One recipient's receipts for one of our group messages.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recipient {
