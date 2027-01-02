@@ -963,6 +963,18 @@ impl Archive {
         let next_ids: std::collections::HashSet<&str> =
             communities.iter().map(|(c, _)| c.id.as_str()).collect();
 
+        // Where each group is now, by the lists that did load.
+        let current_parents: std::collections::HashMap<&str, &str> = communities
+            .iter()
+            .filter(|(_, loaded)| *loaded)
+            .flat_map(|(community, _)| {
+                community
+                    .subgroups
+                    .iter()
+                    .map(|subgroup| (subgroup.id.as_str(), community.id.as_str()))
+            })
+            .collect();
+
         // Clear links for communities no longer present in the participating snapshot.
         for old_id in &prev_ids {
             if !next_ids.contains(old_id.as_str()) {
@@ -1017,6 +1029,15 @@ impl Archive {
                     .unwrap_or(&[])
             };
             for subgroup in effective_subgroups {
+                // A group that moved leaves its old community, even when that
+                // community's own list could not be refreshed.
+                if !*subgroups_loaded
+                    && current_parents
+                        .get(subgroup.id.as_str())
+                        .is_some_and(|parent| *parent != community.id)
+                {
+                    continue;
+                }
                 self.connection.execute(
                     "INSERT INTO community_subgroups (
                         community_id, subgroup_id, name, participant_count,
@@ -6966,6 +6987,54 @@ pub(crate) mod tests {
                 .reach_status(chat, "m1", Delivery::Played, None, 900)
                 .expect("status")
         );
+    }
+
+    #[test]
+    fn a_moved_group_leaves_a_community_that_could_not_refresh() {
+        let archive = Archive::in_memory().expect("opens");
+        let community = |id: &str, groups: &[&str]| crate::model::CommunityInfo {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            participant_count: None,
+            subgroups: groups
+                .iter()
+                .map(|group| crate::model::CommunitySubgroup {
+                    id: (*group).into(),
+                    name: (*group).into(),
+                    participant_count: None,
+                    is_default_sub_group: false,
+                    is_general_chat: false,
+                    is_hidden_group: false,
+                })
+                .collect(),
+        };
+        archive
+            .save_communities(&[
+                (community("old@g.us", &["stays@g.us", "moves@g.us"]), true),
+                (community("new@g.us", &[]), true),
+            ])
+            .unwrap();
+        archive
+            .save_communities(&[
+                (community("old@g.us", &[]), false),
+                (community("new@g.us", &["moves@g.us"]), true),
+            ])
+            .unwrap();
+        let listed = |id: &str| {
+            archive
+                .communities()
+                .unwrap()
+                .into_iter()
+                .find(|community| community.id == id)
+                .unwrap()
+                .subgroups
+                .into_iter()
+                .map(|group| group.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed("old@g.us"), ["stays@g.us"]);
+        assert_eq!(listed("new@g.us"), ["moves@g.us"]);
     }
 
     #[test]
