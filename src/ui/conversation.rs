@@ -7308,10 +7308,13 @@ struct QuoteColours {
 /// all white, as Messages draws what sits on that blue: a bold white name,
 /// its text at Apple's secondary 60% white
 /// (`CKUITheme.blue_balloonTranslationSecondaryTextColor`), the bar at 60%
-/// and the fill a 15% white wash over the bubble. Elsewhere the bar and name
-/// take `tint`, the quoted sender's colour, over the window's.
+/// and the fill a 15% white wash over the bubble. On a custom theme's colour
+/// the wash moves away from the text, so what is on it reads as well as the
+/// message does. Elsewhere the bar and name take `tint`, the quoted sender's
+/// colour, over the window's.
 fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -> QuoteColours {
-    if own && palette.bubbles == theme::BubbleStyle::Messages {
+    let own_messages = own && palette.bubbles == theme::BubbleStyle::Messages;
+    if own_messages && palette.messages_blue().is_some() {
         return QuoteColours {
             fill: Color32::WHITE.gamma_multiply(0.15),
             bar: Color32::WHITE.gamma_multiply(0.6),
@@ -7319,7 +7322,12 @@ fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -
             text: Color32::WHITE.gamma_multiply(0.6),
         };
     }
-    let tint = tint();
+    let tint = if own_messages {
+        // The colour the bubble draws its text in.
+        palette.accent
+    } else {
+        tint()
+    };
     QuoteColours {
         fill: palette.window.gamma_multiply(0.35),
         bar: tint,
@@ -17302,6 +17310,34 @@ mod reaction_tests {
             let own = quote_colours(&palette.on_bubble(true), true, || tint);
             assert_eq!((own.name, own.bar), (tint, tint));
             assert_eq!(own.fill, palette.window.gamma_multiply(0.35));
+        }
+    }
+
+    /// On a custom theme that starts from Messages, a quote on your own
+    /// balloon reads at both ends of the balloon's gradient, whether the
+    /// theme's colour is deep, bright or pale.
+    #[test]
+    fn quotes_read_on_own_balloons_of_any_colour() {
+        for base in ["messages", "messages-light"] {
+            for colour in [
+                "#c22d30", "#ffd400", "#ffe2b8", "#7a7a7a", "#000000", "#ffffff",
+            ] {
+                for key in ["accent", "bubble_out"] {
+                    let file =
+                        format!(r##"{{"base": "{base}", "colors": {{"{key}": "{colour}"}}}}"##);
+                    let palette: Palette = fastframe_theme::parse_palette(&file).expect(&file);
+                    let inside = palette.on_bubble(true);
+                    let quote = quote_colours(&inside, true, || unreachable!("not the sender's"));
+                    let (top, bottom) = palette.bubble_out_gradient().expect("a gradient");
+                    for end in [top, bottom] {
+                        let wash = theme::blend(end, inside.window, 0.35);
+                        for (what, on) in [("name", quote.name), ("text", quote.text)] {
+                            let ratio = theme::contrast(on, wash);
+                            assert!(ratio >= 4.5, "{file}: {what} is {ratio:.2}:1");
+                        }
+                    }
+                }
+            }
         }
     }
 

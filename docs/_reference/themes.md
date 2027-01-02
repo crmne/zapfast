@@ -42,9 +42,21 @@ Save this as `themes/gruvbox.json`:
 }
 ```
 
-`base` is `dark` (the default) or `light`. Every colour you leave out comes
-from that base, so a theme can be as short as one accent colour. Colours are
-`#RRGGBB`, or `#RRGGBBAA` with transparency.
+`base` is `dark` (the default), `light`, `messages` or `messages-light`. Every
+colour you leave out comes from that base, so a theme can be as short as one
+accent colour. Colours are `#RRGGBB`, or `#RRGGBBAA` with transparency.
+
+A theme that starts from `messages` or `messages-light` also gets the bubbles
+and the glass of the Messages theme:
+
+```json
+{
+  "base": "messages",
+  "colors": {
+    "accent": "#c22d30"
+  }
+}
+```
 
 ## Colours
 
@@ -77,6 +89,10 @@ When a theme sets some colours but not the chat ones, ZapFast works them out:
 `chat` follows `window`, `bubble_in` follows `surface`, `bubble_out` is
 `surface` tinted with `accent`, `link`, `read` and `focus` follow `accent`, and
 `overlay` follows `panel`. That is why Spotifast palettes work as they are.
+
+On a Messages base, `bubble_out` is `accent` itself, darkened if the text on it
+would be hard to read. If you set a pale `bubble_out` yourself, the text on it
+turns black.
 
 ## Trying it out
 
