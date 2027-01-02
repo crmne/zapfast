@@ -5169,6 +5169,33 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.stage(crate::app::Pending::File("/tmp/notes.pdf".into()));
                 app.composer = "Look at these".into();
             }
+            // A clip staged to go as a video message, with a photo after it.
+            "staged-video" | "staged-video-playing" => {
+                let clip = stock::save(
+                    &app.dirs.media_cache_dir(),
+                    "Launch rehearsal.mp4",
+                    stock::VIDEO,
+                );
+                let (photo, _) = sample_files(app);
+                let id = app.stage(crate::app::Pending::File(clip.clone()));
+                app.stage(crate::app::Pending::File(photo));
+                app.composer = "Take two, with the countdown".into();
+                // Screenshots stay quiet.
+                app.video.silence();
+                if part == "staged-video-playing" {
+                    app.actions.push(crate::model::Action::PlayVideo {
+                        message: crate::ui::attachment_preview::video_key(id),
+                        path: clip,
+                    });
+                }
+            }
+            // An MP4 the review cannot show: no file behind the name, as a
+            // codec the player does not decode leaves no still either.
+            "staged-video-unplayable" => {
+                let clip = app.dirs.media_cache_dir().join("Rehearsal in HEVC.mp4");
+                app.stage(crate::app::Pending::File(clip));
+                app.composer = "Does this one open for you?".into();
+            }
             // Opens the cropper on a sample picture. The demo has no worker
             // to read a picture's size, so it is read here instead.
             "crop" => {
@@ -12700,6 +12727,9 @@ mod tests {
             "search",
             "forward-portuguese",
             "staged",
+            "staged-video",
+            "staged-video-playing",
+            "staged-video-unplayable",
             "view-once-off",
             "view-once",
             "view-once,light",
@@ -18467,6 +18497,177 @@ mod tests {
         );
         assert!(app.pending.is_empty());
         assert!(app.composer.is_empty());
+    }
+
+    /// A staged MP4 shows its still large, plays in place from the file as
+    /// picked, and stops as soon as it is not the file under review.
+    #[test]
+    fn attachment_review_previews_and_plays_a_staged_video() {
+        use crate::backend::Command;
+        use crate::ui::attachment_preview::video_key;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("staged-video"));
+        app.backend.record_demo_commands();
+        // The still is read on a thread of its own, as the worker reads it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.pending[0].video.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the staged video's still arrives"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            render(&mut app, &ctx);
+        }
+        let clip = app.pending[0].id;
+        let [path, photo] = [0, 1].map(|index| match &app.pending[index].item {
+            crate::app::Pending::File(path) => path.clone(),
+            _ => unreachable!(),
+        });
+        let length = app.pending[0].video.as_ref().unwrap().length.unwrap();
+        assert_eq!(
+            length.as_secs_f32().round() as u32,
+            stock::CLIP_SECONDS,
+            "the review knows how long it plays"
+        );
+        let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        assert!(
+            picture_rect(&shapes).area() > 100_000.0,
+            "the still fills the review"
+        );
+        click_review_button(&mut app, &ctx, "Play");
+        assert_eq!(app.video.message(), Some(video_key(clip).as_str()));
+        // A paused clip keeps every control available without hovering.
+        app.video.pause();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        use crate::ui::focus::{self, Stop};
+        while focus::control(&ctx, Stop::ReviewSeek).is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "video controls appear"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            render(&mut app, &ctx);
+        }
+        // A narrow poster must not squeeze the controls down to its width.
+        let video = app.pending[0].video.as_mut().unwrap();
+        let original = video.texture.replace(ctx.load_texture(
+            "portrait",
+            egui::ColorImage::filled([48, 192], egui::Color32::BLACK),
+            egui::TextureOptions::LINEAR,
+        ));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let nodes = accessible_nodes_in(&mut app, &ctx, screen, Vec::new());
+        use egui::accesskit::Role;
+        assert!(
+            nodes
+                .iter()
+                .any(|(label, role, _)| *role == Role::Slider && label.starts_with("Seek video, ")),
+            "{nodes:?}"
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(label, role, _)| *role == Role::Button && label == "Playback speed 1x")
+        );
+        assert!(focus::control(&ctx, Stop::ReviewSeek).is_some());
+        app.pending[0].video.as_mut().unwrap().texture = original;
+        render(&mut app, &ctx);
+        let play = focus::control(&ctx, Stop::ReviewPlay).unwrap();
+        ctx.memory_mut(|memory| memory.request_focus(play));
+        for stop in [Stop::ReviewSeek, Stop::ReviewSpeed, Stop::ReviewSound] {
+            frame_sized(
+                &mut app,
+                &ctx,
+                780.0,
+                vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+            );
+            assert!(focus::focused(&ctx, stop), "Tab reaches {stop:?}");
+        }
+        let muted = app.video.muted();
+        frame_sized(
+            &mut app,
+            &ctx,
+            780.0,
+            vec![key(egui::Key::Space, egui::Modifiers::NONE)],
+        );
+        assert_ne!(app.video.muted(), muted);
+        let photo = photo.file_name().unwrap().to_string_lossy().into_owned();
+        click_review_button(&mut app, &ctx, &format!("Attachment 2: {photo}"));
+        assert_eq!(app.video.message(), None, "picking another file stops it");
+        click_review_button(&mut app, &ctx, "Attachment 1: Launch rehearsal.mp4");
+        click_review_button(&mut app, &ctx, "Play");
+        assert_eq!(app.video.message(), Some(video_key(clip).as_str()));
+        app.backend.take_demo_commands();
+        click_review_button(&mut app, &ctx, "Send");
+        assert_eq!(app.video.message(), None, "sending stops it");
+        let commands = app.backend.take_demo_commands();
+        use sha2::{Digest, Sha256};
+        let expected: [u8; 32] = Sha256::digest(std::fs::read(&path).unwrap()).into();
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                Command::SendFiles { paths, reviews, documents: false, .. }
+                    if paths.first() == Some(&path) && reviews.get(&0) == Some(&expected)
+            )),
+            "the first video carries the digest of the reviewed clip"
+        );
+        apply_flags(&mut app, Some("staged-video"));
+        render(&mut app, &ctx);
+        let clip = app.pending[0].id;
+        app.actions.push(crate::model::Action::PlayVideo {
+            message: video_key(clip),
+            path: path.clone(),
+        });
+        render(&mut app, &ctx);
+        assert_eq!(app.video.message(), Some(video_key(clip).as_str()));
+        app.actions.push(crate::model::Action::RemovePending(0));
+        render(&mut app, &ctx);
+        assert_eq!(app.video.message(), None, "removing it stops it");
+        app.actions.push(crate::model::Action::ClearPending);
+        render(&mut app, &ctx);
+        let clip = app.stage(crate::app::Pending::File(path.clone()));
+        app.actions.push(crate::model::Action::PlayVideo {
+            message: video_key(clip),
+            path,
+        });
+        render(&mut app, &ctx);
+        assert_eq!(app.video.message(), Some(video_key(clip).as_str()));
+        app.actions.push(crate::model::Action::ClearPending);
+        render(&mut app, &ctx);
+        assert_eq!(app.video.message(), None, "discarding stops it");
+    }
+
+    /// A staged MP4 the review cannot show, such as another codec or a file
+    /// it cannot read, still goes as a video and opens in the system's player.
+    #[test]
+    fn attachment_review_offers_the_system_player_for_a_video_it_cannot_show() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let unreadable = app.dirs.media_cache_dir().join("Not really a video.mp4");
+        app.stage(crate::app::Pending::File(unreadable));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.pending[0].video.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the answer that there is no still arrives"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            render(&mut app, &ctx);
+        }
+        let labels = accessible_labels(&mut app, &ctx);
+        assert!(
+            labels.iter().any(|label| label == "Open file"),
+            "it can be checked in the system's player: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "Play"),
+            "nothing here could play it"
+        );
     }
 
     #[test]

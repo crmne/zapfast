@@ -404,7 +404,7 @@ impl AacTrack {
         let decoder =
             symphonia::default::codecs::AacDecoder::try_new(&params, &DecoderOptions::default())
                 .map_err(|error| error.to_string())?;
-        let timeline = Timeline::of(track);
+        let timeline = Timeline::of(track, track.sample_count());
         // A packet's sound overlaps the one before it, so decoding starts a
         // packet early and drops what comes before `from`.
         let first = timeline.first_sample(from).saturating_sub(1).max(1);
@@ -1152,9 +1152,9 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn of(track: &mp4::Mp4Track) -> Self {
+    fn of(track: &mp4::Mp4Track, limit: u32) -> Self {
         let stbl = &track.trak.mdia.minf.stbl;
-        let limit = track.sample_count() as usize;
+        let limit = track.sample_count().min(limit) as usize;
         let mut starts = Vec::with_capacity(limit);
         let mut time = 0u64;
         'entries: for entry in &stbl.stts.entries {
@@ -1172,7 +1172,7 @@ impl Timeline {
             sync: stbl
                 .stss
                 .as_ref()
-                .map(|stss| stss.entries.clone())
+                .map(|stss| stss.entries[..limit.min(stss.entries.len())].to_vec())
                 .unwrap_or_default(),
             shift: crate::animation::edit_shift(track),
         }
@@ -1183,11 +1183,12 @@ impl Timeline {
     }
 
     /// Presentation time of a sample's composition time, in video time.
-    fn time(&self, ticks: i64) -> Duration {
-        let ticks = (ticks - self.shift as i64).max(0) as u64;
-        Duration::from_nanos(
+    fn time(&self, ticks: i64) -> Option<Duration> {
+        // Pre-roll primes the decoder but is not part of the visible edit.
+        let ticks = u64::try_from(ticks).ok()?.checked_sub(self.shift)?;
+        Some(Duration::from_nanos(
             (u128::from(ticks) * 1_000_000_000 / u128::from(self.timescale)) as u64,
-        )
+        ))
     }
 
     /// The sample to start decoding from to show `time`: the last keyframe
@@ -1205,6 +1206,18 @@ impl Timeline {
             .filter(|&sample| sample <= wanted)
             .max()
             .unwrap_or(1)
+    }
+
+    /// The samples to decode for a still shown at `time`: from the keyframe
+    /// before it to [`STILL_SLACK`] past it, so a clip whose frames do not
+    /// decode is not read to its end.
+    fn still_samples(&self, time: Duration) -> std::ops::RangeInclusive<u32> {
+        let last = self.ticks(time + STILL_SLACK);
+        // Samples are numbered from 1, so this count is the last one's number.
+        let end = self.starts.partition_point(|&start| start <= last) as u32;
+        // A broken track can give every sample the same timestamp.
+        let start = self.first_sample(time);
+        start..=end.min(start.saturating_add(STILL_SAMPLES - 1))
     }
 }
 
@@ -1260,6 +1273,43 @@ fn decode(
     let size = file.metadata().map_err(|error| error.to_string())?.len();
     let mut mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size)
         .map_err(|error| format!("not a readable MP4: {error}"))?;
+    let length = mp4.duration();
+    let mut output = Output {
+        from,
+        side,
+        held: None,
+        frames,
+        waker,
+    };
+    decode_samples(
+        &mut mp4,
+        u32::MAX,
+        |timeline, count| timeline.first_sample(from)..=count,
+        || {
+            let sent = frames.send(Delivery::Length(length)).is_ok();
+            if sent {
+                waker.wake();
+            }
+            sent
+        },
+        |at, yuv, turns| output.frame(at.unwrap_or_default(), yuv, turns),
+    )?;
+    // A seek past the last frame still shows that frame.
+    if let Some(image) = output.held.take() {
+        let _ = frames.send(Delivery::Frame(from, image));
+    }
+    Ok(())
+}
+
+/// Playback and attachment previews use the same track, orientation and
+/// presentation order. Either consumer may stop decoding after any frame.
+fn decode_samples<R: std::io::Read + std::io::Seek>(
+    mp4: &mut mp4::Mp4Reader<R>,
+    timeline_limit: u32,
+    samples: impl FnOnce(&Timeline, u32) -> std::ops::RangeInclusive<u32>,
+    ready: impl FnOnce() -> bool,
+    mut frame: impl FnMut(Option<Duration>, &openh264::decoder::DecodedYUV<'_>, u8) -> bool,
+) -> Result<(), String> {
     let (track_id, count, timeline, sps, pps, turns) = {
         let track = mp4
             .tracks()
@@ -1272,7 +1322,7 @@ fn decode(
         (
             track.track_id(),
             track.sample_count(),
-            Timeline::of(track),
+            Timeline::of(track, timeline_limit),
             track
                 .sequence_parameter_set()
                 .map_err(|error| error.to_string())?
@@ -1287,10 +1337,9 @@ fn decode(
             },
         )
     };
-    if frames.send(Delivery::Length(mp4.duration())).is_err() {
+    if !ready() {
         return Ok(());
     }
-    waker.wake();
     // Flushing after every packet, the default, breaks streams with
     // B-frames: the decoder then gives up at the first one. Reordered frames
     // come out on their own and the rest with `flush_remaining`.
@@ -1305,15 +1354,7 @@ fn decode(
     crate::animation::push_annex_b(&mut parameters, &pps);
     let _ = decoder.decode(&parameters);
     let mut order = Reorder::default();
-    let mut output = Output {
-        from,
-        turns,
-        side,
-        held: None,
-        frames,
-        waker,
-    };
-    for sample_id in timeline.first_sample(from)..=count {
+    for sample_id in samples(&timeline, count) {
         let Ok(Some(sample)) = mp4.read_sample(track_id, sample_id) else {
             break;
         };
@@ -1322,7 +1363,7 @@ fn decode(
         crate::animation::avcc_to_annex_b(&mut annex_b, &sample.bytes);
         if let Ok(Some(yuv)) = decoder.decode(&annex_b) {
             let at = timeline.time(order.pop().unwrap_or_default());
-            if !output.frame(at, &yuv) {
+            if !frame(at, &yuv, turns) {
                 return Ok(());
             }
         }
@@ -1332,15 +1373,167 @@ fn decode(
         .map_err(|error| error.to_string())?;
     for yuv in &rest {
         let at = timeline.time(order.pop().unwrap_or_default());
-        if !output.frame(at, yuv) {
+        if !frame(at, yuv, turns) {
             return Ok(());
         }
     }
-    // A seek past the last frame still shows that frame.
-    if let Some(image) = output.held.take() {
-        let _ = frames.send(Delivery::Frame(from, image));
-    }
     Ok(())
+}
+
+/// What a video staged to send shows before it plays.
+#[derive(Debug)]
+pub struct Still {
+    /// An upright frame from about a second in, as the thumbnail sent with
+    /// the video is taken, since openings are often black. `None` when the
+    /// video is not H.264, which plays only in the system player.
+    pub picture: Option<ColorImage>,
+    pub length: Duration,
+}
+
+/// Limit both the preview timing table and the number of decoded samples.
+const STILL_SAMPLES: u32 = 512;
+
+/// How far into a video its still is taken, at most: half of a shorter one.
+const STILL_AT: Duration = Duration::from_secs(1);
+
+/// How far past its moment a still is looked for. Reordered frames come out
+/// a few frames late, well within it.
+const STILL_SLACK: Duration = Duration::from_secs(1);
+
+/// The staged attachment owns the only strong reference. A parked draft
+/// keeps its job, but a discarded attachment no longer needs a decoder.
+pub(crate) type Review = std::sync::OnceLock<[u8; 32]>;
+
+/// Decode exactly the bytes hashed, even if another program overwrites
+/// the original in place. Small clips stay in memory, larger ones spill
+/// to an anonymous file closed as soon as the still is ready.
+pub(crate) fn still(path: &Path, side: u32, review: &std::sync::Weak<Review>) -> Option<Still> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, Write};
+    if review.strong_count() == 0 {
+        return None;
+    }
+    // Opening a FIFO can wait indefinitely for a writer, tying up a preview slot.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    // The path can be replaced between metadata and open. Recheck the handle below.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).ok()?;
+    let before = file.metadata().ok()?;
+    // Bound temporary storage even for a sparse file claiming a huge size.
+    if !before.is_file() || before.len() > 2 * 1024 * 1024 * 1024 {
+        return None;
+    }
+    let mut snapshot = tempfile::spooled_tempfile(8 * 1024 * 1024);
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 128 * 1024];
+    let mut remaining = before.len();
+    while remaining > 0 {
+        if review.strong_count() == 0 {
+            return None;
+        }
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            return None;
+        }
+        remaining = remaining.checked_sub(count as u64)?;
+        snapshot.write_all(&buffer[..count]).ok()?;
+        hash.update(&buffer[..count]);
+    }
+    if review.strong_count() == 0 {
+        return None;
+    }
+    snapshot.rewind().ok()?;
+    let still = still_from(std::io::BufReader::new(snapshot), before.len(), side)?;
+    review.upgrade()?.set(hash.finalize().into()).ok()?;
+    Some(still)
+}
+
+/// [`still`] of an MP4 of `size` bytes read from `reader`. Once its header
+/// reads, its length is known, whatever becomes of the picture.
+fn still_from<R: std::io::Read + std::io::Seek>(reader: R, size: u64, side: u32) -> Option<Still> {
+    let mut mp4 = mp4::Mp4Reader::read_header(reader, size).ok()?;
+    let length = mp4.duration();
+    let picture = first_picture(&mut mp4, STILL_AT.min(length / 2), side);
+    Some(Still { picture, length })
+}
+
+/// An upright picture no larger than `side` from `at` into `mp4`'s video,
+/// or `None` when it has no H.264 video that decodes there.
+fn first_picture<R: std::io::Read + std::io::Seek>(
+    mp4: &mut mp4::Mp4Reader<R>,
+    at: Duration,
+    side: u32,
+) -> Option<ColorImage> {
+    // Convert only the requested frame. If decoding ends early, replay the
+    // same bounded range to its last decoded frame, even for sparse clips.
+    // Identify it by decode output order, since timestamps can repeat.
+    // A longer audio track can outlast the visible portion of the video.
+    // Stay inside the first non-empty edit that edit_shift selects.
+    let track = mp4
+        .tracks()
+        .values()
+        .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
+    let end = if let Some(edits) = track
+        .trak
+        .edts
+        .as_ref()
+        .and_then(|edts| edts.elst.as_ref())
+        .filter(|list| !list.entries.is_empty())
+    {
+        let edit = edits.entries.iter().find(|entry| {
+            entry.media_time != u64::from(u32::MAX) && entry.media_time != u64::MAX
+        })?;
+        if edit.media_rate != 1 || edit.media_rate_fraction != 0 || edit.segment_duration == 0 {
+            return None;
+        }
+        let nanos =
+            u128::from(edit.segment_duration) * 1_000_000_000 / u128::from(mp4.timescale().max(1));
+        Duration::from_nanos(u64::try_from(nanos).ok()?)
+    } else {
+        mp4.duration()
+    };
+    // Seek within the edit so a later keyframe cannot skip its last frame.
+    let at = if end.is_zero() {
+        at
+    } else {
+        at.min(end - Duration::from_nanos(1))
+    };
+    let mut fallback = None;
+    for _ in 0..2 {
+        let mut decoded = 0;
+        let mut image = None;
+        let _ = decode_samples(
+            mp4,
+            STILL_SAMPLES,
+            |timeline, _| timeline.still_samples(at),
+            || true,
+            |shown, yuv, turns| {
+                let Some(shown) = shown else { return true };
+                if !end.is_zero() && shown >= end {
+                    return false;
+                }
+                decoded += 1;
+                if shown >= at || fallback == Some(decoded) {
+                    image = picture(yuv, turns, side);
+                    return false;
+                }
+                true
+            },
+        );
+        if image.is_some() || decoded == 0 {
+            return image;
+        }
+        fallback = Some(decoded);
+    }
+    None
 }
 
 /// Frames this close before a seek target are converted, so the picture
@@ -1350,7 +1543,6 @@ const FRAME: Duration = Duration::from_millis(100);
 /// Sends decoded frames from a start time on.
 struct Output<'a> {
     from: Duration,
-    turns: u8,
     /// Longest side of the pictures sent.
     side: u32,
     /// The newest frame before `from`, which shows at `from` until the next
@@ -1363,10 +1555,10 @@ struct Output<'a> {
 impl Output<'_> {
     /// Sends a frame shown at `at`. Frames before the start only prime the
     /// decoder after a seek. Returns false once nobody is listening.
-    fn frame(&mut self, at: Duration, yuv: &openh264::decoder::DecodedYUV<'_>) -> bool {
+    fn frame(&mut self, at: Duration, yuv: &openh264::decoder::DecodedYUV<'_>, turns: u8) -> bool {
         if at < self.from {
             if at + FRAME >= self.from {
-                self.held = picture(yuv, self.turns, self.side);
+                self.held = picture(yuv, turns, self.side);
             }
             return true;
         }
@@ -1376,7 +1568,7 @@ impl Output<'_> {
         {
             return false;
         }
-        let Some(image) = picture(yuv, self.turns, self.side) else {
+        let Some(image) = picture(yuv, turns, self.side) else {
             return true;
         };
         let sent = self.frames.send(Delivery::Frame(at, image)).is_ok();
@@ -1963,9 +2155,9 @@ mod tests {
             sync: Vec::new(),
             shift: 2048,
         };
-        assert_eq!(timeline.time(2048), Duration::ZERO);
-        assert_eq!(timeline.time(2048 + 15_360), Duration::from_secs(1));
-        assert_eq!(timeline.time(0), Duration::ZERO);
+        assert_eq!(timeline.time(2048), Some(Duration::ZERO));
+        assert_eq!(timeline.time(2048 + 15_360), Some(Duration::from_secs(1)));
+        assert_eq!(timeline.time(0), None);
         assert_eq!(timeline.ticks(Duration::from_secs(1)), 2048 + 15_360);
     }
 
@@ -1987,6 +2179,186 @@ mod tests {
         assert_eq!(quarter_turns(0, 0x10000, -0x10000, 0), 1);
         assert_eq!(quarter_turns(-0x10000, 0, 0, -0x10000), 2);
         assert_eq!(quarter_turns(0, -0x10000, 0x10000, 0), 3);
+    }
+
+    #[test]
+    fn a_staged_video_keeps_its_length_when_its_picture_cannot_be_read() {
+        // The sample with no sequence parameter set in its avcC: the header
+        // and the length read, the picture cannot. numOfSequenceParameterSets
+        // is the low five bits after the version, profile, compatibility,
+        // level and NAL length bytes.
+        let mut bytes = std::fs::read(SAMPLE).unwrap();
+        let avcc = bytes
+            .windows(4)
+            .position(|name| name == b"avcC")
+            .expect("the sample is H.264");
+        bytes[avcc + 9] &= 0xe0;
+        let size = bytes.len() as u64;
+        let still = still_from(std::io::Cursor::new(bytes), size, 1024)
+            .expect("the header reads, so the length is known");
+        assert_eq!(still.length.as_secs_f32().round(), 3.0);
+        assert!(still.picture.is_none());
+    }
+
+    #[test]
+    fn a_still_never_falls_back_to_frames_before_the_edit() {
+        let mut bytes = std::fs::read(SAMPLE).unwrap();
+        // Move the first video edit's media_time beyond all available frames.
+        let edit = bytes.windows(4).position(|name| name == b"elst").unwrap();
+        assert_eq!(bytes[edit + 4], 0);
+        bytes[edit + 16..edit + 20].copy_from_slice(&100_000u32.to_be_bytes());
+        let size = bytes.len() as u64;
+        let still = still_from(std::io::Cursor::new(bytes), size, 160).unwrap();
+        assert!(still.picture.is_none());
+        assert!(!still.length.is_zero());
+    }
+
+    #[test]
+    fn a_still_stops_at_the_video_edit_even_when_audio_continues() {
+        let mut bytes = std::fs::read(SAMPLE).unwrap();
+        let edit = bytes.windows(4).position(|name| name == b"elst").unwrap();
+        // Keep only one movie tick of the video. The audio still runs for 3s.
+        bytes[edit + 12..edit + 16].copy_from_slice(&1u32.to_be_bytes());
+        let size = bytes.len() as u64;
+        let still = still_from(std::io::Cursor::new(bytes), size, 1024).unwrap();
+        let first = collect(Path::new(SAMPLE), Duration::ZERO)
+            .into_iter()
+            .find_map(|delivery| match delivery {
+                Delivery::Frame(_, image) => Some(image),
+                _ => None,
+            })
+            .unwrap();
+        assert!(still.picture.unwrap().pixels() == first.pixels());
+    }
+
+    #[test]
+    fn a_still_falls_back_to_the_last_frame_before_its_moment() {
+        let frames = collect(Path::new(SAMPLE), Duration::ZERO);
+        let mut images = frames.iter().filter_map(|delivery| match delivery {
+            Delivery::Frame(_, image) => Some(image.pixels()),
+            _ => None,
+        });
+        let first = images.next().unwrap();
+        let last = images.next_back().unwrap();
+        assert!(
+            first != last,
+            "fixture must distinguish the fallback frames"
+        );
+        let file = std::fs::File::open(SAMPLE).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mut mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).unwrap();
+        let image = first_picture(&mut mp4, Duration::from_secs(10), 1024).unwrap();
+        assert!(image.pixels() == last, "use the last available frame");
+    }
+
+    #[test]
+    fn a_still_bounds_the_timing_table_before_decoding() {
+        let file = std::fs::File::open(SAMPLE).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).unwrap();
+        let track = mp4
+            .tracks()
+            .values()
+            .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))
+            .unwrap();
+        assert!(track.sample_count() > 2);
+        let preview = Timeline::of(track, 2);
+        assert_eq!(preview.starts.len(), 2);
+        assert!(preview.sync.len() <= 2);
+    }
+
+    #[test]
+    fn a_still_decodes_from_its_keyframe_to_shortly_after_it() {
+        // An hour at 60 frames a second, with a keyframe every two seconds.
+        let timeline = Timeline {
+            timescale: 600,
+            starts: (0..216_000).map(|frame| frame * 10).collect(),
+            sync: (0..1_800).map(|key| key * 120 + 1).collect(),
+            shift: 0,
+        };
+        let samples = timeline.still_samples(Duration::from_secs(1));
+        assert_eq!(*samples.start(), 1, "from the keyframe before the still");
+        assert_eq!(
+            *samples.end(),
+            121,
+            "to a second past it, however long the clip, so frames that do not decode end it there"
+        );
+    }
+
+    #[test]
+    fn repeated_timestamps_cannot_make_a_preview_read_the_entire_track() {
+        let timeline = Timeline {
+            timescale: 600,
+            starts: vec![0; 100_000],
+            sync: vec![1],
+            shift: 0,
+        };
+        assert_eq!(timeline.still_samples(Duration::from_secs(1)).count(), 512);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_video_fifo_does_not_wait_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let review = Arc::new(Review::new());
+            let _ = tx.send(still(&path, 160, &Arc::downgrade(&review)).is_none());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("preview blocked on a FIFO")
+        );
+    }
+
+    #[test]
+    fn a_staged_video_shows_its_length_and_a_bounded_frame() {
+        let still = still(
+            Path::new(SAMPLE),
+            1024,
+            &Arc::downgrade(&Arc::new(Review::new())),
+        )
+        .expect("the sample is an MP4");
+        assert_eq!(still.length.as_secs_f32().round(), 3.0);
+        let picture = still.picture.expect("the sample is H.264");
+        assert_eq!(picture.resolution(), [320, 180]);
+        let small = super::still(
+            Path::new(SAMPLE),
+            160,
+            &Arc::downgrade(&Arc::new(Review::new())),
+        )
+        .unwrap();
+        assert_eq!(small.picture.unwrap().resolution(), [160, 90]);
+    }
+
+    #[test]
+    fn a_staged_video_still_turns_upright_as_its_track_says() {
+        // The sample with its track turned a quarter clockwise, as a phone
+        // held upright records: tkhd's matrix is a, b, u, c, d, ... after
+        // the version's times, the track id, the duration and 16 bytes more.
+        let mut bytes = std::fs::read(SAMPLE).unwrap();
+        let mut from = 0;
+        while let Some(found) = bytes[from..].windows(4).position(|name| name == b"tkhd") {
+            let tkhd = from + found;
+            let times = if bytes[tkhd + 4] == 1 { 32 } else { 20 };
+            let matrix = tkhd + 8 + times + 16;
+            for (offset, value) in [(0, 0), (4, 0x10000), (12, -0x10000), (16, 0)] {
+                bytes[matrix + offset..matrix + offset + 4]
+                    .copy_from_slice(&i32::to_be_bytes(value));
+            }
+            from = tkhd + 4;
+        }
+        let size = bytes.len() as u64;
+        let still = still_from(std::io::Cursor::new(bytes), size, 1024).unwrap();
+        assert_eq!(still.picture.unwrap().resolution(), [180, 320]);
     }
 
     #[test]

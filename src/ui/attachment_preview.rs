@@ -1,16 +1,36 @@
 //! Review staged files before sending them, without leaving the chat's composer.
 
-use egui::{Align, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, vec2};
+use egui::{Align, Color32, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
-use crate::app::{App, Pending, Staged};
-use crate::bidi::ResponseExt as _;
+use crate::app::{App, AttachmentId, Pending, Staged};
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::model::Action;
 use crate::theme::{self, Icon};
 
+use super::conversation::{VideoControls, fit_within, paint_texture, video_controls};
 use super::focus::{Stop, TabStop};
 use super::widgets;
 
 const TILE: f32 = 56.0;
+
+/// What the video player calls a staged video; no WhatsApp message id
+/// starts this way.
+const VIDEO_KEY: &str = "staged-attachment-";
+
+/// The video player's name for the staged video `id`.
+pub(crate) fn video_key(id: AttachmentId) -> String {
+    format!("{VIDEO_KEY}{id}")
+}
+
+/// The staged attachment a video player's name stands for, if it is one.
+pub(crate) fn video_attachment(key: &str) -> Option<AttachmentId> {
+    key.strip_prefix(VIDEO_KEY)?.parse().ok()
+}
+
+/// The attachment the review shows large, if any is staged.
+pub(crate) fn selected_id(app: &App, ctx: &egui::Context) -> Option<AttachmentId> {
+    app.pending.get(selected(app, ctx)).map(|staged| staged.id)
+}
 
 /// Keep each chat and account's file selection independent.
 fn selection_key(app: &App) -> egui::Id {
@@ -84,6 +104,64 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
             Some(widgets::file_image(ui, path))
         }
         _ => None,
+    }
+}
+
+/// A staged video's still, uploaded once by the window that shows it, for
+/// its tile and the stage alike.
+fn still(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::TextureHandle> {
+    let video = staged.video.as_mut()?;
+    if video.texture.is_none()
+        && let Some(image) = &staged.preview
+    {
+        video.texture = Some(ui.ctx().load_texture(
+            format!("pending-video-{}", staged.id),
+            std::sync::Arc::clone(image),
+            egui::TextureOptions::LINEAR,
+        ));
+    }
+    video.texture.clone()
+}
+
+/// How long a staged video plays, as its tile and stage say it: in whole
+/// seconds, as the player's controls count it, so the two agree.
+fn length_label(staged: &Staged) -> Option<String> {
+    let length = staged.video.as_ref()?.length?;
+    Some(crate::util::duration(length.as_secs() as u32))
+}
+
+/// A tile's sign that it holds a video, with the video's length once known.
+fn video_mark(ui: &egui::Ui, rect: Rect, length: Option<String>) {
+    let galley = length.map(|length| {
+        ui.painter()
+            .bidi_layout_no_wrap(length, theme::medium(10.0), Color32::WHITE)
+    });
+    let width = galley
+        .as_ref()
+        .map_or(18.0, |galley| 21.0 + galley.size().x);
+    let show_icon = width <= rect.width();
+    let width = if show_icon { width } else { width - 14.0 };
+    let chip = Rect::from_min_size(
+        pos2(rect.center().x - width / 2.0, rect.bottom() - 17.0),
+        vec2(width, 14.0),
+    );
+    ui.painter()
+        .rect_filled(chip, 7.0, Color32::from_black_alpha(150));
+    if show_icon {
+        theme::paint_icon(
+            ui,
+            Icon::Video,
+            Rect::from_min_size(chip.min + vec2(3.0, 1.0), Vec2::splat(12.0)),
+            10.0,
+            Color32::WHITE,
+        );
+    }
+    if let Some(galley) = galley {
+        let at = pos2(
+            chip.left() + if show_icon { 17.0 } else { 3.0 },
+            chip.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(at, galley, Color32::WHITE);
     }
 }
 
@@ -248,6 +326,21 @@ fn tile(
             .fit_to_exact_size(rect.size() - Vec2::splat(8.0))
             .corner_radius(4.0)
             .paint_at(ui, rect.shrink(4.0));
+    } else if item.item.video_path().is_some() {
+        match still(ui, item) {
+            Some(texture) => {
+                let tile = rect.shrink(4.0);
+                let uv = crate::wallpaper::cover_uv(texture.resolution_vec2(), tile.size());
+                paint_texture(ui, tile, texture.id(), uv, 4.0);
+                video_mark(ui, rect.shrink(4.0), length_label(item));
+            }
+            None => {
+                theme::paint_icon(ui, Icon::Video, rect, 24.0, palette.secondary);
+                if let Some(length) = length_label(item) {
+                    video_mark(ui, rect.shrink(4.0), Some(length));
+                }
+            }
+        }
     } else {
         theme::paint_icon(ui, Icon::FileText, rect, 24.0, palette.secondary);
     }
@@ -299,9 +392,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     let target = item.id;
     let can_edit = editable(&item.item);
+    let video = item.item.video_path().is_some();
     let name = file_name(&item.item);
     let mut edit = false;
     let mut close = false;
+    let mut actions = Vec::new();
     ui.painter()
         .rect_filled(ui.available_rect_before_wrap(), 0.0, palette.surface);
     ui.add_space(6.0);
@@ -346,8 +441,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 image.max_size(rect.size()).paint_at(ui, rect);
             }
-        } else if matches!(item.item, Pending::Picture { .. }) {
+        } else if matches!(item.item, Pending::Picture { .. }) || (video && item.video.is_none()) {
             theme::paint_spinner(ui, rect, 24.0, palette.secondary);
+        } else if video && item.preview.is_some() {
+            video_stage(
+                ui,
+                item,
+                &VideoControls {
+                    player: &app.video,
+                    locale: app.locale,
+                    accent: palette.accent,
+                    expanded: false,
+                    window: false,
+                },
+                rect,
+                &mut actions,
+            );
         } else {
             let mut body = ui.new_child(
                 egui::UiBuilder::new()
@@ -356,7 +465,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
             body.add_space((rect.height() / 2.0 - 65.0).max(0.0));
             let (icon, _) = body.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
-            theme::paint_icon(&body, Icon::FileText, icon, 54.0, palette.secondary);
+            // A video that cannot be shown here still goes as a video.
+            let icon_kind = if video { Icon::Video } else { Icon::FileText };
+            theme::paint_icon(&body, icon_kind, icon, 54.0, palette.secondary);
             body.add(crate::bidi::label_widget(
                 &body,
                 egui::RichText::new(name).color(palette.text),
@@ -366,19 +477,143 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Pending::Picture { .. } => None,
                 Pending::File(path) | Pending::Document(path) => file_size(ui.ctx(), path),
             };
-            if let Some(size) = size {
+            let detail: Vec<String> = length_label(item)
+                .into_iter()
+                .chain(size.map(crate::util::bytes))
+                .collect();
+            if !detail.is_empty() {
                 crate::bidi::label(
                     &mut body,
-                    egui::RichText::new(crate::util::bytes(size)).color(palette.secondary),
+                    egui::RichText::new(detail.join(" · ")).color(palette.secondary),
                 );
+            }
+            // The player here decodes H.264 only: another codec, or a file it
+            // cannot read, can still be checked in the system's player.
+            if let Some(path) = item.item.video_path() {
+                body.add_space(10.0);
+                let open = crate::i18n::gettext(app.locale, "Open file");
+                if theme::soft_button(&mut body, &palette, Some(Icon::ExternalLink), &open, false)
+                    .tab_stop(Stop::ReviewPlay)
+                    .clicked()
+                {
+                    actions.push(Action::OpenFile(path.clone()));
+                }
             }
         }
     }
+    app.actions.extend(actions);
     if edit {
         app.actions.push(Action::EditPicture(target));
     }
     if close {
         app.actions.push(Action::ClearPending);
+    }
+}
+
+/// The selected video, fitted whole: its still with a play button, and once
+/// it plays, its frames under the controls a video message has. It plays
+/// from the file as picked, with no message behind it.
+fn video_stage(
+    ui: &mut egui::Ui,
+    staged: &mut Staged,
+    controls: &VideoControls<'_>,
+    rect: Rect,
+    actions: &mut Vec<Action>,
+) {
+    use crate::video::State;
+    let Pending::File(path) = &staged.item else {
+        return;
+    };
+    let path = path.clone();
+    let Some(still) = still(ui, staged) else {
+        return;
+    };
+    let key = video_key(staged.id);
+    // The still's proportions hold the place, so starting to play moves nothing.
+    let picture = fit_within(still.resolution_vec2(), rect);
+    let response = ui
+        .interact(
+            picture,
+            ui.scope_id().with(("staged-video", staged.id)),
+            Sense::click(),
+        )
+        .tab_stop(Stop::ReviewPlay);
+    theme::reveal_focus(&response);
+    let status = controls.player.status(&key);
+    if status.is_some() {
+        controls.player.saw(&key);
+    }
+    let state = status.as_ref().map(|status| status.state);
+    let label = if state == Some(State::Playing) {
+        crate::i18n::gettext(controls.locale, "Pause")
+    } else {
+        crate::i18n::gettext(controls.locale, "Play")
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let whole = Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0));
+    ui.painter().rect_filled(picture, 6.0, Color32::BLACK);
+    match status.as_ref().and_then(|status| status.frame.as_ref()) {
+        Some(frame) => paint_texture(
+            ui,
+            fit_within(frame.resolution_vec2(), picture),
+            frame.id(),
+            whole,
+            6.0,
+        ),
+        None => paint_texture(ui, picture, still.id(), whole, 6.0),
+    }
+    if state != Some(State::Playing) {
+        ui.painter()
+            .rect_filled(picture, 6.0, Color32::from_black_alpha(40));
+        let disc = Rect::from_center_size(picture.center(), Vec2::splat(56.0));
+        ui.painter()
+            .circle_filled(disc.center(), 28.0, Color32::from_black_alpha(140));
+        if state == Some(State::Loading) {
+            theme::paint_spinner(ui, disc, 26.0, Color32::WHITE);
+        } else {
+            theme::paint_icon(ui, Icon::Play, disc, 26.0, Color32::WHITE);
+        }
+    }
+    match &status {
+        // Keep the controls in the Tab cycle even without pointer hover.
+        Some(status) if matches!(status.state, State::Paused | State::Playing) => {
+            // The seek bar needs room even when a portrait frame is very thin.
+            let width = picture.width().max(320.0).min(rect.width());
+            let bar = Rect::from_center_size(
+                pos2(
+                    rect.center().x,
+                    picture.bottom().max(rect.top() + 32.0) - 16.0,
+                ),
+                vec2(width, 32.0),
+            );
+            video_controls(ui, controls, &key, &path, bar, status, actions);
+        }
+        Some(_) => {}
+        None => {
+            if let Some(length) = length_label(staged) {
+                let galley =
+                    ui.painter()
+                        .bidi_layout_no_wrap(length, theme::medium(11.5), Color32::WHITE);
+                let chip = Rect::from_min_size(
+                    pos2(
+                        picture.left() + 8.0,
+                        picture.bottom() - galley.size().y - 14.0,
+                    ),
+                    galley.size() + vec2(12.0, 6.0),
+                );
+                ui.painter()
+                    .rect_filled(chip, chip.height() / 2.0, Color32::from_black_alpha(140));
+                ui.painter()
+                    .galley(chip.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+            }
+        }
+    }
+    theme::focus_outline(ui, response.id, picture, 6.0);
+    if response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        actions.push(Action::PlayVideo { message: key, path });
     }
 }
 

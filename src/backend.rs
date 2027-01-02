@@ -559,6 +559,8 @@ pub enum Command {
     },
     /// Sends files with the caption on the first.
     SendFiles {
+        /// Reviewed video hashes by position in this run, even for repeated paths.
+        reviews: std::collections::HashMap<usize, [u8; 32]>,
         chat: ChatId,
         paths: Vec<PathBuf>,
         /// Sends every file as a document with its original bytes, instead
@@ -1036,6 +1038,17 @@ pub enum Command {
     PicturePreviewReady {
         target: crate::app::AttachmentId,
         image: Option<egui::ColorImage>,
+    },
+    /// Reads a staged video's length and a bounded still away from the UI thread.
+    PrepareVideoPreview {
+        review: std::sync::Weak<crate::video::Review>,
+        target: crate::app::AttachmentId,
+        path: PathBuf,
+    },
+    /// Internal: the still read by a blocking worker.
+    VideoPreviewReady {
+        target: crate::app::AttachmentId,
+        still: Option<crate::video::Still>,
     },
     /// Reads a staged picture's size, so the cropper can open on it.
     InspectPicture {
@@ -1757,6 +1770,12 @@ pub enum Event {
         target: crate::app::AttachmentId,
         image: Option<egui::ColorImage>,
     },
+    /// A staged video's length and bounded still, or `None` when it is not a
+    /// readable MP4; only the UI uploads the texture.
+    VideoPreviewReady {
+        target: crate::app::AttachmentId,
+        still: Option<crate::video::Still>,
+    },
     /// A staged picture's size, so the cropper can open on it.
     PictureInspected {
         target: crate::app::AttachmentId,
@@ -2321,6 +2340,28 @@ impl Backend {
                     .spawn(move || {
                         let result = picture_edit::sample(&origin);
                         let _ = events.send(Event::PictureSampled { target, result });
+                        waker.wake();
+                    })
+                    .ok();
+                return;
+            }
+            #[cfg(any(test, feature = "demo"))]
+            if let Command::PrepareVideoPreview {
+                target,
+                path,
+                review,
+            } = &command
+                && let Some(events) = &self.demo_events
+            {
+                let (target, path, review) = (*target, path.clone(), review.clone());
+                let events = events.clone();
+                let waker = self.demo_waker.clone();
+                std::thread::Builder::new()
+                    .name("demo-video-preview".into())
+                    .spawn(move || {
+                        let still =
+                            crate::video::still(&path, picture_edit::PREVIEW_SIDE as u32, &review);
+                        let _ = events.send(Event::VideoPreviewReady { target, still });
                         waker.wake();
                     })
                     .ok();
