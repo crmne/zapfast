@@ -1061,6 +1061,11 @@ checked at most once every 15 minutes, so reopening chats does not keep asking.
 Pictures are asked for a few at a time, and all of them wait a while when
 WhatsApp asks to slow down.
 
+An AI bot's reply shows as one text message: its text, code, tables, formulas
+and links, in the order the bot sent them. While the bot is still working, the
+message shows what it says it is doing. Pictures and maps in a reply are not
+shown, and a reply made only of those asks you to open it on your phone.
+
 A chat with an AI bot takes its name from the bot's profile. Muse has no
 profile picture to ask for, and often no name in its profile: ZapFast takes
 both from the profile WhatsApp sends for Muse on each connection, as WhatsApp
