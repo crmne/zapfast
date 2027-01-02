@@ -329,6 +329,28 @@ fn create_shared_index(connection: &Connection) -> Result<()> {
     ))
 }
 
+/// Whether a message may hold a downloaded file. Every file a message records,
+/// its attachment, card pictures and document, motion clip or sticker sound, is
+/// stored under a `path` key, which is `null` or missing until the download.
+/// Queries still read the exact keys of the rows this leaves.
+///
+/// SQLite uses `messages_with_files` only for this exact expression. Changing
+/// it needs a new index name, since `IF NOT EXISTS` keeps the old one.
+const HOLDS_FILE: &str = r#"instr(content, '"path":"') > 0"#;
+
+/// Creates the index of messages that hold a file. Few do, and without it each
+/// launch, and each deleted photo, parsed every message of the archive.
+///
+/// Its key is the same for every message it holds, so it lists them in the
+/// order they are stored, and reading them goes through the table once instead
+/// of finding and decrypting a page for each.
+fn create_files_index(connection: &Connection) -> Result<()> {
+    connection.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS messages_with_files ON messages ({HOLDS_FILE})
+         WHERE {HOLDS_FILE};"
+    ))
+}
+
 /// The second of a chat's `?2 + 1`th newest incoming message, from the index
 /// alone.
 const UNREAD_WINDOW_START: &str = "SELECT timestamp FROM messages INDEXED BY messages_incoming
@@ -788,6 +810,7 @@ impl Archive {
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         create_shared_index(&connection)?;
+        create_files_index(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
         Ok(Self { connection })
@@ -1710,11 +1733,12 @@ impl Archive {
 
     /// Returns all recorded motion clip paths.
     pub fn motion_paths(&self) -> Result<Vec<(String, String, PathBuf)>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             "SELECT chat, id, coalesce(json_extract(content, '$.motion.path'),
                 json_extract(content, '$.audio.path')) AS path
-             FROM messages WHERE path IS NOT NULL",
-        )?;
+             FROM messages INDEXED BY messages_with_files
+             WHERE {HOLDS_FILE} AND path IS NOT NULL"
+        ))?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -1727,12 +1751,13 @@ impl Archive {
 
     /// Returns all recorded attachment paths.
     pub fn media_paths(&self) -> Result<Vec<(String, String, std::path::PathBuf)>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             "SELECT chat, id, coalesce(json_extract(content, '$.media.path'),
                  json_extract(content, '$.card.image.path'),
                  json_extract(content, '$.card.document.media.path')) AS path
-             FROM messages WHERE path IS NOT NULL",
-        )?;
+             FROM messages INDEXED BY messages_with_files
+             WHERE {HOLDS_FILE} AND path IS NOT NULL"
+        ))?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -1746,10 +1771,12 @@ impl Archive {
     /// Includes each carousel attachment separately so moves and cache cleanup
     /// never reuse one card's image for another.
     pub fn carousel_media_paths(&self) -> Result<Vec<(String, String, usize, std::path::PathBuf)>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             "SELECT m.chat, m.id, c.key, json_extract(c.value, '$.image.path') AS image_path
-             FROM messages m, json_each(m.content, '$.card.carousel') c WHERE image_path IS NOT NULL",
-        )?;
+             FROM messages m INDEXED BY messages_with_files,
+                 json_each(m.content, '$.card.carousel') c
+             WHERE {HOLDS_FILE} AND image_path IS NOT NULL"
+        ))?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -3248,17 +3275,18 @@ impl Archive {
     /// picture, a motion clip or a sticker's sound.
     fn file_used_outside(&self, chats: &str, id: &str, file: &Path) -> Result<bool> {
         self.connection
-            .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM messages
-                     WHERE NOT (id = ?2 AND chat IN (SELECT value FROM json_each(?1)))
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM messages INDEXED BY messages_with_files
+                     WHERE {HOLDS_FILE}
+                       AND NOT (id = ?2 AND chat IN (SELECT value FROM json_each(?1)))
                        AND (json_extract(content, '$.media.path') = ?3
                             OR json_extract(content, '$.card.image.path') = ?3
                             OR json_extract(content, '$.card.document.media.path') = ?3
                             OR json_extract(content, '$.motion.path') = ?3
                             OR json_extract(content, '$.audio.path') = ?3
                             OR EXISTS (SELECT 1 FROM json_each(content, '$.card.carousel') c
-                                       WHERE json_extract(c.value, '$.image.path') = ?3)))",
-            )?
+                                       WHERE json_extract(c.value, '$.image.path') = ?3)))"
+            ))?
             .query_row(params![chats, id, file.to_string_lossy()], |row| row.get(0))
     }
 
@@ -3277,6 +3305,7 @@ impl Archive {
     /// Attachment paths of the messages matching `filter` (over `messages m`),
     /// including an interactive card's image or document and each carousel card's image.
     fn cached_media(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<PathBuf>> {
+        let filter = format!("{HOLDS_FILE} AND ({filter})");
         let mut statement = self.connection.prepare(&format!(
             "SELECT file FROM (
                  SELECT json_extract(m.content, '$.media.path') AS file FROM messages m WHERE {filter}
@@ -8874,6 +8903,165 @@ mod media_path_tests {
             .clear_media_path("a@s.whatsapp.net", "p1")
             .expect("cleared");
         assert!(archive.media_paths().expect("lists").is_empty());
+    }
+
+    /// Every file some message records, read from the stored JSON of every row
+    /// by its `path` keys, without the index.
+    fn files_in_every_row(archive: &Archive) -> Vec<(String, String, PathBuf)> {
+        fn gather(value: &serde_json::Value, files: &mut Vec<PathBuf>) {
+            match value {
+                serde_json::Value::Object(fields) => {
+                    for (key, value) in fields {
+                        match value.as_str() {
+                            Some(path) if key == "path" => files.push(path.into()),
+                            _ => gather(value, files),
+                        }
+                    }
+                }
+                serde_json::Value::Array(values) => {
+                    values.iter().for_each(|value| gather(value, files));
+                }
+                _ => {}
+            }
+        }
+        let mut statement = archive
+            .connection
+            .prepare("SELECT chat, id, content FROM messages NOT INDEXED")
+            .unwrap();
+        let mut found = Vec::new();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap();
+        for row in rows {
+            let (chat, id, content): (String, String, String) = row.unwrap();
+            let mut files = Vec::new();
+            gather(&serde_json::from_str(&content).unwrap(), &mut files);
+            found.extend(
+                files
+                    .into_iter()
+                    .map(|file| (chat.clone(), id.clone(), file)),
+            );
+        }
+        found.sort();
+        found
+    }
+
+    /// The index follows downloads, forgotten files and deletions, on an
+    /// archive that was filled before the index existed.
+    #[test]
+    fn the_index_of_files_finds_what_reading_every_row_does() {
+        const CHAT: &str = "a@s.whatsapp.net";
+        let archive = Archive::in_memory().unwrap();
+        archive.execute_for_tests("DROP INDEX messages_with_files");
+        archive.ensure_chat(CHAT, "A").unwrap();
+        let media = picture("").content.media().unwrap().clone();
+        let file = |id: &str, part: &str| PathBuf::from(format!("/cache/{id}-{part}"));
+        // One message of each kind that can hold a file, all downloaded, next
+        // to a photo that is not and a text that only talks about a path.
+        let fill = |batch: &str| {
+            let id = |kind: &str| format!("{batch}-{kind}");
+            let insert = |kind: &str, content: Content| {
+                let row = Message {
+                    content,
+                    ..picture(&id(kind))
+                };
+                archive.insert_message(&row, None).unwrap();
+            };
+            let download = |kind: &str, card: Option<usize>, part: &str| {
+                let path = file(&id(kind), part);
+                let written = archive.put_media_path_at(CHAT, &id(kind), card, Some(&path));
+                assert!(written.unwrap().is_some(), "{kind} keeps its {part}");
+            };
+            let download_clip = |kind: &str| {
+                let path = file(&id(kind), "clip");
+                assert!(
+                    archive
+                        .put_motion_path(CHAT, &id(kind), Some(&path))
+                        .unwrap()
+                );
+            };
+            insert("waiting", picture("").content);
+            insert("text", Content::text(r#"{"path":"/cache/quoted"}"#));
+            insert("photo", picture("").content);
+            download("photo", None, "photo");
+            download_clip("photo");
+            insert(
+                "sticker",
+                Content::Sticker {
+                    media: media.clone(),
+                    animated: false,
+                    audio: Some(Default::default()),
+                },
+            );
+            download("sticker", None, "sticker");
+            download_clip("sticker");
+            let card = || crate::model::InteractiveCard {
+                image: Some(media.clone()),
+                ..Default::default()
+            };
+            insert(
+                "cards",
+                Content::Interactive {
+                    text: "cards".into(),
+                    card: Some(Box::new(crate::model::InteractiveCard {
+                        carousel: vec![card(), card()],
+                        ..card()
+                    })),
+                },
+            );
+            download("cards", None, "header");
+            download("cards", Some(1), "second");
+            insert(
+                "bill",
+                Content::Interactive {
+                    text: "bill".into(),
+                    card: Some(Box::new(crate::model::InteractiveCard {
+                        document: Some(crate::model::InteractiveDocument {
+                            media: media.clone(),
+                            file_name: "bill.pdf".into(),
+                            pages: None,
+                        }),
+                        ..Default::default()
+                    })),
+                },
+            );
+            download("bill", None, "bill");
+        };
+        let listed = || {
+            let mut all = archive.media_paths().unwrap();
+            all.extend(archive.motion_paths().unwrap());
+            let cards = archive.carousel_media_paths().unwrap();
+            all.extend(
+                cards
+                    .into_iter()
+                    .map(|(chat, id, _, path)| (chat, id, path)),
+            );
+            all.sort();
+            all
+        };
+
+        fill("before");
+        create_files_index(&archive.connection).unwrap();
+        fill("after");
+        let every = files_in_every_row(&archive);
+        assert_eq!(every.len(), 14, "seven files a batch: {every:?}");
+        assert_eq!(listed(), every);
+        for (_, _, path) in &every {
+            assert!(archive.file_in_use(path).unwrap(), "{path:?}");
+        }
+
+        for batch in ["before", "after"] {
+            let photo = format!("{batch}-photo");
+            archive.clear_media_path(CHAT, &photo).unwrap();
+            archive.put_motion_path(CHAT, &photo, None).unwrap();
+            assert!(!archive.file_in_use(&file(&photo, "photo")).unwrap());
+            archive
+                .delete_message(CHAT, &format!("{batch}-cards"))
+                .unwrap();
+        }
+        let every = files_in_every_row(&archive);
+        assert_eq!(every.len(), 6, "a sticker, its sound and a bill a batch");
+        assert_eq!(listed(), every);
     }
 
     /// The info panel's media, documents and links come from one chat only,
