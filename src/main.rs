@@ -400,6 +400,7 @@ fn run() -> eframe::Result<()> {
             request.chat.clone(),
         ));
         app.actions.push(zapfast::model::Action::StartChat {
+            account: None,
             name: request.display_name(),
             id: request.chat.clone(),
             dismiss_dialog: true,

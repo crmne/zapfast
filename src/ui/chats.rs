@@ -1728,6 +1728,7 @@ pub(super) fn link_row(
 pub(super) fn open_link(app: &mut App, request: crate::target::Request) {
     let name = app.display_name(&request.chat);
     app.actions.push(Action::StartChat {
+        account: None,
         id: request.chat.clone(),
         name,
         dismiss_dialog: true,
@@ -1873,6 +1874,7 @@ pub(super) fn contact_row(app: &mut App, ui: &mut egui::Ui, id: &str, selected: 
     let detail = crate::model::phone_of(id).map(crate::util::phone);
     if person_row(app, ui, id, &name, detail.as_deref(), selected).clicked() {
         app.actions.push(Action::StartChat {
+            account: None,
             id: id.to_owned(),
             name,
             dismiss_dialog: true,

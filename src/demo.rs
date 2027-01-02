@@ -3139,6 +3139,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                             now,
                             card(known.name, account),
                         ),
+                        message(
+                            chat,
+                            "shared-contacts",
+                            false,
+                            now,
+                            Content::Contact {
+                                display_name: "Jordan Rivera".into(),
+                                vcard: "BEGIN:VCARD\nVERSION:3.0\nFN:Jordan Rivera\nTEL;TYPE=CELL;waid=15550002222:+1 555-000-2222\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Sam Lee\nTEL;TYPE=CELL;waid=15550003333:+1 555-000-3333\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Pat Kim\nTEL;TYPE=CELL;waid=15550004444:+1 555-000-4444\nEND:VCARD".into(),
+                            },
+                        ),
                     ]);
                 app.open_chat = Some(chat.into());
             }
@@ -6065,11 +6075,21 @@ mod tests {
         key: egui::Key,
         modifiers: egui::Modifiers,
     ) {
+        press_key_sized(app, ctx, key, modifiers, 780.0);
+    }
+
+    pub(super) fn press_key_sized(
+        app: &mut App,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+        height: f32,
+    ) {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1180.0, 780.0),
+                    egui::vec2(1180.0, height),
                 )),
                 events: vec![egui::Event::Key {
                     key,
@@ -6087,7 +6107,7 @@ mod tests {
             },
         );
         output.textures_delta.clear();
-        render(app, ctx);
+        render_sized(app, ctx, egui::vec2(1180.0, height));
     }
 
     /// One frame in which `key` is let go of.
@@ -8672,11 +8692,15 @@ mod tests {
     }
 
     fn focus_messages(app: &mut App, ctx: &egui::Context) {
+        focus_messages_sized(app, ctx, 780.0);
+    }
+
+    fn focus_messages_sized(app: &mut App, ctx: &egui::Context, height: f32) {
         let chat = app.open_chat.clone().unwrap();
         ctx.memory_mut(|memory| {
             memory.request_focus(crate::ui::conversation::messages_list_id(&chat))
         });
-        render(app, ctx);
+        render_sized(app, ctx, egui::vec2(1180.0, height));
     }
 
     /// Alt+2, or Control+2 on macOS.
@@ -8937,15 +8961,24 @@ mod tests {
         ctx: &egui::Context,
         key: Option<egui::Key>,
     ) -> egui::accesskit::TreeUpdate {
+        tree_after_sized(app, ctx, key, 780.0)
+    }
+
+    fn tree_after_sized(
+        app: &mut App,
+        ctx: &egui::Context,
+        key: Option<egui::Key>,
+        height: f32,
+    ) -> egui::accesskit::TreeUpdate {
         if let Some(key) = key {
-            press_key(app, ctx, key, egui::Modifiers::NONE);
+            press_key_sized(app, ctx, key, egui::Modifiers::NONE, height);
         }
         ctx.enable_accesskit();
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(1180.0, 780.0),
+                    egui::vec2(1180.0, height),
                 )),
                 ..Default::default()
             },
@@ -10786,6 +10819,295 @@ mod tests {
         );
     }
 
+    #[test]
+    fn keyboard_menu_reaches_every_shared_contact_number() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        render(&mut app, &ctx);
+        focus_fixture_message(&mut app, &ctx, Content::Contact {
+            display_name: "Several contacts".into(),
+            vcard: "BEGIN:VCARD\nFN:Alice\nTEL:+15550101234\nEND:VCARD\nBEGIN:VCARD\nFN:Bob\nTEL:555-0123\nEND:VCARD".into(),
+        });
+        press_key(&mut app, &ctx, egui::Key::F10, egui::Modifiers::SHIFT);
+        let mut remaining = vec![
+            format!("{} · Alice", crate::util::phone("15550101234")),
+            "555-0123 · Bob".to_owned(),
+        ];
+        for _ in 0..40 {
+            let tree = tree_after(&mut app, &ctx, Some(egui::Key::Tab));
+            if let Some(label) = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label())
+            {
+                remaining.retain(|name| name != label);
+            }
+            if remaining.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            remaining.is_empty(),
+            "unreached contact rows: {remaining:?}"
+        );
+    }
+
+    #[test]
+    fn keyboard_menu_on_a_short_window_keeps_its_bottom_rows_on_screen() {
+        // 560pt leaves a mid-size budget for the contact section; 460pt
+        // leaves one (about 40pt) below the scroll area's default
+        // 64-point minimum, which must not override the budget either.
+        for height in [560.0, 460.0] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            ctx.enable_accesskit();
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+            let mut vcard = String::new();
+            for i in 1..=10 {
+                // The first name is long enough that a name-first label
+                // would truncate its number off the row's end.
+                let name = if i == 1 {
+                    "Contact One With A Very Long Name For Hiding Numbers".to_owned()
+                } else {
+                    format!("Contact {i}")
+                };
+                vcard.push_str(&format!(
+                    "BEGIN:VCARD\nFN:{name}\nTEL:+155501010{i:02}\nEND:VCARD\n"
+                ));
+            }
+            focus_fixture_message_sized(
+                &mut app,
+                &ctx,
+                Content::Contact {
+                    display_name: "Several contacts".into(),
+                    vcard,
+                },
+                height,
+            );
+            press_key_sized(
+                &mut app,
+                &ctx,
+                egui::Key::F10,
+                egui::Modifiers::SHIFT,
+                height,
+            );
+            // The section bound learns the rows below it on one pass and
+            // applies their height from the next.
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+            let scale = ctx.pixels_per_point() as f64;
+            let tree = tree_after_sized(&mut app, &ctx, None, height);
+            let on_screen = |label: &str| {
+                tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label)
+                        && node
+                            .bounds()
+                            .is_some_and(|bounds| bounds.y1 / scale <= height as f64 + 0.5)
+                })
+            };
+            for label in ["Delete for me", "Copy message ID"] {
+                assert!(
+                    on_screen(label),
+                    "{label} is off the bottom of a {height}pt window"
+                );
+            }
+            // The long-named contact's copy row leads with its number
+            // and fits the window width: truncation takes the name's
+            // tail, never the number.
+            let long_number = crate::util::phone("15550101001");
+            let long_row = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    let label = node.label()?;
+                    label
+                        .starts_with(&long_number)
+                        .then(|| (label.to_owned(), node.bounds()))
+                })
+                .expect("the long-named contact's copy row is in the menu");
+            assert!(
+                long_row
+                    .0
+                    .starts_with(&format!("{long_number} · Contact One With A Very Long")),
+                "long-name row leads with its number: {:?}",
+                long_row.0
+            );
+            assert!(
+                long_row.1.is_some_and(|bounds| bounds.x1 / scale <= 1180.0),
+                "long-name row spills past the window width: {:?}",
+                long_row.1
+            );
+            // And Tab still reaches the last row without a pointer.
+            let mut reached = false;
+            for _ in 0..40 {
+                let tree = tree_after_sized(&mut app, &ctx, Some(egui::Key::Tab), height);
+                if tree
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == tree.focus)
+                    .and_then(|(_, node)| node.label())
+                    == Some("Copy message ID")
+                {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab never reached Copy message ID at {height}pt");
+        }
+    }
+
+    /// Shrinking the window until the menu gains its outer scroll area
+    /// must not drop keyboard focus: the focused action keeps focus
+    /// and is scrolled into view in the new layout.
+    #[test]
+    fn resizing_the_window_keeps_the_focused_menu_action_focused_and_visible() {
+        let tall = 780.0;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, tall));
+        let mut vcard = String::new();
+        for i in 1..=10 {
+            vcard.push_str(&format!(
+                "BEGIN:VCARD\nFN:Contact {i}\nTEL:+155501010{i:02}\nEND:VCARD\n"
+            ));
+        }
+        focus_fixture_message_sized(
+            &mut app,
+            &ctx,
+            Content::Contact {
+                display_name: "Several contacts".into(),
+                vcard,
+            },
+            tall,
+        );
+        press_key_sized(&mut app, &ctx, egui::Key::F10, egui::Modifiers::SHIFT, tall);
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, tall));
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, tall));
+        // Tab to the last row, then shrink to the minimum height: the
+        // menu moves into its outer scroll area on the next passes.
+        let mut reached = false;
+        for _ in 0..60 {
+            let tree = tree_after_sized(&mut app, &ctx, Some(egui::Key::Tab), tall);
+            if tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label())
+                == Some("Copy message ID")
+            {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab never reached Copy message ID at {tall}pt");
+        let short = 300.0;
+        for _ in 0..4 {
+            render_sized(&mut app, &ctx, egui::vec2(1180.0, short));
+        }
+        let scale = ctx.pixels_per_point() as f64;
+        let tree = tree_after_sized(&mut app, &ctx, None, short);
+        let focused = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .expect("a focused menu row after resizing");
+        assert_eq!(
+            focused.1.label(),
+            Some("Copy message ID"),
+            "focus survived the resize"
+        );
+        let bounds = focused.1.bounds().expect("focused row bounds");
+        assert!(
+            bounds.y1 / scale <= short as f64 + 0.5,
+            "focused row is off the bottom after resizing: {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn keyboard_menu_at_minimum_height_keeps_contacts_and_bottom_rows_reachable() {
+        let height = 300.0;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        ctx.enable_accesskit();
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+        let mut vcard = String::new();
+        for i in 1..=10 {
+            vcard.push_str(&format!(
+                "BEGIN:VCARD\nFN:Contact {i}\nTEL:+155501010{i:02}\nEND:VCARD\n"
+            ));
+        }
+        focus_fixture_message_sized(
+            &mut app,
+            &ctx,
+            Content::Contact {
+                display_name: "Several contacts".into(),
+                vcard,
+            },
+            height,
+        );
+        press_key_sized(
+            &mut app,
+            &ctx,
+            egui::Key::F10,
+            egui::Modifiers::SHIFT,
+            height,
+        );
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+        render_sized(&mut app, &ctx, egui::vec2(1180.0, height));
+
+        let first_number = crate::util::phone("15550101001");
+        let mut reached_contact_number = false;
+        let mut reached_last_contact = false;
+        let mut reached_delete = false;
+        let mut reached_copy_id = false;
+        for _ in 0..50 {
+            let tree = tree_after_sized(&mut app, &ctx, Some(egui::Key::Tab), height);
+            let focused = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label());
+            if let Some(label) = focused {
+                if label.starts_with(&first_number) {
+                    reached_contact_number = true;
+                }
+                if label == "Chat with Contact 10" {
+                    reached_last_contact = true;
+                }
+                if label == "Delete for me" {
+                    reached_delete = true;
+                }
+                if label == "Copy message ID" {
+                    reached_copy_id = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            reached_contact_number,
+            "Tab never reached contact number at {height}pt"
+        );
+        assert!(
+            reached_last_contact,
+            "Tab never reached last contact at {height}pt"
+        );
+        assert!(
+            reached_delete,
+            "Tab never reached Delete for me at {height}pt"
+        );
+        assert!(
+            reached_copy_id,
+            "Tab never reached Copy message ID at {height}pt"
+        );
+    }
+
     /// Shift+F10 lands on a row of the menu whatever the message holds: a
     /// deleted message has no Reply, Star or Select, and its menu still
     /// takes focus rather than leaving it on the list behind.
@@ -11061,14 +11383,23 @@ mod tests {
     /// The open chat with one fixture message as its newest, the list
     /// focused on it.
     fn focus_fixture_message(app: &mut App, ctx: &egui::Context, content: Content) -> String {
+        focus_fixture_message_sized(app, ctx, content, 780.0)
+    }
+
+    fn focus_fixture_message_sized(
+        app: &mut App,
+        ctx: &egui::Context,
+        content: Content,
+        height: f32,
+    ) -> String {
         let chat = app.open_chat.clone().unwrap();
         let conversation = app.conversations.get_mut(&chat).unwrap();
         let newest = conversation.messages.last().unwrap().timestamp + 60;
         conversation
             .messages
             .push(message(&chat, "key-fixture", false, newest, content));
-        render(app, ctx);
-        focus_messages(app, ctx);
+        render_sized(app, ctx, egui::vec2(1180.0, height));
+        focus_messages_sized(app, ctx, height);
         chat
     }
 
@@ -11860,6 +12191,94 @@ mod tests {
             app.open_chat.as_deref(),
             Some(known.id),
             "it opens the chat"
+        );
+    }
+
+    /// A card naming several people keeps its foot empty: View all opens a
+    /// row for each contact, with buttons that act on that contact.
+    #[test]
+    fn a_shared_contacts_card_opens_every_contact_with_its_own_actions() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        let chat = app.open_chat.clone().expect("a sample chat");
+        let vcard = "BEGIN:VCARD\nVERSION:3.0\nFN:Alice Example\nTEL;TYPE=CELL;waid=15550101234:+1 555-010-1234\nEND:VCARD\n\
+                     BEGIN:VCARD\nVERSION:3.0\nFN:Bob Example\nTEL;TYPE=CELL;waid=15550102345:+1 555-010-2345\nEND:VCARD\n\
+                     BEGIN:VCARD\nVERSION:3.0\nFN:Carol Example\nTEL;TYPE=CELL;waid=15550103456:+1 555-010-3456\nEND:VCARD";
+        app.conversations.get_mut(&chat).unwrap().messages = vec![message(
+            &chat,
+            "shared-many",
+            false,
+            crate::util::now(),
+            Content::Contact {
+                display_name: "Alice Example".into(),
+                vcard: vcard.into(),
+            },
+        )];
+        render(&mut app, &ctx);
+        let bubble = crate::ui::conversation::bubble_id(&chat, "shared-many");
+        assert!(
+            ctx.data(|data| data
+                .get_temp::<egui::Rect>(bubble.with(("card-button", 0usize)).with("rect")))
+                .is_none(),
+            "a multi-contact card has no foot buttons"
+        );
+        let is_row_button = |(label, role): &(String, egui::accesskit::Role)| {
+            *role == egui::accesskit::Role::Button && (label == "Message" || label == "Add contact")
+        };
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        assert!(
+            nodes.iter().any(|(label, _, _)| label == "View all"),
+            "the card offers View all"
+        );
+        assert!(
+            !nodes
+                .iter()
+                .map(|(label, role, _)| (label.clone(), *role))
+                .any(|node| is_row_button(&node)),
+            "contact actions stay hidden until View all opens"
+        );
+        let click = |app: &mut App, pos: egui::Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![press(true)],
+                vec![press(false)],
+            ] {
+                render_events(app, &ctx, events);
+            }
+            render(app, &ctx);
+        };
+        let view_all = accessible_nodes(&mut app, &ctx, Vec::new())
+            .into_iter()
+            .find_map(|(label, _, pos)| (label == "View all").then_some(pos))
+            .expect("View all");
+        click(&mut app, view_all);
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        let row_buttons = |label: &str| {
+            let mut positions: Vec<_> = nodes
+                .iter()
+                .filter(|(name, role, _)| name == label && *role == egui::accesskit::Role::Button)
+                .map(|(_, _, pos)| *pos)
+                .collect();
+            positions.sort_by(|a, b| a.y.total_cmp(&b.y));
+            positions
+        };
+        let messages = row_buttons("Message");
+        let adds = row_buttons("Add contact");
+        assert_eq!(messages.len(), 3, "one Message per contact");
+        assert_eq!(adds.len(), 3, "one Add contact per contact");
+        click(&mut app, messages[1]);
+        assert_eq!(
+            app.open_chat.as_deref(),
+            Some("15550102345@s.whatsapp.net"),
+            "the second row opens its own person"
         );
     }
 
