@@ -311,10 +311,9 @@ protocol. These notes are for coding agents and new contributors.
   goes active once the media is up. WhatsApp gates group calls from linked
   devices per account (`enable_web_group_calling`, logged once per connection
   and at each start) and refuses an offer with 427 ("group call not enabled")
-  where it is off. The button is offered either way. whatsapp-rust does not
-  report that code: the 427 ack's `group_info` lacks the counters it requires,
-  so it fails as a call-service response error, which `calls::GroupRefusal`
-  reads as the 427 when the gate is off or the library names the code. Then
+  where it is off. The button is offered either way. whatsapp-rust
+  names that code in a response error's text, which `calls::GroupRefusal`
+  reads; an unreadable response counts as the 427 while the gate is off. Then
   the window says `calls::GROUP_CALLS_NOT_ENABLED` (someone else in the group
   can call it, and the call is answered here); other failures stay generic.
   A group's voice call cannot gain video. Call

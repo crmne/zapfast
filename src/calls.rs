@@ -1714,11 +1714,10 @@ impl GroupRefusal {
     /// Reads a failed group offer. `gate` is the account's `enable_web_group_calling` flag, when
     /// the server has sent it.
     ///
-    /// whatsapp-rust does not hand over the code the call service refused an offer with: a 427
-    /// ack carries a `group_info` without the counters an accepted one has, and the library reports
-    /// only that it could not read it, as a call-service response error. So such an error reads as
-    /// the 427 when the account's gate is off, or when the library names the code itself (as its
-    /// other call acks do, "... rejected with error 427"). Anything else is an ordinary failure.
+    /// whatsapp-rust names the code the call service refused an offer with in a response error's
+    /// text ("... rejected with error 427"). A response it could not read says nothing of the code,
+    /// so that reads as the 427 too while the account's gate is off. Anything else is an ordinary
+    /// failure.
     pub fn of(error: &whatsapp_rust::CallError, gate: Option<bool>) -> Self {
         let detail = error.to_string();
         let not_enabled = match error {
