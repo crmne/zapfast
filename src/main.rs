@@ -450,6 +450,11 @@ fn run() -> eframe::Result<()> {
         demo,
         update_receipt.is_some(),
     );
+    // Unix only: SIGTERM/SIGINT take the ordinary quit path (see
+    // signal_shutdown), so a terminal kill flushes settings and
+    // stops backends instead of dying mid-write by signal.
+    #[cfg(unix)]
+    zapfast::signal_shutdown::install(waker.clone());
     fastframe_shell::Shell::new(app, &waker)
         .start_hidden(start_hidden)
         .run(|lease| {

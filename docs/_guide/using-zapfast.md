@@ -1368,6 +1368,11 @@ not quit, so `Ctrl+Alt+Q` / `AltGr+Q` stays available for typing `@` on
 keyboard layouts that use it. On every platform, `zapfast quit` in a terminal or a script quits
 the running copy the same way, and does nothing when none runs. A copy from
 before this command is left running, and the command says so and fails.
+On Unix, sending SIGTERM or SIGINT (for example `kill <pid>` or Ctrl+C in
+the terminal it started from) also quits the same way, flushing settings
+and drafts before exiting. A second SIGTERM or SIGINT right after the
+first exits at once without that cleanup, with a nonzero status, which is
+the way to stop a copy whose window has stalled.
 With several numbers linked, a notification's title also names the number it
 came to. The tray icon shows how many chats are unread, up to 9+. On Linux and
 Windows it is in colour, which reads on a dark and a light panel; **Settings >
