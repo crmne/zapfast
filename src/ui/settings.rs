@@ -594,34 +594,64 @@ fn sections(app: &App) -> Vec<Section> {
             "Opens the Locked tab on this computer. It hides chats, it does not encrypt them.",
         ),
         move |ui, app| {
-            // The buffer lives in egui memory: the hash is the only
-            // stored form, so there is nothing to read it back from.
-            let code_id = egui::Id::unique("settings-chat-lock-code");
-            let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
-            let hint = crate::i18n::gettext(app.locale, "Secret code");
-            let response = ui
-                .add(
-                    widgets::one_line(&mut code)
+            // An existing code is replaced or cleared only by whoever knows
+            // it: anyone at this computer can open Settings.
+            let has_code = app.settings.chat_lock_code_hash.is_some();
+            let field = |ui: &mut egui::Ui, value: &mut String, hint: &str| {
+                ui.add(
+                    widgets::one_line(value)
                         .font(theme::regular(13.0))
                         .text_color(palette.text)
                         .desired_width(220.0)
-                        .bidi_hint_text(ui, &*hint, theme::regular(13.0))
+                        .bidi_hint_text(ui, hint, theme::regular(13.0))
                         .password(true),
                 )
-                .bidi_hint(&hint);
-            if response.changed() {
-                let trimmed = code.trim().to_owned();
-                app.actions.push(Action::SetChatLockCode(Some(trimmed)));
-            }
-            if app.settings.chat_lock_code_hash.is_some()
-                && ui
-                    .small_button(crate::i18n::gettext(app.locale, "Clear"))
-                    .clicked()
-            {
-                code.clear();
-                app.actions.push(Action::SetChatLockCode(None));
-            }
-            ui.data_mut(|data| data.insert_temp(code_id, code));
+                .bidi_hint(hint)
+                .changed()
+            };
+            super::mirror::vertical(ui, |ui| {
+                let mut typed = false;
+                if has_code {
+                    let hint = crate::i18n::gettext(app.locale, "Current code");
+                    typed |= field(ui, &mut app.chat_lock_entry, &hint);
+                }
+                let hint = crate::i18n::gettext(app.locale, "New code");
+                typed |= field(ui, &mut app.chat_lock_confirm, &hint);
+                if typed {
+                    app.chat_lock_error = false;
+                }
+                if app.chat_lock_error {
+                    theme::text(
+                        ui,
+                        crate::i18n::gettext(app.locale, "That code did not match. Try again."),
+                        theme::regular(13.0),
+                        palette.danger,
+                    );
+                }
+                let known = !has_code || !app.chat_lock_entry.trim().is_empty();
+                let new = !app.chat_lock_confirm.trim().is_empty();
+                let mut code = None;
+                ui.horizontal(|ui| {
+                    let save = crate::i18n::gettext(app.locale, "Save");
+                    if ui
+                        .add_enabled(known && new, egui::Button::new(save))
+                        .clicked()
+                    {
+                        code = Some(Some(app.chat_lock_confirm.trim().to_owned()));
+                    }
+                    let clear = crate::i18n::gettext(app.locale, "Clear");
+                    if has_code && ui.add_enabled(known, egui::Button::new(clear)).clicked() {
+                        code = Some(None);
+                    }
+                });
+                if let Some(code) = code {
+                    app.chat_lock_confirm.clear();
+                    app.actions.push(Action::SetChatLockCode {
+                        current: std::mem::take(&mut app.chat_lock_entry),
+                        code,
+                    });
+                }
+            });
         },
     );
 

@@ -235,7 +235,9 @@ name or description, in the interface language or in English.
   other apps while you record, or while a voice message, audio, or video plays
   with sound, and resume them afterwards. Linux and Windows only.
 - **Locked chats code**: the local code that opens the **Locked** tab. It hides
-  chats and adds no encryption beyond the encrypted message archive.
+  chats and adds no encryption beyond the encrypted message archive. Changing or
+  clearing it needs the current code. If you forget it, unlinking the last
+  account here clears it, along with the chats stored on this computer.
 
 **Notifications**
 

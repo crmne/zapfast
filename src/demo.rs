@@ -3583,6 +3583,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.settings.devices.camera = Some("usb-webcam".into());
                 app.settings.devices.camera_name = Some("USB Webcam".into());
             }
+            // The locked-chats code, set, so changing it asks for it.
+            "settings-lock-code" => {
+                app.page = Page::Settings;
+                app.settings.set_chat_lock_code(Some("demo-code"));
+                app.settings_search = "Locked chats code".into();
+            }
             choice if choice.starts_with("settings-search=") => {
                 app.page = Page::Settings;
                 app.settings_search = choice["settings-search=".len()..].to_owned();
@@ -12509,6 +12515,7 @@ mod tests {
             "settings-search=Notifications",
             "settings-search=System",
             "settings-search=Storage",
+            "settings-lock-code",
             "settings-update-checking",
             "settings-update-current",
             "settings-update-failed",

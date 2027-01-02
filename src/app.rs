@@ -6954,7 +6954,8 @@ impl App {
                 }
                 self.link = status;
                 self.emptied = true;
-                self.app_lock.forget_with_last = self.settings.app_lock_hash.is_some();
+                self.app_lock.forget_with_last = self.settings.app_lock_hash.is_some()
+                    || self.settings.chat_lock_code_hash.is_some();
                 self.forget_app_lock_with_last();
                 self.toast_error(crate::i18n::gettext(
                     self.locale,
@@ -9673,6 +9674,11 @@ impl App {
             }
             Action::Open(page) => {
                 let opens_chats = page == Page::Chats;
+                // A code typed but not saved does not wait there for whoever
+                // opens Settings next.
+                if page != self.page {
+                    self.clear_chat_lock_entry();
+                }
                 // Privacy can change on the phone at any time, and nothing
                 // announces it: read it again whenever Settings opens.
                 if page == Page::Settings && self.page != Page::Settings && self.is_connected() {
@@ -12451,12 +12457,19 @@ impl App {
                 self.search.clear();
                 self.search_hits.clear();
             }
-            Action::SetChatLockCode(code) => {
-                self.settings.set_chat_lock_code(code.as_deref());
-                self.close_locked_folder();
-                self.search.clear();
-                self.search_hits.clear();
-                self.mark_settings_dirty();
+            Action::SetChatLockCode { current, code } => {
+                if self.settings.chat_lock_code_hash.is_some()
+                    && !self.settings.verifies_chat_lock_code(current.trim())
+                {
+                    self.clear_chat_lock_entry();
+                    self.chat_lock_error = true;
+                } else {
+                    self.settings.set_chat_lock_code(code.as_deref());
+                    self.close_locked_folder();
+                    self.search.clear();
+                    self.search_hits.clear();
+                    self.mark_settings_dirty();
+                }
             }
             Action::SettingsChanged => self.mark_settings_dirty(),
             Action::SetAccountPrivacy { kind, choice } => {
@@ -13759,6 +13772,13 @@ impl App {
             })
         {
             self.forget_app_lock();
+            // The locked-chats code hid chats that are gone too, and Settings
+            // replaces it only with the code itself.
+            if self.settings.chat_lock_code_hash.is_some() {
+                self.settings.set_chat_lock_code(None);
+                self.close_locked_folder();
+                self.save_settings();
+            }
         }
     }
 
@@ -33589,6 +33609,44 @@ mod tests {
     }
 
     #[test]
+    fn settings_give_up_the_locked_chats_code_only_for_the_code_itself() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let set = |current: &str, code: Option<&str>| Action::SetChatLockCode {
+            current: current.into(),
+            code: code.map(Into::into),
+        };
+        // The first code needs nothing before it.
+        app.apply(set("", Some("fixture-code")), &ctx);
+        assert!(app.settings.verifies_chat_lock_code("fixture-code"));
+        for (current, code) in [("", Some("other")), ("wrong", Some("other")), ("", None)] {
+            app.apply(set(current, code), &ctx);
+            assert!(app.settings.verifies_chat_lock_code("fixture-code"));
+            assert!(app.chat_lock_error);
+        }
+        app.apply(set("fixture-code", Some("other")), &ctx);
+        assert!(app.settings.verifies_chat_lock_code("other"));
+        assert!(!app.chat_lock_error);
+        app.apply(set("other", None), &ctx);
+        assert!(app.settings.chat_lock_code_hash.is_none());
+
+        // What was typed and not saved goes with the page.
+        app.apply(Action::Open(Page::Settings), &ctx);
+        app.chat_lock_entry = "other".into();
+        app.chat_lock_confirm = "typed".into();
+        app.apply(Action::Open(Page::Chats), &ctx);
+        assert!(app.chat_lock_entry.is_empty() && app.chat_lock_confirm.is_empty());
+    }
+
+    #[test]
+    fn unlinking_the_last_account_forgets_the_locked_chats_code() {
+        let mut app = app();
+        app.settings.set_chat_lock_code(Some("fixture-code"));
+        app.handle_link(LinkStatus::LoggedOut, true);
+        assert!(app.settings.chat_lock_code_hash.is_none());
+    }
+
+    #[test]
     fn our_own_chat_is_titled_and_found_by_our_name() {
         let mut app = app();
         let me = "15550000000@s.whatsapp.net";
@@ -34056,8 +34114,13 @@ mod tests {
             assert!(app.current_chat().is_some());
             match exit {
                 "back" => app.apply(Action::CloseLockedFolder, &ctx),
-                "change-code" => app.apply(Action::SetChatLockCode(Some("new-code".into())), &ctx),
-                "clear-code" => app.apply(Action::SetChatLockCode(None), &ctx),
+                "change-code" | "clear-code" => app.apply(
+                    Action::SetChatLockCode {
+                        current: "fixture-code".into(),
+                        code: (exit == "change-code").then(|| "new-code".into()),
+                    },
+                    &ctx,
+                ),
                 "window" => app.window_gone(),
                 _ => unreachable!(),
             }

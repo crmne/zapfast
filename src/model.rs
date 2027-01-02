@@ -4613,7 +4613,12 @@ pub enum Action {
     CreateChatLockCode(String),
     MessageYourself,
     CloseLockedFolder,
-    SetChatLockCode(Option<String>),
+    /// Replaces the locked-chats code, or clears it with `None`. An existing
+    /// code is only given up to whoever types it as `current`.
+    SetChatLockCode {
+        current: String,
+        code: Option<String>,
+    },
     ScrollToBottom,
     /// Scrolls the open chat by about a page, or to the top of its history.
     ScrollPage(Scroll),
