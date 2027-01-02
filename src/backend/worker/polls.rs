@@ -22,10 +22,10 @@ pub(super) fn definition(message: &wa::Message) -> Option<&wa::message::PollCrea
 }
 
 impl Worker {
-    /// Reclassify polls archived as unsupported before V5 and V6 were read.
+    /// Reclassify polls archived as unsupported before V4, V5 and V6 were read.
     /// Raw protobufs are kept, so no phone history is needed.
     pub(super) fn backfill_extended_polls(&mut self) {
-        const KEY: &str = "extended_polls";
+        const KEY: &str = "extended_polls_2";
         if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
             return;
         }
@@ -1508,7 +1508,7 @@ mod tests {
         assert!(matches!(stored.content, Content::Poll { .. }));
         assert!(worker.archive.poll_key(chat, "v6-poll").unwrap().is_some());
         assert_eq!(
-            worker.archive.meta("extended_polls").unwrap().as_deref(),
+            worker.archive.meta("extended_polls_2").unwrap().as_deref(),
             Some("1")
         );
         // A second run is a no-op, including for rows archived later.

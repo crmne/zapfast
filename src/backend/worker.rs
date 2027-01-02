@@ -16260,7 +16260,8 @@ fn sticker_audio_of(base: &wa::Message) -> Option<&wa::message::AudioMessage> {
 /// shows a placeholder instead of an attachment that cannot be fetched.
 /// The message inside the wrappers that only carry another copy of it: the
 /// device-sent copy, then the disappearing, view-once, document-with-caption
-/// and edit wrappers, peeled once each in that order. whatsapp-rust's
+/// and edit wrappers, then a V4 poll's and a comment's, peeled once each in
+/// that order. whatsapp-rust's
 /// `get_base_message` peels every future-proof wrapper since its #2076,
 /// among them the associated child that makes a message a motion photo's clip
 /// or an HD copy, a group status mention, and a bot invocation, all of which
@@ -16290,6 +16291,8 @@ impl BaseMessage for wa::Message {
         peel!(view_once_message_v2_extension);
         peel!(document_with_caption_message);
         peel!(edited_message);
+        peel!(poll_creation_message_v4);
+        peel!(comment_message);
         current
     }
 }
@@ -21435,6 +21438,37 @@ mod tests {
         ] {
             assert!(matches!(classify(&shown), Some(Content::Image { .. })));
         }
+    }
+
+    #[test]
+    fn comments_and_v4_polls_show_what_they_wrap() {
+        let mut comment = wa::message::CommentMessage::default();
+        comment.message = MessageField::some({
+            let mut inner = wa::Message::default();
+            inner.conversation = Some("Fixture comment".into());
+            inner
+        });
+        let mut message = wa::Message::default();
+        message.comment_message = MessageField::some(comment);
+        assert!(matches!(
+            classify(&message),
+            Some(Content::Text { text, .. }) if text == "Fixture comment"
+        ));
+
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some({
+            let mut poll = wa::message::PollCreationMessage::default();
+            poll.name = Some("Fixture poll".into());
+            let mut inner = wa::Message::default();
+            inner.poll_creation_message_v3 = MessageField::some(poll);
+            inner
+        });
+        let mut message = wa::Message::default();
+        message.poll_creation_message_v4 = MessageField::some(wrapper);
+        assert!(matches!(
+            classify(&message),
+            Some(Content::Poll { question, .. }) if question == "Fixture poll"
+        ));
     }
 
     #[tokio::test]
