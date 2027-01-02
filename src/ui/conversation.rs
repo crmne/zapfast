@@ -1153,10 +1153,24 @@ fn active_emoji(text: &str, start: Option<usize>, cursor: usize) -> Option<(usiz
         .nth(cursor)
         .map_or(text.len(), |(at, _)| at);
     let query = text.get(after..end)?;
-    query
-        .chars()
-        .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '+'))
-        .then_some((end, query))
+    (emoticon(query).is_some()
+        || query
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '+')))
+    .then_some((end, query))
+}
+
+/// The emoji a classic emoticon stands for, from what follows its `:`.
+/// Letters keep their case: `:D` is a grin, while `:d` may start `:dog:`.
+fn emoticon(query: &str) -> Option<&'static str> {
+    match query {
+        ")" | "-)" => Some("🙂"),
+        "(" | "-(" => Some("🙁"),
+        "D" | "-D" => Some("😃"),
+        "P" | "p" | "-P" | "-p" => Some("😛"),
+        "O" | "-O" => Some("😮"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1271,14 +1285,18 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
         app.emoji_start = None;
         return;
     };
-    // One character after the colon is most often an emoticon (`:D`, `:P`,
-    // `:3`), so it suggests nothing and Enter sends it as typed (#1106). A
-    // second character brings the suggestions back.
-    if query.chars().count() == 1 {
+    // An emoticon (`:D`, `:-)`) suggests only its own emoji, and only Tab
+    // inserts it: Enter sends the emoticon as typed (#1106). Any other single
+    // character suggests nothing; a second one brings the suggestions back.
+    let emoticon = emoticon(query).and_then(crate::emoji::lookup);
+    if emoticon.is_none() && query.chars().count() == 1 {
         return;
     }
     let start = app.emoji_start.expect("checked above");
-    let candidates = emoji_candidates(app, query);
+    let candidates = match emoticon {
+        Some(emoji) => vec![emoji_suggestion(emoji)],
+        None => emoji_candidates(app, query),
+    };
     if candidates.is_empty() {
         return;
     }
@@ -1293,7 +1311,8 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
         app.emoji_selected = (app.emoji_selected + candidates.len() - 1) % candidates.len();
     }
     app.emoji_selected = app.emoji_selected.min(candidates.len() - 1);
-    let submit = take_plain_key(ui, Key::Enter) || take_plain_key(ui, Key::Tab);
+    let submit =
+        (emoticon.is_none() && take_plain_key(ui, Key::Enter)) || take_plain_key(ui, Key::Tab);
     let mut picked = submit.then(|| candidates[app.emoji_selected].clone());
     let palette = app.palette;
 
@@ -17127,6 +17146,8 @@ END:VCARD"
         assert_eq!(active_emoji("hello :gri ", Some(6), 11), None);
         assert_eq!(active_emoji("hello :gri!", Some(6), 11), None);
         assert_eq!(active_emoji("hello gri", Some(6), 9), None);
+        assert_eq!(active_emoji("hello :-)", Some(6), 9), Some((9, "-)")));
+        assert_eq!(active_emoji("hello :)!", Some(6), 9), None);
     }
 
     #[test]

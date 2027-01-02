@@ -21832,37 +21832,95 @@ mod tests {
     }
 
     #[test]
-    fn one_letter_after_a_colon_sends_as_an_emoticon() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        render(&mut app, &ctx);
+    fn enter_sends_an_emoticon_as_typed() {
+        // `:3` has no suggestion; the others show theirs, for Tab only.
+        for (typed, suggests) in [(":3", false), (":D", true), (":)", true), (":-D", true)] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
 
-        frame_with(&mut app, &ctx, vec![egui::Event::Text(":".into())]);
-        frame_with(&mut app, &ctx, vec![egui::Event::Text("D".into())]);
-        render(&mut app, &ctx);
-        assert_eq!(app.composer, ":D");
-        assert!(!app.emoji_suggestions_open(), "no suggestions on screen");
-        let chat = app.open_chat.clone().expect("a chat is open");
-        app.backend.take_demo_commands();
+            for character in typed.chars() {
+                frame_with(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::Text(character.to_string())],
+                );
+            }
+            render(&mut app, &ctx);
+            assert_eq!(app.composer, typed);
+            assert_eq!(app.emoji_suggestions_open(), suggests, "{typed}");
+            let chat = app.open_chat.clone().expect("a chat is open");
+            app.backend.take_demo_commands();
 
-        frame_with(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        let sent: Vec<_> = app
-            .backend
-            .take_demo_commands()
-            .into_iter()
-            .filter_map(|command| match command {
-                crate::backend::Command::SendText { chat, text, .. } => Some((chat, text)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sent, [(chat, ":D".to_owned())], "Enter sends :D as typed");
-        assert!(app.composer.is_empty());
-        assert!(app.emoji_start.is_none());
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            let sent: Vec<_> = app
+                .backend
+                .take_demo_commands()
+                .into_iter()
+                .filter_map(|command| match command {
+                    crate::backend::Command::SendText { chat, text, .. } => Some((chat, text)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, [(chat, typed.to_owned())], "Enter sends as typed");
+            assert!(app.composer.is_empty());
+            assert!(app.emoji_start.is_none());
+        }
+    }
+
+    #[test]
+    fn tab_replaces_an_emoticon_with_its_emoji() {
+        for (typed, emoji) in [(":D", "😃"), (":)", "🙂"), (":-(", "🙁"), (":p", "😛")] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+
+            for character in typed.chars() {
+                frame_with(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::Text(character.to_string())],
+                );
+            }
+            render(&mut app, &ctx);
+            frame_with(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+            );
+            render(&mut app, &ctx);
+
+            assert_eq!(app.composer, emoji, "Tab after {typed}");
+            assert!(app.emoji_start.is_none());
+            assert!(ctx.memory(|memory| memory.has_focus(egui::Id::unique("composer-text"))));
+        }
+    }
+
+    #[test]
+    fn colons_in_times_and_links_suggest_nothing() {
+        for typed in ["10:30", "http://", "note:)", "NOTE:D"] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+
+            for character in typed.chars() {
+                frame_with(
+                    &mut app,
+                    &ctx,
+                    vec![egui::Event::Text(character.to_string())],
+                );
+                render(&mut app, &ctx);
+                assert!(!app.emoji_suggestions_open(), "typing {typed}");
+            }
+            assert_eq!(app.composer, typed);
+        }
     }
 
     #[test]
