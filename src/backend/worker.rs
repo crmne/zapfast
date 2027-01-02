@@ -66,6 +66,7 @@ mod new_group;
 mod poll_history;
 mod polls;
 mod prefetch;
+mod quicktime;
 mod star_recovery;
 mod statuses;
 mod sticker_pace;
@@ -17263,9 +17264,33 @@ fn whatsapp_audio_mime(mime: &str) -> Option<&'static str> {
 /// inline, and WhatsApp drops a video message in another container (a
 /// QuickTime `.mov`, WebM, MKV, AVI) without telling either side, so the
 /// recipient gets nothing (#553). Those go as documents and arrive as the
-/// original file; ZapFast does not transcode.
+/// original file, except a `.mov` that [`movie_to_send`] can make an MP4;
+/// ZapFast does not transcode.
 pub(crate) fn whatsapp_video_mime(mime: &str) -> bool {
     mime == "video/mp4"
+}
+
+/// A file's bytes, mimetype and name as they are sent: a QuickTime movie
+/// becomes an MP4 when its picture and sound can be copied into one (#1495),
+/// and everything else stays as it is.
+fn movie_to_send(
+    bytes: Vec<u8>,
+    mime: &str,
+    file_name: Option<&str>,
+) -> (Vec<u8>, String, Option<String>) {
+    if mime == "video/quicktime" {
+        match quicktime::as_mp4(&bytes) {
+            Ok(mp4) => {
+                let name = file_name.map(|name| {
+                    let name = Path::new(name).with_extension("mp4");
+                    name.to_string_lossy().into_owned()
+                });
+                return (mp4, "video/mp4".to_owned(), name);
+            }
+            Err(reason) => log::debug!("a QuickTime movie goes as a document: {reason}"),
+        }
+    }
+    (bytes, mime.to_owned(), file_name.map(str::to_owned))
 }
 
 /// A photo as it is sent, with a separate small JPEG preview.
@@ -17383,6 +17408,12 @@ async fn prepare_media(
             .map_err(|error| error.to_string())??;
         return prepare_photo(client, photo, uploading).await;
     }
+    let (mime, file_name) = (mime.to_owned(), file_name.map(str::to_owned));
+    let (bytes, mime, file_name) =
+        tokio::task::spawn_blocking(move || movie_to_send(bytes, &mime, file_name.as_deref()))
+            .await
+            .map_err(|error| error.to_string())?;
+    let (mime, file_name) = (mime.as_str(), file_name.as_deref());
     let size = bytes.len() as u64;
     let mime_owned = mime.to_owned();
     if whatsapp_video_mime(mime) {
@@ -19717,6 +19748,25 @@ mod tests {
             upload_deadline(16 * 1024 * 60),
             ATTACHMENT_TIMEOUT + Duration::from_secs(60)
         );
+    }
+
+    #[test]
+    fn a_quicktime_movie_goes_as_an_mp4_when_it_can() {
+        let movie = include_bytes!("../../tests/fixtures/video/quicktime.mov").to_vec();
+        let (bytes, mime, name) =
+            movie_to_send(movie.clone(), "video/quicktime", Some("My trip.v2.mov"));
+        assert!(bytes != movie);
+        assert!(whatsapp_video_mime(&mime));
+        assert_eq!(name.as_deref(), Some("My trip.v2.mp4"));
+
+        // One that cannot, and any other file, keep their bytes and name.
+        for (bytes, mime, name) in [
+            (b"not a movie".to_vec(), "video/quicktime", "clip.mov"),
+            (movie, "video/webm", "clip.webm"),
+        ] {
+            let same = (bytes.clone(), mime.to_owned(), Some(name.to_owned()));
+            assert!(movie_to_send(bytes, mime, Some(name)) == same, "{name}");
+        }
     }
 
     #[tokio::test]

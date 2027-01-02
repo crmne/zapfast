@@ -359,7 +359,7 @@ It lights up when enabled, and sends the photo or video as a WhatsApp view-once
 message. You can still add a caption. The sent message appears as a view-once
 placeholder in ZapFast; the recipient opens it on their phone. You can reply to
 a view-once message like any other. This option is not available for GIFs,
-documents, videos in other formats (which go as documents), or batches of
+documents, videos in other formats (a `.mov` included), or batches of
 attachments. If you add more attachments, or a refused send returns to a draft
 with other attachments, remove the extras or turn off **View once** before
 sending. ZapFast keeps this choice until you switch it off, send, or clear the
@@ -377,10 +377,16 @@ them.
 
 Videos go as playable video messages only when they are MP4. WhatsApp does
 not deliver a video message in another format, and ZapFast does not convert
-videos, so a QuickTime `.mov`, WebM, MKV, or AVI file goes as a document
-instead and arrives as the original file. Many recorders write an MP4's index
-at its end, which phones refuse to play, so ZapFast moves the index to the
-front as it sends the video, without changing its picture or sound.
+videos, so a WebM, MKV, or AVI file goes as a document instead and arrives as
+the original file. Many recorders write an MP4's index at its end, which phones
+refuse to play, so ZapFast moves the index to the front as it sends the video,
+without changing its picture or sound.
+
+A QuickTime `.mov` goes as a video message too when its video is H.264 and its
+sound, if it has any, is AAC. ZapFast copies the picture and sound into an MP4
+without changing them and leaves out the rest, such as the place where it was
+taken. Any other `.mov`, such as one with HEVC video, goes as a document.
+
 Audio works the same way as video: MP3, M4A, AAC, AMR, and OGG go as audio
 messages, other formats as documents.
 
