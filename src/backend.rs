@@ -666,6 +666,7 @@ pub enum Command {
         attempt: u64,
         text: String,
         background: u32,
+        repost: bool,
     },
     /// Posts a picture status, `path` pointing at the picture; `caption` rides
     /// along with it.
@@ -673,10 +674,23 @@ pub enum Command {
         attempt: u64,
         path: PathBuf,
         caption: Option<String>,
+        repost: bool,
+    },
+    /// Posts a clip status, `path` pointing at the clip; `caption` rides along
+    /// with it.
+    SendStatusVideo {
+        attempt: u64,
+        path: PathBuf,
+        caption: Option<String>,
+        repost: bool,
     },
     /// Picks a picture for a status post with the desktop picker; `token`
     /// comes back with the answer, so a late pick cannot fill a newer draft.
     PickStatusImage {
+        token: u64,
+    },
+    /// Picks a clip for a status post, with the same token as a picture.
+    PickStatusVideo {
         token: u64,
     },
     /// Marks one status viewed here and, when `receipts`, tells WhatsApp.
@@ -690,6 +704,64 @@ pub enum Command {
     /// failure.
     FetchStatusMedia {
         id: String,
+    },
+    /// Deletes one of our own status posts for everyone who could see it.
+    DeleteStatus {
+        id: String,
+    },
+    /// Sends `text` to the poster of status `id` as a direct message that
+    /// quotes the post. Only ever sent for a reply the person typed.
+    ReplyToStatus {
+        id: String,
+        sender: ChatId,
+        text: String,
+        /// A picture or sticker the person picked to ride with the reply. It
+        /// goes as the reply's own message, with the post's quote on it.
+        media: Option<PathBuf>,
+    },
+    /// Sends the sticker at `path` to the poster of status `id` as a direct
+    /// message that quotes the post, like a picture reply. Only ever sent for
+    /// a sticker the person picked in the viewer's reply bar.
+    ReplyToStatusSticker {
+        id: String,
+        sender: ChatId,
+        path: PathBuf,
+    },
+    /// Likes status `id`, which WhatsApp carries as a reaction on the post.
+    /// Only ever sent for a heart the person tapped.
+    LikeStatus {
+        id: String,
+        sender: ChatId,
+        /// True fills the heart, false takes it back.
+        liking: bool,
+        /// The emoji to send, or empty for WhatsApp's own like.
+        emoji: String,
+    },
+    /// Internal: the like on status `id` went out, or `error` says why not.
+    StatusLiked {
+        session: u64,
+        id: String,
+        liking: bool,
+        /// The emoji the like carried, empty for WhatsApp's own.
+        emoji: String,
+        error: Option<String>,
+    },
+    /// Internal: the like on `id` left with stanza `sent`, or `sent` says why
+    /// it did not. The heart waits for the server's ack of that stanza.
+    StatusLikeSent {
+        session: u64,
+        id: String,
+        liking: bool,
+        /// The emoji the like carried, empty for WhatsApp's own.
+        emoji: String,
+        sent: Result<String, String>,
+    },
+    /// Internal: our post `id` was deleted for everyone, or `error` says why
+    /// it was not.
+    StatusDeleted {
+        session: u64,
+        id: String,
+        error: Option<String>,
     },
     /// Internal: a status we posted went out, under `session`.
     StatusPosted {
@@ -944,6 +1016,9 @@ pub enum Command {
     /// Whether archived chats stay archived when a new message arrives or is
     /// sent; when not, a new message unarchives the chat here.
     SetKeepChatsArchived(bool),
+    /// Whether statuses are kept past a delete or their 24 hours, and for how
+    /// many days.
+    SetStatusKeep(crate::settings::StatusKeep),
     /// The machine woke up from sleep: a link open across it can still look
     /// established while nothing arrives, so reconnect it now.
     Resumed,
@@ -1955,11 +2030,32 @@ pub enum Event {
         attempt: u64,
         error: String,
     },
+    /// A status the person liked or unliked, so the heart shows the truth,
+    /// and the emoji it went out with, empty for WhatsApp's own.
+    StatusLiked {
+        id: String,
+        liking: bool,
+        emoji: String,
+    },
+    /// The statuses this device has liked, each with its emoji, read when the
+    /// feed loads, so the hearts are filled again after a restart.
+    StatusLikes {
+        likes: Vec<(String, String)>,
+    },
     /// The picture picked for a status post, under the pick that asked, or
     /// none when the picker closed.
     StatusImagePicked {
         token: u64,
         path: Option<PathBuf>,
+    },
+    /// The clip picked for a status post, and the token it was asked with.
+    /// The picture a phone shows before it downloads the clip rides along, with
+    /// the clip's length, so the draft can show what will be posted.
+    StatusVideoPicked {
+        token: u64,
+        path: Option<PathBuf>,
+        thumbnail: Option<Vec<u8>>,
+        seconds: Option<u32>,
     },
     /// One video frame for the call screen: our own preview, the peer's picture, or both.
     CallVideo {

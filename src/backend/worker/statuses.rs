@@ -12,6 +12,31 @@ use super::*;
 use crate::archive::STATUS_CHAT;
 use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
 
+/// What a status like sends: the heart WhatsApp's own like sends.
+const STATUS_LIKE: &str = "\u{2764}";
+
+/// How long a like waits for WhatsApp's answer before it counts as unheard.
+/// A stanza the server drops silently gets no answer at all.
+const STATUS_LIKE_WAIT: i64 = 20;
+
+/// Marks a status as a repost, so the phone draws the "Reposted" line the
+/// way WhatsApp's own reshare does. The protocol carries no reference to the
+/// post it came from: this badge is all a repost can say.
+fn mark_repost(message: &mut wa::Message) {
+    let mut reshare = wa::status_attribution::StatusReshare::default();
+    reshare.source = Some(wa::status_attribution::status_reshare::Source::INTERNAL_RESHARE);
+    let mut attribution = wa::StatusAttribution::default();
+    attribution.r#type = Some(wa::status_attribution::Type::RESHARE);
+    attribution.attribution_data = Some(wa::status_attribution::AttributionData::StatusReshare(
+        Box::new(reshare),
+    ));
+    let mut context = wa::ContextInfo::default();
+    context.status_attribution_type =
+        Some(wa::context_info::StatusAttributionType::RESHARED_FROM_POST);
+    context.status_attributions = vec![attribution];
+    message.set_context_info(context);
+}
+
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
 enum NoAudience {
@@ -110,9 +135,19 @@ fn status_audience(
 
 impl Worker {
     /// Reads the live statuses from the archive and hands them to the
-    /// Updates page. Statuses older than their 24 hours are forgotten first.
+    /// Updates page. Posts past their cutoff are dropped first: their 24
+    /// hours, or with keeping on the longer retention the person chose.
     pub(super) fn emit_statuses(&mut self) {
-        let before = crate::util::now() - STATUS_LIFE_SECS;
+        // The hearts this device has filled, so they are filled again
+        // when the app opens.
+        if let Ok(likes) = self.archive.liked_statuses() {
+            self.emit(Event::StatusLikes { likes });
+        }
+        let before = if self.status_keep.keep {
+            crate::util::now() - self.status_keep.retention_secs()
+        } else {
+            crate::util::now() - STATUS_LIFE_SECS
+        };
         if let Err(error) = self.archive.prune_statuses(before) {
             log::warn!("could not prune old statuses: {error}");
         }
@@ -134,7 +169,15 @@ impl Worker {
             if protocol.r#type == Some(wa::message::protocol_message::Type::REVOKE)
                 && let Some(target) = protocol.key.as_option().and_then(|key| key.id.clone())
             {
-                let _ = self.archive.remove_status(&target);
+                // Keeping on, the post stays with its media and is only
+                // marked as taken back; off, it goes as it always did.
+                if self.status_keep.keep {
+                    let _ = self
+                        .archive
+                        .mark_status_deleted(&target, crate::util::now());
+                } else {
+                    let _ = self.archive.remove_status(&target);
+                }
                 self.emit_statuses();
             }
             return;
@@ -183,6 +226,7 @@ impl Worker {
             background,
             viewed: from_me || seen_elsewhere,
             download_failed: false,
+            deleted_at: None,
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store a status update: {error}");
@@ -197,8 +241,18 @@ impl Worker {
         // A status picture downloads like any attachment, into the cache. A
         // video waits until the viewer reaches it: clips are larger, and most
         // are never opened.
-        if !already_downloaded && let Some(image) = base.image_message.as_option() {
-            self.download_status_media(&status.id, &sender, StatusMedia::Image(image.clone()));
+        // A picture downloads like any attachment. A clip normally waits for
+        // the viewer, since most are never opened; with keeping on it is
+        // fetched now, because a clip only downloads while its post is live
+        // and a kept post without one is only its caption.
+        if !already_downloaded && let Some(media) = StatusMedia::of(base) {
+            let wanted = match &media {
+                StatusMedia::Image(_) => true,
+                StatusMedia::Video(_) => self.status_keep.keep,
+            };
+            if wanted {
+                self.download_status_media(&status.id, &sender, media);
+            }
         }
         self.emit_statuses();
     }
@@ -259,6 +313,332 @@ impl Worker {
         };
         let sender = status.sender.clone();
         self.download_status_media(&id, &sender, media);
+    }
+
+    /// Deletes one of our own posts for everyone who could see it, with the
+    /// audience it went to: WhatsApp's own delete is a revoke of the post's
+    /// message id.
+    pub(super) fn delete_status(&mut self, id: String) {
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let (recipients, privacy) = match self.status_recipients(&client) {
+            Ok(target) => target,
+            Err(error) => {
+                self.emit(Event::Error(error));
+                return;
+            }
+        };
+        let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result = match whatsapp_rust::MessageId::new(&id) {
+                Ok(target) => client
+                    .status()
+                    .revoke(target, &recipients, options)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = commands.send(Command::StatusDeleted {
+                session,
+                id,
+                error: result.err(),
+            });
+        });
+    }
+
+    /// Replies to a status: a direct message to the poster that quotes the
+    /// post, which is how WhatsApp's own status reply travels. The reply is
+    /// stored in the poster's chat like any message, so it appears there and
+    /// not only on the phone.
+    ///
+    /// This is only ever reached from a reply the person typed and sent in
+    /// the viewer: nothing here replies on its own.
+    pub(super) fn reply_to_status(
+        &mut self,
+        id: String,
+        sender: ChatId,
+        text: String,
+        media: Option<PathBuf>,
+    ) {
+        let Some(client) = self.connected_client() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let (context, quoted) = match self.status_quote(&id, &sender) {
+            Ok(quote) => quote,
+            Err(message) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, message).into_owned(),
+                ));
+                return;
+            }
+        };
+        let Some(jid) = Self::jid_of(&sender) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "This status has nobody to reply to")
+                    .into_owned(),
+            ));
+            return;
+        };
+        if let Some(path) = media {
+            // A picture or a sticker the person picked goes as the reply's
+            // own message with the post's quote on it, which is what the
+            // phone sends; the words ride along as its caption. It is the
+            // same quote the words-only reply carries, so both kinds of
+            // reply answer the post the same way.
+            self.send_files(
+                sender,
+                vec![path],
+                FileSendOptions {
+                    documents: false,
+                    view_once: false,
+                },
+                Some(text).filter(|text| !text.is_empty()),
+                Vec::new(),
+                None,
+                Some((context, quoted)),
+            );
+            return;
+        }
+        let (mut message, content, thumbnail) = self.compose_text(text, Some(context), &[], None);
+        let expiration = self.apply_ephemeral(&sender, &mut message);
+        let row_id = client.generate_message_id().into_string();
+        let row = crate::model::Message {
+            id: row_id.clone(),
+            chat: sender.clone(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            content,
+            status: crate::model::Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted: Some(quoted),
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            thumbnail,
+        };
+        self.store_message(row, Some(message.encode_to_vec()), None);
+        tokio::spawn(super::send_outgoing(
+            client,
+            self.commands.clone(),
+            sender,
+            jid,
+            row_id,
+            message,
+            expiration,
+            None,
+        ));
+    }
+
+    /// Sends the sticker at `path` to a status's poster as the reply's own
+    /// message, carrying the post's quote. Only ever sent for a sticker the
+    /// person picked in the viewer's reply bar.
+    pub(super) fn reply_to_status_sticker(&mut self, id: String, sender: ChatId, path: PathBuf) {
+        match self.status_quote(&id, &sender) {
+            Ok(quote) => self.send_sticker(sender, path, None, Some(quote)),
+            Err(message) => self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, message).into_owned(),
+            )),
+        }
+    }
+
+    /// The quote a reply carries: the post's own protobuf, addressed to the
+    /// poster, plus the row the chat shows above the reply. A post whose
+    /// protobuf is gone cannot be quoted, and says so.
+    fn status_quote(
+        &self,
+        id: &str,
+        sender: &ChatId,
+    ) -> Result<(wa::ContextInfo, crate::model::Quoted), &'static str> {
+        let jid = Self::jid_of(sender).ok_or("This status has nobody to reply to")?;
+        let status = match self.archive.status(id) {
+            Ok(Some(status)) => status,
+            _ => return Err("That status is no longer here"),
+        };
+        let original = match self.archive.status_raw(id) {
+            Ok(Some(raw)) => wa::Message::decode_from_slice(&raw).ok(),
+            _ => None,
+        };
+        let Some(original) = original else {
+            return Err("That status can no longer be quoted");
+        };
+        let context = whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info(
+            id.to_owned(),
+            &jid,
+            &Jid::status_broadcast(),
+            &jid,
+            &original,
+        );
+        let quoted = crate::model::Quoted {
+            // The post lives in the status broadcast, not in a chat: the row
+            // says so, so a click opens the viewer on it.
+            chat: Some(crate::model::STATUS_BROADCAST.to_owned()),
+            id: id.to_owned(),
+            sender: sender.clone(),
+            sender_name: status.sender_name.clone().or_else(|| self.name_for(sender)),
+            summary: status.content.summary(),
+            labelled: Some(status.content.labelled()),
+            mentions: Vec::new(),
+        };
+        Ok((context, quoted))
+    }
+
+    /// Likes one status the person tapped the heart on. WhatsApp carries a
+    /// status like as a reaction on the post itself: it goes to the poster's
+    /// chat, naming the status broadcast and the post, which is the same
+    /// shape the phone sends.
+    ///
+    /// Nothing here likes a post on its own, and nothing likes a run of them:
+    /// one call is one tap.
+    pub(super) fn like_status(&mut self, id: String, sender: ChatId, liking: bool, emoji: String) {
+        let Some(client) = self.connected_client() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let Some(jid) = Self::jid_of(&sender) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "This status has nobody to like").into_owned(),
+            ));
+            return;
+        };
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        // The post may have arrived under a privacy id while the chat is a
+        // phone number, or the other way round. WhatsApp matches the reaction
+        // to the post by the identity in the key, so name the author the way
+        // their post was authored: the privacy id when we know it, the plain
+        // address otherwise. A mismatch is dropped without a word.
+        //
+        // The stanza itself goes to status@broadcast, never to the author's
+        // own chat: a status post is not a message in that chat, so a reaction
+        // sent there names something WhatsApp does not have and is dropped in
+        // silence. The library's status-addon path reads the author from the
+        // key's participant and fans the reaction out to their devices.
+        let plain = jid.to_non_ad();
+        let author = self.alt_jid(&plain).unwrap_or_else(|| plain.clone());
+        let participant = author.to_non_ad_string();
+        log::info!(
+            "status like: to={} key.remote_jid={} from_me=false id={id} participant={participant} (plain={})",
+            Jid::status_broadcast(),
+            Jid::status_broadcast(),
+            plain.to_non_ad_string()
+        );
+        tokio::spawn(async move {
+            let key = {
+                let mut proto = wa::MessageKey::default();
+                // The post is not a message in the poster's chat: it lives on
+                // the status broadcast, and that is what the reaction names.
+                proto.remote_jid = Some(Jid::status_broadcast().to_string());
+                proto.from_me = Some(false);
+                proto.id = Some(id.clone());
+                proto.participant = Some(participant);
+                proto
+            };
+            // What he chose, kept for the record: an empty one is WhatsApp's
+            // own, which its apps draw green.
+            let chosen = emoji.clone();
+            // An empty reaction is how WhatsApp takes a like back. A like he
+            // has not changed sends WhatsApp's own, which its apps draw green.
+            let reaction = if liking {
+                if emoji.is_empty() {
+                    STATUS_LIKE
+                } else {
+                    &emoji
+                }
+            } else {
+                ""
+            };
+            let sent = match client
+                .send_reaction_raw(Jid::status_broadcast(), key, reaction)
+                .await
+            {
+                Ok(sent) => Ok(sent.message_id.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = commands.send(Command::StatusLikeSent {
+                session,
+                id,
+                liking,
+                // The emoji as the person chose it, empty for WhatsApp's own,
+                // so the app remembers what it sent rather than what it drew.
+                emoji: chosen,
+                sent,
+            });
+        });
+    }
+
+    /// Reports a like WhatsApp never answered: a stanza the server drops
+    /// silently gets no ack at all, so the heart would stay empty with no
+    /// word about why. Silence is reported as a failure.
+    pub(super) fn expire_status_likes(&mut self) {
+        let now = crate::util::now();
+        let stale: Vec<String> = self
+            .status_like_acks
+            .iter()
+            .filter(|(_, (_, at, _, _))| now - *at >= STATUS_LIKE_WAIT)
+            .map(|(stanza, _)| stanza.clone())
+            .collect();
+        for stanza in stale {
+            if self.status_like_acks.remove(&stanza).is_some() {
+                log::warn!("status like: no answer for stanza {stanza}");
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "WhatsApp did not answer the like")
+                        .into_owned(),
+                ));
+            }
+        }
+    }
+
+    /// Records a like or an unlike the server took, or says why it did not.
+    /// A like is remembered on this device, so the heart is filled again when
+    /// the app opens.
+    pub(super) fn status_liked(
+        &mut self,
+        id: String,
+        liking: bool,
+        emoji: String,
+        error: Option<String>,
+    ) {
+        match error {
+            Some(error) => self.emit(Event::Error(error)),
+            None => {
+                if liking {
+                    let _ = self.archive.like_status(&id, crate::util::now(), &emoji);
+                } else {
+                    let _ = self.archive.unlike_status(&id);
+                }
+                self.emit(Event::StatusLiked { id, liking, emoji });
+            }
+        }
+    }
+
+    /// Files a deletion WhatsApp accepted, or says why it did not.
+    pub(super) fn status_deleted(&mut self, id: String, error: Option<String>) {
+        match error {
+            Some(error) => self.emit(Event::Error(error)),
+            None => {
+                let _ = self.archive.mark_status_deleted(&id, crate::util::now());
+                self.emit(Event::Info(
+                    crate::i18n::gettext(self.locale, "Your status was deleted").into_owned(),
+                ));
+                self.emit_statuses();
+            }
+        }
     }
 
     /// Files a downloaded status picture or video, or records that it failed.
@@ -373,7 +753,13 @@ impl Worker {
         }
     }
 
-    pub(super) fn send_status_text(&mut self, attempt: u64, text: String, background: u32) {
+    pub(super) fn send_status_text(
+        &mut self,
+        attempt: u64,
+        text: String,
+        background: u32,
+        repost: bool,
+    ) {
         let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
             return;
         };
@@ -382,16 +768,34 @@ impl Worker {
         let commands = self.commands.clone();
         let text_for_file = text.clone();
         tokio::spawn(async move {
-            let result = client
-                .status()
-                .send_text(
-                    &text,
-                    background,
-                    wa::message::extended_text_message::FontType::SYSTEM,
-                    &recipients,
-                    options,
-                )
-                .await;
+            let result = if repost {
+                // The words go out as his own post with the repost badge, the
+                // way WhatsApp's own reshare does.
+                let mut message = wa::Message::default();
+                message.extended_text_message = MessageField::some({
+                    let mut proto = wa::message::ExtendedTextMessage::default();
+                    proto.text = Some(text);
+                    proto.background_argb = Some(background);
+                    proto.font = Some(wa::message::extended_text_message::FontType::SYSTEM);
+                    proto
+                });
+                mark_repost(&mut message);
+                client
+                    .status()
+                    .send_raw(message, &recipients, options)
+                    .await
+            } else {
+                client
+                    .status()
+                    .send_text(
+                        &text,
+                        background,
+                        wa::message::extended_text_message::FontType::SYSTEM,
+                        &recipients,
+                        options,
+                    )
+                    .await
+            };
             let command = match result {
                 Ok(sent) => Command::StatusPosted {
                     session,
@@ -418,6 +822,7 @@ impl Worker {
         attempt: u64,
         path: PathBuf,
         caption: Option<String>,
+        repost: bool,
     ) {
         let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
             return;
@@ -441,11 +846,25 @@ impl Worker {
                     client.upload(jpeg, MediaType::Image, UploadOptions::default()),
                 )
                 .await?;
-                let sent = client
-                    .status()
-                    .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let sent = if repost {
+                    // The picture goes out as his own post with the repost
+                    // badge, the way WhatsApp's own reshare does.
+                    let mut picture = whatsapp_rust::media::ImageOptions::default();
+                    picture.caption = caption.clone();
+                    picture.jpeg_thumbnail = Some(thumbnail);
+                    let mut message = whatsapp_rust::media::image_message(upload, picture);
+                    mark_repost(&mut message);
+                    client
+                        .status()
+                        .send_raw(message, &recipients, options)
+                        .await
+                } else {
+                    client
+                        .status()
+                        .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)
+                        .await
+                }
+                .map_err(|error| error.to_string())?;
                 Ok::<_, String>((sent, width, height))
             }
             .await;
@@ -482,6 +901,105 @@ impl Worker {
         });
     }
 
+    /// Posts a clip status, `path` pointing at the clip; `caption` rides along
+    /// with it. The clip's own frame becomes the picture a phone shows before
+    /// it downloads the clip, beside the size and the length.
+    pub(super) fn send_status_video(
+        &mut self,
+        attempt: u64,
+        path: PathBuf,
+        caption: Option<String>,
+        repost: bool,
+    ) {
+        let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
+            return;
+        };
+        let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let send = async {
+                let data = tokio::fs::read(&path)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let size = data.len() as u64;
+                // Reading a second of frames takes a moment, so off the
+                // runtime.
+                let poster = {
+                    let data = data.clone();
+                    tokio::task::spawn_blocking(move || crate::animation::poster(&data))
+                        .await
+                        .ok()
+                        .flatten()
+                };
+                let thumbnail = poster
+                    .as_ref()
+                    .and_then(|poster| poster.picture.clone())
+                    .and_then(|picture| thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture)));
+                let size_in_pixels = poster.as_ref().map(|poster| (poster.width, poster.height));
+                let seconds = poster.as_ref().map(|poster| poster.seconds);
+                let mime = "video/mp4".to_owned();
+                let upload = client
+                    .upload(data, MediaType::Video, UploadOptions::default())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let mut message = video_message(upload, {
+                    let mut options = VideoOptions::default().with_mimetype(mime.clone());
+                    options.jpeg_thumbnail = thumbnail.clone();
+                    options.duration_seconds = seconds;
+                    options
+                });
+                if let (Some(video), Some((width, height))) =
+                    (message.video_message.as_option_mut(), size_in_pixels)
+                {
+                    video.width = Some(width);
+                    video.height = Some(height);
+                }
+                if repost {
+                    // The clip goes out as his own post with the repost badge,
+                    // the way the picture and the words do.
+                    mark_repost(&mut message);
+                }
+                let sent = client
+                    .status()
+                    .send_raw(message, &recipients, options)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((sent, size, size_in_pixels, seconds))
+            }
+            .await;
+            let command = match send {
+                Ok((sent, size, size_in_pixels, seconds)) => Command::StatusPosted {
+                    session,
+                    attempt,
+                    id: sent.message_id.to_string(),
+                    content: Content::Video {
+                        caption,
+                        media: Media {
+                            mime: "video/mp4".to_owned(),
+                            size,
+                            width: size_in_pixels.map(|(width, _)| width),
+                            height: size_in_pixels.map(|(_, height)| height),
+                            album: None,
+                            path: Some(path),
+                            state: Default::default(),
+                        },
+                        seconds,
+                        gif: false,
+                        note: false,
+                    },
+                    background: None,
+                },
+                Err(error) => Command::StatusFailed {
+                    session,
+                    attempt,
+                    error,
+                },
+            };
+            let _ = commands.send(command);
+        });
+    }
+
     /// Files a status we posted, so it shows among our own updates.
     pub(super) fn status_posted(
         &mut self,
@@ -500,6 +1018,7 @@ impl Worker {
             background,
             viewed: true,
             download_failed: false,
+            deleted_at: None,
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store our status update: {error}");
@@ -566,11 +1085,78 @@ impl Worker {
             waker.wake();
         });
     }
+    /// Picks a clip for a status post: the same dialog as a picture, kept to
+    /// the clips the phone plays. The clip's own frame, and its length, come
+    /// back with the answer so the draft can show them.
+    pub(super) fn pick_status_video(&self, token: u64) {
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let locale = self.locale;
+        tokio::task::spawn_blocking(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(crate::i18n::gettext(
+                    locale,
+                    "Choose a video for your status",
+                ))
+                .add_filter(
+                    crate::i18n::gettext(locale, "Videos"),
+                    &["mp4", "m4v", "mov"],
+                )
+                .pick_file();
+            let (thumbnail, seconds) = match &path {
+                Some(path) => {
+                    let poster = std::fs::read(path)
+                        .ok()
+                        .and_then(|bytes| crate::animation::poster(&bytes));
+                    let thumbnail = poster
+                        .as_ref()
+                        .and_then(|poster| poster.picture.clone())
+                        .and_then(|picture| {
+                            thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture))
+                        });
+                    (thumbnail, poster.map(|poster| poster.seconds))
+                }
+                None => (None, None),
+            };
+            let _ = events.send(Event::StatusVideoPicked {
+                token,
+                path,
+                thumbnail,
+                seconds,
+            });
+            waker.wake();
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repost carries the badge WhatsApp draws for a reshare, since the
+    /// protocol offers nothing that points at the post it came from.
+    #[test]
+    fn a_repost_is_marked_as_one() {
+        // The context attaches to the post's own body, so the message needs
+        // one, as every real status has.
+        let mut message = wa::Message::default();
+        message.image_message = MessageField::some(wa::message::ImageMessage::default());
+        mark_repost(&mut message);
+        let context = message.context_info().expect("a context");
+        assert_eq!(
+            context.status_attribution_type,
+            Some(wa::context_info::StatusAttributionType::RESHARED_FROM_POST)
+        );
+        let attribution = context.status_attributions.first().expect("an attribution");
+        assert_eq!(
+            attribution.r#type,
+            Some(wa::status_attribution::Type::RESHARE)
+        );
+        assert!(matches!(
+            attribution.attribution_data,
+            Some(wa::status_attribution::AttributionData::StatusReshare(_))
+        ));
+    }
 
     /// A post's picture downloads under the automatic limit and its video
     /// as one the person asked for; a text post has nothing to download.
@@ -632,6 +1218,7 @@ mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+            deleted_at: None,
         };
         // Filed without its protobuf, so there is nothing to download from.
         worker.archive.put_status(&status).expect("stored");

@@ -975,6 +975,11 @@ pub struct App {
     pub sticker_emojis: std::collections::HashMap<PathBuf, Vec<String>>,
     /// Text in the "New pack" field.
     pub sticker_pack_name: String,
+    /// What has been typed into the status-like field and not set yet.
+    pub status_like_draft: String,
+    /// The status the emoji picker is open for, to react to it with any
+    /// emoji rather than the one Settings holds: its sender and its id.
+    pub status_like_picker: Option<(String, String)>,
     /// The picture being made into a sticker.
     pub sticker_draft: Option<crate::model::StickerDraft>,
     /// The camera, while it is open to take a photo.
@@ -1876,6 +1881,11 @@ impl App {
             account.backend.send(Command::SetKeepChatsArchived(
                 app.settings.keep_chats_archived,
             ));
+            account
+                .backend
+                .send(Command::SetStatusKeep(crate::settings::StatusKeep::from(
+                    &app.settings,
+                )));
         }
         // Sounds that still name a file of the person's own, saved by releases
         // before ZapFast kept copies, are copied off the startup path.
@@ -2172,6 +2182,8 @@ impl App {
             sticker_search: String::new(),
             sticker_emojis: std::collections::HashMap::new(),
             sticker_pack_name: String::new(),
+            status_like_draft: String::new(),
+            status_like_picker: None,
             sticker_pack_created: None,
             sticker_preview: None,
             sticker_preview_pending: false,
@@ -2731,6 +2743,11 @@ impl App {
         account.backend.send(Command::SetKeepChatsArchived(
             self.settings.keep_chats_archived,
         ));
+        account
+            .backend
+            .send(Command::SetStatusKeep(crate::settings::StatusKeep::from(
+                &self.settings,
+            )));
         self.account_before_adding = Some(self.account().id.clone());
         self.park_composer();
         self.clear_account_ui();
@@ -3795,14 +3812,213 @@ impl App {
             .is_some_and(|(chat, _)| self.open_chat.as_deref() == Some(chat.as_str()))
     }
 
-    /// The run of statuses the viewer shows, oldest first, if any.
+    /// The run of statuses the viewer shows, oldest first, if any: a poster's
+    /// live posts, or with keeping on the kept ones they had before.
     fn shown_run(&self) -> Option<Vec<crate::model::StatusUpdate>> {
         let sender = self.status_viewer.as_ref()?;
-        crate::ui::updates::grouped(&self.statuses)
-            .into_iter()
-            .find(|group| &group.sender == sender)
-            .map(|group| group.statuses)
-            .filter(|run| !run.is_empty())
+        let run = crate::ui::updates::run(&self.statuses, sender, self.settings.keep_statuses);
+        (!run.is_empty()).then_some(run)
+    }
+
+    /// Puts a message from a chat into the status composer, for the person to
+    /// post as their own status. Nothing is posted here: the composer opens
+    /// with it and he decides.
+    fn share_to_status(&mut self, chat: ChatId, id: String) {
+        let Some(content) = self
+            .conversations
+            .get(&chat)
+            .and_then(|conversation| conversation.message(&id))
+            .map(|message| message.content.clone())
+        else {
+            return;
+        };
+        match content {
+            Content::Text { text, .. } if !text.trim().is_empty() => {
+                self.status_image = None;
+                self.status_caption.clear();
+                self.status_text = text;
+                self.status_background = crate::ui::updates::BACKGROUNDS[0];
+                self.open_status_composer();
+            }
+            Content::Image { caption, media, .. } => match media.path {
+                Some(path) => {
+                    self.status_text.clear();
+                    self.status_image = Some(path);
+                    self.status_caption = caption.unwrap_or_default();
+                    self.open_status_composer();
+                }
+                None => {
+                    // The picture is not on this device yet: fetch it, and the
+                    // composer opens when it lands.
+                    self.share_after_download = Some((chat.clone(), id.clone()));
+                    self.backend.send(Command::Download {
+                        manual: true,
+                        card: None,
+                        chat,
+                        message: id,
+                    });
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// Opens the status composer with another person's post in it, for the
+    /// person to post as his own. Nothing is posted here.
+    fn repost_status(&mut self, id: String, sender: ChatId) {
+        let _ = sender;
+        // The post's own fields come out first, so the composer can be filled
+        // without holding a borrow of the list it was read from.
+        let Some(status) = self.statuses.iter().find(|status| status.id == id) else {
+            return;
+        };
+        let is_video = matches!(&status.content, Content::Video { .. });
+        let video_seconds = match &status.content {
+            Content::Video { seconds, .. } => *seconds,
+            _ => None,
+        };
+        let (caption, path, words) = match &status.content {
+            Content::Image { caption, media, .. } | Content::Video { caption, media, .. } => {
+                (caption.clone(), media.path.clone(), None)
+            }
+            Content::Text { text, .. } => (None, None, Some(text.clone())),
+            _ => (None, None, None),
+        };
+        if let Some(words) = words {
+            // Words carry over as they are: the post goes out as his own,
+            // marked as the repost it is.
+            self.status_image = None;
+            self.status_caption.clear();
+            self.status_text = words;
+            self.open_status_composer();
+            self.status_repost = true;
+            return;
+        }
+        match path {
+            Some(path) => {
+                self.status_text.clear();
+                self.status_caption = caption.unwrap_or_default();
+                // A clip comes back as a clip, not as a picture of one.
+                if is_video {
+                    self.status_image = None;
+                    self.status_video = Some(path);
+                    self.status_video_thumbnail = None;
+                    self.status_video_seconds = video_seconds;
+                } else {
+                    self.status_video = None;
+                    self.status_video_thumbnail = None;
+                    self.status_video_seconds = None;
+                    self.status_image = Some(path);
+                }
+                self.open_status_composer();
+                self.status_repost = true;
+            }
+            None => {
+                // The picture is not on this device yet: fetch it, and the
+                // composer opens when it lands.
+                self.repost_after_download = Some(id.clone());
+                self.backend.send(Command::FetchStatusMedia { id });
+            }
+        }
+    }
+
+    /// A reposted status whose picture only just arrived: the composer opens
+    /// with it, as if the file had been there.
+    fn take_reposted_download(&mut self) {
+        let Some(id) = self.repost_after_download.clone() else {
+            return;
+        };
+        let Some((caption, path)) = self
+            .statuses
+            .iter()
+            .find(|status| status.id == id)
+            .and_then(|status| match &status.content {
+                Content::Image { caption, media, .. } => {
+                    Some((caption.clone(), media.path.clone()))
+                }
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let Some(path) = path else {
+            return;
+        };
+        self.repost_after_download = None;
+        self.status_text.clear();
+        self.status_image = Some(path);
+        self.status_caption = caption.unwrap_or_default();
+        self.open_status_composer();
+        self.status_repost = true;
+    }
+
+    /// Opens the status composer on the Updates page, ready for a post.
+    fn open_status_composer(&mut self) {
+        self.status_composing = true;
+        self.status_viewer = None;
+        self.page = Page::Updates;
+    }
+
+    /// A message shared to the status composer whose picture only just
+    /// arrived: the composer opens with it, as if the file had been there.
+    fn take_shared_download(&mut self, message: &Message) {
+        let Some((chat, id)) = self.share_after_download.clone() else {
+            return;
+        };
+        if chat != message.chat || id != message.id {
+            return;
+        }
+        let Content::Image { caption, media, .. } = &message.content else {
+            return;
+        };
+        let Some(path) = media.path.clone() else {
+            return;
+        };
+        self.share_after_download = None;
+        self.status_text.clear();
+        self.status_image = Some(path);
+        self.status_caption = caption.clone().unwrap_or_default();
+        self.open_status_composer();
+    }
+
+    /// Moves the viewer to the next or previous person's run, at its oldest
+    /// post, as the phone's up and down do. The ends stop rather than wrap.
+    fn step_status_sender(&mut self, step: isize) {
+        let Some(sender) = self.status_viewer.clone() else {
+            return;
+        };
+        let people = crate::ui::updates::senders(&self.statuses, self.settings.keep_statuses);
+        let Some(here) = people.iter().position(|id| id == &sender) else {
+            return;
+        };
+        let Some(at) = here
+            .checked_add_signed(step)
+            .filter(|at| *at < people.len())
+        else {
+            return;
+        };
+        self.status_index = self.first_unseen(&people[at]);
+        self.status_viewer = Some(people[at].clone());
+        self.clear_status_reply();
+    }
+
+    /// The first post in `sender`'s run he has not seen, or the first post
+    /// when he has seen them all: an entry point into someone's day starts
+    /// where he left off, not at the start.
+    fn first_unseen(&self, sender: &str) -> usize {
+        let run = crate::ui::updates::run(&self.statuses, sender, self.settings.keep_statuses);
+        run.iter().position(|status| !status.viewed).unwrap_or(0)
+    }
+
+    /// Empties the reply the viewer was writing, and the picture picked for
+    /// it: both belong to the status that was on screen.
+    fn clear_status_reply(&mut self) {
+        self.status_reply.clear();
+        self.status_reply_media = None;
+        self.status_reply_id = None;
+        self.status_reply_pick = false;
+        self.status_reply_picker = None;
+        self.status_like_picker = None;
     }
 
     /// The id of the status the viewer shows, if any.
@@ -5166,6 +5382,7 @@ impl App {
                 let shown = self.shown_status_id();
                 self.statuses = statuses;
                 self.statuses_loaded = true;
+                self.take_reposted_download();
                 if let Some(id) = shown
                     && let Some(position) = self
                         .shown_run()
@@ -5173,6 +5390,20 @@ impl App {
                 {
                     self.status_index = position;
                 }
+            }
+            Event::StatusLiked { id, liking, emoji } => {
+                if liking {
+                    // The pop is for a like WhatsApp took, not for the tap.
+                    if self.settings.like_sound {
+                        crate::notify::play_like_sound();
+                    }
+                    self.status_likes.insert(id, emoji);
+                } else {
+                    self.status_likes.remove(&id);
+                }
+            }
+            Event::StatusLikes { likes } => {
+                self.status_likes = likes.into_iter().collect();
             }
             Event::StatusPosted { attempt } => {
                 if let Some((posting, draft)) = &self.status_posting
@@ -5204,6 +5435,22 @@ impl App {
                 {
                     self.picked_from_disk(&path);
                     self.status_image = Some(path);
+                    self.status_caption.clear();
+                }
+            }
+            Event::StatusVideoPicked {
+                token,
+                path,
+                thumbnail,
+                seconds,
+            } => {
+                if token == self.status_pick_token
+                    && self.status_composing
+                    && let Some(path) = path
+                {
+                    self.status_video = Some(path);
+                    self.status_video_thumbnail = thumbnail;
+                    self.status_video_seconds = seconds;
                     self.status_caption.clear();
                 }
             }
@@ -5654,7 +5901,12 @@ impl App {
                 paths,
                 documents,
             } => {
-                if live && self.open_chat.as_deref() == Some(chat.as_str()) {
+                if self.status_reply_pick {
+                    // A picture picked from the reply bar belongs to the reply,
+                    // not to whichever chat happens to be open behind it.
+                    self.status_reply_pick = false;
+                    self.status_reply_media = paths.into_iter().next();
+                } else if live && self.open_chat.as_deref() == Some(chat.as_str()) {
                     if documents {
                         self.stage_documents(paths);
                     } else {
@@ -5753,6 +6005,7 @@ impl App {
             }
             Event::MessageUpdated(message) => {
                 let message = *message;
+                self.take_shared_download(&message);
                 self.update_pending_notification(&message);
                 // Changed since, by the phone say: a new text for the old one
                 // is out of date.
@@ -9294,6 +9547,16 @@ impl App {
         self.settings_dirty = true;
     }
 
+    /// Hands the status keeping settings to every account's worker, which
+    /// decides what the archive drops and fetches a kept post's clip as it
+    /// arrives.
+    fn send_status_keep(&mut self) {
+        let keep = crate::settings::StatusKeep::from(&self.settings);
+        for account in &self.accounts {
+            account.backend.send(Command::SetStatusKeep(keep));
+        }
+    }
+
     /// Hands the devices picked in Settings to everything that opens one: the
     /// sound threads (recording and the shared output) and every account's
     /// calls. A recording or call already running keeps its own.
@@ -9851,16 +10114,49 @@ impl App {
             }
             Action::OpenStatusSender(sender) => {
                 self.status_composing = false;
+                // Opening someone lands on their first post he has not seen,
+                // so a person with one new post opens on that one and not on
+                // the start of their day.
+                self.status_index = self.first_unseen(&sender);
                 self.status_viewer = Some(sender);
-                self.status_index = 0;
             }
-            Action::CloseStatusViewer => self.status_viewer = None,
+            Action::OpenStatusPost { sender, id } => {
+                self.status_composing = false;
+                // The viewer is drawn in the Updates pane, so a tap from a chat
+                // takes the window there first: setting the viewer while the
+                // pane shows a conversation looks like nothing happened.
+                if self.page != Page::Updates {
+                    self.apply(Action::Open(Page::Updates), ctx);
+                }
+                let run =
+                    crate::ui::updates::run(&self.statuses, &sender, self.settings.keep_statuses);
+                match run.iter().position(|status| status.id == id) {
+                    Some(at) => {
+                        self.status_index = at;
+                        self.status_viewer = Some(sender);
+                    }
+                    // A post that expired or was deleted has nothing left to
+                    // open, so say that rather than the message error.
+                    None => self.toast(crate::i18n::gettext(
+                        self.locale,
+                        "That status is no longer there",
+                    )),
+                }
+            }
+            Action::CloseStatusViewer => {
+                self.status_viewer = None;
+                self.clear_status_reply();
+            }
             Action::NextStatus => {
                 let last = self.shown_run().map_or(0, |run| run.len() - 1);
                 self.status_index = (self.status_index + 1).min(last);
+                self.clear_status_reply();
             }
+            Action::NextStatusSender => self.step_status_sender(1),
+            Action::PreviousStatusSender => self.step_status_sender(-1),
             Action::PreviousStatus => {
                 self.status_index = self.status_index.saturating_sub(1);
+                self.clear_status_reply();
             }
             Action::ComposeStatus => {
                 self.status_composing = !self.status_composing;
@@ -9876,7 +10172,11 @@ impl App {
                     self.status_posting = None;
                 }
             }
-            Action::PostStatusText { text, background } => {
+            Action::PostStatusText {
+                text,
+                background,
+                repost,
+            } => {
                 // The draft stays until the post is answered, so a failure
                 // leaves it to retry.
                 self.status_attempt += 1;
@@ -9886,6 +10186,7 @@ impl App {
                     attempt,
                     text,
                     background,
+                    repost,
                 });
             }
             Action::PickStatusImage => {
@@ -9893,7 +10194,11 @@ impl App {
                 let token = self.status_pick_token;
                 self.backend.send(Command::PickStatusImage { token });
             }
-            Action::PostStatusImage { path, caption } => {
+            Action::PostStatusImage {
+                path,
+                caption,
+                repost,
+            } => {
                 self.status_attempt += 1;
                 let attempt = self.status_attempt;
                 self.status_posting = Some((attempt, self.status_draft()));
@@ -9901,6 +10206,27 @@ impl App {
                     attempt,
                     path,
                     caption,
+                    repost,
+                });
+            }
+            Action::PickStatusVideo => {
+                self.status_pick_token += 1;
+                let token = self.status_pick_token;
+                self.backend.send(Command::PickStatusVideo { token });
+            }
+            Action::PostStatusVideo {
+                path,
+                caption,
+                repost,
+            } => {
+                self.status_attempt += 1;
+                let attempt = self.status_attempt;
+                self.status_posting = Some((attempt, self.status_draft()));
+                self.backend.send(Command::SendStatusVideo {
+                    attempt,
+                    path,
+                    caption,
+                    repost,
                 });
             }
             Action::RetryStatusMedia { id } => {
@@ -9910,6 +10236,69 @@ impl App {
             Action::FetchStatusVideo { id } => {
                 if self.status_videos_asked.insert(id.clone()) {
                     self.backend.send(Command::FetchStatusMedia { id });
+                }
+            }
+            Action::DeleteStatus { id } => {
+                self.backend.send(Command::DeleteStatus { id });
+            }
+            Action::LikeStatus {
+                id,
+                sender,
+                liking,
+                emoji,
+            } => {
+                self.backend.send(Command::LikeStatus {
+                    id,
+                    sender,
+                    liking,
+                    emoji,
+                });
+            }
+            Action::SetStatusLike(emoji) => {
+                self.settings.status_like = emoji;
+                // The field is a place to type the next one, not a second
+                // copy of what is already set.
+                self.status_like_draft.clear();
+                self.actions.push(Action::SettingsChanged);
+            }
+            Action::ShareToStatus { chat, message } => self.share_to_status(chat, message),
+            Action::RepostStatus { id, sender } => self.repost_status(id, sender),
+            Action::ReplyToStatus { id, sender, text } => {
+                // A reply is the person's own words and any picture he picked
+                // for it: an empty one of both is not sent, and the field
+                // clears only once the reply is on its way.
+                let text = text.trim().to_owned();
+                let media = self.status_reply_media.take();
+                if !text.is_empty() || media.is_some() {
+                    self.status_reply.clear();
+                    self.status_reply_picker = None;
+                    self.picker = None;
+                    if media.is_some() {
+                        // The words ride along as the picture's caption, so a
+                        // reply with a picture stays one message in his chat.
+                        self.toast(crate::i18n::gettext(self.locale, "Sending photo…"));
+                    }
+                    // The worker puts the post's quote on the reply whether it
+                    // goes as words or as a picture, so both answer the post.
+                    self.backend.send(Command::ReplyToStatus {
+                        id,
+                        sender,
+                        text,
+                        media,
+                    });
+                }
+            }
+            Action::AttachToStatus { sender } => {
+                // The reply bar's paperclip picks a picture to send with the
+                // reply; pressing it again with one already picked drops it.
+                if self.status_reply_media.is_some() {
+                    self.status_reply_media = None;
+                } else {
+                    self.status_reply_pick = true;
+                    self.backend.send(Command::PickFiles {
+                        chat: sender,
+                        documents: false,
+                    });
                 }
             }
             Action::MarkStatusViewed { id, sender } => {
@@ -11215,6 +11604,10 @@ impl App {
                 self.reaction_anchor = None;
                 if self.picker == Some(tab) {
                     self.picker = None;
+                    // A picker the reply bar opened answers a status only
+                    // while it is open, and one the heart opened is done.
+                    self.status_reply_picker = None;
+                    self.status_like_picker = None;
                     self.refocus_composer(ctx);
                 } else {
                     self.picker = Some(tab);
@@ -11253,6 +11646,8 @@ impl App {
                 }
             }
             Action::ClosePicker => {
+                self.status_reply_picker = None;
+                self.status_like_picker = None;
                 let was_reaction = self.reaction_target.is_some();
                 if let Some((chat, message)) = &self.reaction_target {
                     egui::Popup::close_id(
@@ -11305,9 +11700,28 @@ impl App {
                 self.emoji_jump = None;
             }
             Action::InsertEmoji(emoji) => {
-                self.insert_in_composer(ctx, &emoji);
-                self.remember_emoji(&emoji);
-                self.focus_composer = true;
+                if let Some((sender, id)) = self.status_like_picker.take() {
+                    // Picked from the status's own reaction picker: it goes to
+                    // WhatsApp as that status's reaction, and the picker has
+                    // done its one job. The viewer keeps the focus, so the
+                    // reply field is not disturbed.
+                    self.picker = None;
+                    self.emoji_jump = None;
+                    self.actions.push(Action::LikeStatus {
+                        id,
+                        sender,
+                        liking: true,
+                        emoji,
+                    });
+                } else if self.status_reply_picker.is_some() {
+                    // Picked from the reply bar: it fills the reply the person
+                    // is writing, not the composer behind the viewer.
+                    self.status_reply.push_str(&emoji);
+                } else {
+                    self.insert_in_composer(ctx, &emoji);
+                    self.remember_emoji(&emoji);
+                    self.focus_composer = true;
+                }
             }
             Action::InsertEmojiCompletion { emoji, start, end } => {
                 let starts_with_colon = start
@@ -11466,7 +11880,25 @@ impl App {
                 });
             }
             Action::SendSticker(path) => {
-                if let Some(chat) = self.open_chat.clone() {
+                if let Some(chat) = self.status_reply_picker.clone() {
+                    // Picked from the reply bar: the sticker answers the post,
+                    // so it goes to its poster with the post's quote on it, and
+                    // the viewer stays open.
+                    match self.status_reply_id.take() {
+                        Some(id) => self.backend.send(Command::ReplyToStatusSticker {
+                            id,
+                            sender: chat,
+                            path,
+                        }),
+                        None => self.backend.send(Command::SendSticker {
+                            chat,
+                            path,
+                            quoting: None,
+                        }),
+                    }
+                    self.picker = None;
+                    self.status_reply_picker = None;
+                } else if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
                     self.backend.send(Command::SendSticker {
                         chat,
@@ -11512,7 +11944,16 @@ impl App {
                 }
             }
             Action::SendGif(gif) => {
-                if let Some(chat) = self.open_chat.clone() {
+                if let Some(chat) = self.status_reply_picker.clone() {
+                    self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
+                    self.backend.send(Command::SendGif {
+                        chat,
+                        gif,
+                        quoting: None,
+                    });
+                    self.picker = None;
+                    self.status_reply_picker = None;
+                } else if let Some(chat) = self.open_chat.clone() {
                     self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
                     let quoting = self.reply_to.take();
                     self.backend.send(Command::SendGif { chat, gif, quoting });
@@ -12713,6 +13154,20 @@ impl App {
                 for account in &self.accounts {
                     account.backend.send(Command::SetKeepChatsArchived(keep));
                 }
+            }
+            Action::SetSaveStatuses(save) => {
+                self.settings.save_statuses = save;
+                self.mark_settings_dirty();
+            }
+            Action::SetKeepStatuses(keep) => {
+                self.settings.keep_statuses = keep;
+                self.mark_settings_dirty();
+                self.send_status_keep();
+            }
+            Action::SetStatusRetentionDays(days) => {
+                self.settings.status_retention_days = days.clamp(1, 365);
+                self.mark_settings_dirty();
+                self.send_status_keep();
             }
             Action::SetProxy(value) => {
                 let value = value.trim().to_owned();
@@ -35426,6 +35881,7 @@ mod name_tests {
         let post = || Action::PostStatusText {
             text: "What a day".into(),
             background,
+            repost: false,
         };
         app.apply(post(), &ctx);
         assert!(matches!(
@@ -35476,6 +35932,7 @@ mod name_tests {
             background: None,
             viewed: false,
             download_failed: false,
+            deleted_at: None,
         }];
         app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
         let shown = || Action::MarkStatusViewed {
@@ -35529,6 +35986,7 @@ mod name_tests {
             background: None,
             viewed: true,
             download_failed: false,
+            deleted_at: None,
         }
     }
 

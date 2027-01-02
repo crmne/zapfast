@@ -360,6 +360,10 @@ pub struct Chat {
     pub is_default_sub_group: bool,
 }
 
+/// Where status posts live in the protocol: not a chat anyone can open, which
+/// is why a quote that names a post says so instead of naming a chat.
+pub const STATUS_BROADCAST: &str = "status@broadcast";
+
 /// A group's permissions and admins, as its metadata says. Kept in the
 /// archive with the chat; a change made here lands once WhatsApp accepts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2608,6 +2612,11 @@ pub struct StatusUpdate {
     /// a retry while the post is live.
     #[serde(default)]
     pub download_failed: bool,
+    /// When the poster deleted the post, as unix seconds. The row and its
+    /// media stay, so a kept post is still there to read; the live feed
+    /// leaves it out.
+    #[serde(default)]
+    pub deleted_at: Option<i64>,
 }
 
 impl StatusUpdate {
@@ -3669,6 +3678,8 @@ pub enum Dialog {
         messages: Vec<String>,
         for_everyone: bool,
     },
+    /// Confirms deleting one of our own status posts, which cannot be undone.
+    ConfirmDeleteStatus(String),
     /// Chooses a destination for an archived message.
     Forward {
         chat: ChatId,
@@ -3770,6 +3781,7 @@ impl Dialog {
             | Self::ConfirmStartOver
             | Self::StickerPack
             | Self::StickerMaker
+            | Self::ConfirmDeleteStatus(_)
             | Self::ConfirmJoinCallLink { .. } => None,
         }
     }
@@ -3976,6 +3988,12 @@ pub enum Action {
     ShowNewCall(bool),
     /// Opens one poster's statuses in the Updates page's viewer.
     OpenStatusSender(ChatId),
+    /// Opens the viewer on one person's post, for a quote that answers a
+    /// status rather than a message in a chat.
+    OpenStatusPost {
+        sender: ChatId,
+        id: String,
+    },
     /// Closes the status viewer.
     CloseStatusViewer,
     /// Steps through the open poster's statuses.
@@ -3987,6 +4005,8 @@ pub enum Action {
     PostStatusText {
         text: String,
         background: u32,
+        /// The words are a repost of someone else's post.
+        repost: bool,
     },
     /// Picks a picture for the status composer.
     PickStatusImage,
@@ -3994,7 +4014,18 @@ pub enum Action {
     PostStatusImage {
         path: PathBuf,
         caption: Option<String>,
+        /// The picture is a repost of someone else's post.
+        repost: bool,
     },
+    /// Posts a clip status from `path`, with its caption.
+    PostStatusVideo {
+        path: PathBuf,
+        caption: Option<String>,
+        /// The clip is a repost of someone else's post.
+        repost: bool,
+    },
+    /// Opens the picker for a clip status.
+    PickStatusVideo,
     /// The viewer shows this status: it is marked viewed here and on
     /// WhatsApp, if the window shows it to the person.
     MarkStatusViewed {
@@ -4010,11 +4041,55 @@ pub enum Action {
     FetchStatusVideo {
         id: String,
     },
+    /// Deletes one of our own status posts for everyone who could see it.
+    DeleteStatus {
+        id: String,
+    },
+    /// The viewer moves to the next person's posts, oldest first.
+    NextStatusSender,
+    /// The viewer moves to the previous person's posts, oldest first.
+    PreviousStatusSender,
+    /// Sends a reply the person typed to the poster of a status, as a direct
+    /// message that quotes the post.
+    ReplyToStatus {
+        id: String,
+        sender: ChatId,
+        text: String,
+    },
+    /// Picks a picture to go with the reply the viewer is writing, in the
+    /// poster's own chat: the reply can carry a picture, not only words.
+    AttachToStatus {
+        sender: ChatId,
+    },
+    /// Likes one status the person tapped the heart on. Nothing likes a post
+    /// on its own.
+    LikeStatus {
+        id: String,
+        sender: ChatId,
+        /// True fills the heart, false takes the like back.
+        liking: bool,
+        /// The emoji to send, or empty for WhatsApp's own like.
+        emoji: String,
+    },
     /// Places a call the reader agreed may skip the proxy.
     CallWithoutProxy {
         chat: ChatId,
         video: bool,
         proxy: crate::proxy::CallProxyKey,
+    },
+    /// Changes the emoji a status like sends. Empty means WhatsApp's own.
+    SetStatusLike(String),
+    /// Opens the status composer with a message from a chat already in it,
+    /// for the person to post as their own status. Nothing is posted here.
+    ShareToStatus {
+        chat: ChatId,
+        message: String,
+    },
+    /// Opens the status composer with another person's post in it, for the
+    /// person to post as their own. Nothing is posted here.
+    RepostStatus {
+        id: String,
+        sender: ChatId,
     },
     /// Answers the ringing incoming call.
     AnswerCall,
@@ -4785,6 +4860,13 @@ pub enum Action {
     SetDownloadFolder(Option<PathBuf>),
     /// Keeps archived chats archived when a new message comes, or not.
     SetKeepChatsArchived(bool),
+    /// Whether a status post offers Save, which writes a copy of its picture
+    /// or video as a file.
+    SetSaveStatuses(bool),
+    /// Whether statuses are kept past a delete or their 24 hours.
+    SetKeepStatuses(bool),
+    /// How many days a kept status stays in the archive.
+    SetStatusRetentionDays(u32),
     /// Saves the proxy setting and reconnects. Empty follows the environment.
     SetProxy(String),
     /// Picks the microphone, speaker or camera every recording, sound and call uses; `None` is

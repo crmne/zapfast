@@ -8467,6 +8467,27 @@ fn pin_duration_label(
 /// The menu is as wide as the longest one, and which one that is depends on
 /// the language: a label left out here is cut when its translation is the
 /// longest.
+/// Whether a message's content can open the status composer: its own text,
+/// or a picture it carries. A clip cannot, because a status carries pictures
+/// and text, and nothing else.
+/// Whether a message can open the status composer with it in, and when it
+/// cannot, whether the menu should say why rather than leave the item out.
+enum StatusShare {
+    Yes,
+    /// A clip: the composer posts text and pictures, not videos yet.
+    VideoNotYet,
+    No,
+}
+
+fn status_share(content: &Content) -> StatusShare {
+    match content {
+        Content::Text { text, .. } if !text.trim().is_empty() => StatusShare::Yes,
+        Content::Image { .. } => StatusShare::Yes,
+        Content::Video { .. } => StatusShare::VideoNotYet,
+        _ => StatusShare::No,
+    }
+}
+
 fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
     use crate::i18n::gettext;
     [
@@ -8477,6 +8498,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Pin message"),
         gettext(locale, "Unpin message"),
         gettext(locale, "Forward"),
+        gettext(locale, "Share to my status"),
         gettext(locale, "Open in the viewer"),
         gettext(locale, "Select"),
         gettext(locale, "Copy link"),
@@ -8903,6 +8925,40 @@ fn context_menu(
         )
     {
         actions.push(forward_action(chat, &message.id));
+    }
+    // A picture or a piece of text can open the status composer with it in,
+    // for him to post as his own. Nothing is posted from the menu. Only from
+    // the chat itself: a starred row's message may not be loaded, and the
+    // composer needs the message at hand.
+    if matches!(origin, MenuOrigin::Chat) {
+        match status_share(&message.content) {
+            StatusShare::Yes => {
+                if item(
+                    ui,
+                    Icon::CircleDashed,
+                    &crate::i18n::gettext(view.locale, "Share to my status"),
+                ) {
+                    actions.push(Action::ShareToStatus {
+                        chat: chat.clone(),
+                        message: message.id.clone(),
+                    });
+                }
+            }
+            // Greyed with the reason, rather than missing: a feature he was
+            // told about should not vanish without a word.
+            StatusShare::VideoNotYet => {
+                let label =
+                    crate::i18n::gettext(view.locale, "Share to my status (not for videos yet)");
+                let _ = widgets::menu_item_enabled(
+                    ui,
+                    &view.palette,
+                    Some(Icon::CircleDashed),
+                    &label,
+                    false,
+                );
+            }
+            StatusShare::No => {}
+        }
     }
     // A photo opens the viewer on its own click; a clip plays in its bubble
     // there, so this is how the album is reached from a chat that holds no
@@ -9523,9 +9579,15 @@ pub(crate) fn copy_key_action(
 /// it brings into view, loading older history when needed. A private reply
 /// quotes a message of another chat, which opens at it.
 pub(crate) fn quote_jump_action(quoted: &crate::model::Quoted) -> Action {
-    match &quoted.chat {
+    match quoted.chat.as_deref() {
+        // A reply to a status quotes a post, which is not a message in any
+        // chat: the viewer opens on that post instead.
+        Some(crate::model::STATUS_BROADCAST) => Action::OpenStatusPost {
+            sender: quoted.sender.clone(),
+            id: quoted.id.clone(),
+        },
         Some(chat) => Action::OpenMessage {
-            chat: chat.clone(),
+            chat: chat.to_owned(),
             message: quoted.id.clone(),
         },
         None => Action::ScrollTo(quoted.id.clone()),
@@ -9535,7 +9597,7 @@ pub(crate) fn quote_jump_action(quoted: &crate::model::Quoted) -> Action {
 /// The quote's jump from the keys: the same, except that in the same chat
 /// the list keeps its place until the replied message is there to move to.
 pub(crate) fn quote_key_action(quoted: &crate::model::Quoted) -> Action {
-    match &quoted.chat {
+    match quoted.chat.as_deref() {
         Some(_) => quote_jump_action(quoted),
         None => Action::GoToReplied(quoted.id.clone()),
     }
@@ -14386,6 +14448,42 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
                     messages: selected.to_vec(),
                 }));
             }
+            // One selected message, text or a picture, can open the status
+            // composer with it in, exactly as the message's own menu does.
+            // The bar is where he looked for it, so it belongs here too.
+            let share = if selected.len() == 1 {
+                app.conversations
+                    .get(chat)
+                    .and_then(|conversation| conversation.message(&selected[0]))
+                    .map(|message| (message.id.clone(), status_share(&message.content)))
+            } else {
+                None
+            };
+            match share {
+                Some((id, StatusShare::Yes)) => {
+                    if theme::pill_button(
+                        ui,
+                        &palette,
+                        &crate::i18n::gettext(locale, "Share to my status"),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::ShareToStatus {
+                            chat: chat.to_owned(),
+                            message: id,
+                        });
+                    }
+                }
+                Some((_, StatusShare::VideoNotYet)) => {
+                    let label =
+                        crate::i18n::gettext(locale, "Share to my status (not for videos yet)");
+                    let _ = ui.add_enabled_ui(false, |ui| {
+                        theme::pill_button(ui, &palette, &label, false)
+                    });
+                }
+                Some((_, StatusShare::No)) | None => {}
+            }
             let delete = ui
                 .add_enabled_ui(!selected.is_empty(), |ui| {
                     theme::pill_button(
@@ -14440,7 +14538,7 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
 /// ids, which sort by nothing. Path separators are dropped so a crafted name
 /// cannot point the dialog somewhere else, and invisible controls so it cannot
 /// disguise its extension.
-fn attachment_name(content: &Content, timestamp: i64, path: &Path) -> String {
+pub(crate) fn attachment_name(content: &Content, timestamp: i64, path: &Path) -> String {
     let plain = |name: &str| crate::safety::plain_file_name(name).replace(['/', '\\'], "_");
     let named = content.document_name();
     if let Some(name) = named.filter(|name| !name.trim().is_empty()) {
@@ -17582,7 +17680,10 @@ mod reaction_tests {
             .map(String::as_str)
             .filter(|label| !labels.iter().any(|drawn| drawn == label))
             .collect();
-        assert_eq!(undrawn, ["Reply privately", "Copy link"]);
+        assert_eq!(
+            undrawn,
+            ["Reply privately", "Share to my status", "Copy link"]
+        );
         // Hover texts are not in the accessibility tree (React with any
         // emoji is, as its button's name).
         labels.extend(["React with any emoji".into(), "Remove your reaction".into()]);

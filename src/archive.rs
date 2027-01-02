@@ -198,6 +198,15 @@ CREATE TABLE IF NOT EXISTS statuses (
     download_failed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS statuses_by_sender_time ON statuses (sender, timestamp);
+-- The statuses this device has liked, by the post's id. WhatsApp holds
+-- the reaction itself; this is only what the app remembers, so the
+-- heart is filled again when it opens.
+CREATE TABLE IF NOT EXISTS status_likes (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL,
+    -- The emoji the like went out with, empty for WhatsApp's own.
+    emoji TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -402,10 +411,14 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("contacts", "saved", "INTEGER NOT NULL DEFAULT 0"),
     // Set while a contact is deleted: history from before still names them.
     ("contacts", "removed", "INTEGER NOT NULL DEFAULT 0"),
+    ("status_likes", "emoji", "TEXT NOT NULL DEFAULT ''"),
     // A status's own protobuf, so its picture can be downloaded again, and
     // whether the last download failed.
     ("statuses", "raw", "BLOB"),
     ("statuses", "download_failed", "INTEGER NOT NULL DEFAULT 0"),
+    // The fork's own columns. Keeping a status needs somewhere to record that
+    // its poster took it back; the row and its media stay for the kept copy.
+    ("statuses", "deleted_at", "INTEGER"),
     // The broadcast list a received message came through, for its receipts.
     ("messages", "broadcast_list", "TEXT"),
     // WhatsApp Community hierarchy metadata on group chats.
@@ -3860,14 +3873,14 @@ impl Archive {
 
     /// Every status update in the archive, newest first.
     pub fn statuses(&self) -> Result<Vec<StatusUpdate>> {
-        self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses ORDER BY timestamp DESC")
+        self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed, deleted_at FROM statuses ORDER BY timestamp DESC")
     }
 
     /// One status update by id.
     pub fn status(&self, id: &str) -> Result<Option<StatusUpdate>> {
         self.connection
             .query_row(
-                "SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses WHERE id = ?1",
+                "SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed, deleted_at FROM statuses WHERE id = ?1",
                 params![id],
                 status_row,
             )
@@ -3916,11 +3929,18 @@ impl Archive {
         self.put_status(&status)
     }
 
-    /// Forgets statuses posted before `before` (unix seconds); their 24 hours
-    /// are up.
+    /// Drops statuses posted before `before` (unix seconds). The worker's
+    /// cutoff is the 24 hours, or the kept retention when keeping is on, so
+    /// this only ever drops what the person chose to let go. A post's media
+    /// file stays in the cache; nothing here deletes files.
     pub fn prune_statuses(&self, before: i64) -> Result<()> {
         self.connection
             .execute("DELETE FROM statuses WHERE timestamp < ?1", params![before])?;
+        // A like for a post that is gone has no heart left to fill.
+        self.connection.execute(
+            "DELETE FROM status_likes WHERE id NOT IN (SELECT id FROM statuses)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -3936,6 +3956,43 @@ impl Archive {
     /// Whether a status update was taken back by its poster.
     pub fn status_removed(&self, id: &str) -> Result<bool> {
         self.message_removed(STATUS_CHAT, id)
+    }
+
+    /// Keeps one status update and records that its poster took it back: the
+    /// row and its media stay, so a kept post can still be read, and the live
+    /// feed leaves it out.
+    pub fn mark_status_deleted(&self, id: &str, when: i64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE statuses SET deleted_at = ?2 WHERE id = ?1",
+            params![id, when],
+        )?;
+        Ok(())
+    }
+
+    /// Remembers that this device liked status `id`, and the emoji it sent,
+    /// which is empty for WhatsApp's own.
+    pub fn like_status(&self, id: &str, when: i64, emoji: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO status_likes (id, at, emoji) VALUES (?1, ?2, ?3)",
+            params![id, when, emoji],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a like this device took back.
+    pub fn unlike_status(&self, id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM status_likes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The statuses this device has liked, each with the emoji it sent.
+    pub fn liked_statuses(&self) -> Result<Vec<(String, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, emoji FROM status_likes")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
     }
 
     /// Marks one status update as seen on this device.
@@ -4094,6 +4151,7 @@ fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
         background: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
         viewed: row.get::<_, i64>(7)? != 0,
         download_failed: row.get::<_, i64>(8)? != 0,
+        deleted_at: row.get(9)?,
     })
 }
 
@@ -8293,6 +8351,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+            deleted_at: None,
         };
         archive.put_status(&status).expect("stored");
         archive.mark_status_viewed("status-1").expect("viewed");
@@ -8350,6 +8409,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+            deleted_at: None,
         };
         archive.put_status(&status).expect("stored");
         let clip = std::path::Path::new("/cache/status-video.mp4");
@@ -8386,6 +8446,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
+                deleted_at: None,
             })
             .expect("stored");
         archive.clear().expect("cleared");
@@ -8408,6 +8469,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
+                deleted_at: None,
             })
             .expect("stored");
         archive.put_lid("42", "15550000001").expect("mapped");

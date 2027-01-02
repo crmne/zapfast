@@ -194,10 +194,41 @@ pub struct Account {
     /// Whether the composer for a new status is open, with its text,
     /// background, and picked picture and caption.
     pub status_composing: bool,
+    /// The composer holds a repost of someone else's post, so the post
+    /// carries the badge WhatsApp draws for a reshare.
+    pub status_repost: bool,
     pub status_text: String,
     pub status_background: u32,
     pub status_image: Option<PathBuf>,
+    /// The clip picked for a status post, shown in the composer until it goes.
+    pub status_video: Option<PathBuf>,
+    /// The frame a phone shows before it downloads that clip, and its length.
+    pub status_video_thumbnail: Option<Vec<u8>>,
+    pub status_video_seconds: Option<u32>,
     pub status_caption: String,
+    /// What the viewer's reply to the shown status holds.
+    pub status_reply: String,
+    /// A picture picked to go with that reply, waiting for the person to
+    /// press send. It goes out with the words as its caption, or on its own.
+    pub status_reply_media: Option<PathBuf>,
+    /// The post the reply bar answers, so a sticker picked there quotes it.
+    pub status_reply_id: Option<String>,
+    /// The reply bar opened the file picker, so what comes back is a status
+    /// reply rather than the composer's attachment.
+    pub status_reply_pick: bool,
+    /// The reply bar opened the emoji, GIF and sticker picker, and the poster
+    /// its picks are for. While it is set, a picked emoji fills the reply
+    /// field and a picked sticker goes to that poster.
+    pub status_reply_picker: Option<ChatId>,
+    /// The statuses liked from this window, so their hearts stay filled.
+    /// The statuses this device has liked, each with the emoji it sent
+    /// (empty for WhatsApp's own), so the viewer can show what was sent.
+    pub status_likes: std::collections::HashMap<String, String>,
+    /// A message shared to the status composer whose picture is still
+    /// downloading: the composer opens when it lands.
+    pub share_after_download: Option<(ChatId, String)>,
+    /// A status reposted whose picture is still downloading, by its id.
+    pub repost_after_download: Option<String>,
     /// The post in flight, by its attempt number, with the draft it carries:
     /// kept until its answer, so a failed post leaves the draft to retry and
     /// a late answer to an older attempt changes nothing.
@@ -242,7 +273,11 @@ impl Account {
     pub fn clear_status_draft(&mut self) {
         self.status_text.clear();
         self.status_image = None;
+        self.status_video = None;
+        self.status_video_thumbnail = None;
+        self.status_video_seconds = None;
         self.status_caption.clear();
+        self.status_repost = false;
     }
 
     /// Creates isolated chat, draft and backend state for one linked account.
@@ -369,9 +404,21 @@ impl Account {
             status_index: 0,
             status_videos_asked: std::collections::HashSet::new(),
             status_composing: false,
+            status_repost: false,
             status_text: String::new(),
+            status_reply: String::new(),
+            status_reply_media: None,
+            status_reply_id: None,
+            status_reply_pick: false,
+            status_reply_picker: None,
+            status_likes: std::collections::HashMap::new(),
+            share_after_download: None,
+            repost_after_download: None,
             status_background: crate::ui::updates::BACKGROUNDS[0],
             status_image: None,
+            status_video: None,
+            status_video_thumbnail: None,
+            status_video_seconds: None,
             status_caption: String::new(),
             status_posting: None,
             status_attempt: 0,

@@ -59,9 +59,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::BlockedContacts => {
                     420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
                 }
-                Dialog::ConfirmDeleteMessage { .. } | Dialog::ConfirmDeleteSelection { .. } => {
-                    380.0
-                }
+                Dialog::ConfirmDeleteMessage { .. }
+                | Dialog::ConfirmDeleteSelection { .. }
+                | Dialog::ConfirmDeleteStatus(_) => 380.0,
                 Dialog::ConfirmRemoveStickerPack { .. } => 380.0,
                 Dialog::StickerPack => 420.0,
                 Dialog::StickerMaker => 400.0,
@@ -129,6 +129,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     message,
                     for_everyone,
                 } => confirm_delete_message(app, ui, &chat, &message, for_everyone),
+                Dialog::ConfirmDeleteStatus(id) => confirm_delete_status(app, ui, &id),
                 Dialog::ConfirmRemoveStickerPack { name, dir } => {
                     confirm_remove_sticker_pack(app, ui, &name, dir)
                 }
@@ -1429,6 +1430,11 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
             let version_label = crate::i18n::gettext(app.locale, "Version {version}")
                 .replace("{version}", env!("CARGO_PKG_VERSION"));
             theme::text(ui, version_label, theme::regular(13.0), palette.secondary);
+            // Which build this is: the Windows title bar is the app's own and
+            // shows no title, so this is where the commit can be read.
+            let build_label = crate::i18n::gettext(app.locale, "Build {build}")
+                .replace("{build}", crate::util::build_stamp());
+            theme::text(ui, build_label, theme::regular(13.0), palette.dim);
         });
     });
     ui.add_space(6.0);
@@ -1436,10 +1442,19 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui,
         crate::i18n::gettext(
             app.locale,
-            "A native WhatsApp client built with Rust, egui, fastframe and whatsapp-rust. Messages are end-to-end encrypted on this device.",
+            "Built on ZapFast, the open-source WhatsApp client written in Rust with egui, fastframe and whatsapp-rust. Messages are end-to-end encrypted on this device.",
         ),
         theme::regular(13.0),
         palette.text,
+    );
+    theme::paragraph(
+        ui,
+        crate::i18n::gettext(
+            app.locale,
+            "ZapFast is by crmne and its contributors, under the MIT licence.",
+        ),
+        theme::regular(12.5),
+        palette.secondary,
     );
     theme::paragraph(
         ui,
@@ -1877,6 +1892,25 @@ fn deletion_body(locale: crate::i18n::Locale, for_everyone: bool, count: Option<
 
 /// Confirms deleting one message. Enter is deliberately not bound here: a
 /// stray keypress must not destroy a message.
+/// Asks before deleting one of our own status posts: everyone who could see
+/// it loses it.
+fn confirm_delete_status(app: &mut App, ui: &mut egui::Ui, id: &str) {
+    let locale = app.locale;
+    let heading = crate::i18n::gettext(locale, "Delete this status?");
+    let body = crate::i18n::gettext(
+        locale,
+        "It is deleted for everyone who could see it. This cannot be undone.",
+    );
+    confirm_destructive(
+        app,
+        ui,
+        &heading,
+        &[&body],
+        &crate::i18n::gettext(locale, "Delete"),
+        vec![Action::DeleteStatus { id: id.to_owned() }],
+    );
+}
+
 fn confirm_delete_message(
     app: &mut App,
     ui: &mut egui::Ui,

@@ -1526,6 +1526,10 @@ pub async fn run(
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
+        status_keep: crate::settings::StatusKeep {
+            keep: false,
+            days: 7,
+        },
         phone_unarchive_chats,
         phone_unarchive_unread,
         link_previews_disabled,
@@ -1589,6 +1593,7 @@ pub async fn run(
         older_ids_match: false,
         interactive_sending: HashMap::new(),
         awaiting_ack: HashMap::new(),
+        status_like_acks: HashMap::new(),
         send_turns: HashMap::new(),
         sticker_turns: HashMap::new(),
         sticker_filings: HashMap::new(),
@@ -1717,6 +1722,7 @@ pub async fn run(
                 worker.resume_sticker_fetches();
                 worker.pump_read_sync();
                 worker.pump_favorite_chats();
+                worker.expire_status_likes();
                 worker.pump_poll_votes();
                 worker.pump_poll_history();
                 worker.pump_prefetch();
@@ -2147,6 +2153,12 @@ struct Worker {
     /// whose first ack's server time replaces their local stamp, and direct
     /// disappearing-timer changes, which are written only once accepted.
     awaiting_ack: HashMap<String, AwaitingAck>,
+    /// The stanza id of each status like still waiting for WhatsApp's answer,
+    /// the status it likes, and when it was sent. A like is never shown as
+    /// taken before that answer.
+    /// A like waiting for the server's ack of its stanza: the status, when it
+    /// went, whether it fills the heart, and the emoji it carried.
+    status_like_acks: HashMap<String, (String, i64, bool, String)>,
     /// Per chat, resolved when the attachment queued last has gone out.
     send_turns: HashMap<ChatId, oneshot::Receiver<()>>,
     /// Stickers keep their own line, so one never waits behind a video.
@@ -2369,6 +2381,9 @@ struct Worker {
     motion_downloads: HashMap<(ChatId, String), MotionDownload>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
+    /// Whether statuses are kept past a delete or their 24 hours, and for how
+    /// many days.
+    status_keep: crate::settings::StatusKeep,
     /// Serial forward in flight. The next send waits for the running one.
     forward_queue: Option<ForwardQueue<ForwardJob>>,
     call: Option<calls::CallRuntime>,
@@ -3331,6 +3346,27 @@ impl Worker {
     /// server time, a direct disappearing-timer change waiting for acceptance,
     /// or neither yet, held briefly in case the timer change names it.
     fn server_ack(&mut self, ack: &wa_events::ServerAck) {
+        // A status like is answered by the ack of its own stanza, and only
+        // that answer fills the heart.
+        if let Some((id, _, liking, emoji)) = self.status_like_acks.remove(&ack.id) {
+            log::info!(
+                "status like ack: id={} class={:?} error={:?}",
+                ack.id,
+                ack.class,
+                ack.error
+            );
+            match ack.error.as_deref() {
+                Some(error) => {
+                    log::warn!("WhatsApp refused a status like ({error})");
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(self.locale, "WhatsApp did not take the like")
+                            .into_owned(),
+                    ));
+                }
+                None => self.status_liked(id, liking, emoji, None),
+            }
+            return;
+        }
         if ack.class.as_deref() != Some("message") {
             return;
         }
@@ -4521,6 +4557,7 @@ impl Worker {
         // Acks belong to the session that sent; the next one never answers.
         self.clear_timer_saving();
         self.awaiting_ack.clear();
+        self.status_like_acks.clear();
         self.early_acks.clear();
         if let Some(handle) = self.handle.take()
             && tokio::time::timeout(Duration::from_secs(5), handle.shutdown())
@@ -6008,6 +6045,7 @@ impl Worker {
         // cannot clear the saving state itself, so the interface drops that
         // with the rest of the account's state on logout.
         self.awaiting_ack.clear();
+        self.status_like_acks.clear();
         self.early_acks.clear();
         self.account_session = self.account_session.wrapping_add(1);
         self.group_pictures_sent.clear();
@@ -8938,19 +8976,78 @@ impl Worker {
                 attempt,
                 text,
                 background,
-            } => self.send_status_text(attempt, text, background),
+                repost,
+            } => self.send_status_text(attempt, text, background, repost),
             Command::SendStatusImage {
                 attempt,
                 path,
                 caption,
-            } => self.send_status_image(attempt, path, caption),
+                repost,
+            } => self.send_status_image(attempt, path, caption, repost),
+            Command::SendStatusVideo {
+                attempt,
+                path,
+                caption,
+                repost,
+            } => self.send_status_video(attempt, path, caption, repost),
             Command::PickStatusImage { token } => self.pick_status_image(token),
+            Command::PickStatusVideo { token } => self.pick_status_video(token),
             Command::MarkStatusViewed {
                 id,
                 sender,
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
+            Command::DeleteStatus { id } => self.delete_status(id),
+            Command::ReplyToStatus {
+                id,
+                sender,
+                text,
+                media,
+            } => self.reply_to_status(id, sender, text, media),
+            Command::LikeStatus {
+                id,
+                sender,
+                liking,
+                emoji,
+            } => self.like_status(id, sender, liking, emoji),
+            Command::StatusLikeSent {
+                session,
+                id,
+                liking,
+                emoji,
+                sent,
+            } => {
+                if session == self.account_session {
+                    match sent {
+                        Ok(stanza) => {
+                            // Sent is not landed: the heart waits for the ack,
+                            // and its absence is reported.
+                            self.status_like_acks
+                                .insert(stanza, (id, crate::util::now(), liking, emoji));
+                        }
+                        Err(error) => self.emit(Event::Error(error)),
+                    }
+                }
+            }
+            Command::StatusLiked {
+                session,
+                id,
+                liking,
+                emoji,
+                error,
+            } => {
+                if session == self.account_session {
+                    self.status_liked(id, liking, emoji, error);
+                }
+            }
+            Command::StatusDeleted { session, id, error } => {
+                // A deletion that finished after a logout belongs to the
+                // account that went away.
+                if session == self.account_session {
+                    self.status_deleted(id, error);
+                }
+            }
             Command::StatusPosted {
                 session,
                 attempt,
@@ -9369,6 +9466,7 @@ impl Worker {
                     caption,
                     mentions,
                     quoting,
+                    None,
                 );
             }
             Command::SendImage {
@@ -9393,7 +9491,10 @@ impl Worker {
                 chat,
                 path,
                 quoting,
-            } => self.send_sticker(chat, path, quoting),
+            } => self.send_sticker(chat, path, quoting, None),
+            Command::ReplyToStatusSticker { id, sender, path } => {
+                self.reply_to_status_sticker(id, sender, path)
+            }
             Command::StickerFiled { pick, sticker } => self.sticker_filed(*pick, sticker),
             Command::StickerUploadFailed {
                 chat,
@@ -9461,6 +9562,7 @@ impl Worker {
                 self.download_folder = folder;
             }
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
+            Command::SetStatusKeep(keep) => self.status_keep = keep,
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
                 if let Err(error) = self.archive.set_notification_sound(&chat, sound.as_ref()) {
@@ -10023,7 +10125,7 @@ impl Worker {
                 chat,
                 quoting,
             } => match (result, chat) {
-                (Ok(path), Some(chat)) => self.send_sticker(chat, path, quoting),
+                (Ok(path), Some(chat)) => self.send_sticker(chat, path, quoting, None),
                 (Ok(path), None) => {
                     self.favorite_sticker(&path);
                     self.emit(Event::Info(
@@ -14391,6 +14493,10 @@ impl Worker {
     }
 
     /// Dispatches selected files with the first attachment carrying the caption and quote.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a reply to a status carries a quote the chat cannot resolve"
+    )]
     fn send_files(
         &mut self,
         chat: ChatId,
@@ -14399,6 +14505,7 @@ impl Worker {
         caption: Option<String>,
         mentions: Vec<String>,
         quoting: Option<crate::model::ReplyTarget>,
+        status_quote: Option<(wa::ContextInfo, crate::model::Quoted)>,
     ) {
         let FileSendOptions {
             documents,
@@ -14425,12 +14532,18 @@ impl Worker {
             );
             return;
         }
-        let mut quote = match self.quote_target(&chat, quoting.as_ref()) {
-            Ok(quote) => quote,
-            Err(reason) => {
-                self.refuse(chat, quoting, unsent(paths, caption), reason);
-                return;
-            }
+        // A reply to a status carries the quote of the post it answers, which
+        // the status side builds from the post's own protobuf; every other
+        // send resolves the message it replies to in the chat.
+        let mut quote = match status_quote {
+            Some(quote) => Some(quote),
+            None => match self.quote_target(&chat, quoting.as_ref()) {
+                Ok(quote) => quote,
+                Err(reason) => {
+                    self.refuse(chat, quoting, unsent(paths, caption), reason);
+                    return;
+                }
+            },
         };
         let Some(client) = self.connected_client() else {
             self.refuse(chat, quoting, unsent(paths, caption), Refusal::Offline);
@@ -26614,6 +26727,10 @@ mod receipt_tests {
             download_folder: None,
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,
+            status_keep: crate::settings::StatusKeep {
+                keep: false,
+                days: 7,
+            },
             phone_unarchive_chats: None,
             phone_unarchive_unread: false,
             link_previews_disabled: false,
@@ -26677,6 +26794,7 @@ mod receipt_tests {
             older_ids_match: false,
             interactive_sending: HashMap::new(),
             awaiting_ack: HashMap::new(),
+            status_like_acks: HashMap::new(),
             send_turns: HashMap::new(),
             sticker_turns: HashMap::new(),
             sticker_filings: HashMap::new(),

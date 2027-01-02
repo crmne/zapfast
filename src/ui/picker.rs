@@ -1861,7 +1861,7 @@ pub fn first_tile_id() -> egui::Id {
 /// What every sticker grid in the tab shares.
 struct GridContext<'a> {
     locale: crate::i18n::Locale,
-    /// Play animated stickers on hover.
+    /// Play animated stickers, for the tiles on screen.
     animate: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
@@ -1956,8 +1956,11 @@ fn paint_tile(
     }
     let shown = rect.shrink(4.0);
     let animated = moves(ui.ctx(), path);
+    // A sticker moves as soon as the grid is open, not only under the
+    // pointer. The tiles off screen returned above, so a long shelf costs
+    // nothing for the ones nobody can see.
     let played = animated
-        && match crate::animation::frame(ui, path, rect, animate && hovered) {
+        && match crate::animation::frame(ui, path, rect, animate) {
             crate::animation::Frame::Ready(texture) => {
                 let size = texture.resolution_vec2();
                 let scale = (shown.width() / size.x).min(shown.height() / size.y);

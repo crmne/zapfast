@@ -1526,6 +1526,39 @@ pub fn setting_row(
     ui.add_space(10.0);
 }
 
+/// A settings row whose control is a set of choices rather than a switch:
+/// the name and its note take the row's own width, and the choices sit under
+/// them and wrap. A row of chips beside the words could only fit by running
+/// over them, which is what it did.
+pub fn setting_row_stacked(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    description: &str,
+    control: impl FnOnce(&mut Ui),
+) {
+    ui.vertical(|ui| {
+        rich_text(ui, label, theme::medium(14.0), palette.text);
+        if !description.is_empty() {
+            let description = line(
+                ui,
+                description,
+                theme::regular(12.5),
+                palette.secondary,
+                ui.available_width(),
+                usize::MAX,
+            );
+            let (rect, _) = ui.allocate_exact_size(description.size(), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                description.paint(ui, rect.min, palette.secondary);
+            }
+        }
+        ui.add_space(8.0);
+        control(ui);
+    });
+    ui.add_space(10.0);
+}
+
 pub fn paint_vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), top);
