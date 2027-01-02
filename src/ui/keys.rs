@@ -1396,6 +1396,13 @@ const DELETE_FOR_EVERYONE_KEYS: &str = if cfg!(target_os = "macos") {
     "Shift+Delete"
 };
 
+/// Pastes only text, ignoring pictures or copied files on the clipboard.
+const PASTE_PLAIN_KEYS: &str = if cfg!(target_os = "macos") {
+    "Alt+Shift+Ctrl+V"
+} else {
+    "Ctrl+Shift+V"
+};
+
 /// Shortcuts shown in the help dialog.
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+K / Ctrl+Shift+F", "Search chats"),
@@ -1426,6 +1433,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Ctrl+V",
         "Paste text, or stage a picture from the clipboard",
     ),
+    (PASTE_PLAIN_KEYS, "Paste as plain text"),
     ("Ctrl+C", "Copy the selected messages"),
     ("Ctrl+B", "Collapse or expand the chat list"),
     (
@@ -1518,6 +1526,7 @@ pub fn does(locale: crate::i18n::Locale, what: &'static str) -> std::borrow::Cow
         "Paste text, or stage a picture from the clipboard" => {
             gettext(locale, "Paste text, or stage a picture from the clipboard")
         }
+        "Paste as plain text" => gettext(locale, "Paste as plain text"),
         "Copy the selected messages" => gettext(locale, "Copy the selected messages"),
         "Collapse or expand the chat list" => gettext(locale, "Collapse or expand the chat list"),
         "Bold or italic (with text selected in the message input)" => gettext(
