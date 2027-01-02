@@ -643,6 +643,11 @@ pub enum Command {
     SetCallSpeakerMuted(bool),
     /// Turns the current call's camera on or off.
     SetCallCamera(bool),
+    /// Physical pixels available for the peer's picture in this call.
+    CallVideoArea {
+        generation: u64,
+        pixels: [u16; 2],
+    },
     /// Rebinds the current call's microphone; `None` is the system default.
     SetCallMicrophone(Option<String>),
     /// Rebinds the current call's speaker; `None` is the system default.
