@@ -1,16 +1,16 @@
 //! The info panel beside the open chat: a contact's, group's or channel's
-//! picture, name and actions, its members, and the pictures, videos,
-//! documents and links shared in it. It takes a column at the right, and
-//! the conversation narrows beside it; when the chat list leaves too little
-//! room, the list steps aside. In the narrow window mode it is a page of its
-//! own over the chat, with Back.
+//! picture, name and actions, its members, the pictures, videos, documents
+//! and links shared in it, and the messages starred in it. It takes a column
+//! at the right, and the conversation narrows beside it; when the chat list
+//! leaves too little room, the list steps aside. In the narrow window mode it
+//! is a page of its own over the chat, with Back.
 
 use egui::{Align, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Stroke, Vec2};
 use egui::{pos2, vec2};
 
 use crate::app::{App, InfoFocus};
 use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
-use crate::model::{Action, ChatMedia, Content, Dialog, InfoView, MediaTab, Message};
+use crate::model::{Action, ChatKind, ChatMedia, Content, Dialog, InfoView, MediaTab, Message};
 use crate::theme::{self, Icon};
 
 use super::focus::{Stop, TabStop};
@@ -25,23 +25,25 @@ const GAP: f32 = 4.0;
 const ROW_HEIGHT: f32 = 60.0;
 /// The panel's Tab stops after its close button, in reading order: the
 /// group photo, the rename pencil, the name editor's check, the action
-/// buttons, the media row, the group's permissions row, Add members, the
-/// invite link's buttons, the members' View all, the description's Read
-/// more, the Members page's search field, the media view's tabs (or the
-/// permission switches), Leave, and Try again; a person's groups in common
-/// come last, one stop per row, then their View all.
+/// buttons, the media row, the starred messages' row, the group's
+/// permissions row, Add members, the invite link's buttons, the members'
+/// View all, the description's Read more, the Members page's search field,
+/// the media view's tabs (or the permission switches), Leave, and Try again;
+/// a person's groups in common come last, one stop per row, then their View
+/// all.
 const PHOTO_STOP: u8 = 0;
 const PENCIL_STOP: u8 = 1;
 const NAME_CHECK_STOP: u8 = 2;
 const ACTION_STOP: u8 = 3;
 pub const MEDIA_ROW_STOP: u8 = 11;
-const PERMISSIONS_STOP: u8 = 12;
-const ADD_MEMBERS_STOP: u8 = 13;
-const COPY_LINK_STOP: u8 = 14;
-const RESET_LINK_STOP: u8 = 15;
-const VIEW_MEMBERS_STOP: u8 = 16;
-const READ_MORE_STOP: u8 = 17;
-const MEMBER_SEARCH_STOP: u8 = 18;
+pub const STARRED_ROW_STOP: u8 = 12;
+const PERMISSIONS_STOP: u8 = 13;
+const ADD_MEMBERS_STOP: u8 = 14;
+const COPY_LINK_STOP: u8 = 15;
+const RESET_LINK_STOP: u8 = 16;
+const VIEW_MEMBERS_STOP: u8 = 17;
+const READ_MORE_STOP: u8 = 18;
+const MEMBER_SEARCH_STOP: u8 = 19;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -59,6 +61,11 @@ const MEMBER_ROW: f32 = 30.0;
 /// The media view's title, and the overview row that opens it.
 fn media_title(app: &App) -> String {
     crate::i18n::gettext(app.locale, "Media, links and docs").into_owned()
+}
+
+/// The starred messages' title, and the overview row that opens them.
+fn starred_title(app: &App) -> String {
+    crate::i18n::gettext(app.locale, "Starred messages").into_owned()
 }
 
 /// The texture name a listed picture's preview is drawn under: the panel's
@@ -149,12 +156,14 @@ fn contents(app: &mut App, ui: &mut egui::Ui, overlay: bool) {
     // Mirrored, the pane's rows start at its right.
     super::mirror::column(ui, |ui| match view {
         InfoView::Overview => overview(app, ui, &chat, overlay),
-        // A locked chat's media is never drawn: the overview shows instead.
-        InfoView::Media(_) if !app.info_media_allowed() => {
+        // A locked chat's media and starred messages are never drawn: the
+        // overview shows instead.
+        InfoView::Media(_) | InfoView::Starred if !app.info_media_allowed() => {
             app.actions.push(Action::ShowInfo(InfoView::Overview));
             overview(app, ui, &chat, overlay);
         }
         InfoView::Media(tab) => media_view(app, ui, &chat, tab, overlay),
+        InfoView::Starred => starred_view(app, ui, &chat, overlay),
         // Only the group's admins see its permissions.
         InfoView::Permissions
             if !app
@@ -810,8 +819,8 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             }
         }
     }
-    // A locked chat's media stays in the locked folder: the section is not
-    // there, rather than empty.
+    // A locked chat's media and starred messages stay in the locked folder:
+    // the sections are not there, rather than empty.
     if let Some(chat_snapshot) = app.chat(id).cloned()
         && let Some(community) = app.community_of_chat(&chat_snapshot).cloned()
     {
@@ -821,6 +830,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
     if app.info_media_allowed() {
         ui.add_space(8.0);
         media_row(app, ui, id, overlay);
+        starred_row(app, ui, id);
     }
     // Our own details, under either of our ids, share no groups with us.
     if !shown.group && !shown.channel && !app.our_ids().contains(&id) {
@@ -1597,31 +1607,27 @@ fn common_groups(app: &mut App, ui: &mut egui::Ui, groups: &[(String, String)]) 
     }
 }
 
-/// The "Media, links and docs" row: its count once the listing is in, a
-/// chevron, and the newest pictures under it. The row opens the media view;
-/// a picture goes to its message.
-fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
+/// A row that opens one of the listing's views: its title, how many items
+/// the view holds once the listing is in and whether that was cut, and a
+/// chevron. Returns whether it was clicked.
+fn listing_row(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    title: &str,
+    count: Option<(usize, bool)>,
+    stop: u8,
+    focus: InfoFocus,
+) -> bool {
     let palette = app.palette;
-    // Taken for the frame rather than cloned: the cells only push actions.
-    let listing = app.info_media.take();
-    let uris = std::mem::take(&mut app.info_uris);
-    let shown = listing.as_ref().filter(|media| media.chat == chat);
-    let count = shown.map(|media| {
-        (
-            media.media.len() + media.docs.len() + media.links.len(),
-            media.truncated(),
-        )
-    });
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    let response = response.tab_stop(Stop::InfoControl(MEDIA_ROW_STOP));
-    if app.info_focus == Some(InfoFocus::MediaRow) {
+    let response = response.tab_stop(Stop::InfoControl(stop));
+    if app.info_focus == Some(focus) {
         app.info_focus = None;
         response.request_focus();
     }
     theme::reveal_focus(&response);
     theme::focus_outline(ui, response.id, rect, 6.0);
-    let title = media_title(app);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     if ui.is_rect_visible(rect) {
         // Mirrored, the title starts on the right and the count and chevron
         // end on the left. The row answers clicks as a whole.
@@ -1632,13 +1638,6 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
                 ui.painter()
                     .rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, palette.surface_hover);
             }
-            ui.painter().bidi_text(
-                pos2(rect.left(), rect.center().y),
-                Align2::LEFT_CENTER,
-                &title,
-                theme::regular(13.5),
-                palette.secondary,
-            );
             let chevron = Rect::from_center_size(
                 pos2(rect.right() - 15.0, rect.center().y),
                 Vec2::splat(18.0),
@@ -1652,6 +1651,7 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
                 18.0,
                 palette.dim,
             );
+            let mut end = chevron.left() - 2.0;
             if let Some((count, cut)) = count {
                 // A "+" says the lists were cut, so the count is a floor.
                 let count = if cut {
@@ -1659,20 +1659,51 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
                 } else {
                     count.to_string()
                 };
-                ui.painter().bidi_text(
-                    pos2(chevron.left() - 2.0, rect.center().y),
+                let count = ui.painter().bidi_text(
+                    pos2(end, rect.center().y),
                     Align2::RIGHT_CENTER,
                     count,
                     theme::regular(13.0),
                     palette.dim,
                 );
+                end = count.left() - 8.0;
             }
+            // Some languages have longer titles than a narrow panel has room.
+            let line = widgets::line(
+                ui,
+                title,
+                theme::regular(13.5),
+                palette.secondary,
+                end - rect.left(),
+                1,
+            );
+            line.paint(
+                ui,
+                pos2(rect.left(), rect.center().y - line.size().y / 2.0),
+                palette.secondary,
+            );
         });
     }
-    if response
+    response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
-    {
+}
+
+/// The "Media, links and docs" row, and the newest pictures under it. The
+/// row opens the media view; a picture goes to its message.
+fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
+    // Taken for the frame rather than cloned: the cells only push actions.
+    let listing = app.info_media.take();
+    let uris = std::mem::take(&mut app.info_uris);
+    let shown = listing.as_ref().filter(|media| media.chat == chat);
+    let count = shown.map(|media| {
+        (
+            media.media.len() + media.docs.len() + media.links.len(),
+            media.truncated(),
+        )
+    });
+    let title = media_title(app);
+    if listing_row(app, ui, &title, count, MEDIA_ROW_STOP, InfoFocus::MediaRow) {
         app.actions
             .push(Action::ShowInfo(InfoView::Media(MediaTab::Media)));
     }
@@ -1703,16 +1734,40 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
     app.info_media = listing;
 }
 
+/// The "Starred messages" row, which opens this chat's own.
+fn starred_row(app: &mut App, ui: &mut egui::Ui, chat: &str) {
+    let count = app
+        .info_media
+        .as_ref()
+        .filter(|media| media.chat == chat)
+        .map(|media| (media.starred.len(), false));
+    let title = starred_title(app);
+    if listing_row(
+        app,
+        ui,
+        &title,
+        count,
+        STARRED_ROW_STOP,
+        InfoFocus::StarredRow,
+    ) {
+        app.actions.push(Action::ShowInfo(InfoView::Starred));
+    }
+}
+
 /// Says the listing could not be made, with a button that asks again.
 fn failure_line(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    let starred = app
+        .info
+        .as_ref()
+        .is_some_and(|info| info.view == InfoView::Starred);
+    let failed = if starred {
+        crate::i18n::gettext(app.locale, "Could not list the starred messages.")
+    } else {
+        crate::i18n::gettext(app.locale, "Could not list the media.")
+    };
     ui.horizontal_wrapped(|ui| {
-        theme::text(
-            ui,
-            crate::i18n::gettext(app.locale, "Could not list the media."),
-            theme::regular(12.5),
-            palette.dim,
-        );
+        theme::text(ui, failed, theme::regular(12.5), palette.dim);
         if theme::soft_button(
             ui,
             &palette,
@@ -1796,21 +1851,139 @@ fn media_view(app: &mut App, ui: &mut egui::Ui, chat: &str, tab: MediaTab, overl
                 MediaTab::Links => links_list(app, ui, media),
             }
         }
-        None if app.info_media_failed => {
-            ui.add_space(24.0);
-            ui.horizontal(|ui| {
-                ui.add_space(MARGIN);
-                failure_line(app, ui);
-            });
-        }
-        None if app.info_media_pending => {
-            ui.add_space(32.0);
-            ui.vertical_centered(|ui| theme::spinner(ui, 22.0, palette.secondary));
-        }
-        None => {}
+        None => unlisted(app, ui),
     }
     app.info_uris = uris;
     app.info_media = listing;
+}
+
+/// What a view shows while there is no listing: why, or that it is coming.
+fn unlisted(app: &mut App, ui: &mut egui::Ui) {
+    if app.info_media_failed {
+        ui.add_space(24.0);
+        ui.horizontal(|ui| {
+            ui.add_space(MARGIN);
+            failure_line(app, ui);
+        });
+    } else if app.info_media_pending {
+        ui.add_space(32.0);
+        ui.vertical_centered(|ui| theme::spinner(ui, 22.0, app.palette.secondary));
+    }
+}
+
+/// The chat's starred messages: a back header and the list.
+fn starred_view(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
+    let back = crate::i18n::gettext(app.locale, "Back");
+    let title = starred_title(app);
+    let focus_back = app.info_focus == Some(InfoFocus::Back);
+    if focus_back {
+        app.info_focus = None;
+    }
+    header(
+        app,
+        ui,
+        Icon::ChevronLeft,
+        &back,
+        &title,
+        Action::ShowInfo(InfoView::Overview),
+        focus_back,
+    );
+    // Taken for the frame rather than cloned: the rows only push actions.
+    let listing = app.info_media.take();
+    match listing.as_ref().filter(|media| media.chat == chat) {
+        Some(media) => starred_list(app, ui, media, overlay),
+        None => unlisted(app, ui),
+    }
+    app.info_media = listing;
+}
+
+/// The chat's starred messages, newest first, in the rows of the list the
+/// rail's star opens. That list names each message's chat; here the chat is
+/// known, so a row names who sent it. Clicking one goes to the message.
+fn starred_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: bool) {
+    let palette = app.palette;
+    if listing.starred.is_empty() {
+        widgets::empty_state(
+            ui,
+            &palette,
+            Icon::Star,
+            &crate::i18n::gettext(app.locale, "No starred messages"),
+            &crate::i18n::gettext(
+                app.locale,
+                "Right-click a message and choose Star to keep it here.",
+            ),
+        );
+        return;
+    }
+    let mut actions = Vec::new();
+    // Taken for the frame, as the listing is.
+    let (mut width, mut heights) = std::mem::take(&mut app.info_star_heights);
+    egui::ScrollArea::vertical()
+        .id_salt(("info-starred", listing.chat.as_str()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let area = ui.available_rect_before_wrap();
+            // Another width wraps every row again. While the panel's edge is
+            // dragged the old places do, if there are any, or each frame would
+            // measure them all.
+            if width != area.width()
+                && (heights.is_empty() || !ui.input(|input| input.pointer.primary_down()))
+            {
+                width = area.width();
+                heights.clear();
+            }
+            for message in &listing.starred {
+                let top = ui.cursor().top();
+                // The list is not cut, so the rows out of view are passed
+                // over: laying out thousands would drop frames.
+                if let Some(&height) = heights.get(&message.id)
+                    && !ui.is_rect_visible(area.with_min_y(top).with_max_y(top + height))
+                {
+                    ui.add_space(height);
+                    continue;
+                }
+                super::chats::starred_row(
+                    app,
+                    ui,
+                    starred_row_id(&message.chat, &message.id),
+                    &sent_by(app, message),
+                    message,
+                    super::conversation::Marks { starred: true },
+                    &mut actions,
+                );
+                if width == area.width() {
+                    heights.insert(message.id.clone(), ui.cursor().top() - top);
+                }
+            }
+        });
+    app.info_star_heights = (width, heights);
+    // Over a narrow chat the panel would hide the message a row, or its
+    // menu, goes to.
+    if overlay
+        && actions
+            .iter()
+            .any(|action| matches!(action, Action::OpenMessage { .. } | Action::EditListed(_)))
+    {
+        actions.push(Action::CloseInfo);
+    }
+    app.actions.append(&mut actions);
+}
+
+/// The id of a starred message's row in the panel. Not the one it has in the
+/// list the rail's star opens: both can be on screen at once.
+pub(crate) fn starred_row_id(chat: &str, id: &str) -> egui::Id {
+    egui::Id::unique(("info-starred-row", chat, id))
+}
+
+/// Who sent a message of the panel's chat.
+fn sent_by(app: &App, message: &Message) -> String {
+    if message.from_me {
+        crate::i18n::gettext(app.locale, "You").into_owned()
+    } else if ChatKind::from_id(&message.chat) == ChatKind::Group {
+        app.display_name_or(&message.sender, message.sender_name.as_deref())
+    } else {
+        app.chat_title_of(&message.chat)
+    }
 }
 
 /// The chat's pictures and videos, newest first, in square cells as wide as

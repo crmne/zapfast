@@ -4584,6 +4584,88 @@ pub(crate) mod tests {
         assert_eq!(ids, vec!["new", "old"]);
     }
 
+    /// The info panel lists every star of its chat, past the limit the list
+    /// of all chats stops at, by the message's own date.
+    #[test]
+    fn one_chats_starred_messages_are_all_listed_newest_message_first() {
+        let archive = Archive::in_memory().unwrap();
+        let (ours, theirs) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        for chat in [ours, theirs] {
+            archive.ensure_chat(chat, "Fixture").unwrap();
+        }
+        // Starred oldest last, so the star's time and the message's disagree.
+        for index in 0..250 {
+            let id = format!("m{index}");
+            archive
+                .insert_message(&message(ours, &id, 1_000 + index, index % 2 == 0), None)
+                .unwrap();
+            archive.star(ours, &id, 9_000 - index).unwrap();
+        }
+        archive
+            .insert_message(&message(ours, "plain", 5_000, false), None)
+            .unwrap();
+        let mut pictured = message(theirs, "m0", 5_000, false);
+        pictured.thumbnail = Some(vec![1, 2, 3]);
+        archive.insert_message(&pictured, None).unwrap();
+        for id in ["m0", "plain"] {
+            archive.star(theirs, id, 9_999).unwrap();
+        }
+        let ids = |chat: &str| -> Vec<String> {
+            archive
+                .starred_in(chat)
+                .unwrap()
+                .into_iter()
+                .map(|message| message.id)
+                .collect()
+        };
+        let all: Vec<String> = (0..250).rev().map(|index| format!("m{index}")).collect();
+        assert_eq!(ids(ours), all);
+        let stored = archive.message(theirs, "m0").unwrap().unwrap();
+        assert!(stored.thumbnail.is_some());
+        assert_eq!(
+            archive.starred_in(theirs).unwrap(),
+            [Message {
+                thumbnail: None,
+                ..stored
+            }],
+            "another chat's, though the message ids match, whole but for the \
+             preview no row draws"
+        );
+        assert!(archive.is_starred(ours, "m7").unwrap());
+        assert!(!archive.is_starred(ours, "plain").unwrap());
+        // Unstarred, deleted here and deleted for everyone each leave.
+        archive.unstar(ours, "m249", 9_999).unwrap();
+        assert!(!archive.is_starred(ours, "m249").unwrap());
+        assert!(archive.delete_message(ours, "m248").unwrap());
+        archive
+            .set_content(ours, "m247", &Content::Revoked, false)
+            .unwrap();
+        assert_eq!(ids(ours), all[3..]);
+    }
+
+    /// Listing one chat's stars looks each message up rather than reading the
+    /// chat's whole history.
+    #[test]
+    fn one_chats_starred_messages_are_found_by_their_keys() {
+        let archive = Archive::in_memory().expect("opens");
+        let plan: Vec<String> = archive
+            .connection
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                super::stars::starred_in_query()
+            ))
+            .unwrap()
+            .query_map(params!["1@s.whatsapp.net"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("messages") && step.contains("(chat=? AND id=?)")),
+            "{plan:?}"
+        );
+    }
+
     #[test]
     fn a_starred_message_keeps_its_whole_text() {
         let archive = Archive::in_memory().unwrap();

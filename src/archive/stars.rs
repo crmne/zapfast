@@ -18,8 +18,8 @@ use std::collections::HashSet;
 
 use rusqlite::params;
 
-use super::{Archive, Result};
-use crate::model::Content;
+use super::{Archive, BARE_COLUMNS, Result, searched_message};
+use crate::model::{Content, Message};
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS stars (
@@ -32,11 +32,24 @@ CREATE TABLE IF NOT EXISTS stars (
 CREATE INDEX IF NOT EXISTS stars_by_time ON stars (starred_at);
 ";
 
+/// One chat's starred messages, newest first. The `+` keeps SQLite from
+/// reading the chat's whole history in time order to find them: it looks each
+/// star's message up by its key instead, and sorts only those. The previews
+/// stay behind: a row shows a message's words, never its picture.
+pub(super) fn starred_in_query() -> String {
+    format!(
+        "SELECT {BARE_COLUMNS}
+         FROM messages
+         WHERE chat = ?1 AND id IN (SELECT id FROM stars WHERE chat = ?1 AND starred = 1)
+         ORDER BY +timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC"
+    )
+}
+
 /// One starred message, as the list shows it.
 #[derive(Clone, Debug)]
 pub struct Starred {
     /// The message itself, whole. Personal data: never logged.
-    pub message: crate::model::Message,
+    pub message: Message,
     /// Unix seconds of the moment the star was confirmed.
     pub starred_at: i64,
 }
@@ -93,6 +106,25 @@ impl Archive {
             ids.insert(row?);
         }
         Ok(ids)
+    }
+
+    /// Whether one message is starred.
+    pub fn is_starred(&self, chat: &str, id: &str) -> Result<bool> {
+        self.connection
+            .prepare_cached("SELECT 1 FROM stars WHERE chat = ?1 AND id = ?2 AND starred = 1")?
+            .exists(params![chat, id])
+    }
+
+    /// Every starred message of one chat, newest message first, for its info
+    /// panel: all of them, where [`Self::starred`] stops at a limit. As there,
+    /// one deleted here or revoked for everyone is left out. A locked chat's
+    /// are listed too; the panel asks for them only while the folder is open.
+    pub fn starred_in(&self, chat: &str) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(&starred_in_query())?;
+        let rows = statement.query_map(params![chat], searched_message)?;
+        let mut list = rows.collect::<Result<Vec<_>>>()?;
+        list.retain(|message| !matches!(message.content, Content::Revoked));
+        Ok(list)
     }
 
     /// Every starred message, newest star first, for the list. The message is

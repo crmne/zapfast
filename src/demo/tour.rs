@@ -1418,11 +1418,23 @@ mod tests {
         assert!(app.contact_edit.is_some(), "the edit is still open");
     }
 
-    /// Enter on the "Media, links and docs" row opens the media view with
-    /// the keyboard on Back, and Back puts it back on the row.
+    /// Enter on the "Media, links and docs" row, or the starred messages'
+    /// under it, opens its view with the keyboard on Back, and Back puts it
+    /// back on the row.
     #[test]
-    fn enter_on_the_media_row_keeps_the_keyboard_in_the_panel() {
+    fn enter_on_a_listing_row_keeps_the_keyboard_in_the_panel() {
         use crate::model::{InfoView, MediaTab};
+        use crate::ui::info::{MEDIA_ROW_STOP, STARRED_ROW_STOP};
+        for (stop, view) in [
+            (MEDIA_ROW_STOP, InfoView::Media(MediaTab::Media)),
+            (STARRED_ROW_STOP, InfoView::Starred),
+        ] {
+            enter_opens_a_listing_row(stop, view);
+        }
+    }
+
+    fn enter_opens_a_listing_row(stop: u8, view: crate::model::InfoView) {
+        use crate::model::InfoView;
         use crate::ui::focus::{Stop, control};
         let mut app = super::super::tests::app();
         prepare(&mut app);
@@ -1437,8 +1449,7 @@ mod tests {
         for _ in 0..3 {
             frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
         }
-        let row = control(&ctx, Stop::InfoControl(crate::ui::info::MEDIA_ROW_STOP))
-            .expect("the media row is a stop");
+        let row = control(&ctx, Stop::InfoControl(stop)).expect("the row is a stop");
         ctx.memory_mut(|memory| memory.request_focus(row));
         let enter = || Event::Key {
             key: egui::Key::Enter,
@@ -1451,10 +1462,7 @@ mod tests {
         for _ in 0..2 {
             frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
         }
-        assert_eq!(
-            app.info.as_ref().map(|info| info.view),
-            Some(InfoView::Media(MediaTab::Media))
-        );
+        assert_eq!(app.info.as_ref().map(|info| info.view), Some(view));
         let back = control(&ctx, Stop::InfoClose).expect("the Back button");
         assert!(
             ctx.memory(|memory| memory.has_focus(back)),
@@ -1469,8 +1477,7 @@ mod tests {
             app.info.as_ref().map(|info| info.view),
             Some(InfoView::Overview)
         );
-        let row = control(&ctx, Stop::InfoControl(crate::ui::info::MEDIA_ROW_STOP))
-            .expect("the media row again");
+        let row = control(&ctx, Stop::InfoControl(stop)).expect("the row again");
         assert!(ctx.memory(|memory| memory.has_focus(row)));
     }
 
@@ -1526,11 +1533,205 @@ mod tests {
         );
     }
 
+    /// Presses and releases a pointer button over a starred message's bubble
+    /// in the info panel.
+    fn click_starred(
+        app: &mut App,
+        tour: &mut Tour,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        (chat, id): (&str, &str),
+        button: PointerButton,
+    ) {
+        let bubble = crate::ui::info::starred_row_id(chat, id).with("bubble");
+        let pos = ctx
+            .data(|data| data.get_temp::<egui::Rect>(bubble))
+            .unwrap_or_else(|| panic!("{id} is listed"))
+            .center();
+        for pressed in [true, false] {
+            let events = vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            frame_sized(app, tour, ctx, size, events);
+        }
+        frame_sized(app, tour, ctx, size, Vec::new());
+    }
+
+    /// The overview's starred row opens this chat's own list, beside the
+    /// rail's list of every chat. Clicking a message goes to it, its menu
+    /// unstars it, and Escape walks back.
+    #[test]
+    fn the_starred_row_opens_the_chats_own_starred_messages() {
+        use crate::backend::{Backend, Command};
+        use crate::model::InfoView;
+        let mut app = super::super::tests::app();
+        prepare(&mut app);
+        // The tour answers recorded demo commands itself, so none would be
+        // left to look at.
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let mut tour = Tour::new(None, None);
+        let size = vec2(1280.0, 800.0);
+        let group = super::super::sample_ids()[1].to_owned();
+        app.actions
+            .push(crate::model::Action::OpenChat(group.clone()));
+        frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
+        // The rail's list is open as well, with Ada's link in it.
+        super::super::apply_flags(&mut app, Some("starred,stars,group-info"));
+        for _ in 0..3 {
+            frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
+        }
+        let view = |app: &App| app.info.as_ref().map(|info| info.view);
+        let title = crate::i18n::gettext(app.locale, "Starred messages").to_string();
+        click_sized(&mut app, &mut tour, &ctx, size, &title);
+        assert_eq!(view(&app), Some(InfoView::Starred));
+        for _ in 0..2 {
+            frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
+        }
+        let listed: Vec<&str> = app
+            .info_media
+            .as_ref()
+            .map(|media| media.starred.iter().map(|row| row.id.as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            listed,
+            ["group-everyone", "group-reply", "group-photo"],
+            "this chat's own, newest first"
+        );
+        let reply = (group.as_str(), "group-reply");
+        click_starred(
+            &mut app,
+            &mut tour,
+            &ctx,
+            size,
+            reply,
+            PointerButton::Primary,
+        );
+        assert_eq!(
+            app.jump_highlight
+                .as_ref()
+                .map(|jump| jump.message.as_str()),
+            Some("group-reply"),
+            "a row goes to its message"
+        );
+        assert_eq!(view(&app), Some(InfoView::Starred), "and the list stays");
+        click_starred(
+            &mut app,
+            &mut tour,
+            &ctx,
+            size,
+            reply,
+            PointerButton::Secondary,
+        );
+        let unstar = crate::i18n::gettext(app.locale, "Unstar").to_string();
+        click_sized(&mut app, &mut tour, &ctx, size, &unstar);
+        let stars: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::SetStar {
+                    chat,
+                    message,
+                    starred,
+                } => Some((chat, message, starred)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            stars,
+            [(group.clone(), "group-reply".to_owned(), false)],
+            "its menu unstars it"
+        );
+        // The rail's list goes first, and the panel then steps back.
+        for left in [Some(InfoView::Starred), Some(InfoView::Overview), None] {
+            let escape = Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            frame_sized(&mut app, &mut tour, &ctx, size, vec![escape]);
+            frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
+            assert_eq!(view(&app), left);
+            assert!(!app.show_starred);
+        }
+    }
+
+    /// Over a narrow chat the list would hide the message it goes to, so a
+    /// row closes the panel, and so does a menu entry that opens the chat.
+    #[test]
+    fn a_starred_message_opened_from_the_overlay_closes_the_panel() {
+        for entry in [None, Some("Reply"), Some("Edit")] {
+            let mut app = super::super::tests::app();
+            prepare(&mut app);
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let mut tour = Tour::new(None, None);
+            let size = vec2(560.0, 600.0);
+            let ada = super::super::sample_ids()[0].to_owned();
+            app.actions
+                .push(crate::model::Action::OpenChat(ada.clone()));
+            frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
+            super::super::apply_flags(&mut app, Some("stars,info-starred"));
+            // Sent from the phone just now: the transcript has not got it.
+            let starred = &mut app.info_media.as_mut().expect("listed").starred;
+            let just_sent = crate::model::Message {
+                id: "just-sent".into(),
+                from_me: true,
+                timestamp: crate::util::now(),
+                content: Content::text("Just sent"),
+                ..starred[0].clone()
+            };
+            starred.insert(0, just_sent);
+            for _ in 0..3 {
+                frame_sized(&mut app, &mut tour, &ctx, size, Vec::new());
+            }
+            let id = if entry == Some("Edit") {
+                "just-sent"
+            } else {
+                "ada-link"
+            };
+            let button = if entry.is_none() {
+                PointerButton::Primary
+            } else {
+                PointerButton::Secondary
+            };
+            click_starred(&mut app, &mut tour, &ctx, size, (&ada, id), button);
+            if let Some(entry) = entry {
+                assert!(app.info.is_some(), "the menu opens over the list");
+                let label = crate::i18n::gettext(app.locale, entry).to_string();
+                click_sized(&mut app, &mut tour, &ctx, size, &label);
+            }
+            let (reply, editing) = (app.reply_to.as_deref(), app.editing.as_deref());
+            assert_eq!(reply, (entry == Some("Reply")).then_some(id));
+            assert_eq!(editing, (entry == Some("Edit")).then_some(id));
+            if editing.is_some() {
+                assert_eq!(app.composer, "Just sent");
+            }
+            assert_eq!(
+                app.jump_highlight
+                    .as_ref()
+                    .map(|jump| jump.message.as_str()),
+                Some(id),
+                "{entry:?}"
+            );
+            assert!(app.info.is_none(), "{entry:?}: the panel folds away");
+        }
+    }
+
     /// A member whose private chat is locked shows who they are, and no
     /// media section: what was shared with them stays in the locked folder.
     #[test]
     fn a_locked_members_panel_has_no_media_section() {
         use crate::backend::Command;
+        use crate::model::{InfoView, MediaTab};
         let mut app = super::super::tests::app();
         prepare(&mut app);
         let ctx = egui::Context::default();
@@ -1557,6 +1758,19 @@ mod tests {
             !tour.labels.contains_key(&title),
             "no media section for a locked chat"
         );
+        let starred = crate::i18n::gettext(app.locale, "Starred messages").to_string();
+        assert!(!tour.labels.contains_key(&starred), "nor its stars");
+        for view in [InfoView::Media(MediaTab::Media), InfoView::Starred] {
+            app.actions.push(crate::model::Action::ShowInfo(view));
+            for _ in 0..2 {
+                frame(&mut app, &mut tour, &ctx, Vec::new());
+            }
+            assert_eq!(
+                app.info.as_ref().map(|info| info.view),
+                Some(InfoView::Overview),
+                "{view:?} only shows who they are"
+            );
+        }
         assert!(
             !app.backend
                 .take_demo_commands()

@@ -501,6 +501,8 @@ pub(crate) enum InfoFocus {
     Back,
     /// The media row, after Back returned to the overview.
     MediaRow,
+    /// The starred messages' row, after Back left their list.
+    StarredRow,
     /// The members' View all row, after Back left the Members page.
     MembersRow,
     /// The first group in common the overview did not show, after View all
@@ -751,6 +753,10 @@ pub struct App {
     /// Texture names a new listing or another chat's left out, freed on
     /// the panel's next frame though the panel stays open.
     pub(crate) info_released: Vec<String>,
+    /// How tall each listed starred message's row is, by its id, at the
+    /// panel width they were laid out in. A row out of view keeps its place
+    /// with this instead of being laid out again.
+    pub(crate) info_star_heights: (f32, HashMap<String, f32>),
     /// The request the panel is waiting for; an earlier one's answer is
     /// ignored.
     info_media_request: u64,
@@ -2038,6 +2044,7 @@ impl App {
             info_textures: HashSet::new(),
             info_uris: Vec::new(),
             info_released: Vec::new(),
+            info_star_heights: Default::default(),
             info_media_request: 0,
             info_media_failed: false,
             info_members: None,
@@ -2369,6 +2376,19 @@ impl App {
         self.prefilled
             .as_ref()
             .is_some_and(|(prefilled_chat, prefilled)| prefilled_chat == chat && prefilled == text)
+    }
+
+    /// Starts editing a sent message, from what an edit not sent left of it.
+    fn edit_message(&mut self, message: &Message, ctx: &egui::Context) {
+        let Some(text) = message.content.editable_text() else {
+            return;
+        };
+        let text = self
+            .unsent_edits
+            .remove(&(message.chat.clone(), message.id.clone()))
+            .unwrap_or_else(|| text.to_owned());
+        self.set_composer_cursor(ctx, text.chars().count());
+        self.begin_edit(message.id.clone(), text);
     }
 
     /// Puts a sent message's text in the composer to be edited.
@@ -3731,8 +3751,12 @@ impl App {
             ) if chat == id
         ) || matches!(
             &self.dialog,
-            Some(Dialog::Forward { chat, .. } | Dialog::ConfirmDeleteMessage { chat, .. } | Dialog::ConfirmDeleteSelection { chat, .. })
-                if chat == id
+            Some(
+                Dialog::Forward { chat, .. }
+                    | Dialog::ConfirmDeleteMessage { chat, .. }
+                    | Dialog::ConfirmDeleteSelection { chat, .. }
+                    | Dialog::MessageInfo { chat, .. }
+            ) if chat == id
         ) {
             self.dialog = None;
             self.poll_creating = false;
@@ -5017,6 +5041,17 @@ impl App {
                         }
                     }
                     if live {
+                        // The info panel's copies name the same files.
+                        if let Some(listing) = &mut self.info_media {
+                            for row in listing
+                                .media
+                                .iter_mut()
+                                .chain(&mut listing.docs)
+                                .chain(&mut listing.starred)
+                            {
+                                row.content.forget_files_in(&dir);
+                            }
+                        }
                         let done = crate::i18n::gettext(self.locale, "Media cache cleared");
                         self.toast(done.into_owned());
                     }
@@ -5735,6 +5770,7 @@ impl App {
                     // deletion. The star it still holds would keep the row
                     // in the open list with nothing left to unstar.
                     self.forget_star(&message.chat, &message.id);
+                    self.drop_starred_copies(&message.chat, |row| row.id == message.id);
                     // Its pin goes with it, from the line and the mark.
                     if let Some(ids) = self.pins.get_mut(&message.chat) {
                         ids.remove(&message.id);
@@ -5749,6 +5785,23 @@ impl App {
                         }
                     }
                     self.reload_lists();
+                }
+                // The info panel's starred row is a copy as well: its menu
+                // would offer a reaction just taken back.
+                if live
+                    && let Some(listing) = self
+                        .info_media
+                        .as_mut()
+                        .filter(|listing| listing.chat == message.chat)
+                    && let Some(row) = listing.starred.iter_mut().find(|row| row.id == message.id)
+                {
+                    *row = message.clone();
+                    // Other words can take another height.
+                    self.info_star_heights.1.remove(&message.id);
+                    // Our own message can come restamped by the server.
+                    listing
+                        .starred
+                        .sort_by_key(|row| std::cmp::Reverse(row.timestamp));
                 }
                 let mut restamped = None;
                 if let Some(conversation) = self.conversations.get_mut(&message.chat)
@@ -5998,12 +6051,14 @@ impl App {
                 if let Some(ids) = self.pins.get_mut(&chat) {
                     ids.remove(&id);
                 }
-                // A deleted message leaves the starred list.
+                // A deleted message leaves the starred lists.
                 self.forget_star(&chat, &id);
+                self.drop_starred_copies(&chat, |row| row.id == id);
             }
             Event::ChatRemoved { chat } => {
                 self.forget_chat(&chat);
                 self.stars.remove(&chat);
+                self.drop_starred_copies(&chat, |_| true);
                 self.reload_lists();
             }
             Event::ChatCleared {
@@ -6015,6 +6070,7 @@ impl App {
                 self.handle_chat_cleared(&chat, through, delete_starred, kept_starred, live);
                 if delete_starred {
                     self.stars.remove(&chat);
+                    self.drop_starred_copies(&chat, |row| row.timestamp <= through);
                     // Clearing the chat clears its pins in the archive too.
                     self.pins.remove(&chat);
                     self.chat_pins.remove(&chat);
@@ -7382,6 +7438,7 @@ impl App {
     fn reset_info_media(&mut self) {
         self.info_media = None;
         self.info_released.append(&mut self.info_uris);
+        self.info_star_heights = Default::default();
         self.info_media_request += 1;
         self.info_media_pending = false;
         self.info_media_stale = false;
@@ -7445,9 +7502,9 @@ impl App {
         }
     }
 
-    /// Whether the panel may list its chat's media: a locked chat's stays
-    /// in the locked folder, so a member's panel opened from an unlocked
-    /// group shows who they are and nothing shared with them.
+    /// Whether the panel may list its chat's media and starred messages: a
+    /// locked chat's stay in the locked folder, so a member's panel opened
+    /// from an unlocked group shows who they are and nothing shared with them.
     pub fn info_media_allowed(&self) -> bool {
         self.info.as_ref().is_some_and(|info| {
             !self.chat(&info.chat).is_some_and(|chat| chat.locked) || self.locked_folder_open()
@@ -7503,6 +7560,8 @@ impl App {
         self.info_released.extend(dropped);
         self.info_textures.extend(uris.iter().cloned());
         self.info_uris = uris;
+        // Its starred rows can hold other words, which take another height.
+        self.info_star_heights.1.clear();
         self.info_media = Some(media);
     }
 
@@ -7916,22 +7975,29 @@ impl App {
                 self.download_progress.remove(chat);
             }
         }
-        // The info panel's listing keeps its own copy of the message, so a
-        // picture without a preview stops being blank once its file is there.
-        if let Ok(path) = &result
+        // The info panel's listing keeps its own copies of the message, so a
+        // picture without a preview stops being blank once its file is there,
+        // and a starred one's menu offers the file. The panel belongs to the
+        // window, so only the account on screen reaches it.
+        if !self.events_hidden
+            && let Ok(path) = &result
             && let Some(listing) = self
                 .info_media
                 .as_mut()
                 .filter(|listing| listing.chat == chat)
-            && let Some(row) = listing
+        {
+            for row in listing
                 .media
                 .iter_mut()
                 .chain(listing.docs.iter_mut())
-                .find(|row| row.id == id)
-            && let Some(media) = row.content.media_at_mut(card)
-        {
-            media.path = Some(path.clone());
-            media.state = MediaState::Idle;
+                .chain(listing.starred.iter_mut())
+                .filter(|row| row.id == id)
+            {
+                if let Some(media) = row.content.media_at_mut(card) {
+                    media.path = Some(path.clone());
+                    media.state = MediaState::Idle;
+                }
+            }
         }
         // The album can hold a message the transcript has not paged in, so its
         // item, and the viewer's own download state, are updated from here,
@@ -10810,27 +10876,28 @@ impl App {
                 self.sweep = None;
             }
             Action::Edit(id) => {
-                let open = self.open_chat.clone();
-                let text =
-                    open.as_deref()
-                        .and_then(|chat| self.conversations.get(chat))
-                        .and_then(|conversation| conversation.message(&id))
-                        .and_then(|message| message.content.editable_text())
-                        .or_else(|| {
-                            let chat = open.as_deref()?;
-                            let entry = self.starred.iter().find(|entry| {
-                                entry.message.chat == chat && entry.message.id == id
-                            })?;
-                            entry.message.content.editable_text()
-                        })
-                        .map(str::to_owned);
-                if let Some((chat, text)) = open.zip(text) {
-                    let text = self
-                        .unsent_edits
-                        .remove(&(chat, id.clone()))
-                        .unwrap_or(text);
-                    self.set_composer_cursor(ctx, text.chars().count());
-                    self.begin_edit(id, text);
+                let message = self
+                    .open_chat
+                    .as_ref()
+                    .and_then(|chat| self.conversations.get(chat))
+                    .and_then(|conversation| conversation.message(&id))
+                    .cloned();
+                if let Some(message) = message {
+                    self.edit_message(&message, ctx);
+                }
+            }
+            Action::EditListed(message) => {
+                self.apply(
+                    Action::OpenMessage {
+                        chat: message.chat.clone(),
+                        message: message.id.clone(),
+                    },
+                    ctx,
+                );
+                if self.open_chat.as_ref() == Some(&message.chat) {
+                    // The loaded copy already holds an edit still being sent.
+                    let loaded = self.shown_message(&message.chat, &message.id).cloned();
+                    self.edit_message(&loaded.unwrap_or(*message), ctx);
                 }
             }
             Action::CancelEdit => {
@@ -12274,9 +12341,13 @@ impl App {
                     self.info_focus = match (info.view, view) {
                         (
                             InfoView::Overview,
-                            InfoView::Media(_) | InfoView::Permissions | InfoView::Members,
+                            InfoView::Media(_)
+                            | InfoView::Starred
+                            | InfoView::Permissions
+                            | InfoView::Members,
                         ) => Some(InfoFocus::Back),
                         (InfoView::Media(_), InfoView::Overview) => Some(InfoFocus::MediaRow),
+                        (InfoView::Starred, InfoView::Overview) => Some(InfoFocus::StarredRow),
                         (InfoView::Members, InfoView::Overview) => Some(InfoFocus::MembersRow),
                         _ => None,
                     };
@@ -13281,6 +13352,23 @@ impl App {
             ids.remove(id);
         }
         self.reload_lists();
+    }
+
+    /// Drops messages that no longer exist from the rail's starred list and
+    /// the info panel's. Both are read again anyway, but until then Message
+    /// info would show the copies they hold.
+    fn drop_starred_copies(&mut self, chat: &str, gone: impl Fn(&Message) -> bool) {
+        self.starred
+            .retain(|entry| entry.message.chat != chat || !gone(&entry.message));
+        // The info panel belongs to the account on screen.
+        if !self.events_hidden
+            && let Some(listing) = self
+                .info_media
+                .as_mut()
+                .filter(|listing| listing.chat == chat)
+        {
+            listing.starred.retain(|row| !gone(row));
+        }
     }
 
     /// Chats pinned to the top, counted the way WhatsApp limits them.
@@ -15335,6 +15423,30 @@ impl App {
         {
             self.store_draft(chat, self.unsent_text());
         }
+    }
+
+    /// A message on screen: the transcript's, or the copy an open starred
+    /// list keeps of one the transcript has not loaded. A locked chat's shows
+    /// only while its folder is open.
+    pub(crate) fn shown_message(&self, chat: &str, id: &str) -> Option<&Message> {
+        if self.chat(chat).is_some_and(|chat| chat.locked) && !self.locked_folder_open() {
+            return None;
+        }
+        let in_panel = self.info_media.iter().flat_map(|media| &media.starred);
+        // The rail's list is kept after it closes, and not kept current.
+        let in_list = self
+            .starred
+            .iter()
+            .filter(|_| self.show_starred)
+            .map(|entry| &entry.message);
+        self.conversations
+            .get(chat)
+            .and_then(|conversation| conversation.message(id))
+            .or_else(|| {
+                in_panel
+                    .chain(in_list)
+                    .find(|message| message.chat == chat && message.id == id)
+            })
     }
 
     /// Returns attachment state for a loaded message.
@@ -27397,6 +27509,13 @@ mod tests {
                 state: MediaState::Idle,
             },
         };
+        app.info_media = Some(crate::model::ChatMedia {
+            chat: chat.into(),
+            media: vec![photo.clone()],
+            docs: vec![photo.clone()],
+            starred: vec![photo.clone()],
+            ..Default::default()
+        });
         app.conversations
             .entry(chat.into())
             .or_default()
@@ -27430,6 +27549,10 @@ mod tests {
         assert!(!app.storage_clearing);
         let shown = &app.conversations[chat].messages[0];
         assert_eq!(shown.content.media().unwrap().path, None);
+        let listing = app.info_media.as_ref().unwrap();
+        for listed in [&listing.media[0], &listing.docs[0], &listing.starred[0]] {
+            assert_eq!(listed.content.media().unwrap().path, None);
+        }
     }
 
     /// Home moves to the oldest loaded message first; Home again there asks
@@ -30985,6 +31108,261 @@ mod tests {
         );
     }
 
+    /// The info panel's starred row is a copy of its own, and its menu is
+    /// made from it: what happens to the message reaches it at once, without
+    /// listing the chat again.
+    #[test]
+    fn a_changed_message_changes_the_info_panels_starred_row() {
+        let mut app = app();
+        let (backend, mut commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let ada = "1@s.whatsapp.net";
+        app.chats.push(Chat::new(ada.into(), "Ada".into()));
+        app.apply(Action::OpenChat(ada.into()), &ctx);
+        app.apply(Action::OpenInfo(ada.into()), &ctx);
+        let request = media_requests(&mut commands)[0].1;
+        let rows = [message(ada, "newer", 20), message(ada, "older", 10)];
+        events
+            .send(Event::ChatShared {
+                request,
+                result: Ok(crate::model::ChatMedia {
+                    chat: ada.into(),
+                    starred: rows.to_vec(),
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+        let mut after = |event: Event| {
+            events.send(event).unwrap();
+            app.handle_events();
+            app.info_media.as_ref().expect("listed").starred.clone()
+        };
+        let updated = |message: &Message| Event::MessageUpdated(Box::new(message.clone()));
+        // A message sent to several chats at once has one id in all.
+        let elsewhere = message("2@s.whatsapp.net", "older", 40);
+        assert_eq!(after(updated(&elsewhere)), rows);
+        let gone = Event::MessageDeleted {
+            chat: elsewhere.chat,
+            id: elsewhere.id,
+        };
+        assert_eq!(after(gone), rows);
+        let mut changed = rows[1].clone();
+        changed.reactions.push(crate::model::Reaction {
+            sender: "me@s.whatsapp.net".into(),
+            from_me: true,
+            emoji: "❤️".into(),
+        });
+        assert_eq!(after(updated(&changed)), [rows[0].clone(), changed.clone()]);
+        // The server's time for a message sent here can move its row.
+        changed.timestamp = 30;
+        assert_eq!(after(updated(&changed)), [changed.clone(), rows[0].clone()]);
+        changed.content = Content::Revoked;
+        let left = after(updated(&changed));
+        assert_eq!(left, [rows[0].clone()], "deleted for everyone");
+        let gone = Event::MessageDeleted {
+            chat: ada.into(),
+            id: rows[0].id.clone(),
+        };
+        assert!(after(gone).is_empty(), "deleted for this account");
+        assert!(media_requests(&mut commands).is_empty(), "no query for it");
+    }
+
+    /// A deleted message leaves both starred lists at once, whichever way it
+    /// was deleted: Message info shows the copies they hold.
+    #[test]
+    fn a_deleted_message_leaves_both_starred_lists_at_once() {
+        let ada = "1@s.whatsapp.net";
+        // A message sent to several chats at once has one id in all.
+        let rows = [
+            message(ada, "gone", 10),
+            message(ada, "later", 20),
+            message("2@s.whatsapp.net", "gone", 10),
+        ];
+        let revoked = Message {
+            content: Content::Revoked,
+            ..rows[0].clone()
+        };
+        let deleted = Event::MessageDeleted {
+            chat: ada.into(),
+            id: "gone".into(),
+        };
+        let cleared = Event::ChatCleared {
+            chat: ada.into(),
+            through: 10,
+            delete_starred: true,
+            kept_starred: false,
+        };
+        for (event, gone) in [
+            (Event::MessageUpdated(Box::new(revoked)), 1),
+            (deleted, 1),
+            (cleared, 1),
+            (Event::ChatRemoved { chat: ada.into() }, 2),
+        ] {
+            let mut app = app();
+            app.show_starred = true;
+            app.starred = rows
+                .iter()
+                .map(|message| crate::archive::Starred {
+                    message: message.clone(),
+                    starred_at: 1,
+                })
+                .collect();
+            app.info_media = Some(crate::model::ChatMedia {
+                chat: ada.into(),
+                starred: rows[..2].to_vec(),
+                ..Default::default()
+            });
+            assert_eq!(app.shown_message(ada, "gone"), Some(&rows[0]));
+            app.apply_backend_event(event, true);
+            assert!(app.shown_message(ada, "gone").is_none());
+            let in_rail = app.starred.iter().map(|entry| &entry.message);
+            assert!(in_rail.eq(&rows[gone..]));
+            assert_eq!(app.info_media.as_ref().unwrap().starred, rows[gone..2]);
+        }
+    }
+
+    /// A starred list reaches past the loaded transcript, and into a chat
+    /// other than the open one: a group member's. Edit opens that chat, with
+    /// the text the row holds, and does nothing in the chat on screen when
+    /// that one stays shut.
+    #[test]
+    fn a_listed_message_its_chat_has_not_loaded_can_be_edited() {
+        let ctx = egui::Context::default();
+        let (group, ada) = ("1-2@g.us", "1@s.whatsapp.net");
+        let mine = Message {
+            from_me: true,
+            ..message(ada, "mine", 10)
+        };
+        for locked in [false, true] {
+            let mut app = app();
+            app.chats.push(Chat::new(group.into(), "Rust".into()));
+            let mut private = Chat::new(ada.into(), "Ada".into());
+            private.locked = locked;
+            app.chats.push(private);
+            app.apply(Action::OpenChat(group.into()), &ctx);
+            app.apply(Action::EditListed(Box::new(mine.clone())), &ctx);
+            let (open, editing) = if locked {
+                (group, None)
+            } else {
+                (ada, Some("mine"))
+            };
+            assert_eq!(app.open_chat.as_deref(), Some(open));
+            assert_eq!(app.editing.as_deref(), editing);
+            assert_eq!(app.composer, editing.unwrap_or_default());
+        }
+    }
+
+    /// A starred row changes once WhatsApp takes an edit, the transcript as
+    /// it is sent. Until then Edit on the row starts from the newer text.
+    #[test]
+    fn a_listed_message_whose_edit_is_on_its_way_is_edited_from_there() {
+        let ctx = egui::Context::default();
+        let ada = "1@s.whatsapp.net";
+        let mine = Message {
+            from_me: true,
+            ..message(ada, "mine", 10)
+        };
+        let mut app = app();
+        app.chats.push(Chat::new(ada.into(), "Ada".into()));
+        app.conversations
+            .entry(ada.into())
+            .or_default()
+            .merge(vec![mine.clone()], false);
+        app.apply(Action::EditListed(Box::new(mine.clone())), &ctx);
+        assert_eq!(app.composer, "mine");
+        app.apply(
+            Action::SendText {
+                chat: ada.into(),
+                text: "newer".into(),
+                quoting: None,
+            },
+            &ctx,
+        );
+        assert!(app.editing.is_none() && app.composer.is_empty());
+        app.apply(Action::EditListed(Box::new(mine)), &ctx);
+        assert_eq!(app.composer, "newer");
+    }
+
+    /// Message info shows a starred list's copy of a message its chat has not
+    /// loaded, only while that list is open: a closed one is not kept current.
+    #[test]
+    fn a_listed_copy_shows_only_while_its_list_does() {
+        let mut app = app();
+        let ada = "1@s.whatsapp.net";
+        // A message sent to several chats at once has one id in all.
+        let copies = ["2@s.whatsapp.net", ada].map(|chat| message(chat, "mine", 10));
+        app.starred = copies
+            .iter()
+            .map(|message| crate::archive::Starred {
+                message: message.clone(),
+                starred_at: 1,
+            })
+            .collect();
+        assert!(app.shown_message(ada, "mine").is_none());
+        app.show_starred = true;
+        assert_eq!(app.shown_message(ada, "mine"), Some(&copies[1]));
+        app.starred.clear();
+        let listed = |chat: &str| crate::model::ChatMedia {
+            chat: chat.into(),
+            starred: vec![message(chat, "mine", 20)],
+            ..Default::default()
+        };
+        app.info_media = Some(listed(&copies[0].chat));
+        assert!(app.shown_message(ada, "mine").is_none(), "another chat's");
+        app.info_media = Some(listed(ada));
+        assert_eq!(
+            app.shown_message(ada, "mine"),
+            Some(&message(ada, "mine", 20))
+        );
+        let loaded = message(ada, "mine", 30);
+        app.conversations
+            .entry(ada.into())
+            .or_default()
+            .merge(vec![loaded.clone()], false);
+        assert_eq!(app.shown_message(ada, "mine"), Some(&loaded));
+    }
+
+    /// A member's panel opens Message info over the group. It shows nothing
+    /// of a chat locked since, nor once the locked folder closes again.
+    #[test]
+    fn message_info_hides_a_chat_locked_under_it() {
+        let ctx = egui::Context::default();
+        let (group, mira) = ("1-2@g.us", "2@s.whatsapp.net");
+        for in_folder in [false, true] {
+            let mut app = app();
+            app.settings.set_chat_lock_code(Some("fixture-code"));
+            app.chats.push(Chat::new(group.into(), "Rust".into()));
+            let mut private = Chat::new(mira.into(), "Mira".into());
+            private.locked = in_folder;
+            app.chats.push(private.clone());
+            app.conversations
+                .entry(mira.into())
+                .or_default()
+                .merge(vec![message(mira, "mine", 10)], false);
+            app.apply(Action::OpenChat(group.into()), &ctx);
+            if in_folder {
+                app.enter_locked_folder();
+            }
+            app.apply(Action::OpenInfo(mira.into()), &ctx);
+            app.dialog = Some(Dialog::MessageInfo {
+                chat: mira.into(),
+                message: "mine".into(),
+            });
+            assert!(app.shown_message(mira, "mine").is_some());
+            if in_folder {
+                app.close_locked_folder();
+            } else {
+                private.locked = true;
+                app.handle_chat_updated(private, true);
+                assert!(app.dialog.is_none(), "it closes with the chat");
+            }
+            assert_eq!(app.open_chat.as_deref(), Some(group));
+            assert!(app.info.is_none());
+            assert!(app.shown_message(mira, "mine").is_none());
+        }
+    }
+
     #[test]
     fn toggling_starred_opens_the_sidebar() {
         let mut app = app();
@@ -31881,9 +32259,14 @@ mod tests {
             Some(1)
         );
         assert!(!app.info_media_pending);
+        app.info_star_heights.1.insert("photo".into(), 60.0);
         app.apply(Action::CloseInfo, &ctx);
         assert!(app.info.is_none());
         assert!(app.info_media.is_none(), "closing drops the listing");
+        assert!(
+            app.info_star_heights.1.is_empty(),
+            "and the heights of its rows"
+        );
         assert!(app.focus_composer, "and hands the keyboard back");
     }
 
@@ -32847,7 +33230,8 @@ mod tests {
     }
 
     /// A download that finishes lands in the listing too, so a picture
-    /// without a preview stops being blank once its file is there.
+    /// without a preview stops being blank once its file is there. A starred
+    /// one is listed twice, and both have it.
     #[test]
     fn a_finished_download_lands_in_the_listing() {
         let mut app = app();
@@ -32889,7 +33273,8 @@ mod tests {
                 request,
                 result: Ok(crate::model::ChatMedia {
                     chat: ada.into(),
-                    media: vec![picture],
+                    media: vec![picture.clone()],
+                    starred: vec![picture],
                     ..Default::default()
                 }),
             })
@@ -32903,15 +33288,90 @@ mod tests {
             })
             .unwrap();
         app.handle_events();
-        let listed = &app.info_media.as_ref().expect("listed").media[0];
-        assert_eq!(
-            listed
-                .content
-                .media()
-                .and_then(|media| media.path.as_deref()),
-            Some(std::path::Path::new("photo.jpg"))
-        );
+        let listing = app.info_media.as_ref().expect("listed");
+        for listed in [&listing.media[0], &listing.starred[0]] {
+            assert_eq!(
+                listed
+                    .content
+                    .media()
+                    .and_then(|media| media.path.as_deref()),
+                Some(std::path::Path::new("photo.jpg"))
+            );
+        }
         assert!(media_requests(&mut commands).is_empty(), "no query for it");
+    }
+
+    /// The panel belongs to the window. A second account in the same chat has
+    /// the same message ids, and its files and changes stay out of it.
+    #[test]
+    fn a_hidden_accounts_events_leave_the_info_panel_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let (backend, _hidden_commands, events) = Backend::recording_with_events();
+        app.accounts[1].backend = backend;
+        let group = "1@g.us";
+        let picture = |path: Option<PathBuf>| Message {
+            content: Content::Image {
+                motion: None,
+                caption: None,
+                media: Media {
+                    album: None,
+                    mime: "image/jpeg".into(),
+                    size: 1,
+                    width: None,
+                    height: None,
+                    path,
+                    state: MediaState::Idle,
+                },
+            },
+            ..message(group, "photo", 10)
+        };
+        // Under the hidden account's cache, so a clear there would match it.
+        let file = app.accounts[1].dirs.media_cache_dir().join("photo.jpg");
+        for shown in [None, Some(file.clone())] {
+            let listing = crate::model::ChatMedia {
+                chat: group.into(),
+                media: vec![picture(shown.clone())],
+                docs: vec![picture(shown.clone())],
+                starred: vec![picture(shown)],
+                ..Default::default()
+            };
+            app.info_media = Some(listing.clone());
+            let mut changed = picture(Some("other.jpg".into()));
+            changed.reactions.push(crate::model::Reaction {
+                sender: group.into(),
+                from_me: true,
+                emoji: "❤️".into(),
+            });
+            for event in [
+                Event::Media {
+                    card: None,
+                    chat: group.into(),
+                    message: "photo".into(),
+                    result: Ok("other.jpg".into()),
+                },
+                Event::MessageUpdated(Box::new(changed)),
+                Event::MessageDeleted {
+                    chat: group.into(),
+                    id: "photo".into(),
+                },
+                Event::ChatCleared {
+                    chat: group.into(),
+                    through: 10,
+                    delete_starred: true,
+                    kept_starred: false,
+                },
+                Event::StorageStats {
+                    stats: None,
+                    token: 0,
+                    cleared: true,
+                },
+            ] {
+                events.send(event).unwrap();
+            }
+            app.handle_events();
+            assert_eq!(app.info_media, Some(listing));
+        }
     }
 
     #[test]

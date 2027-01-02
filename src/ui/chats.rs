@@ -925,10 +925,14 @@ fn starred_list(app: &mut App, ui: &mut egui::Ui) {
                 {
                     continue;
                 }
+                // The chat's own title, as the chat list writes it: a group
+                // without a subject is named after its members, never
+                // "Unknown".
                 starred_row(
                     app,
                     ui,
-                    &palette,
+                    list_row_id(&entry.message.chat, &entry.message.id),
+                    &app.chat_title_of(&entry.message.chat),
                     &entry.message,
                     conversation::Marks { starred: true },
                     &mut actions,
@@ -1106,30 +1110,34 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
 /// The account's picture on the corner of a row's avatar.
 const ACCOUNT_BADGE: f32 = 20.0;
 
-/// One starred message: where it is, when it was sent, and the message's own
-/// words inside a bubble drawn from its side and fill. Clicking opens its chat
-/// at the message; right-clicking the bubble opens the chat's own menu.
-fn starred_row(
+/// One starred message: `name`, which says where it is here and who sent it
+/// in the info panel, when it was sent, and the message's own words inside a
+/// bubble drawn from its side and fill. Clicking opens its chat at the
+/// message; right-clicking the bubble opens the chat's own menu.
+pub(super) fn starred_row(
     app: &App,
     ui: &mut egui::Ui,
-    palette: &Palette,
+    row_id: egui::Id,
+    name: &str,
     message: &Message,
     marks: conversation::Marks,
     actions: &mut Vec<Action>,
 ) {
     super::mirror::row(ui, |ui| {
-        starred_row_ltr(app, ui, palette, message, marks, actions)
+        starred_row_ltr(app, ui, row_id, name, message, marks, actions)
     })
 }
 
 fn starred_row_ltr(
     app: &App,
     ui: &mut egui::Ui,
-    palette: &Palette,
+    row_id: egui::Id,
+    name: &str,
     message: &Message,
     marks: conversation::Marks,
     actions: &mut Vec<Action>,
 ) {
+    let palette = &app.palette;
     let width = ui.available_width();
     let clock = widgets::line(
         ui,
@@ -1154,14 +1162,10 @@ fn starred_row_ltr(
         12,
     );
     let bubble_height = body.size().y + 12.0;
-    let row_id = list_row_id(&message.chat, &message.id);
     let (rect, _) =
         ui.allocate_exact_size(vec2(width, 26.0 + bubble_height + 10.0), Sense::hover());
     let response = ui.interact(rect, row_id, Sense::click());
     theme::reveal_focus(&response);
-    // The chat's own title, as the chat list writes it: a group without a
-    // subject is named after its members, never "Unknown".
-    let name = app.chat_title_of(&message.chat);
     let label = format!("{name}, {words}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
     if !ui.is_rect_visible(rect) {
@@ -1175,7 +1179,7 @@ fn starred_row_ltr(
     let when = crate::util::moment_stamp(app.locale, message.timestamp);
     let name_line = widgets::line(
         ui,
-        &name,
+        name,
         theme::medium(14.0),
         palette.text,
         width - 140.0,
@@ -1237,13 +1241,15 @@ fn starred_row_ltr(
         .data_mut(|data| data.insert_temp(row_id.with("bubble"), bubble));
     // Right-click is read from the input because the row's own response cannot
     // tell the bubble from the name line above it. The menu opens only over the
-    // bubble, and only when no floating layer covers the chat panel.
+    // part of the bubble the list shows, and only when no floating layer covers
+    // the chat panel.
+    let shown = bubble.intersect(ui.clip_rect());
     let right_clicked = ui.input(|input| {
         input.pointer.secondary_clicked()
             && input
                 .pointer
                 .interact_pos()
-                .is_some_and(|pos| bubble.contains(pos))
+                .is_some_and(|pos| shown.contains(pos))
     }) && ui
         .input(|input| input.pointer.interact_pos())
         .is_some_and(|pos| {
@@ -1283,7 +1289,7 @@ fn starred_row_ltr(
         let chat = app
             .chat(&message.chat)
             .cloned()
-            .unwrap_or_else(|| Chat::new(message.chat.clone(), name.clone()));
+            .unwrap_or_else(|| Chat::new(message.chat.clone(), app.chat_title_of(&message.chat)));
         conversation::list_menu(app, ui, &chat, message, marks, actions);
     });
     if response

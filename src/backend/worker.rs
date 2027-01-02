@@ -2816,16 +2816,32 @@ impl Worker {
         {
             Ok(true) => {
                 self.next_star_generation(&chat, &id);
-                self.emit(Event::StarChanged {
-                    chat,
-                    message: id,
-                    starred,
-                    local: false,
-                });
+                self.star_changed(chat, id, starred, false);
             }
             Ok(false) => {}
             Err(error) => log::warn!("could not store a star from the phone: {error}"),
         }
+    }
+
+    /// Tells the interface a star was written, and that the info panel's
+    /// list of the chat's starred messages changed with it.
+    fn star_changed(&self, chat: ChatId, message: String, starred: bool, local: bool) {
+        self.emit(Event::ChatSharedChanged(chat.clone()));
+        self.emit(Event::StarChanged {
+            chat,
+            message,
+            starred,
+            local,
+        });
+    }
+
+    /// Whether a message is starred: the info panel lists it then, whatever
+    /// it holds.
+    fn is_starred(&self, chat: &str, id: &str) -> bool {
+        self.archive.is_starred(chat, id).unwrap_or_else(|error| {
+            log::warn!("could not read a message's star: {error}");
+            false
+        })
     }
 
     /// Marks a message deleted for everyone and removes the cached files
@@ -2927,9 +2943,9 @@ impl Worker {
                             kept_starred: false,
                         });
                         self.emit_chat(chat);
-                        // The older pictures, documents and links went with
-                        // the deletion; a full removal closes the panel
-                        // through `ChatRemoved` instead.
+                        // The older pictures, documents, links and starred
+                        // messages went with the deletion; a full removal
+                        // closes the panel through `ChatRemoved` instead.
                         self.emit(Event::ChatSharedChanged(chat.to_owned()));
                     }
                 } else {
@@ -3340,9 +3356,12 @@ impl Worker {
 
     /// Tells the interface that what the info panel lists for `chat` may
     /// have changed, when a message went from or to a picture, a video, a
-    /// document or a linked text.
-    fn media_changed(&self, chat: &str, old: Option<&Content>, new: Option<&Content>) {
-        if old.is_some_and(Content::listable) || new.is_some_and(Content::listable) {
+    /// document or a linked text, or is a starred one.
+    fn media_changed(&self, chat: &str, id: &str, old: Option<&Content>, new: Option<&Content>) {
+        if old.is_some_and(Content::listable)
+            || new.is_some_and(Content::listable)
+            || self.is_starred(chat, id)
+        {
             self.emit(Event::ChatSharedChanged(chat.to_owned()));
         }
     }
@@ -6592,7 +6611,12 @@ impl Worker {
                     if self.revoke_here(&chat, &target) {
                         self.emit_message(&chat, &target);
                         self.emit_chat(&chat);
-                        self.media_changed(&chat, old.as_ref().map(|old| &old.content), None);
+                        self.media_changed(
+                            &chat,
+                            &target,
+                            old.as_ref().map(|old| &old.content),
+                            None,
+                        );
                     }
                 }
                 Some(Type::MESSAGE_EDIT) => {
@@ -6627,6 +6651,7 @@ impl Worker {
                             self.emit_chat(&chat);
                             self.media_changed(
                                 &chat,
+                                &target,
                                 existing.as_ref().map(|existing| &existing.content),
                                 Some(&content),
                             );
@@ -7473,6 +7498,7 @@ impl Worker {
         {
             self.media_changed(
                 &chat,
+                &message.id,
                 existing.as_ref().map(|existing| &existing.content),
                 Some(&message.content),
             );
@@ -7809,8 +7835,8 @@ impl Worker {
         parsed: ParsedHistory,
         metadata: bool,
     ) -> Vec<(ChatId, usize, Option<bool>)> {
-        // Chats whose listed pictures, documents or links changed, told
-        // once each rather than once per imported message.
+        // Chats whose listed pictures, documents, links or starred messages
+        // changed, told once each rather than once per imported message.
         let mut media_changed_in: HashSet<ChatId> = HashSet::new();
         for (lid, pn) in &parsed.lids {
             if let (Some(lid), Some(pn)) = (Self::jid_of(lid), Self::jid_of(pn)) {
@@ -8108,7 +8134,8 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|existing| existing.status < row.status);
                 // What the info panel listed for this row before it lands,
-                // so a change to its pictures, documents or links is told.
+                // so a change to its pictures, documents, links or starred
+                // messages is told.
                 let before = existing.as_ref().map(|existing| existing.content.clone());
                 if let Some(existing) = existing {
                     existed = true;
@@ -8154,7 +8181,8 @@ impl Worker {
                     }
                     if before.as_ref() != Some(&row.content)
                         && (before.as_ref().is_some_and(Content::listable)
-                            || row.content.listable())
+                            || row.content.listable()
+                            || self.is_starred(&id, &row.id))
                     {
                         media_changed_in.insert(id.clone());
                     }
@@ -8230,7 +8258,7 @@ impl Worker {
                     .message(&id, &revoked)
                     .ok()
                     .flatten()
-                    .is_some_and(|old| old.content.listable())
+                    .is_some_and(|old| old.content.listable() || self.is_starred(&id, &revoked))
                 {
                     media_changed_in.insert(id.clone());
                 }
@@ -9127,12 +9155,7 @@ impl Worker {
                         self.archive
                             .set_star(&chat, &message, starred, crate::util::now(), false);
                     match written {
-                        Ok(true) => self.emit(Event::StarChanged {
-                            chat,
-                            message,
-                            starred,
-                            local: true,
-                        }),
+                        Ok(true) => self.star_changed(chat, message, starred, true),
                         Ok(false) => {}
                         Err(error) => self.emit(Event::Error(error.to_string())),
                     }
@@ -13548,21 +13571,29 @@ impl Worker {
         }
     }
 
-    /// Answers the info panel with a chat's media, documents and links, or
-    /// with why they could not be listed. A listing asked for while private
-    /// content is withheld waits, as a transcript page does, so the panel is
-    /// answered once content is shown instead of waiting forever.
+    /// Answers the info panel with a chat's media, documents, links and
+    /// starred messages, or with why they could not be listed. A listing
+    /// asked for while private content is withheld waits, as a transcript
+    /// page does, so the panel is answered once content is shown instead of
+    /// waiting forever.
     fn load_chat_media(&mut self, chat: ChatId, request: u64) {
         use crate::model::{ChatMedia, MEDIA_LIST_LIMIT};
         if self.withhold(WithheldPage::Media(chat.clone(), request)) {
             return;
         }
-        let result = match self.archive.media_docs_links(&chat, MEDIA_LIST_LIMIT + 1) {
-            Ok(mut rows) => {
-                for row in &mut rows {
+        let listing = self
+            .archive
+            .media_docs_links(&chat, MEDIA_LIST_LIMIT + 1)
+            .and_then(|rows| Ok((rows, self.archive.starred_in(&chat)?)));
+        let result = match listing {
+            Ok((mut rows, mut starred)) => {
+                for row in rows.iter_mut().chain(&mut starred) {
                     self.polish(row);
                 }
-                Ok(ChatMedia::collect(chat, rows, MEDIA_LIST_LIMIT))
+                Ok(ChatMedia {
+                    starred,
+                    ..ChatMedia::collect(chat, rows, MEDIA_LIST_LIMIT)
+                })
             }
             Err(error) => {
                 log::warn!("could not list a chat's media: {error}");
@@ -13858,7 +13889,12 @@ impl Worker {
                 {
                     self.emit_message(&chat, &id);
                     self.emit_chat(&chat);
-                    self.media_changed(&chat, old.as_ref().map(|old| &old.content), Some(&content));
+                    self.media_changed(
+                        &chat,
+                        &id,
+                        old.as_ref().map(|old| &old.content),
+                        Some(&content),
+                    );
                 }
             }
             // Superseded, unlinked, or the phone edited or revoked it since.
@@ -14105,7 +14141,7 @@ impl Worker {
         let mut revoked = false;
         for alias in &aliases {
             if let Ok(Some(old)) = self.archive.message(alias, id) {
-                listed |= old.content.listable();
+                listed |= old.content.listable() || self.is_starred(alias, id);
                 revoked |= matches!(old.content, Content::Revoked);
             }
         }
@@ -14229,7 +14265,7 @@ impl Worker {
         if let Ok(true) = self.archive.mark_revoking(chat, id) {
             self.emit_message(chat, id);
             self.emit_chat(chat);
-            self.media_changed(chat, old.as_ref().map(|old| &old.content), None);
+            self.media_changed(chat, id, old.as_ref().map(|old| &old.content), None);
         }
         let restore = old
             .filter(|old| !matches!(old.content, Content::Revoked))
@@ -14269,7 +14305,7 @@ impl Worker {
         {
             self.emit_message(chat, id);
             self.emit_chat(chat);
-            self.media_changed(chat, None, Some(&content));
+            self.media_changed(chat, id, None, Some(&content));
             // The interface dropped this message's star when the deletion
             // started; the message is back, so its stars are sent again.
             if let Ok(ids) = self.archive.starred_ids(chat) {
@@ -28395,6 +28431,168 @@ mod receipt_tests {
         assert!(changes(&events).is_empty(), "a deleted plain text");
         assert!(worker.empty_chat(PEER, i64::MAX, false, false));
         assert_eq!(changes(&events), [PEER], "a cleared chat");
+    }
+
+    /// The panel lists a starred message whatever it holds, so a star, and
+    /// any change to a starred plain text, is reported too.
+    #[tokio::test]
+    async fn a_star_and_a_starred_messages_changes_are_reported() {
+        let (mut worker, events, _, _) = worker();
+        worker.me_pn = Some("15550001111".into());
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        let changes = |events: &std::sync::mpsc::Receiver<Event>| -> Vec<String> {
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::ChatSharedChanged(chat) => Some(chat),
+                    _ => None,
+                })
+                .collect()
+        };
+        let star = |worker: &mut Worker, id: &str, starred: bool, at: i64| {
+            worker.star_update(
+                &wa_events::StarUpdate::builder()
+                    .chat_jid(PEER.parse().unwrap())
+                    .message_id(id.to_owned())
+                    .from_me(true)
+                    .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
+                    .action(Box::new({
+                        let mut action = wa::sync_action_value::StarAction::default();
+                        action.starred = Some(starred);
+                        action
+                    }))
+                    .sync_origin(
+                        whatsapp_rust::types::events::AppStateSyncOrigin::from_full_sync(false),
+                    )
+                    .build(),
+            );
+        };
+        for id in ["kept", "revoked", "deleted"] {
+            worker.store_message(own_message(id, 100), None, None);
+            star(&mut worker, id, true, 200);
+            assert_eq!(changes(&events), [PEER], "{id} starred on the phone");
+        }
+        star(&mut worker, "kept", true, 150);
+        assert!(changes(&events).is_empty(), "an older star changes nothing");
+        // Starred in ZapFast, once WhatsApp has accepted it.
+        worker.store_message(own_message("here", 100), None, None);
+        for starred in [true, false] {
+            let generation = worker.next_star_generation(PEER, "here");
+            let session = worker.star_session;
+            worker
+                .handle_command(Command::Starred {
+                    chat: PEER.into(),
+                    message: "here".into(),
+                    starred,
+                    generation,
+                    session,
+                    result: Ok(()),
+                })
+                .await;
+            assert_eq!(changes(&events), [PEER], "starred here: {starred}");
+        }
+        let edit = worker.begin_edit(PEER, "kept");
+        let accepted = Ok((Content::text("Edited"), Vec::new()));
+        worker.edit_settled(PEER.into(), "kept".into(), edit, "Edited".into(), accepted);
+        assert_eq!(changes(&events), [PEER], "edited here");
+        // What its sender does to a starred text, live.
+        worker.store_message(incoming("theirs", 100), None, None);
+        star(&mut worker, "theirs", true, 200);
+        assert_eq!(changes(&events), [PEER]);
+        for (id, change) in [("edit", Some("Edited")), ("revoke", None)] {
+            let (message, info) = delivered(PEER, PEER, id, 600, change_of("theirs", change));
+            worker.ingest(&message, &info);
+            assert_eq!(changes(&events), [PEER], "{id} by its sender");
+        }
+        let (_, restore) = worker.start_revoke(PEER, "revoked");
+        assert_eq!(changes(&events), [PEER], "deleted for everyone");
+        worker.revoke_failed(PEER, "revoked", restore, "offline".to_owned());
+        assert_eq!(changes(&events), [PEER], "and back when that is refused");
+        worker.delete_message_here(PEER, "deleted");
+        assert_eq!(changes(&events), [PEER], "deleted for this account");
+        star(&mut worker, "kept", false, 300);
+        assert_eq!(changes(&events), [PEER], "unstarred");
+        worker.delete_message_here(PEER, "kept");
+        assert!(changes(&events).is_empty(), "no longer listed");
+        // The phone can send a star before the message it is for.
+        star(&mut worker, "late", true, 400);
+        assert_eq!(changes(&events), [PEER]);
+        worker.store_message(own_message("late", 110), None, None);
+        assert_eq!(changes(&events), [PEER], "its message arrives");
+        let history = || ParsedHistory {
+            chats: vec![parse_conversation({
+                let mut proto = wa::Conversation::default();
+                proto.id = PEER.into();
+                proto.messages = ["old-star", "old-plain"]
+                    .into_iter()
+                    .map(|id| {
+                        history_entry(
+                            PEER,
+                            id,
+                            false,
+                            None,
+                            wa::Message::text("Fixture"),
+                            Vec::new(),
+                            None,
+                        )
+                    })
+                    .collect();
+                proto
+            })],
+            push_names: Vec::new(),
+            lids: Vec::new(),
+            stickers: Vec::new(),
+        };
+        star(&mut worker, "old-star", true, 500);
+        assert_eq!(changes(&events), [PEER]);
+        worker.apply_history(history(), false);
+        assert_eq!(changes(&events), [PEER], "or the history brings it");
+        worker.apply_history(history(), false);
+        assert!(changes(&events).is_empty(), "the same history again");
+        let mut taken_back = history();
+        taken_back.chats[0].revoked = vec!["old-star".into()];
+        worker.apply_history(taken_back, false);
+        assert_eq!(changes(&events), [PEER], "or takes it back");
+    }
+
+    /// The panel's listing carries the chat's starred messages beside its
+    /// media, with the names its rows need.
+    #[test]
+    fn the_panels_listing_carries_the_chats_starred_messages() {
+        let (mut worker, events, _, _) = worker();
+        worker.privacy_ready = true;
+        worker
+            .lid_to_pn
+            .insert("424242".into(), "15550003333".into());
+        for chat in [PEER, "2@s.whatsapp.net"] {
+            worker.archive.ensure_chat(chat, "Fixture").unwrap();
+            for (id, at) in [("older", 100), ("newer", 200), ("plain", 300)] {
+                let mut row = crate::archive::tests::message(chat, id, at, false);
+                row.mentions = vec![MentionRef {
+                    user: "424242".into(),
+                    id: "424242@lid".into(),
+                }];
+                worker.archive.insert_message(&row, None).unwrap();
+            }
+        }
+        for id in ["newer", "older"] {
+            worker.archive.star(PEER, id, 400).unwrap();
+        }
+        worker.load_chat_media(PEER.to_owned(), 7);
+        let listing = events
+            .try_iter()
+            .find_map(|event| match event {
+                Event::ChatShared { request: 7, result } => Some(result.unwrap()),
+                _ => None,
+            })
+            .expect("an answer");
+        assert_eq!(listing.chat, PEER);
+        let ids: Vec<&str> = listing.starred.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["newer", "older"]);
+        for row in &listing.starred {
+            assert_eq!(row.mentions[0].id, "15550003333@s.whatsapp.net");
+        }
+        assert!(listing.media.is_empty() && listing.docs.is_empty() && listing.links.is_empty());
     }
 
     #[test]

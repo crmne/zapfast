@@ -462,13 +462,13 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         } else if app.info_visible() && app.contact_edit.is_some() {
             actions.push(Action::CloseContactEdit);
         } else if app.info_visible() {
-            // After what the composer was in the middle of: the media view
-            // and the members page go back to the overview, a member's
-            // overview to the members list it was opened from, and any other
-            // overview closes the panel.
+            // After what the composer was in the middle of: the media view,
+            // the starred messages and the members page go back to the
+            // overview, a member's overview to the members list it was opened
+            // from, and any other overview closes the panel.
             let media = matches!(
                 app.info.as_ref().map(|info| info.view),
-                Some(InfoView::Media(_) | InfoView::Members)
+                Some(InfoView::Media(_) | InfoView::Starred | InfoView::Members)
             );
             let from_members = app.info.as_ref().is_some_and(|info| info.back_to.is_some());
             actions.push(if media {
@@ -2481,7 +2481,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_returns_from_the_media_view_then_closes_the_info_panel() {
+    fn escape_returns_to_the_overview_then_closes_the_info_panel() {
         use crate::model::{InfoPanel, InfoView, MediaTab};
         let root = tempfile::tempdir().unwrap();
         let mut app = App::headless(
@@ -2497,12 +2497,18 @@ mod tests {
             back_to: None,
         });
         let ctx = egui::Context::default();
-        escape(&mut app, &ctx);
-        assert!(matches!(
-            app.actions.as_slice(),
-            [Action::ShowInfo(InfoView::Overview)]
-        ));
-        app.actions.clear();
+        for view in [InfoView::Media(MediaTab::Links), InfoView::Starred] {
+            app.info.as_mut().unwrap().view = view;
+            escape(&mut app, &ctx);
+            assert!(
+                matches!(
+                    app.actions.as_slice(),
+                    [Action::ShowInfo(InfoView::Overview)]
+                ),
+                "{view:?}"
+            );
+            app.actions.clear();
+        }
         app.info.as_mut().unwrap().view = InfoView::Overview;
         // A group rename in the panel is cancelled before the panel closes.
         app.group_name_edit = Some("Rust".into());

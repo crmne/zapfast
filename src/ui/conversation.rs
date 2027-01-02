@@ -8508,10 +8508,13 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuOrigin {
     Chat,
-    List,
+    List {
+        /// Whether the chat has loaded the row's message.
+        loaded: bool,
+    },
 }
 
-/// How a left-list row's message is marked, for the menu's Star label.
+/// How a starred row's message is marked, for the menu's Star label.
 #[derive(Clone, Copy)]
 pub(crate) struct Marks {
     pub starred: bool,
@@ -8575,7 +8578,11 @@ pub(crate) fn list_menu(
         pins: app.pins.get(&message.chat),
         pin_notices: &[],
     };
-    context_menu(ui, &view, message, MenuOrigin::List, actions);
+    let loaded = app
+        .conversations
+        .get(&message.chat)
+        .is_some_and(|conversation| conversation.message(&message.id).is_some());
+    context_menu(ui, &view, message, MenuOrigin::List { loaded }, actions);
 }
 
 /// Quick reactions plus our current reaction when needed.
@@ -8807,7 +8814,7 @@ fn context_menu(
     if can_reply(&message.content)
         && item(ui, Icon::Reply, &crate::i18n::gettext(view.locale, "Reply"))
     {
-        if matches!(origin, MenuOrigin::List) {
+        if matches!(origin, MenuOrigin::List { .. }) {
             actions.push(Action::OpenMessage {
                 chat: chat.clone(),
                 message: message.id.clone(),
@@ -8815,9 +8822,9 @@ fn context_menu(
         }
         actions.push(Action::Reply(message.id.clone()));
     }
-    // From the starred list the source chat is not on screen, and the
-    // private reply starts from the group the reader is looking at.
-    if !matches!(origin, MenuOrigin::List)
+    // A private reply needs its message loaded in the open chat, which the
+    // one in a starred list may not be.
+    if !matches!(origin, MenuOrigin::List { .. })
         && message.private_reply_recipient().is_some()
         && item(
             ui,
@@ -8921,14 +8928,18 @@ fn context_menu(
             card: None,
         });
     }
+    // Selecting, too, needs the message loaded in its chat.
+    let loaded = !matches!(origin, MenuOrigin::List { loaded: false });
     if crate::app::can_select(&message.content)
-        && item(
+        && widgets::menu_item_enabled(
             ui,
-            Icon::Check,
+            &palette,
+            Some(Icon::Check),
             &crate::i18n::gettext(view.locale, "Select"),
+            loaded,
         )
     {
-        if matches!(origin, MenuOrigin::List) {
+        if matches!(origin, MenuOrigin::List { .. }) {
             actions.push(Action::OpenMessage {
                 chat: chat.clone(),
                 message: message.id.clone(),
@@ -9030,13 +9041,11 @@ fn context_menu(
             &crate::i18n::gettext(view.locale, "Edit"),
         )
     {
-        if matches!(origin, MenuOrigin::List) {
-            actions.push(Action::OpenMessage {
-                chat: chat.clone(),
-                message: message.id.clone(),
-            });
-        }
-        actions.push(Action::Edit(message.id.clone()));
+        actions.push(if matches!(origin, MenuOrigin::List { .. }) {
+            Action::EditListed(Box::new(message.clone()))
+        } else {
+            Action::Edit(message.id.clone())
+        });
     }
     if editable && !can_edit {
         widgets::menu_item_off(
@@ -9185,12 +9194,14 @@ fn context_menu(
             message: message.id.clone(),
         }));
     }
+    // What the phone sends joins the transcript before this message, which has
+    // to be loaded there.
     if widgets::menu_item_enabled(
         ui,
         &palette,
         Some(Icon::Refresh),
         &crate::i18n::gettext(view.locale, "Reload earlier messages"),
-        view.connected && !matches!(message.status, Delivery::Pending | Delivery::Failed),
+        view.connected && loaded && !matches!(message.status, Delivery::Pending | Delivery::Failed),
     ) {
         actions.push(Action::ReloadHistory {
             chat: chat.clone(),
