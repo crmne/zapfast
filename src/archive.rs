@@ -408,6 +408,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("statuses", "download_failed", "INTEGER NOT NULL DEFAULT 0"),
     // The broadcast list a received message came through, for its receipts.
     ("messages", "broadcast_list", "TEXT"),
+    // Fold once per message instead of once per search.
+    ("messages", "search_text", "TEXT"),
     // WhatsApp Community hierarchy metadata on group chats.
     ("chats", "parent_group_jid", "TEXT"),
     ("chats", "is_parent_group", "INTEGER NOT NULL DEFAULT 0"),
@@ -543,21 +545,69 @@ const SEARCH_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp,
 /// never drawn.
 const BARE_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, NULL AS thumbnail, mentions, forwarded, delivered_at, read_at, history_order";
 
-/// The text a search looks in: text, captions, file names, poll questions,
-/// contact names and places, one per line. `Content::text_matching` previews
-/// from the same fields.
-const SEARCHED_TEXT: &str = "(
-    coalesce(json_extract(content, '$.text'), '') || char(10) ||
-    coalesce(json_extract(content, '$.caption'), '') || char(10) ||
-    coalesce(json_extract(content, '$.file_name'), '') || char(10) ||
-    coalesce(json_extract(content, '$.card.document.file_name'), '') || char(10) ||
-    coalesce(json_extract(content, '$.question'), '') || char(10) ||
-    coalesce(json_extract(content, '$.display_name'), '') || char(10) ||
-    coalesce(json_extract(content, '$.name'), '')
-)";
+/// The text a search matches, folded by [`SEARCH_KEY`] so case and accents
+/// do not matter: text, captions, file names, poll questions, contact names
+/// and places, one per line. `Content::text_matching` previews from the same
+/// fields.
+const SEARCHED_TEXT: &str = "search_content(content)";
+
+/// External-content FTS5 trigram index over `messages.search_text` and the
+/// triggers that keep it in sync on every insert, edit, and delete.
+const SEARCH_FTS_SCHEMA: &str = "
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    search_text,
+    content='messages',
+    content_rowid='rowid',
+    tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, search_text)
+    VALUES (new.rowid, COALESCE(new.search_text, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, search_text)
+    VALUES ('delete', old.rowid, COALESCE(old.search_text, ''));
+END;
+CREATE INDEX IF NOT EXISTS messages_search_missing ON messages(search_text) WHERE search_text IS NULL;
+-- Older versions can write content without updating search_text. Mark such
+-- rows for repair when the current version next opens or searches the archive.
+CREATE TRIGGER IF NOT EXISTS messages_search_legacy AFTER UPDATE OF content ON messages
+WHEN old.content IS NOT new.content AND old.search_text IS new.search_text
+     AND new.search_text IS NOT NULL BEGIN
+    UPDATE messages SET search_text = NULL WHERE rowid = new.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF search_text ON messages
+WHEN old.search_text IS NOT new.search_text BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, search_text)
+    VALUES ('delete', old.rowid, COALESCE(old.search_text, ''));
+    INSERT INTO messages_fts(rowid, search_text)
+    VALUES (new.rowid, COALESCE(new.search_text, ''));
+END;
+";
+
+const SEARCH_FTS_META_KEY: &str = "search_fts_v2";
+
+/// SQL function used to fold archived content.
+const SEARCH_KEY: &str = "search_content";
+
+/// Fold deserialized content with the same field order used by runtime writes.
+fn register_search_key(connection: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    connection.create_scalar_function(
+        SEARCH_KEY,
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let text: Option<String> = context.get(0)?;
+            Ok(text
+                .and_then(|json| serde_json::from_str::<Content>(&json).ok())
+                .map(|content| folded_content_text(&content)))
+        },
+    )
+}
 
 /// Lets the archive's SQL call `holds_words(text, words)`: whether `text`,
-/// folded by [`crate::util::search_key`], holds every one of `words`, from
+/// already folded by [`crate::util::search_key`], holds every one of `words`, from
 /// [`search_words`]. "voce" finds "Você" in the archive as it does in the
 /// chat list.
 fn register_holds_words(connection: &Connection) -> Result<()> {
@@ -576,12 +626,15 @@ fn register_holds_words(connection: &Connection) -> Result<()> {
             let (Some(text), Some(words)) = (argument(0)?, argument(1)?) else {
                 return Ok(false);
             };
-            let mut key = crate::util::search_key(text);
+            let normalized;
             // Only a phrase holds a space, and the text may put more than one,
             // or a line break, between the same words.
-            if words.contains(' ') {
-                key = key.split_whitespace().collect::<Vec<_>>().join(" ");
-            }
+            let key = if words.contains(' ') {
+                normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                &normalized
+            } else {
+                text
+            };
             Ok(words.split('\n').all(|word| key.contains(word)))
         },
     )
@@ -601,6 +654,21 @@ fn search_words(needle: &str) -> Option<String> {
             words.join("\n")
         }
     })
+}
+
+/// Quote terms as data. A trigram cannot select one or two characters,
+/// so the final substring check still sees all terms, including emoji.
+fn trigram_query(words: &str) -> Option<String> {
+    let terms: Vec<_> = words
+        .split('\n')
+        .filter(|word| word.chars().count() >= 3)
+        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+fn folded_content_text(content: &Content) -> String {
+    crate::util::search_key(&content.searchable_text())
 }
 
 /// The whole of `needle` as one phrase, folded as the searched text is, its
@@ -761,6 +829,7 @@ impl Archive {
 
     fn prepare(connection: Connection) -> Result<Self> {
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        register_search_key(&connection)?;
         register_holds_words(&connection)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(labels::SCHEMA)?;
@@ -784,9 +853,50 @@ impl Archive {
         connection.execute_batch(broadcast_lists::INDEX)?;
         connection.execute_batch(UNREAD_MENTION_INDEXES)?;
         create_shared_index(&connection)?;
+        Self::ensure_search_index(&connection)?;
         favorites::adopt_local_marks(&connection)?;
         Self::prune_receipts(&connection)?;
         Ok(Self { connection })
+    }
+
+    /// Ensures `messages.search_text` is populated and the FTS5 trigram index
+    /// and triggers exist. Backfill and rebuild run once per archive upgrade.
+    fn ensure_search_index(connection: &Connection) -> Result<()> {
+        let ready: Option<String> = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![SEARCH_FTS_META_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if ready.as_deref() == Some("1") {
+            connection.execute_batch(SEARCH_FTS_SCHEMA)?;
+            return Self::repair_search_text(connection);
+        }
+        // A failed backfill must leave neither a partial index nor its ready marker.
+        let batch = Batch::begin(connection)?;
+        connection.execute_batch(&format!(
+            "UPDATE messages SET search_text = {SEARCHED_TEXT}
+             WHERE json_valid(content);"
+        ))?;
+        connection.execute_batch(SEARCH_FTS_SCHEMA)?;
+        connection.execute_batch("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');")?;
+        connection.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
+            params![SEARCH_FTS_META_KEY],
+        )?;
+        batch.commit()
+    }
+
+    /// Repair rows inserted or changed by an older build. The partial index
+    /// keeps the usual no-repair case inexpensive.
+    fn repair_search_text(connection: &Connection) -> Result<()> {
+        connection.execute_batch(&format!(
+            "UPDATE messages SET search_text = {SEARCHED_TEXT}
+             WHERE search_text IS NULL AND json_valid(content)
+               AND {SEARCHED_TEXT} IS NOT NULL;"
+        ))?;
+        Ok(())
     }
 
     /// Creates a chat or replaces a phone-number title with a better name. A
@@ -1844,8 +1954,8 @@ impl Archive {
         let unread = self.unread_of_both(&lid_chat, &phone_chat)?;
         let copies = self.duplicate_copies(&lid_chat, &phone_chat)?;
         transaction.execute(
-            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
-             SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list
+            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list, search_text)
+             SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list, search_text
              FROM messages WHERE chat = ?1 AND (
                 timestamp > COALESCE((SELECT through FROM chat_removals WHERE chat = ?2), -1)
                 OR EXISTS (SELECT 1 FROM stars s
@@ -1853,6 +1963,7 @@ impl Archive {
              )
              ON CONFLICT(chat, id) DO UPDATE SET
                 content = CASE WHEN excluded.edited > messages.edited THEN excluded.content ELSE messages.content END,
+                search_text = CASE WHEN excluded.edited > messages.edited THEN excluded.search_text ELSE messages.search_text END,
                 sender_name = COALESCE(messages.sender_name, excluded.sender_name),
                 status = MAX(messages.status, excluded.status),
                 quoted = COALESCE(messages.quoted, excluded.quoted),
@@ -2078,6 +2189,12 @@ impl Archive {
                         "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
                         params![chat, id, there.json, there.edited],
                     )?;
+                    self.connection.execute(
+                        &format!(
+                            "UPDATE messages SET search_text = {SEARCHED_TEXT} WHERE chat = ?1 AND id = ?2 AND json_valid(content)"
+                        ),
+                        params![chat, id],
+                    )?;
                 }
             } else if let Some(kept) = &row.content {
                 self.settle_content(chat, &id, kept, row.edited, &copies)?;
@@ -2131,6 +2248,12 @@ impl Archive {
                     self.connection.execute(
                         "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
                         params![chat, id, real.json, real.edited],
+                    )?;
+                    self.connection.execute(
+                        &format!(
+                            "UPDATE messages SET search_text = {SEARCHED_TEXT} WHERE chat = ?1 AND id = ?2 AND json_valid(content)"
+                        ),
+                        params![chat, id],
                     )?;
                     return Ok(());
                 }
@@ -2217,12 +2340,13 @@ impl Archive {
         // Preparing this costs more than running it: it compiles the checks of
         // every index on the table.
         let mut insert = self.connection.prepare_cached(
-            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19)
+            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, search_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19, ?20)
              ON CONFLICT(chat, id) DO UPDATE SET
                 history_order = COALESCE(excluded.history_order, messages.history_order),
                 sender_name = COALESCE(excluded.sender_name, sender_name),
                 content = excluded.content,
+                search_text = excluded.search_text,
                 status = CASE
                     WHEN messages.status > excluded.status AND excluded.status <> ?18
                     THEN messages.status
@@ -2265,6 +2389,7 @@ impl Archive {
             // An explicit failure still writes over a further state.
             status_rank(Delivery::Failed),
             message.history_order,
+            folded_content_text(&message.content),
         ])?;
         if matches!(message.content, Content::Image { motion: None, .. }) {
             self.connection
@@ -2341,17 +2466,26 @@ impl Archive {
         until: Option<i64>,
         limit: usize,
     ) -> Result<Vec<Message>> {
+        Self::repair_search_text(&self.connection)?;
         // Concrete bounds rather than `?2 IS NULL OR ...`, so SQLite walks the
         // `(chat, timestamp)` index over just the range.
+        let words = search_words(needle);
+        let query = words.as_deref().and_then(trigram_query);
+        let candidates = if query.is_some() {
+            "AND rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?5)"
+        } else {
+            ""
+        };
         let sql = format!(
             "SELECT {SEARCH_COLUMNS}
              FROM messages
              WHERE chat = ?1 AND timestamp >= ?2 AND timestamp < ?3
              AND json_valid(content)
              AND json_extract(content, '$.kind') != 'disappearing_timer'
-             AND (?4 IS NULL OR holds_words({SEARCHED_TEXT}, ?4))
+             {candidates}
+             AND (?4 IS NULL OR holds_words(search_text, ?4))
              ORDER BY timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
-             LIMIT ?5"
+             LIMIT ?6"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(
@@ -2359,7 +2493,8 @@ impl Archive {
                 chat,
                 from.unwrap_or(i64::MIN),
                 until.unwrap_or(i64::MAX),
-                search_words(needle),
+                words,
+                query,
                 limit as i64
             ],
             searched_message,
@@ -2414,21 +2549,33 @@ impl Archive {
     /// Messages with the whole phrase come first, then the others, newest
     /// first in each group. Words match inside longer ones too, "te amo" in
     /// "gente, vamos", and enough newer matches like that would push the
-    /// message meant past the limit. This reads every message anyway;
+    /// message meant past the limit. Exclude locked chats before the limit.
     /// [`Self::search_chat_messages`] stops at its limit, so it stays newest
     /// first.
     pub fn search_messages(&self, needle: &str, limit: usize) -> Result<Vec<Message>> {
+        Self::repair_search_text(&self.connection)?;
+        let Some(words) = search_words(needle) else {
+            return Ok(Vec::new());
+        };
+        let query = trigram_query(&words);
+        let candidates = if query.is_some() {
+            "AND rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?3)"
+        } else {
+            ""
+        };
         let sql = format!(
             "SELECT {SEARCH_COLUMNS}
              FROM messages
-             WHERE json_valid(content) AND holds_words({SEARCHED_TEXT}, ?1)
-             ORDER BY CASE WHEN ?3 IS NULL THEN 0 ELSE holds_words({SEARCHED_TEXT}, ?3) END DESC,
+             WHERE holds_words(search_text, ?1) {candidates}
+             AND json_valid(content)
+             AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.id = messages.chat AND chats.locked)
+             ORDER BY CASE WHEN ?2 IS NULL THEN 0 ELSE holds_words(search_text, ?2) END DESC,
                  timestamp DESC, COALESCE(history_order, 9223372036854775807) DESC, rowid DESC
-             LIMIT ?2"
+             LIMIT ?4"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(
-            params![search_words(needle), limit as i64, search_phrase(needle)],
+            params![words, search_phrase(needle), query, limit as i64],
             searched_message,
         )?;
         rows.collect()
@@ -2655,8 +2802,9 @@ impl Archive {
         thumbnail: Option<&[u8]>,
         forwarded: bool,
     ) -> Result<()> {
+        let search_text = folded_content_text(content);
         self.connection.execute(
-            "UPDATE messages SET content = ?3, mentions = ?4, thumbnail = COALESCE(?5, thumbnail), forwarded = ?6
+            "UPDATE messages SET content = ?3, mentions = ?4, thumbnail = COALESCE(?5, thumbnail), forwarded = ?6, search_text = ?7
              WHERE chat = ?1 AND id = ?2",
             params![
                 chat,
@@ -2664,7 +2812,8 @@ impl Archive {
                 serde_json::to_string(content).unwrap_or_default(),
                 serde_json::to_string(mentions).unwrap_or_default(),
                 thumbnail,
-                forwarded
+                forwarded,
+                search_text
             ],
         )?;
         Ok(())
@@ -3588,13 +3737,15 @@ impl Archive {
     }
 
     fn write_content(&self, chat: &str, id: &str, content: &Content, edited: bool) -> Result<bool> {
+        let search_text = folded_content_text(content);
         let changed = self.connection.execute(
-            "UPDATE messages SET content = ?3, edited = ?4 WHERE chat = ?1 AND id = ?2",
+            "UPDATE messages SET content = ?3, edited = ?4, search_text = ?5 WHERE chat = ?1 AND id = ?2",
             params![
                 chat,
                 id,
                 serde_json::to_string(content).unwrap_or_default(),
-                edited
+                edited,
+                search_text
             ],
         )?;
         Ok(changed > 0)
@@ -3609,8 +3760,9 @@ impl Archive {
         content: &Content,
         mentions: &[crate::model::MentionRef],
     ) -> Result<bool> {
+        let search_text = folded_content_text(content);
         let changed = self.connection.execute(
-            "UPDATE messages SET content = ?3, mentions = ?4, edited = 1
+            "UPDATE messages SET content = ?3, mentions = ?4, edited = 1, search_text = ?5
              WHERE chat = ?1 AND id = ?2
                AND NOT (json_valid(content) AND json_extract(content, '$.kind') = 'revoked')",
             params![
@@ -3618,6 +3770,7 @@ impl Archive {
                 id,
                 serde_json::to_string(content).unwrap_or_default(),
                 serde_json::to_string(mentions).unwrap_or_default(),
+                search_text,
             ],
         )?;
         Ok(changed > 0)
@@ -5063,6 +5216,270 @@ pub(crate) mod tests {
         let hits = archive.search_messages("e", 1).expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "m3", "newest first");
+    }
+
+    #[test]
+    fn search_supports_multi_word_emoji_edits_deletes_and_locked_exclusion() {
+        let archive = Archive::in_memory().expect("opens");
+        let open = "1@s.whatsapp.net";
+        let locked = "2@s.whatsapp.net";
+        archive.ensure_chat(open, "Ana").expect("open chat");
+        archive.ensure_chat(locked, "Secret").expect("locked chat");
+        archive.set_locked(locked, true).expect("lock");
+
+        let mut multi = message(open, "m1", 10, false);
+        multi.content = Content::text("Factura mensual de enero\nlista para revisión 🔥");
+        let mut doc = message(open, "m2", 20, true);
+        doc.content = Content::Document {
+            media: crate::model::Media {
+                mime: "application/pdf".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+            file_name: "Contrato_2026.pdf".into(),
+            caption: Some("Firmado en Ciudad de México".into()),
+            pages: None,
+        };
+        let mut place = message(open, "m3", 30, false);
+        place.content = Content::Location {
+            latitude: 19.43,
+            longitude: -99.13,
+            name: Some("Cafetería Central".into()),
+            address: Some("Av. Reforma 222, CDMX".into()),
+        };
+        for row in [&multi, &doc, &place] {
+            archive.insert_message(row, None).expect("insert");
+        }
+        // Locked chat has many newer matches that must not starve unlocked hits.
+        for i in 0..10i64 {
+            let mut m = message(locked, &format!("lk{i}"), 100 + i, false);
+            m.content = Content::text("presupuesto secreto");
+            archive.insert_message(&m, None).expect("insert locked");
+        }
+        let mut open_budget = message(open, "m4", 50, false);
+        open_budget.content = Content::text("presupuesto abierto");
+        archive.insert_message(&open_budget, None).expect("insert");
+
+        let ids = |hits: Vec<Message>| hits.into_iter().map(|m| m.id).collect::<Vec<_>>();
+
+        // Non-adjacent, out-of-order, cross-line, and accent-insensitive multi-word queries.
+        assert_eq!(
+            ids(archive.search_messages("factura enero", 10).unwrap()),
+            vec!["m1"]
+        );
+        assert_eq!(
+            ids(archive.search_messages("enero factura", 10).unwrap()),
+            vec!["m1"]
+        );
+        assert_eq!(
+            ids(archive.search_messages("factura revision 🔥", 10).unwrap()),
+            vec!["m1"]
+        );
+        assert_eq!(
+            ids(archive
+                .search_chat_messages(open, "enero revision", None, None, 10)
+                .unwrap()),
+            vec!["m1"]
+        );
+        // Filename + caption combined in one query.
+        assert_eq!(
+            ids(archive.search_messages("contrato mexico", 10).unwrap()),
+            vec!["m2"]
+        );
+        // Location address is searchable.
+        assert_eq!(
+            ids(archive.search_messages("reforma cdmx", 10).unwrap()),
+            vec!["m3"]
+        );
+        // Emoji-only short query (< 3 chars).
+        assert_eq!(ids(archive.search_messages("🔥", 10).unwrap()), vec!["m1"]);
+        // Locked chat matches are excluded before LIMIT.
+        assert_eq!(
+            ids(archive.search_messages("presupuesto", 5).unwrap()),
+            vec!["m4"]
+        );
+
+        // Editing a message updates the FTS5 index immediately.
+        archive
+            .set_edited_content(
+                open,
+                "m1",
+                &Content::text("Recibo actualizado de febrero"),
+                &[],
+            )
+            .expect("edit");
+        assert!(
+            archive
+                .search_messages("factura enero", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            ids(archive.search_messages("recibo febrero", 10).unwrap()),
+            vec!["m1"]
+        );
+
+        // Deleting a message removes it from the FTS5 index immediately.
+        archive.delete_message(open, "m1").expect("delete");
+        assert!(
+            archive
+                .search_messages("recibo febrero", 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_treats_fts_operators_and_wildcards_as_literal_text() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        for (id, text) in [("yes", "A\"B 20%_off OR 🥐"), ("no", "A B 200-off OR")] {
+            let mut row = message(chat, id, 100, false);
+            row.content = Content::text(text);
+            archive.insert_message(&row, None).unwrap();
+        }
+        for query in ["a\"b", "OR 20%_off", "🥐 or", "20% 🥐"] {
+            let hits = archive.search_messages(query, 5).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, "yes");
+        }
+    }
+
+    #[test]
+    fn search_backfill_and_legacy_writes_use_the_runtime_field_order() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        let mut row = message(chat, "doc", 10, false);
+        row.content = Content::Document {
+            media: crate::model::Media {
+                mime: "application/pdf".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+            file_name: "report.pdf".into(),
+            caption: Some("January".into()),
+            pages: None,
+        };
+        archive.insert_message(&row, None).unwrap();
+        let stored = |a: &Archive| -> String {
+            a.connection
+                .query_row(
+                    "SELECT search_text FROM messages WHERE id = 'doc'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let expected = folded_content_text(&row.content);
+        assert_eq!(stored(&archive), expected);
+        // Simulate an index built by the previous version of the change.
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET search_text = 'january report.pdf' WHERE id = 'doc'",
+                [],
+            )
+            .unwrap();
+        archive
+            .connection
+            .execute(
+                "DELETE FROM meta WHERE key = ?1",
+                params![SEARCH_FTS_META_KEY],
+            )
+            .unwrap();
+        let archive = Archive::prepare(archive.connection).unwrap();
+        assert_eq!(stored(&archive), expected);
+        assert_eq!(
+            archive
+                .search_messages("report.pdf January", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        // An older build can edit content without updating the search column.
+        let edited = Content::text("Legacy edited text");
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET content = ?1 WHERE id = 'doc'",
+                params![serde_json::to_string(&edited).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            archive.search_messages("legacy edited", 10).unwrap().len(),
+            1
+        );
+        assert!(
+            archive
+                .search_messages("report.pdf", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(stored(&archive), folded_content_text(&edited));
+        // Older builds also insert rows without the new column.
+        archive
+            .connection
+            .execute(
+                "INSERT INTO messages (chat, id, sender, from_me, timestamp, content)
+             VALUES (?1, 'legacy', ?1, 0, 20, ?2)",
+                params![
+                    chat,
+                    serde_json::to_string(&Content::text("Legacy inserted")).unwrap()
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            archive
+                .search_messages("legacy inserted", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn search_index_backfills_legacy_archive_without_search_text_column() {
+        let connection = Connection::open_in_memory().expect("opens");
+        connection.execute_batch(SCHEMA).expect("base schema");
+        connection
+            .execute(
+                "INSERT INTO chats (id, name, kind) VALUES ('1@s.whatsapp.net', 'Ana', 'private')",
+                [],
+            )
+            .expect("chat");
+        let content = serde_json::to_string(&Content::text("Reunión de diseño mañana")).unwrap();
+        connection
+            .execute(
+                "INSERT INTO messages (chat, id, sender, from_me, timestamp, content)
+                 VALUES ('1@s.whatsapp.net', 'old1', '1@s.whatsapp.net', 0, 100, ?1)",
+                params![content],
+            )
+            .expect("legacy message");
+
+        let archive = Archive::prepare(connection).expect("migrates and indexes");
+        let hits = archive
+            .search_messages("reunion manana", 10)
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "old1");
+        let reopened = Archive::prepare(archive.connection).unwrap();
+        assert_eq!(reopened.search_messages("diseño", 10).unwrap().len(), 1);
+        reopened
+            .connection
+            .execute_batch(
+                "INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)",
+            )
+            .unwrap();
     }
 
     /// Checks that the archive's search ignores accents and case beyond

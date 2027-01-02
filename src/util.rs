@@ -891,12 +891,60 @@ pub fn phone(digits: &str) -> String {
     formatted_phone(digits).to_string()
 }
 
+/// Compare a formatted phone query without building a copy for every chat.
+/// A saved name needs the complete number. An unnamed chat also accepts
+/// formatted fragments of the number that serves as its title.
+fn formatted_phone_matches(digits: &str, needle: &str, whole: bool) -> bool {
+    if !(needle
+        .chars()
+        .any(|c| matches!(c, '+' | '-' | '(' | ')' | '.'))
+        || (whole && needle.chars().any(char::is_whitespace)))
+        || !needle.chars().all(|c| {
+            c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '(' | ')' | '.')
+        })
+    {
+        return false;
+    }
+    let mut query = needle.bytes().filter(u8::is_ascii_digit);
+    if whole {
+        return query.eq(digits.bytes());
+    }
+    let Some(first) = query.next() else {
+        return false;
+    };
+    let rest = query.clone().count();
+    digits
+        .as_bytes()
+        .windows(rest + 1)
+        .any(|part| part[0] == first && query.clone().eq(part[1..].iter().copied()))
+}
+
+pub fn phone_number_matches(digits: &str, needle: &str) -> bool {
+    digits.contains(needle) || formatted_phone_matches(digits, needle, true)
+}
+
 /// Whether a phone chat without a name matches `needle` (a search key) by its
 /// displayed number. Keeps the formatted title's `+` and word-prefix rules
 /// while caching the formatting, so a phone search does not parse every
 /// number every frame.
 pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
     if digits.contains(needle) || needle == "+" {
+        return true;
+    }
+    // A leading plus denotes an international prefix.
+    if let Some(rest) = needle.trim_start().strip_prefix('+') {
+        if !rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '-' | '(' | ')' | '.'))
+        {
+            return false;
+        }
+        let prefix: String = rest.chars().filter(char::is_ascii_digit).collect();
+        return !prefix.is_empty() && digits.starts_with(&prefix);
+    }
+    if formatted_phone_matches(digits, needle, false)
+        || formatted_phone_matches(digits, needle, true)
+    {
         return true;
     }
     if !needle
@@ -1555,6 +1603,27 @@ mod tests {
         // marker (#396).
         let svg = std::str::from_utf8(MARK).expect("the icon is UTF-8");
         assert!(!svg.contains("<filter"), "packaging/icons/zapfast.svg");
+    }
+
+    #[test]
+    fn formatted_numbers_match_names_and_phone_titles() {
+        let digits = "525512345678";
+        assert!(phone_title_matches(digits, "(55) 1234"));
+        assert!(!phone_title_matches(digits, "55 9999"));
+        assert!(!phone_title_matches(digits, "ana 55"));
+        assert!(!phone_title_matches(digits, "---"));
+        assert!(phone_title_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_title_matches(digits, "52 55 1234 5678"));
+        assert!(phone_title_matches("12125551234", "+1 212"));
+        assert!(!phone_title_matches("12125551234", "+255"));
+        assert!(phone_title_matches(digits, "5512-3456"));
+        assert!(!phone_title_matches(digits, "1 1 9"));
+        assert!(phone_number_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_number_matches(digits, "52 55 1234 5678"));
+        assert!(!phone_number_matches(digits, "55 1234"));
+        assert!(phone_number_matches(digits, "551234"));
+        assert!(!phone_number_matches(digits, "(55) 1234"));
+        assert!(!phone_number_matches(digits, "55 12"));
     }
 
     #[test]

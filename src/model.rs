@@ -1546,6 +1546,11 @@ impl Content {
             .map(|(line, _)| line.trim().to_owned())
     }
 
+    /// All searchable fields joined by newlines, matching SQL `SEARCHED_TEXT`.
+    pub fn searchable_text(&self) -> String {
+        self.searchable_fields().join("\n")
+    }
+
     /// The text fields the archive search matches (its `SEARCHED_TEXT`), so
     /// a preview is built from the same set.
     fn searchable_fields(&self) -> Vec<&str> {
@@ -1570,7 +1575,11 @@ impl Content {
             }
             Self::Poll { question, .. } => vec![question],
             Self::Contact { display_name, .. } => vec![display_name],
-            Self::Location { name, .. } => name.as_deref().into_iter().collect(),
+            Self::Location { name, address, .. } => name
+                .as_deref()
+                .into_iter()
+                .chain(address.as_deref())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -4876,6 +4885,33 @@ mod storage_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_matching_handles_multi_word_cross_line_and_location_address() {
+        let body = Content::text("Primera línea\nFactura mensual de enero\nRevisión final");
+        assert_eq!(
+            body.text_matching("factura enero").as_deref(),
+            Some("Factura mensual de enero")
+        );
+        assert_eq!(
+            body.text_matching("enero factura").as_deref(),
+            Some("Factura mensual de enero")
+        );
+        assert_eq!(
+            body.text_matching("factura revision").as_deref(),
+            Some("Factura mensual de enero")
+        );
+        let loc = Content::Location {
+            latitude: 19.43,
+            longitude: -99.13,
+            name: Some("Café".into()),
+            address: Some("Av. Reforma 222".into()),
+        };
+        assert_eq!(
+            loc.text_matching("reforma").as_deref(),
+            Some("Av. Reforma 222")
+        );
+    }
+
     /// Checks compatibility with older archived quotes that omitted a source chat.
     #[test]
     fn archived_quotes_without_a_source_chat_remain_readable() {

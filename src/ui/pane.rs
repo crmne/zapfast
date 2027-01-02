@@ -816,7 +816,7 @@ fn paint_hit(
 /// The part of `line` a one-line preview shows, and where the words of
 /// `query` sit in it. A match deep in a long line keeps a little context
 /// before it behind an ellipsis, so it is not cut off at the end.
-fn snippet(line: &str, query: &str) -> (String, Vec<Range<usize>>) {
+pub(super) fn snippet(line: &str, query: &str) -> (String, Vec<Range<usize>>) {
     let found = find_words(line, query);
     let Some(first) = found.first().map(|range| range.start) else {
         return (line.to_owned(), found);
@@ -895,7 +895,7 @@ fn find_words(text: &str, query: &str) -> Vec<Range<usize>> {
 
 /// One line of preview with the matches in bold, colour emoji, and
 /// right-to-left runs in reading order.
-fn paint_snippet(
+pub(super) fn paint_snippet(
     ui: &egui::Ui,
     pos: egui::Pos2,
     width: f32,
@@ -924,6 +924,13 @@ fn paint_snippet(
     }
     append(&text[at..], &plain);
     let galley = bidi::layout_job(ui, job);
+    let response = ui.interact(
+        super::mirror::place(ui, egui::Rect::from_min_size(pos, galley.size())),
+        ui.scope_id()
+            .with(("search-snippet", pos.x.to_bits(), pos.y.to_bits())),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     ui.painter().galley(pos, galley.clone(), palette.secondary);
     emoji::paint(ui, &galley, pos, &placements);
 }

@@ -241,11 +241,12 @@ impl Archive {
             // A person's messages in the chat with them are filed under that
             // chat's id, as they arrive.
             transaction.execute(
-                "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
-                 SELECT ?2, id, ?2, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, ?1
+                "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list, search_text)
+                 SELECT ?2, id, ?2, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, ?1, search_text
                  FROM messages WHERE chat = ?1 AND id IN (SELECT value FROM json_each(?3))
                  ON CONFLICT(chat, id) DO UPDATE SET
                     content = CASE WHEN excluded.edited > messages.edited THEN excluded.content ELSE messages.content END,
+                    search_text = CASE WHEN excluded.edited > messages.edited THEN excluded.search_text ELSE messages.search_text END,
                     sender_name = COALESCE(messages.sender_name, excluded.sender_name),
                     status = MAX(messages.status, excluded.status),
                     quoted = COALESCE(messages.quoted, excluded.quoted),
@@ -369,6 +370,20 @@ mod tests {
             .into_iter()
             .map(|message| message.id)
             .collect()
+    }
+
+    #[test]
+    fn search_follows_a_message_moved_from_a_list() {
+        let archive = Archive::in_memory().unwrap();
+        let row = Message {
+            content: Content::text("Café Alameda"),
+            ..received(LIST, "m", 100)
+        };
+        list_with(&archive, &[row]);
+        archive.adopt_broadcast_list(LIST, &moves()).unwrap();
+        let hits = archive.search_messages("alameda cafe", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].chat, PEER);
     }
 
     #[test]

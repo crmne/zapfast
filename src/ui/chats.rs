@@ -1609,13 +1609,23 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
         && contacts.is_empty()
         && !offer_self
     {
-        widgets::empty_state(
-            ui,
-            &palette,
-            Icon::Search,
-            &crate::i18n::gettext(locale, "No results"),
-            &crate::i18n::gettext(locale, "Try another name, number, or message text."),
-        );
+        if app.search_due.is_some() || app.search_pending {
+            widgets::empty_state(
+                ui,
+                &palette,
+                Icon::Search,
+                &crate::i18n::gettext(locale, "Searching…"),
+                "",
+            );
+        } else {
+            widgets::empty_state(
+                ui,
+                &palette,
+                Icon::Search,
+                &crate::i18n::gettext(locale, "No results"),
+                &crate::i18n::gettext(locale, "Try another name, number, or message text."),
+            );
+        }
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1844,18 +1854,23 @@ fn hit_row_ltr(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
             who.paint(ui, pos2(x, line_y), palette.dim);
             x += who.size().x;
         }
-        let words = widgets::line(
-            ui,
-            &preview_words(
-                app.locale,
-                &app.preview_line(&hit.summary_in(app.locale), hit),
-            ),
-            theme::regular(13.0),
-            palette.dim,
-            (right - x).max(0.0),
-            1,
-        );
-        words.paint(ui, pos2(x, line_y), palette.dim);
+        let query = app.search.trim();
+        let line = hit
+            .content
+            .text_matching(query)
+            .unwrap_or_else(|| hit.summary_in(app.locale));
+        let preview = preview_words(app.locale, &app.preview_line(&line, hit));
+        let (snippet, found) = super::pane::snippet(&preview, query);
+        super::mirror::unit(ui, || {
+            super::pane::paint_snippet(
+                ui,
+                pos2(x, line_y),
+                (right - x).max(0.0),
+                &snippet,
+                &found,
+                &palette,
+            );
+        });
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
