@@ -1018,6 +1018,16 @@ Aydın, and `voce` finds a message saying "Você". A message matches when it
 has every word you type, in any order: `marco boleto` finds "Boleto de março".
 Short words also match inside longer ones, so messages with your words exactly
 as typed come first, then the others, newest first in each group.
+
+An exact chat name comes before a partial match or a match in the latest
+message. You can paste a full formatted phone number to find a saved contact.
+Message search includes the address of a shared location. Locked chats stay
+out of the main search results and do not count toward the result limit.
+
+ZapFast builds a local search index once for each account. Opening a large
+archive for the first time after the update can take longer. The index stays
+in the same encrypted archive as the messages.
+
 Use `↑`/`↓` to select a matching chat and Enter to open it ready for typing.
 Click a message result to jump to it, or a contact to start a chat. Use
 `Alt+↑/↓`, or `Ctrl+Shift+[` and `Ctrl+Shift+]` as in WhatsApp, to switch chats

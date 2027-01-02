@@ -89,6 +89,8 @@ pub struct Account {
     /// When the text last typed into the chat list's search is scanned for.
     /// Waiting out the typing makes a word cost one scan, not one per letter.
     pub search_due: Option<Instant>,
+    /// Whether an archive message scan for the current `search` text is in flight.
+    pub search_pending: bool,
     /// Normalized forms of the names and previews the chat list's search
     /// compares, keyed by the text they came from. Normalizing ICU text costs
     /// microseconds, and repeating it for every chat on every frame made the
@@ -303,6 +305,7 @@ impl Account {
             search_selected: None,
             search_hits: Vec::new(),
             search_due: None,
+            search_pending: false,
             search_keys: RefCell::new(HashMap::new()),
             forward_titles: RefCell::default(),
             typing: HashMap::new(),

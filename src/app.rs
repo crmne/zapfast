@@ -4484,7 +4484,8 @@ impl App {
         let needle = crate::util::search_key(self.search.trim());
         let locked = self.locked_folder_open();
         let filtering = !locked && needle.is_empty() && !self.show_archived;
-        let mut chats: Vec<(usize, &Chat)> = self
+        let ranking = !needle.is_empty() && (!self.locked_folder || self.chat_lock_authenticated());
+        let mut chats: Vec<(usize, u8, &Chat)> = self
             .chats
             .iter()
             .enumerate()
@@ -4509,45 +4510,38 @@ impl App {
                             && self.unread_kept.contains(&chat.id))
                 }
             })
-            .filter(|(_, chat)| {
-                // Inside the locked folder the typed text is the secret code,
-                // not a query to match.
-                (self.locked_folder && !self.chat_lock_authenticated())
-                    || needle.is_empty()
-                    || match self.chat_title_without_phone(chat) {
-                        Some(title) => {
-                            self.name_matches(&title, &needle)
-                                || chat.phone().is_some_and(|phone| phone.contains(&needle))
-                        }
-                        None => chat
-                            .phone()
-                            .is_some_and(|phone| crate::util::phone_title_matches(phone, &needle)),
-                    }
-                    || chat
-                        .last
-                        .as_ref()
-                        .is_some_and(|last| self.text_matches(&last.summary, &needle))
+            .filter_map(|(index, chat)| {
+                if !ranking {
+                    return Some((index, 0, chat));
+                }
+                self.chat_search_rank(chat, &needle)
+                    .map(|rank| (index, rank, chat))
             })
             .collect();
         // The Favorites chip keeps the phone's order below the pinned chats.
+        // Active searches order by match relevance first so a recent or pinned
+        // last-message preview never buries an exact chat name match.
         let favorites_order = self.favorites_order();
-        chats.sort_by(|(_, a), (_, b)| {
-            b.pinned.cmp(&a.pinned).then_with(|| {
-                if a.pinned && b.pinned {
-                    b.pinned_at.cmp(&a.pinned_at).then(a.id.cmp(&b.id))
-                } else if favorites_order {
-                    a.favorite_position
-                        .cmp(&b.favorite_position)
-                        .then(a.id.cmp(&b.id))
-                } else {
-                    self.draft_priority(&b.id)
-                        .cmp(&self.draft_priority(&a.id))
-                        .then_with(|| b.last_activity.cmp(&a.last_activity))
-                        .then(a.id.cmp(&b.id))
-                }
-            })
+        chats.sort_by(|(_, rank_a, a), (_, rank_b, b)| {
+            rank_a
+                .cmp(rank_b)
+                .then_with(|| b.pinned.cmp(&a.pinned))
+                .then_with(|| {
+                    if a.pinned && b.pinned {
+                        b.pinned_at.cmp(&a.pinned_at).then(a.id.cmp(&b.id))
+                    } else if favorites_order {
+                        a.favorite_position
+                            .cmp(&b.favorite_position)
+                            .then(a.id.cmp(&b.id))
+                    } else {
+                        self.draft_priority(&b.id)
+                            .cmp(&self.draft_priority(&a.id))
+                            .then_with(|| b.last_activity.cmp(&a.last_activity))
+                            .then(a.id.cmp(&b.id))
+                    }
+                })
         });
-        chats.into_iter().map(|(index, _)| index).collect()
+        chats.into_iter().map(|(index, _, _)| index).collect()
     }
 
     /// Whether the chat list keeps the phone's favorites order instead of the
@@ -4560,7 +4554,53 @@ impl App {
             && !self.locked_folder_open()
     }
 
-    /// Matching individual contacts without an existing chat, sorted by name.
+    /// Relevance tier for a name against folded `needle` (0 = exact, 1 = prefix,
+    /// 2 = word-start / multi-word, 3 = substring). `None` if no match.
+    fn name_search_rank(&self, name: &str, needle: &str) -> Option<u8> {
+        self.cached_key(name, |key| {
+            if key == needle {
+                Some(0)
+            } else if key.starts_with(needle) {
+                Some(1)
+            } else if crate::util::search_matches(key, needle) {
+                let word_start = key
+                    .split(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
+                    .any(|word| word.starts_with(needle));
+                Some(if word_start || needle.contains(char::is_whitespace) {
+                    2
+                } else {
+                    3
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Relevance tier for a chat against folded `needle` (0..=3 title/phone,
+    /// 4 last-message preview only). `None` if the chat does not match.
+    fn chat_search_rank(&self, chat: &Chat, needle: &str) -> Option<u8> {
+        let title_rank = match self.chat_title_without_phone(chat) {
+            Some(title) => self.name_search_rank(&title, needle).or_else(|| {
+                chat.phone()
+                    .is_some_and(|phone| crate::util::phone_number_matches(phone, needle))
+                    .then_some(3)
+            }),
+            None => chat
+                .phone()
+                .is_some_and(|phone| crate::util::phone_title_matches(phone, needle))
+                .then_some(3),
+        };
+        title_rank.or_else(|| {
+            chat.last
+                .as_ref()
+                .is_some_and(|last| self.text_matches(&last.summary, needle))
+                .then_some(4)
+        })
+    }
+
+    /// Matching individual contacts without an existing chat, ranked by relevance
+    /// then sorted by name.
     pub fn matching_contacts(&self) -> Vec<&Contact> {
         let needle = crate::util::search_key(self.search.trim());
         if needle.is_empty() {
@@ -4568,7 +4608,7 @@ impl App {
         }
         let talked_to: std::collections::HashSet<&str> =
             self.chats.iter().map(|chat| chat.id.as_str()).collect();
-        let mut contacts: Vec<&Contact> = self
+        let mut contacts: Vec<(u8, &Contact)> = self
             .contacts
             .values()
             .filter(|contact| crate::model::phone_of(&contact.id).is_some())
@@ -4576,21 +4616,31 @@ impl App {
             // Looking each contact up among the chats one by one made every
             // keystroke cost contacts × chats.
             .filter(|contact| !talked_to.contains(contact.id.as_str()))
-            .filter(|contact| {
-                contact
+            .filter_map(|contact| {
+                let rank = contact
                     .display_name()
-                    .is_some_and(|name| self.name_matches(name, &needle))
-                    || contact
-                        .id
-                        .split('@')
-                        .next()
-                        .is_some_and(|phone| phone.contains(&needle))
+                    .and_then(|name| self.name_search_rank(name, &needle))
+                    .or_else(|| {
+                        contact
+                            .id
+                            .split('@')
+                            .next()
+                            .is_some_and(|phone| crate::util::phone_number_matches(phone, &needle))
+                            .then_some(3)
+                    })?;
+                Some((rank, contact))
             })
             .collect();
-        contacts
-            .sort_by_key(|contact| contact.display_name().unwrap_or(&contact.id).to_lowercase());
+        contacts.sort_by(|(rank_a, a), (rank_b, b)| {
+            rank_a.cmp(rank_b).then_with(|| {
+                a.display_name()
+                    .unwrap_or(&a.id)
+                    .to_lowercase()
+                    .cmp(&b.display_name().unwrap_or(&b.id).to_lowercase())
+            })
+        });
         contacts.truncate(15);
-        contacts
+        contacts.into_iter().map(|(_, contact)| contact).collect()
     }
 
     /// Whether the rail offers every account's unread chats: only with a
@@ -5580,6 +5630,7 @@ impl App {
             }
             Event::SearchHits { query, messages } => {
                 if query == self.search.trim() {
+                    self.search_pending = false;
                     // Locked chats' messages stay out of plain search.
                     self.search_hits = messages
                         .into_iter()
@@ -7115,6 +7166,8 @@ impl App {
         self.locked_folder = true;
         self.search.clear();
         self.search_hits.clear();
+        self.search_due = None;
+        self.search_pending = false;
         self.chat_lock_check.borrow_mut().take();
         self.clear_chat_lock_entry();
         self.dialog = None;
@@ -7550,7 +7603,7 @@ impl App {
         key
     }
 
-    fn cached_key(&self, text: &str, hit: impl Fn(&str) -> bool) -> bool {
+    fn cached_key<T>(&self, text: &str, hit: impl FnOnce(&str) -> T) -> T {
         if let Some(key) = self.search_keys.borrow().get(text) {
             return hit(key.as_str());
         }
@@ -7565,8 +7618,10 @@ impl App {
         self.search_due = None;
         let query = self.search.trim().to_owned();
         if query.is_empty() || self.locked_folder_open() || self.secret_code_matched() {
+            self.search_pending = false;
             return;
         }
+        self.search_pending = true;
         self.backend.send(Command::SearchMessages { query });
     }
 
@@ -12238,6 +12293,7 @@ impl App {
                 }
             }
             Action::Search(text) => {
+                let previous = self.search.trim().to_owned();
                 let closing = text.trim().is_empty();
                 self.search = text;
                 self.search_selected = None;
@@ -12255,7 +12311,14 @@ impl App {
                 if query.is_empty() || self.locked_folder_open() || self.secret_code_matched() {
                     self.search_hits.clear();
                     self.search_due = None;
+                    self.search_pending = false;
                 } else {
+                    if query != previous {
+                        // Drop hits from the previous query so stale messages
+                        // never sit under newly typed text while scanning.
+                        self.search_hits.clear();
+                        self.search_pending = false;
+                    }
                     self.search_due = Some(Instant::now() + SEARCH_DELAY);
                 }
             }
@@ -16138,7 +16201,9 @@ fn composer_format_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ChatKind, Content, Dialog, Media, MediaState, ReplyTarget, ToastKind};
+    use crate::model::{
+        ChatKind, Content, Dialog, LastMessage, Media, MediaState, ReplyTarget, ToastKind,
+    };
 
     fn composer_undo_boundary_frame(
         app: &mut App,
@@ -31198,6 +31263,107 @@ mod tests {
         assert!(fading > 0.0 && fading < 1.0, "{fading}");
         assert_eq!(JumpHighlight::strength(JumpHighlight::DURATION), 0.0);
         assert_eq!(JumpHighlight::strength(10.0), 0.0);
+    }
+
+    #[test]
+    fn chat_search_ranks_exact_and_prefix_names_above_last_message_and_matches_formatted_phones() {
+        let mut app = app();
+        let mut pinned_preview = Chat::new("1@s.whatsapp.net".into(), "Familia".into());
+        pinned_preview.pinned = true;
+        pinned_preview.pinned_at = 500;
+        pinned_preview.last_activity = 500;
+        pinned_preview.last = Some(LastMessage {
+            from_me: false,
+            sender: String::new(),
+            sender_name: None,
+            summary: "Nos vemos mañana".into(),
+            full: "Nos vemos mañana".into(),
+            labelled: false,
+            missed_call: false,
+            status: Delivery::Read,
+        });
+
+        let mut substring_chat = Chat::new("2@s.whatsapp.net".into(), "Banana Club".into());
+        substring_chat.last_activity = 400;
+
+        let mut word_start = Chat::new("3@s.whatsapp.net".into(), "María Ana".into());
+        word_start.last_activity = 300;
+
+        let mut prefix_chat = Chat::new("4@s.whatsapp.net".into(), "Anastasia".into());
+        prefix_chat.last_activity = 200;
+
+        let mut exact_chat = Chat::new("525512345678@s.whatsapp.net".into(), "Ana".into());
+        exact_chat.last_activity = 100;
+
+        app.chats = vec![
+            pinned_preview,
+            substring_chat,
+            word_start,
+            prefix_chat,
+            exact_chat,
+        ];
+        app.search = "ana".into();
+        let ordered: Vec<&str> = app
+            .visible_chat_indices()
+            .into_iter()
+            .map(|i| app.chats[i].name.as_str())
+            .collect();
+        assert_eq!(
+            ordered,
+            vec!["Ana", "Anastasia", "María Ana", "Banana Club", "Familia"]
+        );
+
+        // Formatted phone query matches a named chat by its phone number.
+        app.search = "+52 55 1234-5678".into();
+        let phone_ordered: Vec<&str> = app
+            .visible_chat_indices()
+            .into_iter()
+            .map(|i| app.chats[i].name.as_str())
+            .collect();
+        assert_eq!(phone_ordered, vec!["Ana"]);
+    }
+
+    #[test]
+    fn changing_global_search_clears_stale_hits_and_tracks_pending_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+
+        app.apply(Action::Search("hola".into()), &ctx);
+        assert!(app.search_due.is_some());
+        assert!(!app.search_pending);
+
+        app.search_due = Some(Instant::now());
+        app.tick(&ctx);
+        assert!(app.search_pending);
+        assert!(commands.try_recv().is_ok());
+
+        events_for(
+            &mut app,
+            Event::SearchHits {
+                query: "hola".into(),
+                messages: vec![message("1@s.whatsapp.net", "m1", 10)],
+            },
+        );
+        assert!(!app.search_pending);
+        assert_eq!(app.search_hits.len(), 1);
+
+        // Typing a new query clears stale hits immediately instead of showing old results.
+        app.apply(Action::Search("holanda".into()), &ctx);
+        assert!(app.search_hits.is_empty());
+        assert!(app.search_due.is_some());
+
+        // Late hits for the previous query are ignored.
+        events_for(
+            &mut app,
+            Event::SearchHits {
+                query: "hola".into(),
+                messages: vec![message("1@s.whatsapp.net", "stale", 11)],
+            },
+        );
+        assert!(app.search_hits.is_empty());
     }
 
     #[test]

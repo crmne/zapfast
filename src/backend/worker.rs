@@ -1190,9 +1190,12 @@ fn sticker_hash(sha256: Option<&[u8]>, enc_sha256: Option<&[u8]>) -> Option<Stri
 
 /// What a scan does with the commands queued behind it.
 struct BehindASearch {
-    /// The newest search typed while the scan ran, dropped when the queue
-    /// ends the worker.
+    /// The newest global search typed while the scan ran, dropped when the
+    /// queue ends the worker.
     pending: Option<String>,
+    /// The newest in-chat search typed while the scan ran, dropped when the
+    /// queue ends the worker.
+    pending_chat: Option<Command>,
     /// The other commands, in the order they arrived.
     run: Vec<Command>,
     /// A shutdown is waiting behind them.
@@ -1209,6 +1212,7 @@ struct BehindASearch {
 fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     let mut sorted = BehindASearch {
         pending: None,
+        pending_chat: None,
         run: Vec::new(),
         shutdown: false,
         removed: false,
@@ -1216,6 +1220,7 @@ fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     for command in queued {
         match command {
             Command::SearchMessages { query } => sorted.pending = Some(query),
+            search @ Command::SearchChatMessages { .. } => sorted.pending_chat = Some(search),
             Command::Shutdown => {
                 sorted.shutdown = true;
                 break;
@@ -1229,6 +1234,7 @@ fn behind_a_search(queued: Vec<Command>) -> BehindASearch {
     }
     if sorted.shutdown || sorted.removed {
         sorted.pending = None;
+        sorted.pending_chat = None;
     }
     sorted
 }
@@ -1614,16 +1620,18 @@ pub async fn run(
             command = next_command(&mut early, &mut inbox) => {
                 match command {
                     Some(Command::Shutdown) | None => break,
-                    Some(Command::SearchMessages { query }) => {
-                        // Scanning the archive takes seconds, and everything
-                        // else the worker does waits behind it: keep only the
-                        // newest query the reader typed, so one scan replaces
-                        // the queue. Commands that are not searches run first,
-                        // in the order they arrived, and the inbox is read
-                        // again afterwards, since a retained command can wait
-                        // on the network while the reader types.
-                        let mut queued = vec![Command::SearchMessages { query }];
+                    Some(
+                        first @ (Command::SearchMessages { .. }
+                        | Command::SearchChatMessages { .. }),
+                    ) => {
+                        // Keep only the newest search typed while the worker
+                        // was busy, so rapid typing runs one scan instead of a
+                        // backlog. Commands that are not searches run first, in
+                        // the order they arrived, and the inbox is read again
+                        // afterwards.
+                        let mut queued = vec![first];
                         let mut pending = None;
+                        let mut pending_chat = None;
                         let mut removed = false;
                         loop {
                             queued.extend(early.drain(..));
@@ -1633,6 +1641,7 @@ pub async fn run(
                             }
                             let BehindASearch {
                                 pending: newest,
+                                pending_chat: newest_chat,
                                 run,
                                 shutdown,
                                 removed: gone,
@@ -1643,6 +1652,11 @@ pub async fn run(
                             // the window is waiting to join.
                             removed |= gone;
                             pending = if removed { None } else { newest.or(pending) };
+                            pending_chat = if removed {
+                                None
+                            } else {
+                                newest_chat.or(pending_chat)
+                            };
                             // A shutdown behind the search still runs the
                             // commands queued before it: quitting must not
                             // lose a draft.
@@ -1655,6 +1669,9 @@ pub async fn run(
                         }
                         if let Some(query) = pending {
                             worker.handle_command(Command::SearchMessages { query }).await;
+                        }
+                        if let Some(search) = pending_chat {
+                            worker.handle_command(search).await;
                         }
                     }
                     Some(command) => worker.handle_command(command).await,
@@ -13614,7 +13631,7 @@ impl Worker {
         }
     }
 
-    /// Loads archived messages needed to scroll to a quote.
+    /// Complete the current global search, including when the archive fails.
     fn search_messages(&mut self, query: String) {
         match self.archive.search_messages(&query, 50) {
             Ok(mut messages) => {
@@ -13623,10 +13640,16 @@ impl Worker {
                 }
                 self.emit(Event::SearchHits { query, messages });
             }
-            Err(error) => self.emit(Event::Error(
-                crate::i18n::gettext(self.locale, "Could not search: {error}")
-                    .replace("{error}", &error.to_string()),
-            )),
+            Err(error) => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not search: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+                self.emit(Event::SearchHits {
+                    query,
+                    messages: Vec::new(),
+                });
+            }
         }
     }
 
@@ -18587,6 +18610,53 @@ mod tests {
         ));
         worker.watch_link();
         assert!(events.try_recv().is_err(), "only one recovery is requested");
+    }
+
+    #[test]
+    fn a_failed_global_search_finishes_the_pending_query() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        worker
+            .archive
+            .execute_for_tests("ALTER TABLE messages RENAME TO messages_gone");
+        worker.search_messages("fixture".into());
+        let replies: Vec<_> = events.try_iter().collect();
+        assert!(replies.iter().any(|event| matches!(event, Event::Error(_))));
+        assert!(replies.iter().any(|event| matches!(event,
+            Event::SearchHits { query, messages } if query == "fixture" && messages.is_empty()
+        )));
+    }
+
+    #[test]
+    fn chat_searches_queued_behind_a_scan_coalesce_to_the_newest() {
+        let behind = behind_a_search(vec![
+            Command::SearchChatMessages {
+                chat: "1@s.whatsapp.net".into(),
+                query: "f".into(),
+                from: None,
+                until: None,
+                limit: 80,
+                request: 1,
+            },
+            Command::SearchChatMessages {
+                chat: "1@s.whatsapp.net".into(),
+                query: "factura".into(),
+                from: Some(10),
+                until: Some(20),
+                limit: 160,
+                request: 2,
+            },
+            Command::SaveDraft {
+                chat: "1@s.whatsapp.net".into(),
+                text: "keep".into(),
+            },
+        ]);
+        assert!(!behind.shutdown);
+        assert!(
+            matches!(behind.pending_chat, Some(Command::SearchChatMessages {
+            chat, query, from: Some(10), until: Some(20), limit: 160, request: 2,
+        }) if chat == "1@s.whatsapp.net" && query == "factura")
+        );
+        assert_eq!(behind.run.len(), 1);
     }
 
     /// A shutdown queued behind a search keeps the commands before it, which
