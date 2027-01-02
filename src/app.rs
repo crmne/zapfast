@@ -3422,7 +3422,7 @@ impl App {
         let Some(chat) = self.chat(chat_id) else {
             return;
         };
-        if self.app_lock.is_locked() || !self.settings.notification_content {
+        if self.app_lock.is_locked() || chat.locked || !self.settings.notification_content {
             // Behind either lock the chat's own sound would tell who wrote.
             let chat_sound = (!self.app_lock.is_locked() && !chat.locked)
                 .then(|| chat.notification_sound.clone())
@@ -10005,9 +10005,15 @@ impl App {
                 let from_list =
                     self.messages_focused && self.open_chat.as_deref() == Some(chat.as_str());
                 self.open_chat(chat.clone());
-                // A locked chat stays shut outside its folder, even for a
-                // notification clicked before the chat was locked.
+                // A locked chat stays shut outside its folder, and asks for the
+                // folder lock code when opened from outside (such as a clicked
+                // notification).
                 if self.open_chat.as_deref() != Some(chat.as_str()) {
+                    if self.chat(&chat).is_some_and(|chat| chat.locked)
+                        && !self.locked_folder_open()
+                    {
+                        self.apply(Action::OpenLockedFolder, ctx);
+                    }
                     return;
                 }
                 if from_pane || from_list {
@@ -16135,9 +16141,10 @@ impl PendingMaximize {
 
 /// Whether a chat may notify of a message. One `for_us`, a mention of us or a
 /// reply to us in a group, notifies from a muted or archived group too, as on
-/// WhatsApp (#1564); a locked chat never does.
+/// WhatsApp (#1564). A locked chat still notifies unless muted or archived,
+/// with its sender, chat, sound, and content hidden on delivery.
 fn chat_notifiable(chat: &Chat, now: i64, for_us: bool) -> bool {
-    chat.unread > 0 && !chat.locked && (for_us || !chat.archived && !chat.muted(now))
+    chat.unread > 0 && (for_us || !chat.archived && !chat.muted(now))
 }
 
 fn notification_eligible(chat: &Chat, now: i64, message_at: i64, for_us: bool) -> bool {
@@ -22818,7 +22825,11 @@ mod tests {
         chat.archived = true;
         assert!(notification_eligible(&chat, now, now, true));
         chat.locked = true;
-        assert!(!notification_eligible(&chat, now, now, true));
+        assert!(notification_eligible(&chat, now, now, true));
+        assert!(!notification_eligible(&chat, now, now, false));
+        chat.archived = false;
+        chat.muted_until = None;
+        assert!(notification_eligible(&chat, now, now, false));
     }
 
     /// A chat whose album holds `count` pictures.
@@ -27081,6 +27092,35 @@ mod tests {
 
         assert_eq!(app.open_chat, None);
         assert_eq!(app.scroll_anchor, None);
+        assert_eq!(app.dialog, Some(Dialog::UnlockLockedChats));
+    }
+
+    #[test]
+    fn a_clicked_notification_opens_a_locked_chat_when_the_folder_is_open() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "1@s.whatsapp.net";
+        let mut locked = Chat::new(chat.into(), "Ada".into());
+        locked.locked = true;
+        app.chats = vec![locked];
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .merge(vec![message(chat, "m1", 100)], false);
+        app.settings.set_chat_lock_code(Some("test-code"));
+        app.apply(Action::UnlockLockedFolder("test-code".into()), &ctx);
+        assert!(app.locked_folder_open());
+
+        app.apply(
+            Action::OpenMessage {
+                chat: chat.into(),
+                message: "m1".into(),
+            },
+            &ctx,
+        );
+
+        assert_eq!(app.open_chat.as_deref(), Some(chat));
+        assert_eq!(app.dialog, None);
     }
 
     #[test]
@@ -37119,8 +37159,30 @@ mod app_lock_tests {
             assert_eq!(shown(quiet, reply), 1);
         }
         for message in [plain, mention, reply] {
-            assert_eq!(shown(locked, message), 0);
+            assert_eq!(shown(locked, message), 1);
         }
+    }
+
+    #[test]
+    fn a_locked_chat_notification_hides_sender_content_and_custom_sound() {
+        let mut app = unlocked_app();
+        app.events_hidden = true;
+        app.settings.message_sound = crate::settings::NotificationSound::Receive;
+        app.account_mut().settings.notifications = true;
+        let mut msg = incoming(&mut app);
+        msg.content = Content::text("Secret plan");
+        msg.sender_name = Some("Ada".into());
+        app.chats[0].locked = true;
+        app.chats[0].notification_sound = Some(crate::settings::NotificationSound::System);
+        app.maybe_notify(CHAT, &msg);
+
+        assert_eq!(app.notifications.shown.len(), 1);
+        let shown = &app.notifications.shown[0];
+        let (title, body) = crate::notify::locked_lines(crate::i18n::Locale::English);
+        assert_eq!(shown.title, title);
+        assert_eq!(shown.body, body);
+        assert_eq!(shown.picture, None);
+        assert_eq!(shown.sound, crate::settings::NotificationSound::Receive);
     }
 
     #[test]

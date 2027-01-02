@@ -1273,8 +1273,10 @@ it guessed at.
 ## Locked chats
 
 **Lock chat** in a chat's right-click menu moves it into a locked folder: it
-leaves the chat list, search, and the unread count, and never raises a
-notification. The lock syncs with your phone and other linked devices.
+leaves the chat list, search, and the unread count. Messages in a locked chat
+still raise a generic "New message" notification without sender, chat, or
+message preview, and clicking one asks to unlock the folder. The lock syncs
+with your phone and other linked devices.
 
 Choose **Locked** in the rail on the left, above **Settings**, and type your
 local code to open
