@@ -1831,6 +1831,9 @@ pub enum Event {
         more: bool,
         silent: bool,
     },
+    /// Older-history fetch skipped because the chat is a locally created empty
+    /// row with no activity yet, rather than a phone-confirmed history start.
+    OlderSkippedEmpty(ChatId),
     /// Whether account privacy disables direct-chat read receipts.
     ReceiptsPrivacy {
         disabled: bool,
