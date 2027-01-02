@@ -24697,16 +24697,13 @@ mod tests {
     /// Forward sits a step past reply and opens the same dialog the context
     /// menu does, for the message it is drawn beside.
     #[test]
-    fn clicking_the_hover_forward_control_opens_the_forward_dialog() {
+    fn clicking_the_hover_forward_control_starts_bulk_selection() {
         let mut app = app();
         let chat = sample_ids()[0].to_owned();
-        app.conversations.get_mut(&chat).unwrap().messages = vec![message(
-            &chat,
-            "forward-me",
-            false,
-            100,
-            Content::text("Forward me"),
-        )];
+        app.conversations.get_mut(&chat).unwrap().messages = vec![
+            message(&chat, "earlier", false, 99, Content::text("Earlier")),
+            message(&chat, "forward-me", false, 100, Content::text("Forward me")),
+        ];
         let ctx = egui::Context::default();
         app.attach(&ctx);
         for _ in 0..3 {
@@ -24743,13 +24740,19 @@ mod tests {
             vec![egui::Event::PointerMoved(pos), press(true)],
         );
         frame_with(&mut app, &ctx, vec![press(false)]);
-        assert!(
-            matches!(
-                &app.dialog,
-                Some(Dialog::Forward { messages, .. }) if messages == &["forward-me".to_owned()]
-            ),
-            "the control forwards this message, got {:?}",
-            app.dialog
+        assert!(app.dialog.is_none());
+        assert_eq!(
+            app.selection,
+            Some((chat.clone(), vec!["forward-me".to_owned()])),
+            "the control starts bulk selection with this message ticked"
+        );
+        app.actions
+            .push(crate::model::Action::ToggleSelected("earlier".to_owned()));
+        render(&mut app, &ctx);
+        assert_eq!(
+            app.selection,
+            Some((chat, vec!["earlier".to_owned(), "forward-me".to_owned()])),
+            "toggling another message keeps chat order for bulk forwarding"
         );
     }
 
@@ -24811,8 +24814,8 @@ mod tests {
             );
             frame_with(&mut app, &ctx, vec![press(false)]);
             matches!(
-                &app.dialog,
-                Some(Dialog::Forward { messages, .. }) if messages == &["album-2".to_owned()]
+                &app.selection,
+                Some((_, messages)) if messages == &["album-2".to_owned()]
             )
         };
         assert!(
