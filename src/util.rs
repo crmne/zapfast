@@ -895,9 +895,10 @@ pub fn phone(digits: &str) -> String {
 /// A saved name needs the complete number. An unnamed chat also accepts
 /// formatted fragments of the number that serves as its title.
 fn formatted_phone_matches(digits: &str, needle: &str, whole: bool) -> bool {
-    if !needle
+    if !(needle
         .chars()
         .any(|c| matches!(c, '+' | '-' | '(' | ')' | '.'))
+        || (whole && needle.chars().any(char::is_whitespace)))
         || !needle.chars().all(|c| {
             c.is_ascii_digit() || c.is_whitespace() || matches!(c, '+' | '-' | '(' | ')' | '.')
         })
@@ -1602,6 +1603,8 @@ mod tests {
         assert!(phone_title_matches(digits, "5512-3456"));
         assert!(!phone_title_matches(digits, "1 1 9"));
         assert!(phone_number_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_number_matches(digits, "52 55 1234 5678"));
+        assert!(!phone_number_matches(digits, "55 1234"));
         assert!(phone_number_matches(digits, "551234"));
         assert!(!phone_number_matches(digits, "(55) 1234"));
         assert!(!phone_number_matches(digits, "55 12"));

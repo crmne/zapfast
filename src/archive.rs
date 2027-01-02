@@ -549,16 +549,7 @@ const BARE_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, c
 /// do not matter: text, captions, file names, poll questions, contact names
 /// and places, one per line. `Content::text_matching` previews from the same
 /// fields.
-const SEARCHED_TEXT: &str = "search_key(
-    coalesce(json_extract(content, '$.text'), '') || char(10) ||
-    coalesce(json_extract(content, '$.caption'), '') || char(10) ||
-    coalesce(json_extract(content, '$.file_name'), '') || char(10) ||
-    coalesce(json_extract(content, '$.card.document.file_name'), '') || char(10) ||
-    coalesce(json_extract(content, '$.question'), '') || char(10) ||
-    coalesce(json_extract(content, '$.display_name'), '') || char(10) ||
-    coalesce(json_extract(content, '$.name'), '') || char(10) ||
-    coalesce(json_extract(content, '$.address'), '')
-)";
+const SEARCHED_TEXT: &str = "search_content(content)";
 
 /// External-content FTS5 trigram index over `messages.search_text` and the
 /// triggers that keep it in sync on every insert, edit, and delete.
@@ -577,6 +568,14 @@ CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, search_text)
     VALUES ('delete', old.rowid, COALESCE(old.search_text, ''));
 END;
+CREATE INDEX IF NOT EXISTS messages_search_missing ON messages(search_text) WHERE search_text IS NULL;
+-- Older versions can write content without updating search_text. Mark such
+-- rows for repair when the current version next opens or searches the archive.
+CREATE TRIGGER IF NOT EXISTS messages_search_legacy AFTER UPDATE OF content ON messages
+WHEN old.content IS NOT new.content AND old.search_text IS new.search_text
+     AND new.search_text IS NOT NULL BEGIN
+    UPDATE messages SET search_text = NULL WHERE rowid = new.rowid;
+END;
 CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF search_text ON messages
 WHEN old.search_text IS NOT new.search_text BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, search_text)
@@ -586,13 +585,12 @@ WHEN old.search_text IS NOT new.search_text BEGIN
 END;
 ";
 
-const SEARCH_FTS_META_KEY: &str = "search_fts_v1";
+const SEARCH_FTS_META_KEY: &str = "search_fts_v2";
 
-/// The SQL function that folds text as [`crate::util::search_key`] does, so
-/// "voce" finds "Você" in the archive as it does in the chat list.
-const SEARCH_KEY: &str = "search_key";
+/// SQL function used to fold archived content.
+const SEARCH_KEY: &str = "search_content";
 
-/// Lets the archive's SQL call [`SEARCH_KEY`].
+/// Fold deserialized content with the same field order used by runtime writes.
 fn register_search_key(connection: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     connection.create_scalar_function(
@@ -600,11 +598,10 @@ fn register_search_key(connection: &Connection) -> Result<()> {
         1,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         |context| {
-            let text = context
-                .get_raw(0)
-                .as_str_or_null()
-                .map_err(|error| rusqlite::Error::UserFunctionError(error.into()))?;
-            Ok(text.map(crate::util::search_key))
+            let text: Option<String> = context.get(0)?;
+            Ok(text
+                .and_then(|json| serde_json::from_str::<Content>(&json).ok())
+                .map(|content| folded_content_text(&content)))
         },
     )
 }
@@ -874,13 +871,13 @@ impl Archive {
             .optional()?;
         if ready.as_deref() == Some("1") {
             connection.execute_batch(SEARCH_FTS_SCHEMA)?;
-            return Ok(());
+            return Self::repair_search_text(connection);
         }
         // A failed backfill must leave neither a partial index nor its ready marker.
         let batch = Batch::begin(connection)?;
         connection.execute_batch(&format!(
             "UPDATE messages SET search_text = {SEARCHED_TEXT}
-             WHERE search_text IS NULL AND json_valid(content);"
+             WHERE json_valid(content);"
         ))?;
         connection.execute_batch(SEARCH_FTS_SCHEMA)?;
         connection.execute_batch("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');")?;
@@ -889,6 +886,17 @@ impl Archive {
             params![SEARCH_FTS_META_KEY],
         )?;
         batch.commit()
+    }
+
+    /// Repair rows inserted or changed by an older build. The partial index
+    /// keeps the usual no-repair case inexpensive.
+    fn repair_search_text(connection: &Connection) -> Result<()> {
+        connection.execute_batch(&format!(
+            "UPDATE messages SET search_text = {SEARCHED_TEXT}
+             WHERE search_text IS NULL AND json_valid(content)
+               AND {SEARCHED_TEXT} IS NOT NULL;"
+        ))?;
+        Ok(())
     }
 
     /// Creates a chat or replaces a phone-number title with a better name. A
@@ -2458,6 +2466,7 @@ impl Archive {
         until: Option<i64>,
         limit: usize,
     ) -> Result<Vec<Message>> {
+        Self::repair_search_text(&self.connection)?;
         // Concrete bounds rather than `?2 IS NULL OR ...`, so SQLite walks the
         // `(chat, timestamp)` index over just the range.
         let words = search_words(needle);
@@ -2544,6 +2553,7 @@ impl Archive {
     /// [`Self::search_chat_messages`] stops at its limit, so it stays newest
     /// first.
     pub fn search_messages(&self, needle: &str, limit: usize) -> Result<Vec<Message>> {
+        Self::repair_search_text(&self.connection)?;
         let Some(words) = search_words(needle) else {
             return Ok(Vec::new());
         };
@@ -5338,6 +5348,103 @@ pub(crate) mod tests {
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].id, "yes");
         }
+    }
+
+    #[test]
+    fn search_backfill_and_legacy_writes_use_the_runtime_field_order() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "Ada").unwrap();
+        let mut row = message(chat, "doc", 10, false);
+        row.content = Content::Document {
+            media: crate::model::Media {
+                mime: "application/pdf".into(),
+                size: 1,
+                width: None,
+                height: None,
+                album: None,
+                path: None,
+                state: crate::model::MediaState::Idle,
+            },
+            file_name: "report.pdf".into(),
+            caption: Some("January".into()),
+            pages: None,
+        };
+        archive.insert_message(&row, None).unwrap();
+        let stored = |a: &Archive| -> String {
+            a.connection
+                .query_row(
+                    "SELECT search_text FROM messages WHERE id = 'doc'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let expected = folded_content_text(&row.content);
+        assert_eq!(stored(&archive), expected);
+        // Simulate an index built by the previous version of the change.
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET search_text = 'january report.pdf' WHERE id = 'doc'",
+                [],
+            )
+            .unwrap();
+        archive
+            .connection
+            .execute(
+                "DELETE FROM meta WHERE key = ?1",
+                params![SEARCH_FTS_META_KEY],
+            )
+            .unwrap();
+        let archive = Archive::prepare(archive.connection).unwrap();
+        assert_eq!(stored(&archive), expected);
+        assert_eq!(
+            archive
+                .search_messages("report.pdf January", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        // An older build can edit content without updating the search column.
+        let edited = Content::text("Legacy edited text");
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET content = ?1 WHERE id = 'doc'",
+                params![serde_json::to_string(&edited).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            archive.search_messages("legacy edited", 10).unwrap().len(),
+            1
+        );
+        assert!(
+            archive
+                .search_messages("report.pdf", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(stored(&archive), folded_content_text(&edited));
+        // Older builds also insert rows without the new column.
+        archive
+            .connection
+            .execute(
+                "INSERT INTO messages (chat, id, sender, from_me, timestamp, content)
+             VALUES (?1, 'legacy', ?1, 0, 20, ?2)",
+                params![
+                    chat,
+                    serde_json::to_string(&Content::text("Legacy inserted")).unwrap()
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            archive
+                .search_messages("legacy inserted", 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

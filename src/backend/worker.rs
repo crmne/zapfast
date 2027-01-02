@@ -1991,6 +1991,10 @@ enum WithheldPage {
     Until(ChatId, String, super::PageKey),
     /// `Command::ListChatShared`, with its request.
     Media(ChatId, u64),
+    /// Latest global search while private content was withheld.
+    Search(String),
+    /// Latest in-chat search while private content was withheld.
+    ChatSearch(ChatId, String, Option<i64>, Option<i64>, usize, u64),
 }
 
 /// What a deletion did to this account's copy of a message, for the log.
@@ -4445,6 +4449,10 @@ impl Worker {
                 WithheldPage::Page(chat, before) => self.send_page(&chat, before),
                 WithheldPage::Until(chat, id, before) => self.load_until(chat, id, before),
                 WithheldPage::Media(chat, request) => self.load_chat_media(chat, request),
+                WithheldPage::Search(query) => self.search_messages(query),
+                WithheldPage::ChatSearch(chat, query, from, until, limit, request) => {
+                    self.search_chat_messages(chat, query, (from, until), limit, request);
+                }
             }
         }
     }
@@ -13599,6 +13607,14 @@ impl Worker {
         limit: usize,
         request: u64,
     ) {
+        if !self.privacy_ready {
+            self.withheld_pages
+                .retain(|page| !matches!(page, WithheldPage::ChatSearch(..)));
+            self.withheld_pages.push(WithheldPage::ChatSearch(
+                chat, query, from, until, limit, request,
+            ));
+            return;
+        }
         match self
             .archive
             .search_chat_messages(&chat, &query, from, until, limit + 1)
@@ -13633,6 +13649,12 @@ impl Worker {
 
     /// Complete the current global search, including when the archive fails.
     fn search_messages(&mut self, query: String) {
+        if !self.privacy_ready {
+            self.withheld_pages
+                .retain(|page| !matches!(page, WithheldPage::Search(_)));
+            self.withheld_pages.push(WithheldPage::Search(query));
+            return;
+        }
         match self.archive.search_messages(&query, 50) {
             Ok(mut messages) => {
                 for message in &mut messages {
@@ -18610,6 +18632,31 @@ mod tests {
         ));
         worker.watch_link();
         assert!(events.try_recv().is_err(), "only one recovery is requested");
+    }
+
+    #[test]
+    fn searches_wait_for_privacy_recovery_and_replay_only_the_latest() {
+        let (mut worker, events, _, _) = super::receipt_tests::worker();
+        worker.privacy_ready = false;
+        worker.privacy_confirmed = false;
+        worker.search_messages("old".into());
+        worker.search_messages("latest".into());
+        worker.search_chat_messages("fixture".into(), "old".into(), (None, None), 10, 1);
+        worker.search_chat_messages("fixture".into(), "latest".into(), (None, None), 20, 2);
+        assert!(events.try_recv().is_err());
+        worker.reveal_private_content();
+        let events: Vec<_> = events.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::SearchHits { query, .. } if query == "latest"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ChatHits { query, .. } if query == "latest"))
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::SearchHits { query, .. } | Event::ChatHits { query, .. } if query == "old")));
     }
 
     #[test]

@@ -924,6 +924,13 @@ pub(super) fn paint_snippet(
     }
     append(&text[at..], &plain);
     let galley = bidi::layout_job(ui, job);
+    let response = ui.interact(
+        super::mirror::place(ui, egui::Rect::from_min_size(pos, galley.size())),
+        ui.scope_id()
+            .with(("search-snippet", pos.x.to_bits(), pos.y.to_bits())),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
     ui.painter().galley(pos, galley.clone(), palette.secondary);
     emoji::paint(ui, &galley, pos, &placements);
 }
