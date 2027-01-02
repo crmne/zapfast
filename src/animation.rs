@@ -491,11 +491,40 @@ pub fn can_play_video() -> bool {
     true
 }
 
+/// Where Homebrew puts its tools. A Mac app opened from Finder gets a short
+/// `PATH` without them.
+const HOMEBREW: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// `program` in the first of `folders` that has it, unless `path` finds it.
+fn beyond_path(
+    program: &std::ffi::OsStr,
+    path: Option<&std::ffi::OsStr>,
+    folders: &[&Path],
+) -> Option<PathBuf> {
+    let found =
+        path.is_some_and(|path| std::env::split_paths(path).any(|dir| dir.join(program).is_file()));
+    (!found)
+        .then(|| {
+            folders
+                .iter()
+                .map(|folder| folder.join(program))
+                .find(|tool| tool.is_file())
+        })
+        .flatten()
+}
+
 /// Starts building a call to `ffmpeg` or `ffprobe`. ZapFast has no console on
 /// Windows, so each call would otherwise open a console window of its own.
 fn media_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let program = program.as_ref();
+    let homebrew = cfg!(target_os = "macos")
+        .then(|| {
+            let path = std::env::var_os("PATH");
+            beyond_path(program, path.as_deref(), &HOMEBREW.map(Path::new))
+        })
+        .flatten();
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut command = Command::new(program);
+    let mut command = Command::new(homebrew.as_deref().map_or(program, Path::as_os_str));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1082,6 +1111,29 @@ fn decode_with_ffmpeg(path: &Path, limit: usize) -> Option<Decoded> {
     let _ = child.kill();
     let _ = child.wait();
     (!frames.is_empty()).then_some(Decoded { frames })
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_missing_from_the_path_is_found_in_homebrews_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let [on_path, brew, empty] = ["path", "brew", "empty"].map(|name| {
+            let dir = root.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            dir
+        });
+        let tool = std::ffi::OsStr::new("ffmpeg");
+        std::fs::write(brew.join(tool), b"").unwrap();
+        let folders = [empty.as_path(), brew.as_path()];
+        let path = Some(on_path.as_os_str());
+        assert_eq!(beyond_path(tool, path, &folders), Some(brew.join(tool)));
+        assert_eq!(beyond_path(tool, None, &[&empty]), None);
+        std::fs::write(on_path.join(tool), b"").unwrap();
+        assert_eq!(beyond_path(tool, path, &folders), None, "the PATH wins");
+    }
 }
 
 #[cfg(test)]
