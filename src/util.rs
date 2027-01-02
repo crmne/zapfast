@@ -613,8 +613,44 @@ pub fn weekday_headings(locale: Locale) -> [String; 7] {
         // two letters would head all seven columns alike. Arabic calendars head
         // them with one letter of each name instead.
         Locale::Arabic => arabic_weekday_letter(weekday).to_owned(),
+        // Six of the seven Catalan names start with "di", so the first two
+        // letters would not tell them apart.
+        Locale::Catalan => catalan_weekday(weekday).to_owned(),
         _ => weekday_name(locale, weekday).chars().take(2).collect(),
     })
+}
+
+/// The two-letter abbreviation Catalan calendars give a weekday.
+fn catalan_weekday(weekday: jiff::civil::Weekday) -> &'static str {
+    use jiff::civil::Weekday;
+    match weekday {
+        Weekday::Monday => "dl",
+        Weekday::Tuesday => "dt",
+        Weekday::Wednesday => "dc",
+        Weekday::Thursday => "dj",
+        Weekday::Friday => "dv",
+        Weekday::Saturday => "ds",
+        Weekday::Sunday => "dg",
+    }
+}
+
+/// The abbreviation Catalan gives a month. The form in a date opens with a
+/// preposition, "de gener" or "d'abril", so its first letters are not one.
+fn catalan_month(month: i8) -> &'static str {
+    match month {
+        1 => "gen.",
+        2 => "febr.",
+        3 => "març",
+        4 => "abr.",
+        5 => "maig",
+        6 => "juny",
+        7 => "jul.",
+        8 => "ag.",
+        9 => "set.",
+        10 => "oct.",
+        11 => "nov.",
+        _ => "des.",
+    }
 }
 
 /// The one-letter heading Arabic calendars give a weekday.
@@ -677,6 +713,7 @@ pub fn short_date(locale: Locale, date: Date) -> String {
         // Arabic does not shorten month names: the first three letters of one
         // are not an abbreviation a reader knows.
         (Locale::Arabic, month) => month_in_date(locale, month),
+        (Locale::Catalan, month) => catalan_month(month).into(),
         _ => month_in_date(locale, date.month())
             .chars()
             .take(3)
@@ -687,12 +724,16 @@ pub fn short_date(locale: Locale, date: Date) -> String {
 
 /// A date with its weekday, as "Wednesday, 23 September 2026".
 pub fn long_date(locale: Locale, date: Date) -> String {
+    // Catalan joins the year with a preposition: "23 de setembre de 2026".
+    let year = match locale {
+        Locale::Catalan => format!("de {}", date.year()),
+        _ => date.year().to_string(),
+    };
     format!(
-        "{}, {} {} {}",
+        "{}, {} {} {year}",
         weekday_name(locale, date.weekday()),
         day_in_date(locale, date),
         month_in_date(locale, date.month()),
-        date.year()
     )
 }
 
@@ -1697,6 +1738,25 @@ mod tests {
         assert_eq!(
             short_date(Locale::Arabic, jiff::civil::date(2024, 9, 5)),
             "5 سبتمبر 2024"
+        );
+    }
+
+    #[test]
+    fn catalan_dates_and_weekday_headings_read_naturally() {
+        let date = jiff::civil::date(2026, 9, 23);
+        assert_eq!(
+            long_date(Locale::Catalan, date),
+            "Dimecres, 23 de setembre de 2026"
+        );
+        assert_eq!(short_date(Locale::Catalan, date), "23 set. 2026");
+        assert_eq!(
+            long_date(Locale::Catalan, jiff::civil::date(2026, 4, 1)),
+            "Dimecres, 1 d'abril de 2026"
+        );
+        assert_eq!(month_heading(Locale::Catalan, date), "Setembre 2026");
+        assert_eq!(
+            weekday_headings(Locale::Catalan),
+            ["dl", "dt", "dc", "dj", "dv", "ds", "dg"]
         );
     }
 

@@ -1,0 +1,6932 @@
+# Catalan translation of ZapFast
+# Distributed under the same MIT license as ZapFast.
+msgid ""
+msgstr ""
+"Project-Id-Version: ZapFast\n"
+"Report-Msgid-Bugs-To: https://github.com/crmne/zapfast/issues/new?template=translation.yml\n"
+"POT-Creation-Date: 2026-12-27 17:41+0100\n"
+"PO-Revision-Date: 2026-12-30 23:30+0100\n"
+"Last-Translator: \n"
+"Language-Team: Catalan\n"
+"Language: ca\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. Translators: one word, no spaces. The word after @ that mentions everyone.
+#: src/mentions.rs:80
+msgctxt "mention"
+msgid "all"
+msgstr "tothom"
+
+#: src/macos.rs:54
+msgid "About ZapFast"
+msgstr "Quant al ZapFast"
+
+#: src/macos.rs:58
+msgid "Settings…"
+msgstr "Configuració…"
+
+#: src/macos.rs:64
+msgid "Hide ZapFast"
+msgstr "Amaga el ZapFast"
+
+#: src/macos.rs:70
+msgid "Quit ZapFast"
+msgstr "Surt del ZapFast"
+
+#: src/macos.rs:74
+msgid "File"
+msgstr "Fitxer"
+
+#: src/macos.rs:78
+msgid "New Chat…"
+msgstr "Xat nou…"
+
+#: src/macos.rs:84
+msgid "Close Window"
+msgstr "Tanca la finestra"
+
+#: src/macos.rs:90
+msgctxt "application menu"
+msgid "Edit"
+msgstr "Edita"
+
+#: src/macos.rs:94 src/ui/image_editor.rs:285
+msgid "Undo"
+msgstr "Desfés"
+
+#: src/macos.rs:97 src/ui/image_editor.rs:279
+msgid "Redo"
+msgstr "Refés"
+
+#: src/macos.rs:101 src/ui/conversation.rs:2102
+msgid "Cut"
+msgstr "Retalla"
+
+#: src/macos.rs:102 src/ui/conversation.rs:2103
+msgid "Copy"
+msgstr "Copia"
+
+#: src/macos.rs:105 src/ui/conversation.rs:2105
+msgid "Paste"
+msgstr "Enganxa"
+
+#: src/macos.rs:110
+msgid "Select All"
+msgstr "Selecciona-ho tot"
+
+#: src/macos.rs:116
+msgid "Find…"
+msgstr "Cerca…"
+
+#: src/macos.rs:120
+msgid "View"
+msgstr "Visualitza"
+
+#: src/macos.rs:124
+msgid "Toggle Sidebar"
+msgstr "Mostra o amaga la barra lateral"
+
+#: src/macos.rs:130
+msgid "Zoom In"
+msgstr "Amplia"
+
+#: src/macos.rs:135
+msgid "Zoom Out"
+msgstr "Redueix"
+
+#: src/macos.rs:140
+msgid "Actual Size"
+msgstr "Mida real"
+
+#: src/macos.rs:146
+msgid "Window"
+msgstr "Finestra"
+
+#: src/macos.rs:150
+msgctxt "application menu"
+msgid "Zoom"
+msgstr "Zoom"
+
+#: src/macos.rs:154
+msgid "Show ZapFast"
+msgstr "Mostra el ZapFast"
+
+#: src/macos.rs:158
+msgid "Help"
+msgstr "Ajuda"
+
+#: src/macos.rs:162
+msgid "Keyboard Shortcuts"
+msgstr "Dreceres de teclat"
+
+#: src/macos.rs:165
+msgid "ZapFast Help"
+msgstr "Ajuda del ZapFast"
+
+#: src/new_group.rs:191 src/ui/new_group.rs:347
+msgid "Enter a name for the group."
+msgstr "Introduïu un nom per al grup."
+
+#: src/new_group.rs:193
+#, rust-format
+msgid "A group name can have at most {count} characters."
+msgstr "El nom del grup pot tenir com a màxim {count} caràcters."
+
+#: src/new_group.rs:197
+msgid "Choose at least one person for the group."
+msgstr "Trieu almenys una persona per al grup."
+
+#: src/new_group.rs:199
+msgid "Connect to WhatsApp to create a group."
+msgstr "Connecteu-vos al WhatsApp per crear un grup."
+
+#: src/new_group.rs:202
+msgid ""
+"WhatsApp did not answer in time. If the group does not appear shortly, try "
+"again."
+msgstr ""
+"El WhatsApp no ha respost a temps. Si el grup no apareix aviat, torneu-ho a "
+"provar."
+
+#: src/new_group.rs:207
+msgid "WhatsApp does not allow this account to create groups right now."
+msgstr "Ara mateix el WhatsApp no permet que aquest compte creï grups."
+
+#: src/new_group.rs:212
+msgid "You have created too many groups recently. Try again later."
+msgstr "Heu creat massa grups darrerament. Torneu-ho a provar més tard."
+
+#: src/new_group.rs:217
+msgid "WhatsApp did not accept this group's name or members."
+msgstr "El WhatsApp no ha acceptat el nom o els membres d'aquest grup."
+
+#: src/new_group.rs:220
+msgid "Could not create the group. Try again."
+msgstr "No s'ha pogut crear el grup. Torneu-ho a provar."
+
+#: src/new_group.rs:259
+#, rust-format
+msgid ""
+"{names} could not be added to the group. Their privacy settings may not "
+"allow it."
+msgstr ""
+"No s'ha pogut afegir {names} al grup. Potser la configuració de privadesa no"
+" ho permet."
+
+#: src/model.rs:234 src/model.rs:271
+msgid "All"
+msgstr "Tots"
+
+#: src/model.rs:235 src/a11y.rs:724
+msgid "Unread"
+msgstr "No llegits"
+
+#: src/model.rs:236
+msgid "Private"
+msgstr "Privats"
+
+#: src/model.rs:237 src/ui/picker.rs:1441
+msgid "Favorites"
+msgstr "Preferits"
+
+#: src/model.rs:238 src/settings.rs:404
+msgid "Groups"
+msgstr "Grups"
+
+#: src/model.rs:239
+msgid "Channels"
+msgstr "Canals"
+
+#: src/model.rs:272
+msgid "Missed"
+msgstr "Perdudes"
+
+#: src/model.rs:1318
+msgid "Enter a question of up to 255 characters."
+msgstr "Introduïu una pregunta de 255 caràcters com a màxim."
+
+#: src/model.rs:1321
+msgid "Add 2–12 answers, each with 1–100 characters."
+msgstr "Afegiu de 2 a 12 respostes, d'1 a 100 caràcters cadascuna."
+
+#: src/model.rs:1323
+msgid "Each answer must be different."
+msgstr "Totes les respostes han de ser diferents."
+
+#: src/model.rs:2242 src/ui/conversation.rs:2653 src/ui/conversation.rs:10682
+#: src/ui/image_preview.rs:1632 src/ui/info.rs:1902 src/a11y.rs:218
+msgid "Photo"
+msgstr "Foto"
+
+#: src/model.rs:2243 src/ui/conversation.rs:10684 src/ui/conversation.rs:12959
+#: src/ui/image_preview.rs:1630 src/ui/info.rs:1900 src/a11y.rs:230
+msgid "Video"
+msgstr "Vídeo"
+
+#: src/model.rs:2244 src/ui/picker.rs:165 src/a11y.rs:226
+msgid "GIF"
+msgstr "GIF"
+
+#: src/model.rs:2245 src/a11y.rs:228
+msgid "Video message"
+msgstr "Missatge de vídeo"
+
+#: src/model.rs:2246 src/app.rs:4852 src/app.rs:14167 src/a11y.rs:240
+msgid "Voice message"
+msgstr "Missatge de veu"
+
+#: src/model.rs:2247 src/ui/conversation.rs:13998 src/backend/worker.rs:9412
+#: src/backend/worker.rs:9658 src/a11y.rs:242
+msgid "Audio"
+msgstr "Àudio"
+
+#: src/model.rs:2248 src/a11y.rs:210 src/a11y.rs:247
+msgid "Document"
+msgstr "Document"
+
+#: src/model.rs:2249 src/a11y.rs:251
+msgid "Sticker"
+msgstr "Adhesiu"
+
+#: src/model.rs:2250 src/ui/dialogs.rs:1656 src/a11y.rs:253
+msgid "Sticker pack"
+msgstr "Paquet d'adhesius"
+
+#: src/model.rs:2251 src/ui/call.rs:1454
+msgid "Invited"
+msgstr "Convidat"
+
+#: src/model.rs:2252 src/ui/conversation.rs:9983 src/a11y.rs:258
+msgid "Location"
+msgstr "Ubicació"
+
+#: src/model.rs:2253 src/ui/conversation.rs:10026 src/ui/conversation.rs:10204
+#: src/a11y.rs:262 src/a11y.rs:299
+msgid "Live location"
+msgstr "Ubicació en directe"
+
+#: src/model.rs:2254 src/ui/conversation.rs:10024 src/a11y.rs:286
+msgid "Live location ended"
+msgstr "La ubicació en directe ha acabat"
+
+#: src/model.rs:2255 src/a11y.rs:269
+msgid "Contact"
+msgstr "Contacte"
+
+#: src/model.rs:2256
+msgid "Poll"
+msgstr "Enquesta"
+
+#: src/model.rs:2257 src/ui/conversation.rs:9435 src/ui/conversation.rs:10192
+#: src/a11y.rs:291 src/a11y.rs:722
+msgid "This message was deleted"
+msgstr "S'ha suprimit aquest missatge"
+
+#: src/model.rs:2258 src/model.rs:5896 src/model.rs:5908
+#: src/ui/conversation.rs:10259
+msgid "Unsupported message"
+msgstr "Missatge no compatible"
+
+#: src/model.rs:2259 src/ui/conversation.rs:10226 src/a11y.rs:303
+msgid "View once photo"
+msgstr "Foto d'una sola visualització"
+
+#: src/model.rs:2260 src/ui/conversation.rs:10227 src/a11y.rs:304
+msgid "View once video"
+msgstr "Vídeo d'una sola visualització"
+
+#: src/model.rs:2261 src/ui/conversation.rs:10228 src/a11y.rs:305
+msgid "View once voice message"
+msgstr "Missatge de veu d'una sola reproducció"
+
+#: src/model.rs:2262 src/ui/conversation.rs:10229 src/a11y.rs:306
+msgid "View once audio"
+msgstr "Àudio d'una sola reproducció"
+
+#: src/model.rs:2263 src/ui/conversation.rs:10230 src/a11y.rs:311
+msgid "View once message"
+msgstr "Missatge d'una sola visualització"
+
+#: src/model.rs:2264 src/a11y.rs:312
+msgid "Message on your phone"
+msgstr "Missatge al telèfon"
+
+#: src/model.rs:2265 src/ui/calls.rs:101
+msgid "Missed voice call"
+msgstr "Trucada perduda"
+
+#: src/model.rs:2266 src/ui/calls.rs:102
+msgid "Missed video call"
+msgstr "Videotrucada perduda"
+
+#: src/model.rs:2267 src/ui/conversation.rs:743 src/ui/conversation.rs:872
+#: src/ui/conversation.rs:6157 src/ui/calls.rs:105 src/ui/calls.rs:409
+msgid "Voice call"
+msgstr "Trucada"
+
+#: src/model.rs:2268 src/ui/conversation.rs:744 src/ui/conversation.rs:900
+#: src/ui/conversation.rs:6174 src/ui/calls.rs:106 src/ui/calls.rs:407
+msgid "Video call"
+msgstr "Videotrucada"
+
+#: src/model.rs:2278 src/util.rs:416 src/ui/info.rs:635 src/a11y.rs:289
+msgid "Disappearing messages"
+msgstr "Missatges temporals"
+
+#: src/model.rs:2289
+msgctxt "unsupported message"
+msgid "group invite"
+msgstr "invitació a un grup"
+
+#: src/model.rs:2290
+msgctxt "unsupported message"
+msgid "event"
+msgstr "esdeveniment"
+
+#: src/model.rs:2291
+msgctxt "unsupported message"
+msgid "product"
+msgstr "producte"
+
+#: src/model.rs:2292
+msgctxt "unsupported message"
+msgid "payment"
+msgstr "pagament"
+
+#: src/model.rs:2293
+msgctxt "unsupported message"
+msgid "call"
+msgstr "trucada"
+
+#: src/model.rs:2294
+msgctxt "unsupported message"
+msgid "message"
+msgstr "missatge"
+
+#: src/model.rs:2297
+msgid "Waiting for this message. Open WhatsApp on your phone"
+msgstr "S'està esperant aquest missatge. Obriu el WhatsApp al telèfon"
+
+#: src/model.rs:2299
+msgid "edited message"
+msgstr "missatge editat"
+
+#: src/util.rs:355 src/util.rs:503
+msgid "Yesterday"
+msgstr "Ahir"
+
+#: src/util.rs:392
+#, rust-format
+msgid "Yesterday at {time}"
+msgstr "Ahir a les {time}"
+
+#: src/util.rs:393
+#, rust-format
+msgid "{weekday} at {time}"
+msgstr "{weekday} a les {time}"
+
+#: src/util.rs:399
+#, rust-format
+msgid "{date} at {time}"
+msgstr "{date} a les {time}"
+
+#: src/util.rs:425 src/settings.rs:402 src/ui/info.rs:697
+msgid "Off"
+msgstr "Desactivat"
+
+#: src/util.rs:426 src/ui/conversation.rs:8460 src/ui/info.rs:698
+msgid "24 hours"
+msgstr "24 hores"
+
+#: src/util.rs:427 src/ui/conversation.rs:8461 src/ui/info.rs:699
+msgid "7 days"
+msgstr "7 dies"
+
+#: src/util.rs:428 src/ui/info.rs:700
+msgid "90 days"
+msgstr "90 dies"
+
+#: src/util.rs:438
+#, rust-format
+msgid "{name} turned off disappearing messages"
+msgstr "{name} ha desactivat els missatges temporals"
+
+#: src/util.rs:443
+#, rust-format
+msgid "{name} changed the disappearing messages setting to {duration}"
+msgstr "{name} ha canviat la durada dels missatges temporals a {duration}"
+
+#: src/util.rs:473
+#, rust-format
+msgid "last seen today at {time}"
+msgstr "última connexió avui a les {time}"
+
+#: src/util.rs:474
+#, rust-format
+msgid "last seen yesterday at {time}"
+msgstr "última connexió ahir a les {time}"
+
+#: src/util.rs:482
+#, rust-format
+msgid "last seen {weekday} at {time}"
+msgstr "última connexió {weekday} a les {time}"
+
+#: src/util.rs:486
+#, rust-format
+msgid "last seen {date}"
+msgstr "última connexió {date}"
+
+#: src/util.rs:502
+msgid "Today"
+msgstr "Avui"
+
+#: src/util.rs:542
+msgid "Monday"
+msgstr "Dilluns"
+
+#: src/util.rs:543
+msgid "Tuesday"
+msgstr "Dimarts"
+
+#: src/util.rs:544
+msgid "Wednesday"
+msgstr "Dimecres"
+
+#: src/util.rs:545
+msgid "Thursday"
+msgstr "Dijous"
+
+#: src/util.rs:546
+msgid "Friday"
+msgstr "Divendres"
+
+#: src/util.rs:547
+msgid "Saturday"
+msgstr "Dissabte"
+
+#: src/util.rs:548
+msgid "Sunday"
+msgstr "Diumenge"
+
+#: src/util.rs:559
+msgctxt "weekday in a phrase"
+msgid "Monday"
+msgstr "dilluns"
+
+#: src/util.rs:560
+msgctxt "weekday in a phrase"
+msgid "Tuesday"
+msgstr "dimarts"
+
+#: src/util.rs:561
+msgctxt "weekday in a phrase"
+msgid "Wednesday"
+msgstr "dimecres"
+
+#: src/util.rs:562
+msgctxt "weekday in a phrase"
+msgid "Thursday"
+msgstr "dijous"
+
+#: src/util.rs:563
+msgctxt "weekday in a phrase"
+msgid "Friday"
+msgstr "divendres"
+
+#: src/util.rs:564
+msgctxt "weekday in a phrase"
+msgid "Saturday"
+msgstr "dissabte"
+
+#: src/util.rs:565
+msgctxt "weekday in a phrase"
+msgid "Sunday"
+msgstr "diumenge"
+
+#: src/util.rs:577
+msgid "January"
+msgstr "Gener"
+
+#: src/util.rs:578
+msgid "February"
+msgstr "Febrer"
+
+#: src/util.rs:579
+msgid "March"
+msgstr "Març"
+
+#: src/util.rs:580
+msgid "April"
+msgstr "Abril"
+
+#: src/util.rs:581
+msgid "May"
+msgstr "Maig"
+
+#: src/util.rs:582
+msgid "June"
+msgstr "Juny"
+
+#: src/util.rs:583
+msgid "July"
+msgstr "Juliol"
+
+#: src/util.rs:584
+msgid "August"
+msgstr "Agost"
+
+#: src/util.rs:585
+msgid "September"
+msgstr "Setembre"
+
+#: src/util.rs:586
+msgid "October"
+msgstr "Octubre"
+
+#: src/util.rs:587
+msgid "November"
+msgstr "Novembre"
+
+#: src/util.rs:588
+msgid "December"
+msgstr "Desembre"
+
+#: src/util.rs:641
+msgctxt "month in a date"
+msgid "January"
+msgstr "de gener"
+
+#: src/util.rs:642
+msgctxt "month in a date"
+msgid "February"
+msgstr "de febrer"
+
+#: src/util.rs:643
+msgctxt "month in a date"
+msgid "March"
+msgstr "de març"
+
+#: src/util.rs:644
+msgctxt "month in a date"
+msgid "April"
+msgstr "d'abril"
+
+#: src/util.rs:645
+msgctxt "month in a date"
+msgid "May"
+msgstr "de maig"
+
+#: src/util.rs:646
+msgctxt "month in a date"
+msgid "June"
+msgstr "de juny"
+
+#: src/util.rs:647
+msgctxt "month in a date"
+msgid "July"
+msgstr "de juliol"
+
+#: src/util.rs:648
+msgctxt "month in a date"
+msgid "August"
+msgstr "d'agost"
+
+#: src/util.rs:649
+msgctxt "month in a date"
+msgid "September"
+msgstr "de setembre"
+
+#: src/util.rs:650
+msgctxt "month in a date"
+msgid "October"
+msgstr "d'octubre"
+
+#: src/util.rs:651
+msgctxt "month in a date"
+msgid "November"
+msgstr "de novembre"
+
+#: src/util.rs:652
+msgctxt "month in a date"
+msgid "December"
+msgstr "de desembre"
+
+#: src/util.rs:867
+#, rust-format
+msgid "{seconds} s"
+msgstr "{seconds} s"
+
+#: src/util.rs:868
+#, rust-format
+msgid "{minutes} min"
+msgstr "{minutes} min"
+
+#: src/util.rs:869
+#, rust-format
+msgid "{minutes} min {seconds} s"
+msgstr "{minutes} min {seconds} s"
+
+#: src/util.rs:870
+#, rust-format
+msgid "{hours} h"
+msgstr "{hours} h"
+
+#: src/util.rs:871
+#, rust-format
+msgid "{hours} h {minutes} min"
+msgstr "{hours} h {minutes} min"
+
+#: src/ui/chats.rs:219 src/ui/chats.rs:691
+msgid "All accounts"
+msgstr "Tots els comptes"
+
+#: src/ui/chats.rs:231 src/ui/chats.rs:252 src/ui/chats.rs:703
+#: src/ui/chats.rs:724 src/ui/conversation.rs:490
+msgid "Back to chats"
+msgstr "Torna als xats"
+
+#: src/ui/chats.rs:240 src/ui/chats.rs:712
+msgid "Starred"
+msgstr "Destacats"
+
+#: src/ui/chats.rs:265 src/ui/chats.rs:737 src/ui/chats.rs:1504
+#: src/ui/chats.rs:2762 src/ui/dialogs.rs:375
+msgid "Locked chats"
+msgstr "Xats blocats"
+
+#: src/ui/chats.rs:267 src/ui/chats.rs:739 src/ui/rail.rs:457
+msgid "Archived"
+msgstr "Arxivats"
+
+#: src/ui/chats.rs:316 src/ui/chats.rs:3166 src/ui/keys.rs:1499
+#: src/ui/rail.rs:408
+msgid "Calls"
+msgstr "Trucades"
+
+#: src/ui/chats.rs:317 src/ui/updates.rs:349 src/ui/keys.rs:1500
+#: src/ui/rail.rs:417
+msgid "Updates"
+msgstr "Novetats"
+
+#: src/ui/chats.rs:318 src/ui/keys.rs:1501 src/ui/rail.rs:432
+#: src/ui/communities.rs:937
+msgid "Communities"
+msgstr "Comunitats"
+
+#: src/ui/chats.rs:319 src/ui/chats.rs:1633 src/ui/settings.rs:536
+#: src/ui/keys.rs:1498 src/ui/rail.rs:399
+msgid "Chats"
+msgstr "Xats"
+
+#: src/ui/chats.rs:333 src/ui/conversation.rs:488
+msgid "Back to the calls"
+msgstr "Torna a les trucades"
+
+#: src/ui/chats.rs:342 src/ui/chats.rs:515
+msgid "New call"
+msgstr "Trucada nova"
+
+#: src/ui/chats.rs:357
+msgid "Search communities or groups"
+msgstr "Cerca comunitats o grups"
+
+#: src/ui/chats.rs:372 src/ui/info.rs:1416
+msgid "Search name or number"
+msgstr "Cerca un nom o un número"
+
+#: src/ui/chats.rs:407 src/ui/pane.rs:284
+msgid "Search"
+msgstr "Cerca"
+
+#: src/ui/chats.rs:488 src/ui/dialogs.rs:515
+msgid "New chat"
+msgstr "Xat nou"
+
+#: src/ui/chats.rs:530
+msgid "Clear call history"
+msgstr "Esborra l'historial de trucades"
+
+#: src/ui/chats.rs:548 src/ui/updates.rs:984
+msgid "New status"
+msgstr "Estat nou"
+
+#: src/ui/chats.rs:563
+msgid "Refresh communities"
+msgstr "Actualitza les comunitats"
+
+#: src/ui/chats.rs:573
+msgid "Hide the chat list (⌘B)"
+msgstr "Amaga la llista de xats (⌘B)"
+
+#: src/ui/chats.rs:575
+msgid "Hide the chat list (Ctrl+B)"
+msgstr "Amaga la llista de xats (Ctrl+B)"
+
+#: src/ui/chats.rs:855
+msgid "Unmute all channels"
+msgstr "Deixa de silenciar tots els canals"
+
+#: src/ui/chats.rs:860
+msgid "Mute all channels"
+msgstr "Silencia tots els canals"
+
+#: src/ui/chats.rs:906
+msgid "No starred messages"
+msgstr "No hi ha cap missatge destacat"
+
+#: src/ui/chats.rs:909
+msgid "Right-click a message and choose Star to keep it here."
+msgstr "Feu clic dret en un missatge i trieu Destaca per tenir-lo aquí."
+
+#: src/ui/chats.rs:957 src/ui/chats.rs:1338
+msgid "No unread chats"
+msgstr "No hi ha cap xat sense llegir"
+
+#: src/ui/chats.rs:958
+msgid "New messages from every account appear here."
+msgstr "Els missatges nous de tots els comptes apareixen aquí."
+
+#: src/ui/chats.rs:1333
+msgid "Nothing archived"
+msgstr "No hi ha res arxivat"
+
+#: src/ui/chats.rs:1334
+msgid "Archived chats appear here."
+msgstr "Els xats arxivats apareixen aquí."
+
+#: src/ui/chats.rs:1339
+msgid "No private chats"
+msgstr "No hi ha cap xat privat"
+
+#: src/ui/chats.rs:1340
+msgid "No channels"
+msgstr "No hi ha cap canal"
+
+#: src/ui/chats.rs:1341
+msgid "No favorites yet"
+msgstr "Encara no hi ha cap preferit"
+
+#: src/ui/chats.rs:1342
+msgid "No groups"
+msgstr "No hi ha cap grup"
+
+#: src/ui/chats.rs:1346
+msgid "Choose All to see every chat."
+msgstr "Trieu Tots per veure tots els xats."
+
+#: src/ui/chats.rs:1350
+msgid "Loading your chats"
+msgstr "S'estan carregant els xats"
+
+#: src/ui/chats.rs:1351
+msgid "Receiving history from your phone."
+msgstr "S'està rebent l'historial del telèfon."
+
+#: src/ui/chats.rs:1355
+msgid "No chats yet"
+msgstr "Encara no hi ha cap xat"
+
+#: src/ui/chats.rs:1356
+msgid "Use New chat to message a contact or yourself."
+msgstr ""
+"Feu servir Xat nou per enviar un missatge a un contacte o a vós mateix."
+
+#: src/ui/chats.rs:1533
+msgid "No locked chats"
+msgstr "No hi ha cap xat blocat"
+
+#: src/ui/chats.rs:1536
+msgid "Lock a chat from its context menu to hide it here."
+msgstr "Bloqueu un xat des del seu menú contextual per amagar-lo aquí."
+
+#: src/ui/chats.rs:1616
+msgid "No results"
+msgstr "Cap resultat"
+
+#: src/ui/chats.rs:1617
+msgid "Try another name, number, or message text."
+msgstr "Proveu amb un altre nom, número o text."
+
+#: src/ui/chats.rs:1684
+msgid "Messages"
+msgstr "Missatges"
+
+#: src/ui/chats.rs:1690
+msgid "Contacts"
+msgstr "Contactes"
+
+#: src/ui/chats.rs:1720
+#, rust-format
+msgid "Open chat with {number}"
+msgstr "Obre el xat amb {number}"
+
+#: src/ui/chats.rs:1825 src/ui/conversation.rs:2806
+#: src/ui/conversation.rs:4329 src/ui/conversation.rs:4468
+#: src/ui/conversation.rs:4526 src/ui/conversation.rs:5653
+#: src/ui/conversation.rs:7222 src/ui/conversation.rs:7368
+#: src/ui/conversation.rs:8150 src/ui/call.rs:1221 src/app/calls.rs:136
+#: src/app.rs:4018 src/app.rs:4033 src/app.rs:4106 src/app.rs:4125
+#: src/app.rs:4318 src/app.rs:4407 src/app.rs:9937 src/app.rs:35155
+#: src/ui/image_preview.rs:345 src/ui/image_preview.rs:356
+#: src/ui/accounts.rs:37
+msgid "You"
+msgstr "Vós"
+
+#: src/ui/chats.rs:1888 src/app.rs:4124
+msgid "Message yourself"
+msgstr "Envieu-vos missatges"
+
+#: src/ui/chats.rs:2128 src/ui/conversation.rs:1023
+#, rust-format
+msgid "{name} is recording audio…"
+msgstr "{name} està gravant un àudio…"
+
+#: src/ui/chats.rs:2131 src/ui/conversation.rs:1031
+#, rust-format
+msgid "{name} is typing…"
+msgstr "{name} està escrivint…"
+
+#: src/ui/chats.rs:2134 src/ui/conversation.rs:1062
+msgid "recording audio…"
+msgstr "està gravant un àudio…"
+
+#: src/ui/chats.rs:2136 src/ui/conversation.rs:1064
+msgid "typing…"
+msgstr "està escrivint…"
+
+#: src/ui/chats.rs:2148
+msgid "Draft:"
+msgstr "Esborrany:"
+
+#: src/ui/chats.rs:2891
+msgid "Mark as read"
+msgstr "Marca com a llegit"
+
+#: src/ui/chats.rs:2900
+msgid "Mark as unread"
+msgstr "Marca com a no llegit"
+
+#: src/ui/chats.rs:2906 src/ui/conversation.rs:729 src/ui/info.rs:938
+msgid "Unpin"
+msgstr "Deixa de fixar"
+
+#: src/ui/chats.rs:2908 src/ui/conversation.rs:731
+msgid "Pin to top"
+msgstr "Fixa a dalt"
+
+#: src/ui/chats.rs:2922 src/ui/picker.rs:1881
+msgid "Remove from favorites"
+msgstr "Elimina dels preferits"
+
+#: src/ui/chats.rs:2924 src/ui/conversation.rs:8487
+#: src/ui/conversation.rs:9084 src/ui/dialogs.rs:1831 src/ui/picker.rs:1882
+msgid "Add to favorites"
+msgstr "Afegeix als preferits"
+
+#: src/ui/chats.rs:2932 src/ui/conversation.rs:734 src/ui/info.rs:948
+msgid "Unarchive"
+msgstr "Desarxiva"
+
+#: src/ui/chats.rs:2934 src/ui/conversation.rs:736 src/ui/info.rs:950
+msgid "Archive"
+msgstr "Arxiva"
+
+#: src/ui/chats.rs:2942 src/ui/conversation.rs:702 src/ui/dialogs.rs:2296
+#: src/ui/info.rs:850
+msgid "Leave channel"
+msgstr "Abandona el canal"
+
+#: src/ui/chats.rs:2944 src/ui/conversation.rs:704 src/ui/dialogs.rs:2298
+#: src/ui/info.rs:852
+msgid "Leave group"
+msgstr "Abandona el grup"
+
+#: src/ui/chats.rs:2959 src/ui/conversation.rs:13331 src/ui/call.rs:618
+#: src/ui/info.rs:921
+msgid "Unmute"
+msgstr "Deixa de silenciar"
+
+#: src/ui/chats.rs:2970
+msgid "Unlock chat"
+msgstr "Desbloca el xat"
+
+#: src/ui/chats.rs:2972 src/ui/dialogs.rs:484
+msgid "Lock chat"
+msgstr "Bloca el xat"
+
+#: src/ui/chats.rs:2994 src/ui/conversation.rs:740
+#: src/ui/conversation.rs:11496 src/ui/info.rs:913
+msgid "Copy number"
+msgstr "Copia el número"
+
+#: src/ui/chats.rs:2999 src/ui/conversation.rs:727
+msgid "Info"
+msgstr "Informació"
+
+#: src/ui/chats.rs:3010 src/ui/chats.rs:3376 src/ui/conversation.rs:739
+#: src/ui/dialogs.rs:1534
+msgid "Clear chat"
+msgstr "Buida el xat"
+
+#: src/ui/chats.rs:3021
+msgid "Delete chat"
+msgstr "Suprimeix el xat"
+
+#: src/ui/chats.rs:3040
+msgid "unread"
+msgstr "no llegit"
+
+#: src/ui/chats.rs:3044
+#, rust-format
+msgid "{} unread message, mentioned you"
+msgid_plural "{} unread messages, mentioned you"
+msgstr[0] "{} missatge no llegit, us hi han mencionat"
+msgstr[1] "{} missatges no llegits, us hi han mencionat"
+
+#: src/ui/chats.rs:3050 src/ui/chats.rs:3255 src/ui/conversation.rs:4087
+#: src/notify.rs:20
+#, rust-format
+msgid "{} unread message"
+msgid_plural "{} unread messages"
+msgstr[0] "{} missatge no llegit"
+msgstr[1] "{} missatges no llegits"
+
+#: src/ui/chats.rs:3061
+msgid "Default"
+msgstr "Per defecte"
+
+#: src/ui/chats.rs:3062
+msgid "System sound"
+msgstr "So del sistema"
+
+#: src/ui/chats.rs:3063
+msgid "No sound"
+msgstr "Sense so"
+
+#: src/ui/chats.rs:3073 src/ui/settings.rs:2278
+msgid "Custom"
+msgstr "Personalitzat"
+
+#: src/ui/chats.rs:3078 src/ui/settings.rs:2316
+msgid "Choose a file…"
+msgstr "Tria un fitxer…"
+
+#: src/ui/chats.rs:3079
+msgid "Notification sound"
+msgstr "So de notificació"
+
+#: src/ui/chats.rs:3106
+msgid "8 hours"
+msgstr "8 hores"
+
+#: src/ui/chats.rs:3110
+msgid "1 week"
+msgstr "1 setmana"
+
+#: src/ui/chats.rs:3113
+msgid "Always"
+msgstr "Sempre"
+
+#: src/ui/chats.rs:3115 src/ui/conversation.rs:13333 src/ui/call.rs:625
+#: src/ui/info.rs:927
+msgid "Mute"
+msgstr "Silencia"
+
+#: src/ui/chats.rs:3130
+#, rust-format
+msgid "Default ({})"
+msgstr "Per defecte ({})"
+
+#: src/ui/chats.rs:3139
+msgid "Voice message speed"
+msgstr "Velocitat dels missatges de veu"
+
+#: src/ui/conversation.rs:263
+#, rust-format
+msgid "Pinned message {index} of {count}: {text}"
+msgstr "Missatge fixat {index} de {count}: {text}"
+
+#: src/ui/conversation.rs:306
+msgid "Your chats appear on the left as they load."
+msgstr "Els xats apareixen a l'esquerra a mesura que es carreguen."
+
+#: src/ui/conversation.rs:308
+msgid "Select a chat on the left."
+msgstr "Seleccioneu un xat a l'esquerra."
+
+#: src/ui/conversation.rs:318
+msgid "Ctrl+K to search · ? for keyboard shortcuts"
+msgstr "Ctrl+K per cercar · ? per veure les dreceres de teclat"
+
+#: src/ui/conversation.rs:706
+msgid "Select messages"
+msgstr "Selecciona missatges"
+
+#: src/ui/conversation.rs:721
+msgid "More"
+msgstr "Més"
+
+#: src/ui/conversation.rs:738
+msgid "Export chat…"
+msgstr "Exporta el xat…"
+
+#: src/ui/conversation.rs:741 src/ui/conversation.rs:4716
+msgid "Close chat"
+msgstr "Tanca el xat"
+
+#: src/ui/conversation.rs:742 src/ui/conversation.rs:926 src/ui/pane.rs:247
+msgid "Search messages"
+msgstr "Cerca missatges"
+
+#: src/ui/conversation.rs:782 src/ui/communities.rs:1382
+#: src/ui/communities.rs:1506
+msgid "View community"
+msgstr "Mostra la comunitat"
+
+#: src/ui/conversation.rs:865 src/ui/call.rs:156 src/ui/call.rs:693
+msgid "Hang up"
+msgstr "Penja"
+
+#: src/ui/conversation.rs:962
+#, rust-format
+msgid "Community: {name}"
+msgstr "Comunitat: {name}"
+
+#: src/ui/conversation.rs:1027
+#, rust-format
+msgid "{names} and {last} are recording audio…"
+msgstr "{names} i {last} estan gravant un àudio…"
+
+#: src/ui/conversation.rs:1035
+#, rust-format
+msgid "{names} and {last} are typing…"
+msgstr "{names} i {last} estan escrivint…"
+
+#: src/ui/conversation.rs:1071 src/app.rs:4059 src/ui/communities.rs:98
+#: src/ui/communities.rs:750 src/ui/communities.rs:1247
+msgid "Announcements"
+msgstr "Avisos"
+
+#: src/ui/conversation.rs:1086 src/app.rs:4046
+msgid "Group"
+msgstr "Grup"
+
+#: src/ui/conversation.rs:1096 src/ui/info.rs:608
+msgid "online"
+msgstr "en línia"
+
+#: src/ui/conversation.rs:1616
+msgid "You blocked this contact"
+msgstr "Heu bloquejat aquest contacte"
+
+#: src/ui/conversation.rs:1628
+msgid "You left this channel"
+msgstr "Heu abandonat aquest canal"
+
+#: src/ui/conversation.rs:1632
+msgid "Channels are read-only in ZapFast"
+msgstr "Els canals són només de lectura al ZapFast"
+
+#: src/ui/conversation.rs:1655
+msgid "You left this group"
+msgstr "Heu abandonat aquest grup"
+
+#: src/ui/conversation.rs:1663
+#, rust-format
+msgid "Only {admins} can send messages"
+msgstr "Només els {admins} poden enviar missatges"
+
+#: src/ui/conversation.rs:1668
+msgid "admins"
+msgstr "administradors"
+
+#: src/ui/conversation.rs:1715
+msgid "Original group message unavailable"
+msgstr "El missatge original del grup no està disponible"
+
+#: src/ui/conversation.rs:1723 src/ui/conversation.rs:2873
+msgid "Cancel reply (Esc)"
+msgstr "Cancel·la la resposta (Esc)"
+
+#: src/ui/conversation.rs:1855
+msgid "Attach"
+msgstr "Adjunta"
+
+#: src/ui/conversation.rs:1871
+msgid "Emoji, GIFs, and stickers"
+msgstr "Emojis, GIF i adhesius"
+
+#: src/ui/conversation.rs:1970
+msgid "Type a message"
+msgstr "Escriviu un missatge"
+
+#: src/ui/conversation.rs:1972
+msgid "Add a caption"
+msgstr "Afegiu una llegenda"
+
+#: src/ui/conversation.rs:2078
+msgctxt "composer field"
+msgid "Message"
+msgstr "Missatge"
+
+#: src/ui/conversation.rs:2104
+msgid "Select all"
+msgstr "Selecciona-ho tot"
+
+#: src/ui/conversation.rs:2119
+msgid "Bold"
+msgstr "Negreta"
+
+#: src/ui/conversation.rs:2120
+msgid "Italic"
+msgstr "Cursiva"
+
+#: src/ui/conversation.rs:2121
+msgid "Strikethrough"
+msgstr "Ratllat"
+
+#: src/ui/conversation.rs:2122
+msgid "Monospace"
+msgstr "Monoespai"
+
+#: src/ui/conversation.rs:2242
+msgid "Record a voice message"
+msgstr "Grava un missatge de veu"
+
+#: src/ui/conversation.rs:2262 src/ui/conversation.rs:14306
+#: src/ui/dialogs.rs:761 src/ui/dialogs.rs:1823 src/ui/locations.rs:89
+#: src/ui/attachment_preview.rs:172
+msgid "Send"
+msgstr "Envia"
+
+#: src/ui/conversation.rs:2305
+msgid ""
+"Enter sends · Shift+Enter for a new line · *bold* _italic_ ~strike~ · Ctrl+V"
+" pastes a picture"
+msgstr ""
+"Retorn envia · Maj+Retorn per a una línia nova · *negreta* _cursiva_ "
+"~ratllat~ · Ctrl+V enganxa una imatge"
+
+#: src/ui/conversation.rs:2307
+msgid "Ctrl+Enter sends · *bold* _italic_ ~strike~ · Ctrl+V pastes a picture"
+msgstr ""
+"Ctrl+Retorn envia · *negreta* _cursiva_ ~ratllat~ · Ctrl+V enganxa una "
+"imatge"
+
+#: src/ui/conversation.rs:2318
+msgid "Hide shortcut hints (bring them back from Keyboard shortcuts)"
+msgstr ""
+"Amaga els consells de dreceres (es poden recuperar a Dreceres de teclat)"
+
+#: src/ui/conversation.rs:2333
+#, rust-format
+msgid "All shortcuts ({})"
+msgstr "Totes les dreceres ({})"
+
+#: src/ui/conversation.rs:2528
+msgid "Send files"
+msgstr "Envia fitxers"
+
+#: src/ui/conversation.rs:2533
+msgid "Take photo"
+msgstr "Fes una foto"
+
+#: src/ui/conversation.rs:2539
+msgid "Send as document"
+msgstr "Envia com a document"
+
+#: src/ui/conversation.rs:2543 src/ui/locations.rs:17
+msgid "Send location"
+msgstr "Envia la ubicació"
+
+#: src/ui/conversation.rs:2548 src/ui/dialogs.rs:643 src/ui/dialogs.rs:731
+msgid "Send contact"
+msgstr "Envia un contacte"
+
+#: src/ui/conversation.rs:2553 src/ui/polls.rs:17
+msgid "Create poll"
+msgstr "Crea una enquesta"
+
+#: src/ui/conversation.rs:2615
+#, rust-format
+msgid "Voice message ({duration}) not sent"
+msgstr "Missatge de veu ({duration}) no enviat"
+
+#: src/ui/conversation.rs:2617
+msgid "Discard voice message"
+msgstr "Descarta el missatge de veu"
+
+#: src/ui/conversation.rs:2649
+#, rust-format
+msgid "Cancel sending {name}"
+msgstr "Cancel·la l'enviament de {name}"
+
+#: src/ui/conversation.rs:2657
+#, rust-format
+msgid "Sending {name}"
+msgstr "S'està enviant {name}"
+
+#: src/ui/conversation.rs:2663
+#, rust-format
+msgid "{time} left"
+msgstr "queden {time}"
+
+#: src/ui/conversation.rs:2728
+msgid "Editing message"
+msgstr "S'està editant el missatge"
+
+#: src/ui/conversation.rs:2739
+msgid "Stop editing (Esc)"
+msgstr "Atura l'edició (Esc)"
+
+#: src/ui/conversation.rs:2810
+#, rust-format
+msgid "Replying to {who}"
+msgstr "Resposta a {who}"
+
+#: src/ui/conversation.rs:2899
+msgid "Loading preview…"
+msgstr "S'està carregant la previsualització…"
+
+#: src/ui/conversation.rs:2910
+msgid "Remove link preview"
+msgstr "Elimina la previsualització de l'enllaç"
+
+#: src/ui/conversation.rs:3266
+msgid "You pinned a message"
+msgstr "Heu fixat un missatge"
+
+#: src/ui/conversation.rs:3269
+msgid "A message was pinned"
+msgstr "S'ha fixat un missatge"
+
+#: src/ui/conversation.rs:3271
+#, rust-format
+msgid "{} pinned a message"
+msgstr "{} ha fixat un missatge"
+
+#: src/ui/conversation.rs:4350
+#, rust-format
+msgid "Select message from {sender}, {time}: {summary}"
+msgstr "Selecciona el missatge de {sender}, {time}: {summary}"
+
+#: src/ui/conversation.rs:5085
+msgid "Newest message"
+msgstr "Missatge més recent"
+
+#: src/ui/conversation.rs:5143
+msgid "Loading older messages from your phone…"
+msgstr "S'estan carregant missatges anteriors del telèfon…"
+
+#: src/ui/conversation.rs:5154
+msgid "Loading messages from your phone…"
+msgstr "S'estan carregant missatges del telèfon…"
+
+#: src/ui/conversation.rs:5160
+msgid "No messages here yet"
+msgstr "Encara no hi ha cap missatge"
+
+#: src/ui/conversation.rs:5236
+msgid "Load older messages from your phone"
+msgstr "Carrega missatges anteriors del telèfon"
+
+#: src/ui/conversation.rs:5554 src/ui/image_preview.rs:523
+msgid "React"
+msgstr "Reacciona"
+
+#: src/ui/conversation.rs:5581 src/ui/conversation.rs:8473
+#: src/ui/conversation.rs:8808 src/ui/image_preview.rs:510
+msgid "Reply"
+msgstr "Respon"
+
+#: src/ui/conversation.rs:5605 src/ui/conversation.rs:8479
+#: src/ui/conversation.rs:8902 src/ui/dialogs.rs:1159 src/ui/dialogs.rs:1178
+#: src/ui/image_preview.rs:544
+msgid "Forward"
+msgstr "Reenvia"
+
+#: src/ui/conversation.rs:6124
+msgid "Group calls happen on the phone"
+msgstr "Les trucades de grup es fan al telèfon"
+
+#: src/ui/conversation.rs:6265
+#, rust-format
+msgid "Playback speed {label}"
+msgstr "Velocitat de reproducció {label}"
+
+#: src/ui/conversation.rs:7616 src/ui/conversation.rs:7633
+msgid "Forwarded"
+msgstr "Reenviat"
+
+#: src/ui/conversation.rs:7706 src/ui/conversation.rs:7978 src/a11y.rs:133
+msgid "edited"
+msgstr "editat"
+
+#: src/ui/conversation.rs:7719 src/ui/conversation.rs:7815
+#: src/ui/conversation.rs:7988
+msgid "Not sent"
+msgstr "No enviat"
+
+#: src/ui/conversation.rs:7875 src/ui/conversation.rs:8068
+msgid ""
+"This message could not be sent, and ZapFast will not retry it. Send it again"
+" yourself."
+msgstr ""
+"Aquest missatge no s'ha pogut enviar i el ZapFast no ho tornarà a provar. "
+"Torneu-lo a enviar."
+
+#: src/ui/conversation.rs:7937 src/ui/conversation.rs:8496
+#: src/ui/conversation.rs:9180 src/ui/message_info.rs:19
+msgid "Message info"
+msgstr "Informació del missatge"
+
+#: src/ui/conversation.rs:8254
+msgid "Remove reaction"
+msgstr "Elimina la reacció"
+
+#: src/ui/conversation.rs:8342 src/ui/conversation.rs:8745
+msgid "Remove your reaction"
+msgstr "Elimina la vostra reacció"
+
+#: src/ui/conversation.rs:8344
+#, rust-format
+msgid "React with {emoji}"
+msgstr "Reacciona amb {emoji}"
+
+#: src/ui/conversation.rs:8435 src/ui/conversation.rs:8477
+#: src/ui/conversation.rs:8864
+msgid "Pin message"
+msgstr "Fixa el missatge"
+
+#: src/ui/conversation.rs:8440 src/ui/conversation.rs:8484
+#: src/ui/conversation.rs:9030 src/ui/conversation.rs:9046
+msgid "Edit"
+msgstr "Edita"
+
+#: src/ui/conversation.rs:8441 src/ui/conversation.rs:9047
+msgid "Too late"
+msgstr "Massa tard"
+
+#: src/ui/conversation.rs:8462
+msgid "30 days"
+msgstr "30 dies"
+
+#: src/ui/conversation.rs:8474 src/ui/conversation.rs:8825
+msgid "Reply privately"
+msgstr "Respon en privat"
+
+#: src/ui/conversation.rs:8475 src/ui/conversation.rs:8837
+msgid "Star"
+msgstr "Destaca"
+
+#: src/ui/conversation.rs:8476 src/ui/conversation.rs:8835
+msgid "Unstar"
+msgstr "Deixa de destacar"
+
+#: src/ui/conversation.rs:8478 src/ui/conversation.rs:8855
+msgid "Unpin message"
+msgstr "Deixa de fixar el missatge"
+
+#: src/ui/conversation.rs:8480 src/ui/conversation.rs:8914
+msgid "Open in the viewer"
+msgstr "Obre al visualitzador"
+
+#: src/ui/conversation.rs:8481 src/ui/conversation.rs:8928
+msgid "Select"
+msgstr "Selecciona"
+
+#: src/ui/conversation.rs:8482 src/ui/conversation.rs:8996 src/ui/info.rs:2325
+msgid "Copy link"
+msgstr "Copia l'enllaç"
+
+#: src/ui/conversation.rs:8483 src/ui/conversation.rs:9006
+msgid "Copy text"
+msgstr "Copia el text"
+
+#: src/ui/conversation.rs:8485 src/ui/conversation.rs:8680
+#: src/ui/conversation.rs:9055 src/ui/conversation.rs:9473
+#: src/ui/conversation.rs:14413
+msgid "Delete for everyone"
+msgstr "Suprimeix per a tothom"
+
+#: src/ui/conversation.rs:8486 src/ui/conversation.rs:8685
+#: src/ui/conversation.rs:9064 src/ui/conversation.rs:14414
+msgid "Delete for me"
+msgstr "Suprimeix per a mi"
+
+#: src/ui/conversation.rs:8488 src/ui/conversation.rs:9093
+msgid "Open in system player"
+msgstr "Obre al reproductor del sistema"
+
+#: src/ui/conversation.rs:8489 src/ui/conversation.rs:9095
+#: src/ui/picker.rs:1771
+msgid "Open file"
+msgstr "Obre el fitxer"
+
+#: src/ui/conversation.rs:8490 src/ui/conversation.rs:9105
+#: src/ui/image_preview.rs:1193
+msgid "Copy image"
+msgstr "Copia la imatge"
+
+#: src/ui/conversation.rs:8491 src/ui/conversation.rs:9115
+msgid "Copy video"
+msgstr "Copia el vídeo"
+
+#: src/ui/conversation.rs:8492 src/ui/conversation.rs:9124
+#: src/ui/conversation.rs:12042 src/ui/image_preview.rs:570
+#: src/ui/image_preview.rs:1194
+msgid "Save as…"
+msgstr "Anomena i desa…"
+
+#: src/ui/conversation.rs:8493 src/ui/conversation.rs:9135
+msgid "Show in folder"
+msgstr "Mostra a la carpeta"
+
+#: src/ui/conversation.rs:8494 src/ui/conversation.rs:9151
+#: src/ui/conversation.rs:10658 src/ui/conversation.rs:12060
+msgid "Downloading…"
+msgstr "S'està baixant…"
+
+#: src/ui/conversation.rs:8495 src/ui/conversation.rs:9153
+#: src/ui/conversation.rs:10694 src/ui/conversation.rs:12059
+#: src/ui/conversation.rs:13766 src/ui/image_preview.rs:586
+#: src/ui/image_preview.rs:1385 src/ui/image_preview.rs:1393
+#: src/ui/image_preview.rs:1475
+msgid "Download"
+msgstr "Baixa"
+
+#: src/ui/conversation.rs:8497 src/ui/conversation.rs:9192
+msgid "Reload earlier messages"
+msgstr "Torna a carregar els missatges anteriors"
+
+#: src/ui/conversation.rs:8498 src/ui/conversation.rs:9205
+msgid "Copy message ID"
+msgstr "Copia l'ID del missatge"
+
+#: src/ui/conversation.rs:8762
+msgid "React with any emoji"
+msgstr "Reacciona amb qualsevol emoji"
+
+#: src/ui/conversation.rs:8958 src/ui/conversation.rs:9469
+#, rust-format
+msgid "{option}, unavailable: {reason}"
+msgstr "{option}, no disponible: {reason}"
+
+#: src/ui/conversation.rs:9248
+#, rust-format
+msgid "Card {number}: {button}"
+msgstr "Targeta {number}: {button}"
+
+#: src/ui/conversation.rs:9291 src/ui/conversation.rs:12018
+msgid "View invite"
+msgstr "Mostra la invitació"
+
+#: src/ui/conversation.rs:9300
+msgid "Go to replied message"
+msgstr "Vés al missatge respost"
+
+#: src/ui/conversation.rs:9311
+#, rust-format
+msgid "Info about {name}"
+msgstr "Informació de {name}"
+
+#: src/ui/conversation.rs:9434
+msgid "Only messages you sent"
+msgstr "Només els missatges que heu enviat"
+
+#: src/ui/conversation.rs:9436
+msgid "It has not been sent yet"
+msgstr "Encara no s'ha enviat"
+
+#: src/ui/conversation.rs:9437
+msgid "The time limit has passed"
+msgstr "El termini ha vençut"
+
+#: src/ui/conversation.rs:9846
+msgid "Interactive message"
+msgstr "Missatge interactiu"
+
+#: src/ui/conversation.rs:10037
+#, rust-format
+msgid "Updated {time}"
+msgstr "Actualitzat a les {time}"
+
+#: src/ui/conversation.rs:10055 src/ui/conversation.rs:10206
+msgid "Open WhatsApp on your phone to follow it."
+msgstr "Obriu el WhatsApp al telèfon per seguir-la."
+
+#: src/ui/conversation.rs:10113
+#, rust-format
+msgid "{} sticker"
+msgid_plural "{} stickers"
+msgstr[0] "{} adhesiu"
+msgstr[1] "{} adhesius"
+
+#: src/ui/conversation.rs:10231
+msgid "This message can only be seen on your phone."
+msgstr "Aquest missatge només es pot veure al telèfon."
+
+#: src/ui/conversation.rs:10237
+msgid "For your privacy, it opens only on your phone."
+msgstr "Per privadesa, només s'obre al telèfon."
+
+#: src/ui/conversation.rs:10257
+msgid "Waiting for this message"
+msgstr "S'està esperant aquest missatge"
+
+#: src/ui/conversation.rs:10262
+msgid "Open WhatsApp on your phone to see it."
+msgstr "Obriu el WhatsApp al telèfon per veure'l."
+
+#: src/ui/conversation.rs:10482
+msgid "Previous card"
+msgstr "Targeta anterior"
+
+#: src/ui/conversation.rs:10484
+msgid "Next card"
+msgstr "Targeta següent"
+
+#: src/ui/conversation.rs:10651
+msgid "Save all…"
+msgstr "Desa-ho tot…"
+
+#: src/ui/conversation.rs:10660
+msgid "Download all"
+msgstr "Baixa-ho tot"
+
+#: src/ui/conversation.rs:10687 src/ui/conversation.rs:12038
+#: src/ui/settings.rs:1054 src/notify.rs:624
+msgid "Open"
+msgstr "Obre"
+
+#: src/ui/conversation.rs:10689
+msgid "Downloading"
+msgstr "S'està baixant"
+
+#: src/ui/conversation.rs:10692
+#, rust-format
+msgid "Failed: {error}"
+msgstr "Ha fallat: {error}"
+
+#: src/ui/conversation.rs:10788 src/ui/conversation.rs:10969
+#, rust-format
+msgid "{error} · Click to retry."
+msgstr "{error} · Feu clic per tornar-ho a provar."
+
+#: src/ui/conversation.rs:10865
+msgid "Open card image"
+msgstr "Obre la imatge de la targeta"
+
+#: src/ui/conversation.rs:10867
+msgid "Retry card image download"
+msgstr "Torna a baixar la imatge de la targeta"
+
+#: src/ui/conversation.rs:10870
+msgid "Downloading card image"
+msgstr "S'està baixant la imatge de la targeta"
+
+#: src/ui/conversation.rs:10872
+msgid "Download card image"
+msgstr "Baixa la imatge de la targeta"
+
+#: src/ui/conversation.rs:10929 src/ui/conversation.rs:12640
+msgid "Could not display this picture. Click to open it."
+msgstr "No s'ha pogut mostrar aquesta imatge. Feu clic per obrir-la."
+
+#: src/ui/conversation.rs:10947 src/ui/conversation.rs:12691
+msgid "Download failed. Click to retry."
+msgstr "La baixada ha fallat. Feu clic per tornar-ho a provar."
+
+#: src/ui/conversation.rs:11094 src/ui/dialogs.rs:248
+msgid "Sending reply…"
+msgstr "S'està enviant la resposta…"
+
+#: src/ui/conversation.rs:11095 src/ui/dialogs.rs:250
+msgid "Connect to WhatsApp to reply"
+msgstr "Connecteu-vos al WhatsApp per respondre"
+
+#: src/ui/conversation.rs:11096
+msgid "This conversation is read-only"
+msgstr "Aquesta conversa és només de lectura"
+
+#: src/ui/conversation.rs:11097
+msgid "Reply options are for the recipient"
+msgstr "Les opcions de resposta són per al destinatari"
+
+#: src/ui/conversation.rs:11098
+msgid "Open this option in WhatsApp Web or on your phone"
+msgstr "Obriu aquesta opció al WhatsApp Web o al telèfon"
+
+#: src/ui/conversation.rs:11276
+#, rust-format
+msgid "Send reply: {label}"
+msgstr "Envia la resposta: {label}"
+
+#: src/ui/conversation.rs:11280 src/ui/login.rs:346
+msgid "Copy code"
+msgstr "Copia el codi"
+
+#: src/ui/conversation.rs:11295
+msgid "More content in WhatsApp Web or on your phone"
+msgstr "Més contingut al WhatsApp Web o al telèfon"
+
+#: src/ui/conversation.rs:11495 src/ui/conversation.rs:12076
+#: src/ui/dialogs.rs:2603 src/ui/info.rs:878
+msgid "Message"
+msgstr "Missatge"
+
+#: src/ui/conversation.rs:11661
+#, rust-format
+msgid "{} page"
+msgid_plural "{} pages"
+msgstr[0] "{} pàgina"
+msgstr[1] "{} pàgines"
+
+#: src/ui/conversation.rs:11780
+msgid "Invite expired"
+msgstr "La invitació ha caducat"
+
+#: src/ui/conversation.rs:11782
+msgid "Invite unavailable"
+msgstr "Invitació no disponible"
+
+#: src/ui/conversation.rs:11805
+msgid "WhatsApp group invite"
+msgstr "Invitació a un grup de WhatsApp"
+
+#: src/ui/conversation.rs:12000 src/ui/locations.rs:54
+msgid "Open in a map"
+msgstr "Obre en un mapa"
+
+#: src/ui/conversation.rs:12004
+msgid "View stickers"
+msgstr "Mostra els adhesius"
+
+#: src/ui/conversation.rs:12026
+msgid "Show votes"
+msgstr "Mostra els vots"
+
+#: src/ui/conversation.rs:12058 src/ui/updates.rs:673 src/ui/updates.rs:739
+#: src/ui/info.rs:1720 src/ui/info.rs:2315 src/ui/login.rs:175
+#: src/ui/blocking.rs:134
+msgid "Try again"
+msgstr "Torna-ho a provar"
+
+#: src/ui/conversation.rs:12088 src/ui/dialogs.rs:587
+msgid "Add contact"
+msgstr "Afegeix el contacte"
+
+#: src/ui/conversation.rs:12887
+msgid "Stop the sticker's sound"
+msgstr "Atura el so de l'adhesiu"
+
+#: src/ui/conversation.rs:12889
+msgid "Play the sticker's sound"
+msgstr "Reprodueix el so de l'adhesiu"
+
+#: src/ui/conversation.rs:13266 src/ui/conversation.rs:13782
+#: src/ui/voice_bar.rs:48
+msgid "Pause"
+msgstr "Posa en pausa"
+
+#: src/ui/conversation.rs:13268 src/ui/conversation.rs:13784
+#: src/ui/settings.rs:2294 src/ui/voice_bar.rs:50
+msgid "Play"
+msgstr "Reprodueix"
+
+#: src/ui/conversation.rs:13298
+msgid "Back to the message (Esc)"
+msgstr "Torna al missatge (Esc)"
+
+#: src/ui/conversation.rs:13300
+msgid "Fill the window"
+msgstr "Omple la finestra"
+
+#: src/ui/conversation.rs:13613 src/ui/conversation.rs:13921
+#, rust-format
+msgid "{error}. Click to retry."
+msgstr "{error}. Feu clic per tornar-ho a provar."
+
+#: src/ui/conversation.rs:13980 src/ui/message_info.rs:210
+msgid "Played"
+msgstr "Reproduït"
+
+#: src/ui/conversation.rs:14037
+msgid "Preparing playback speed"
+msgstr "S'està preparant la velocitat de reproducció"
+
+#: src/ui/conversation.rs:14041
+msgid "Playback speed. Right-click for every speed."
+msgstr ""
+"Velocitat de reproducció. Feu clic dret per veure totes les velocitats."
+
+#: src/ui/conversation.rs:14125
+msgid "Discard"
+msgstr "Descarta"
+
+#: src/ui/conversation.rs:14134
+msgid "Pause playback"
+msgstr "Posa en pausa la reproducció"
+
+#: src/ui/conversation.rs:14136
+msgid "Play recording"
+msgstr "Reprodueix la gravació"
+
+#: src/ui/conversation.rs:14256
+msgid "Resume recording"
+msgstr "Reprèn la gravació"
+
+#: src/ui/conversation.rs:14291
+msgid "Pause recording"
+msgstr "Posa en pausa la gravació"
+
+#: src/ui/conversation.rs:14347
+msgid "Cancel selection"
+msgstr "Cancel·la la selecció"
+
+#: src/ui/conversation.rs:14356 src/ui/new_group.rs:102
+#, rust-format
+msgid "{count} selected"
+msgid_plural "{count} selected"
+msgstr[0] "{count} seleccionat"
+msgstr[1] "{count} seleccionats"
+
+#: src/ui/conversation.rs:14378
+msgid "Forward…"
+msgstr "Reenvia…"
+
+#: src/ui/conversation.rs:14394
+msgid "Delete…"
+msgstr "Suprimeix…"
+
+#: src/ui/conversation.rs:17934
+msgid "View once"
+msgstr "Visualització única"
+
+#: src/ui/conversation.rs:17963
+msgid "The recipient can open this photo only once, on their phone."
+msgstr "El destinatari pot obrir aquesta foto un sol cop, al telèfon."
+
+#: src/ui/conversation.rs:17967
+msgid "The recipient can open this video only once, on their phone."
+msgstr "El destinatari pot obrir aquest vídeo un sol cop, al telèfon."
+
+#: src/ui/conversation.rs:17972
+msgid "View once is available for one photo or video at a time."
+msgstr ""
+"La visualització única està disponible per a una sola foto o vídeo alhora."
+
+#: src/ui/dialogs.rs:202
+msgid "Choose an option"
+msgstr "Trieu una opció"
+
+#: src/ui/dialogs.rs:221 src/ui/dialogs.rs:1285 src/ui/dialogs.rs:1640
+#: src/ui/dialogs.rs:1692 src/ui/locations.rs:28 src/ui/updates.rs:400
+#: src/ui/message_info.rs:30 src/ui/labels.rs:225 src/ui/info.rs:357
+#: src/ui/mod.rs:1092 src/ui/new_group.rs:60 src/ui/polls.rs:28
+#: src/ui/polls.rs:397 src/ui/blocking.rs:198
+msgid "Close"
+msgstr "Tanca"
+
+#: src/ui/dialogs.rs:232
+msgid "This list is no longer available."
+msgstr "Aquesta llista ja no està disponible."
+
+#: src/ui/dialogs.rs:246
+msgid "This list can no longer receive replies."
+msgstr "Aquesta llista ja no pot rebre respostes."
+
+#: src/ui/dialogs.rs:373
+msgid "Set up locked chats"
+msgstr "Configureu els xats blocats"
+
+#: src/ui/dialogs.rs:381
+msgid ""
+"Choose a local code to open the Locked tab. It is separate from your phone's"
+" code. This hides chats in ZapFast, it does not add another encryption "
+"layer."
+msgstr ""
+"Trieu un codi local per obrir la pestanya Blocats. És independent del codi "
+"del telèfon. Això amaga els xats al ZapFast, però no hi afegeix cap altra "
+"capa de xifratge."
+
+#: src/ui/dialogs.rs:386
+msgid ""
+"Enter your local ZapFast code. Leaving the Locked tab or closing the window "
+"locks it again."
+msgstr ""
+"Introduïu el codi local del ZapFast. En sortir de la pestanya Blocats o "
+"tancar la finestra es torna a blocar."
+
+#: src/ui/dialogs.rs:397
+msgid "Local code"
+msgstr "Codi local"
+
+#: src/ui/dialogs.rs:411
+msgid "Confirm code"
+msgstr "Confirmeu el codi"
+
+#: src/ui/dialogs.rs:424
+msgid "That code did not match. Try again."
+msgstr "El codi no coincideix. Torneu-ho a provar."
+
+#: src/ui/dialogs.rs:433
+msgid "Set code and open"
+msgstr "Defineix el codi i obre"
+
+#: src/ui/dialogs.rs:435
+msgid "Open locked chats"
+msgstr "Obre els xats blocats"
+
+#: src/ui/dialogs.rs:446 src/ui/dialogs.rs:498 src/ui/dialogs.rs:775
+#: src/ui/dialogs.rs:1621 src/ui/dialogs.rs:1838 src/ui/dialogs.rs:2056
+#: src/ui/dialogs.rs:2260 src/ui/dialogs.rs:2326 src/ui/dialogs.rs:2419
+#: src/ui/dialogs.rs:2614 src/ui/locations.rs:84 src/ui/settings.rs:1246
+#: src/ui/settings.rs:2016 src/ui/lock.rs:178 src/ui/accounts.rs:381
+#: src/ui/info.rs:2789 src/ui/polls.rs:156 src/ui/chat_export.rs:70
+msgid "Cancel"
+msgstr "Cancel·la"
+
+#: src/ui/dialogs.rs:469
+msgid "Lock this chat?"
+msgstr "Voleu blocar aquest xat?"
+
+#: src/ui/dialogs.rs:475
+msgid ""
+"This moves the chat to the Locked tab, hiding it from the normal chat list, "
+"search, unread badges, and notifications. The lock status also syncs to your"
+" phone. Open Locked with a separate local ZapFast code to read it."
+msgstr ""
+"El xat es mou a la pestanya Blocats i s'amaga de la llista normal de xats, "
+"la cerca, els comptadors de no llegits i les notificacions. L'estat de "
+"blocatge també se sincronitza amb el telèfon. Per llegir-lo, obriu Blocats "
+"amb un codi local del ZapFast."
+
+#: src/ui/dialogs.rs:517 src/ui/dialogs.rs:645 src/ui/new_group.rs:165
+msgid "Search contacts"
+msgstr "Cerca contactes"
+
+#: src/ui/dialogs.rs:583 src/ui/new_group.rs:374
+msgid "New group"
+msgstr "Grup nou"
+
+#: src/ui/dialogs.rs:600 src/ui/dialogs.rs:674 src/ui/calls.rs:639
+#: src/ui/info.rs:1443 src/ui/new_group.rs:205
+msgid "No matching contacts"
+msgstr "No hi ha cap contacte coincident"
+
+#: src/ui/dialogs.rs:753
+#, rust-format
+msgid "Send {contact}'s contact to {chat}?"
+msgstr "Voleu enviar el contacte de {contact} a {chat}?"
+
+#: src/ui/dialogs.rs:934
+msgid "Forward message"
+msgstr "Reenvia el missatge"
+
+#: src/ui/dialogs.rs:938
+#, rust-format
+msgid "Forward {count} message"
+msgid_plural "Forward {count} messages"
+msgstr[0] "Reenvia {count} missatge"
+msgstr[1] "Reenvia {count} missatges"
+
+#: src/ui/dialogs.rs:967
+msgid "Forward to these chats?"
+msgstr "Voleu reenviar-ho a aquests xats?"
+
+#: src/ui/dialogs.rs:1002 src/ui/keys.rs:1479
+msgid "Search chats"
+msgstr "Cerca xats"
+
+#: src/ui/dialogs.rs:1125
+msgid "No writable chats found"
+msgstr "No s'ha trobat cap xat on pugueu escriure"
+
+#: src/ui/dialogs.rs:1149 src/ui/info.rs:345 src/ui/info.rs:351
+#: src/ui/info.rs:1390 src/ui/info.rs:1734 src/ui/info.rs:2408
+#: src/ui/new_group.rs:38 src/ui/new_group.rs:358
+msgid "Back"
+msgstr "Enrere"
+
+#: src/ui/dialogs.rs:1173
+msgid "Review recipients"
+msgstr "Revisa els destinataris"
+
+#: src/ui/dialogs.rs:1196
+#, rust-format
+msgid "{count} recipient selected"
+msgid_plural "{count} recipients selected"
+msgstr[0] "{count} destinatari seleccionat"
+msgstr[1] "{count} destinataris seleccionats"
+
+#: src/ui/dialogs.rs:1220
+msgid "Messages forwarded many times can be sent to one chat at a time"
+msgstr ""
+"Els missatges reenviats moltes vegades només es poden enviar a un xat alhora"
+
+#: src/ui/dialogs.rs:1228
+#, rust-format
+msgid "You can forward to up to {count} chat"
+msgid_plural "You can forward to up to {count} chats"
+msgstr[0] "Podeu reenviar a {count} xat com a màxim"
+msgstr[1] "Podeu reenviar a {count} xats com a màxim"
+
+#: src/ui/dialogs.rs:1351 src/ui/settings.rs:1068 src/ui/settings.rs:2094
+msgid "Keyboard shortcuts"
+msgstr "Dreceres de teclat"
+
+#: src/ui/dialogs.rs:1410
+msgid "Show shortcut hints under the message box"
+msgstr "Mostra els consells de dreceres sota el quadre de missatge"
+
+#: src/ui/dialogs.rs:1423 src/ui/settings.rs:1064 src/ui/settings.rs:2105
+msgid "About"
+msgstr "Quant a"
+
+#: src/ui/dialogs.rs:1429
+#, rust-format
+msgid "Version {version}"
+msgstr "Versió {version}"
+
+#: src/ui/dialogs.rs:1439
+msgid ""
+"A native WhatsApp client built with Rust, egui, fastframe and whatsapp-rust."
+" Messages are end-to-end encrypted on this device."
+msgstr ""
+"Un client nadiu del WhatsApp fet amb Rust, egui, fastframe i whatsapp-rust. "
+"Els missatges estan xifrats d'extrem a extrem en aquest dispositiu."
+
+#: src/ui/dialogs.rs:1448
+msgid ""
+"This is an unofficial client. Using it may be against WhatsApp's terms of "
+"service and could get an account suspended."
+msgstr ""
+"Aquest és un client no oficial. Fer-lo servir pot anar contra les condicions"
+" del servei del WhatsApp i podria comportar la suspensió del compte."
+
+#: src/ui/dialogs.rs:1457 src/ui/settings.rs:1069 src/ui/settings.rs:2116
+msgid "Source code"
+msgstr "Codi font"
+
+#: src/ui/dialogs.rs:1489
+#, rust-format
+msgid "{count} selected message"
+msgid_plural "{count} selected messages"
+msgstr[0] "{count} missatge seleccionat"
+msgstr[1] "{count} missatges seleccionats"
+
+#: src/ui/dialogs.rs:1499 src/ui/dialogs.rs:1520
+msgid "this chat"
+msgstr "aquest xat"
+
+#: src/ui/dialogs.rs:1504
+#, rust-format
+msgid ""
+"This deletes your chat with {name}, including all messages, on this computer"
+" and on your phone. It cannot be undone."
+msgstr ""
+"Se suprimirà el xat amb {name}, inclosos tots els missatges, en aquest "
+"ordinador i al telèfon. No es pot desfer."
+
+#: src/ui/dialogs.rs:1510
+msgid "Delete chat?"
+msgstr "Voleu suprimir el xat?"
+
+#: src/ui/dialogs.rs:1512 src/ui/dialogs.rs:1932 src/ui/dialogs.rs:2085
+msgid "Delete"
+msgstr "Suprimeix"
+
+#: src/ui/dialogs.rs:1525
+#, rust-format
+msgid ""
+"This clears every message in your chat with {name}, including downloaded "
+"media, on this computer and on your phone. The chat itself stays. It cannot "
+"be undone."
+msgstr ""
+"S'esborraran tots els missatges del xat amb {name}, inclosos els fitxers "
+"multimèdia baixats, en aquest ordinador i al telèfon. El xat es conserva. No"
+" es pot desfer."
+
+#: src/ui/dialogs.rs:1528
+msgid "Starred messages are kept."
+msgstr "Els missatges destacats es conserven."
+
+#: src/ui/dialogs.rs:1532
+msgid "Clear chat?"
+msgstr "Voleu buidar el xat?"
+
+#: src/ui/dialogs.rs:1548 src/ui/dialogs.rs:1561
+#: src/backend/worker/group_invites.rs:46 src/a11y.rs:264
+msgid "Group invite"
+msgstr "Invitació a un grup"
+
+#: src/ui/dialogs.rs:1553
+msgid "Looking up the group…"
+msgstr "S'està cercant el grup…"
+
+#: src/ui/dialogs.rs:1571 src/ui/info.rs:600 src/ui/communities.rs:30
+#, rust-format
+msgid "{} member"
+msgid_plural "{} members"
+msgstr[0] "{} membre"
+msgstr[1] "{} membres"
+
+#: src/ui/dialogs.rs:1593
+msgid "An admin must approve your request before you join."
+msgstr ""
+"Un administrador ha d'aprovar la vostra sol·licitud abans que us hi pugueu "
+"unir."
+
+#: src/ui/dialogs.rs:1603
+msgid "Open chat"
+msgstr "Obre el xat"
+
+#: src/ui/dialogs.rs:1604
+msgid "Request to join"
+msgstr "Sol·licita unir-m'hi"
+
+#: src/ui/dialogs.rs:1605
+msgid "Join group"
+msgstr "Uneix-me al grup"
+
+#: src/ui/dialogs.rs:1608 src/ui/communities.rs:1122
+msgid "Joining…"
+msgstr "S'està unint…"
+
+#: src/ui/dialogs.rs:1661
+msgid "Downloading the pack…"
+msgstr "S'està baixant el paquet…"
+
+#: src/ui/dialogs.rs:1685
+msgid "Add to my stickers"
+msgstr "Afegeix als meus adhesius"
+
+#: src/ui/dialogs.rs:1709 src/backend/worker.rs:9881
+msgid "Make a sticker"
+msgstr "Fes un adhesiu"
+
+#: src/ui/dialogs.rs:1773
+msgid "Size"
+msgstr "Mida"
+
+#: src/ui/dialogs.rs:1788
+msgid "Keep the transparent background"
+msgstr "Conserva el fons transparent"
+
+#: src/ui/dialogs.rs:1799
+msgid "Emojis that describe it, like 😂 or ❤️"
+msgstr "Emojis que el descriguin, com 😂 o ❤️"
+
+#: src/ui/dialogs.rs:1852
+msgid "Start over?"
+msgstr "Voleu començar de nou?"
+
+#: src/ui/dialogs.rs:1856
+msgid ""
+"ZapFast keeps your unreadable archive as a separate file, creates a new one,"
+" and asks you to link again. Linking again brings back recent history from "
+"your phone. Afterwards, remove the old ZapFast entry under Linked devices on"
+" your phone."
+msgstr ""
+"El ZapFast conserva l'arxiu il·legible en un fitxer a part, en crea un de "
+"nou i us demana que torneu a enllaçar. En tornar a enllaçar es recupera "
+"l'historial recent del telèfon. Després, elimineu l'entrada antiga del "
+"ZapFast a Dispositius enllaçats del telèfon."
+
+#: src/ui/dialogs.rs:1860
+msgid ""
+"If you can restore the original keyring instead, choose Cancel and Try "
+"again: nothing is lost that way."
+msgstr ""
+"Si podeu restaurar el clauer original, trieu Cancel·la i Torna-ho a provar: "
+"així no es perd res."
+
+#: src/ui/dialogs.rs:1863
+msgid "Start over"
+msgstr "Comença de nou"
+
+#: src/ui/dialogs.rs:1871
+msgid ""
+"This removes the message from your phone and linked devices. Other people "
+"keep their copy. Connect to WhatsApp to delete it. This cannot be undone."
+msgstr ""
+"S'eliminarà el missatge del telèfon i dels dispositius enllaçats. Les altres"
+" persones en conserven la còpia. Connecteu-vos al WhatsApp per suprimir-lo. "
+"No es pot desfer."
+
+#: src/ui/dialogs.rs:1872
+msgid ""
+"Everyone in this chat will see \"This message was deleted\" instead. It "
+"cannot be undone."
+msgstr ""
+"Tothom en aquest xat hi veurà \"S'ha suprimit aquest missatge\". No es pot "
+"desfer."
+
+#: src/ui/dialogs.rs:1873
+msgid ""
+"This removes these messages from your phone and linked devices. Other people"
+" keep their copy. Connect to WhatsApp to delete them. This cannot be undone."
+msgstr ""
+"S'eliminaran aquests missatges del telèfon i dels dispositius enllaçats. Les"
+" altres persones en conserven la còpia. Connecteu-vos al WhatsApp per "
+"suprimir-los. No es pot desfer."
+
+#: src/ui/dialogs.rs:1874
+#, rust-format
+msgid ""
+"Everyone in this chat will see \"This message was deleted\" in place of the "
+"selected message. This cannot be undone."
+msgid_plural ""
+"Everyone in this chat will see \"This message was deleted\" in place of the "
+"selected messages. This cannot be undone."
+msgstr[0] ""
+"Tothom en aquest xat veurà \"S'ha suprimit aquest missatge\" en lloc del "
+"missatge seleccionat. No es pot desfer."
+msgstr[1] ""
+"Tothom en aquest xat veurà \"S'ha suprimit aquest missatge\" en lloc dels "
+"missatges seleccionats. No es pot desfer."
+
+#: src/ui/dialogs.rs:1902
+msgid "Delete for everyone?"
+msgstr "Voleu suprimir-ho per a tothom?"
+
+#: src/ui/dialogs.rs:1904
+msgid "Delete for me?"
+msgstr "Voleu suprimir-ho per a vós?"
+
+#: src/ui/dialogs.rs:1946
+#, rust-format
+msgid ""
+"This deletes \"{name}\" and its stickers from this computer. To use it "
+"again, import it again."
+msgstr ""
+"Se suprimirà \"{name}\" i els seus adhesius d'aquest ordinador. Per tornar-"
+"lo a fer servir, caldrà importar-lo de nou."
+
+#: src/ui/dialogs.rs:1952
+msgid "Remove sticker pack?"
+msgstr "Voleu eliminar el paquet d'adhesius?"
+
+#: src/ui/dialogs.rs:1954 src/ui/dialogs.rs:2027 src/ui/dialogs.rs:2248
+msgid "Remove"
+msgstr "Elimina"
+
+#: src/ui/dialogs.rs:1964 src/ui/lock.rs:159
+msgid "Unlink this computer?"
+msgstr "Voleu desenllaçar aquest ordinador?"
+
+#: src/ui/dialogs.rs:1967
+msgid ""
+"This removes the device from WhatsApp and deletes the chats stored here. You"
+" can link again with a new code."
+msgstr ""
+"S'eliminarà el dispositiu del WhatsApp i se suprimiran els xats desats aquí."
+" Podeu tornar-lo a enllaçar amb un codi nou."
+
+#: src/ui/dialogs.rs:1969 src/ui/lock.rs:175
+msgid "Unlink"
+msgstr "Desenllaça"
+
+#: src/ui/dialogs.rs:1979
+msgid "Clear call history?"
+msgstr "Voleu esborrar l'historial de trucades?"
+
+#: src/ui/dialogs.rs:1982
+msgid ""
+"This clears all calls for this account from the Calls list on this computer."
+" Call entries in chats and the history on your phone stay. New calls will "
+"appear here."
+msgstr ""
+"S'esborraran totes les trucades d'aquest compte de la llista Trucades "
+"d'aquest ordinador. Es conserven les entrades de trucada dels xats i "
+"l'historial del telèfon. Les trucades noves apareixeran aquí."
+
+#: src/ui/dialogs.rs:1984 src/ui/dialogs.rs:2012 src/ui/settings.rs:618
+#: src/ui/widgets.rs:1396
+msgid "Clear"
+msgstr "Esborra"
+
+#: src/ui/dialogs.rs:2000
+msgid "Clear the media cache?"
+msgstr "Voleu buidar la memòria cau multimèdia?"
+
+#: src/ui/dialogs.rs:2004
+#, rust-format
+msgid ""
+"This deletes the photos, videos, stickers and files {account} downloaded to "
+"this computer. Messages stay, and attachments download again when you open "
+"them, while WhatsApp still has them."
+msgstr ""
+"Se suprimiran les fotos, els vídeos, els adhesius i els fitxers que "
+"{account} ha baixat en aquest ordinador. Els missatges es conserven i els "
+"adjunts es tornen a baixar quan els obriu, mentre el WhatsApp encara els "
+"tingui."
+
+#: src/ui/dialogs.rs:2009
+msgid "Files in a download folder you chose are kept."
+msgstr "Els fitxers d'una carpeta de baixades que hàgiu triat es conserven."
+
+#: src/ui/dialogs.rs:2022
+msgid "Remove this account?"
+msgstr "Voleu eliminar aquest compte?"
+
+#: src/ui/dialogs.rs:2025
+msgid ""
+"This unlinks the number on this computer and deletes its local chats. Other "
+"accounts stay."
+msgstr ""
+"Es desenllaçarà el número en aquest ordinador i se'n suprimiran els xats "
+"locals. Els altres comptes es conserven."
+
+#: src/ui/dialogs.rs:2079
+msgid "Delete contact?"
+msgstr "Voleu suprimir el contacte?"
+
+#: src/ui/dialogs.rs:2082
+#, rust-format
+msgid ""
+"{name} is removed from your contacts here and on your phone. The chat stays."
+msgstr ""
+"S'eliminarà {name} dels vostres contactes aquí i al telèfon. El xat es "
+"conserva."
+
+#: src/ui/dialogs.rs:2104
+msgid "Reset the invite link?"
+msgstr "Voleu restablir l'enllaç d'invitació?"
+
+#: src/ui/dialogs.rs:2110
+msgid ""
+"The current link will stop working, and nobody can join with it any more. A "
+"new link replaces it."
+msgstr ""
+"L'enllaç actual deixarà de funcionar i ningú no s'hi podrà unir. Se "
+"substituirà per un enllaç nou."
+
+#: src/ui/dialogs.rs:2119 src/ui/info.rs:2340
+msgid "Reset link"
+msgstr "Restableix l'enllaç"
+
+#: src/ui/dialogs.rs:2130
+msgid ""
+"Calls don't use your proxy. WhatsApp's call servers will see this computer's"
+" address."
+msgstr ""
+"Les trucades no fan servir el servidor intermediari. Els servidors de "
+"trucades del WhatsApp veuran l'adreça d'aquest ordinador."
+
+#: src/ui/dialogs.rs:2149
+msgid "Call without the proxy?"
+msgstr "Voleu trucar sense el servidor intermediari?"
+
+#: src/ui/dialogs.rs:2161
+msgid "Call anyway"
+msgstr "Truca igualment"
+
+#: src/ui/dialogs.rs:2182
+msgid "Join the call?"
+msgstr "Voleu unir-vos a la trucada?"
+
+#: src/ui/dialogs.rs:2187
+msgid ""
+"This link joins a video call. Your microphone and camera turn on as you "
+"join."
+msgstr ""
+"Aquest enllaç us uneix a una videotrucada. El micròfon i la càmera s'activen"
+" en unir-vos-hi."
+
+#: src/ui/dialogs.rs:2192
+msgid "This link joins a voice call. Your microphone turns on as you join."
+msgstr ""
+"Aquest enllaç us uneix a una trucada de veu. El micròfon s'activa en unir-"
+"vos-hi."
+
+#: src/ui/dialogs.rs:2209 src/ui/communities.rs:1124
+#: src/ui/communities.rs:1313 src/ui/communities.rs:1486
+msgid "Join"
+msgstr "Uneix-m'hi"
+
+#: src/ui/dialogs.rs:2230
+msgid "Remove from the group?"
+msgstr "Voleu eliminar aquesta persona del grup?"
+
+#: src/ui/dialogs.rs:2237
+#, rust-format
+msgid ""
+"{name} will no longer receive messages from {group}. You can add them again "
+"later."
+msgstr ""
+"{name} ja no rebrà missatges de {group}. Podeu tornar a afegir aquesta "
+"persona més endavant."
+
+#: src/ui/dialogs.rs:2280
+msgid "Leave this channel?"
+msgstr "Voleu abandonar aquest canal?"
+
+#: src/ui/dialogs.rs:2282
+msgid "Leave this group?"
+msgstr "Voleu abandonar aquest grup?"
+
+#: src/ui/dialogs.rs:2289
+msgid ""
+"You will not receive new messages. The local history stays on this computer."
+msgstr ""
+"No rebreu missatges nous. L'historial local es conserva en aquest ordinador."
+
+#: src/ui/dialogs.rs:2309
+msgid "Leave channel and archive"
+msgstr "Abandona el canal i arxiva'l"
+
+#: src/ui/dialogs.rs:2311
+msgid "Leave group and archive"
+msgstr "Abandona el grup i arxiva'l"
+
+#: src/ui/dialogs.rs:2342
+msgid "Link with a phone number"
+msgstr "Enllaça amb un número de telèfon"
+
+#: src/ui/dialogs.rs:2348
+msgid ""
+"Enter the WhatsApp phone number with its country code. Do not include a plus"
+" sign or leading zero. You will get a code to enter on the phone."
+msgstr ""
+"Introduïu el número de telèfon del WhatsApp amb el prefix del país, sense el"
+" signe més ni zeros inicials. Rebreu un codi per introduir-lo al telèfon."
+
+#: src/ui/dialogs.rs:2399
+msgid "Enter the whole number, starting with the country code"
+msgstr "Introduïu el número sencer, començant pel prefix del país"
+
+#: src/ui/dialogs.rs:2406
+msgid "Get a code"
+msgstr "Obtén un codi"
+
+#: src/ui/dialogs.rs:2432
+msgid "New contact"
+msgstr "Contacte nou"
+
+#: src/ui/dialogs.rs:2437
+msgid ""
+"Enter a phone number with its country code. Add a name to save the contact, "
+"or leave it blank to message the number without saving it. WhatsApp uses the"
+" first name as the display name."
+msgstr ""
+"Introduïu un número de telèfon amb el prefix del país. Afegiu un nom per "
+"desar el contacte, o deixeu-lo en blanc per enviar un missatge al número "
+"sense desar-lo. El WhatsApp mostra el nom de pila."
+
+#: src/ui/dialogs.rs:2499 src/ui/info.rs:538
+msgid "First name"
+msgstr "Nom"
+
+#: src/ui/dialogs.rs:2500 src/ui/info.rs:539
+msgid "Surname"
+msgstr "Cognoms"
+
+#: src/ui/dialogs.rs:2561 src/ui/info.rs:563
+msgid "Also save to your phone's contacts"
+msgstr "Desa'l també als contactes del telèfon"
+
+#: src/ui/dialogs.rs:2576 src/ui/dialogs.rs:2585
+msgid "Checking the number…"
+msgstr "S'està comprovant el número…"
+
+#: src/ui/dialogs.rs:2589
+msgid ""
+"Enter a phone number with its country code, using only digits, spaces, "
+"hyphens and brackets"
+msgstr ""
+"Introduïu un número de telèfon amb el prefix del país, només amb xifres, "
+"espais, guions i parèntesis"
+
+#: src/ui/dialogs.rs:2595
+msgid "Save contact"
+msgstr "Desa el contacte"
+
+#: src/ui/locations.rs:37
+msgid "Paste a map link or coordinates"
+msgstr "Enganxeu un enllaç de mapa o unes coordenades"
+
+#: src/ui/locations.rs:67
+msgid ""
+"Short links only open online. Paste the full map link or the coordinates."
+msgstr ""
+"Els enllaços curts només s'obren en línia. Enganxeu l'enllaç complet del "
+"mapa o les coordenades."
+
+#: src/ui/locations.rs:76
+msgid "That is not a location."
+msgstr "Això no és una ubicació."
+
+#: src/ui/settings.rs:68
+msgid "Checking…"
+msgstr "S'està comprovant…"
+
+#: src/ui/settings.rs:292
+msgid "Back (Esc)"
+msgstr "Enrere (Esc)"
+
+#: src/ui/settings.rs:300 src/ui/keys.rs:1565
+msgid "Settings"
+msgstr "Configuració"
+
+#: src/ui/settings.rs:317
+#, rust-format
+msgid "No settings match “{query}”."
+msgstr "No hi ha cap opció que coincideixi amb «{query}»."
+
+#: src/ui/settings.rs:354
+msgid "Search settings"
+msgstr "Cerca a la configuració"
+
+#: src/ui/settings.rs:378
+msgid "Follow system uses your Omarchy colours."
+msgstr "Segons el sistema fa servir els colors de l'Omarchy."
+
+#: src/ui/settings.rs:386
+msgid "Each account keeps its own theme."
+msgstr "Cada compte conserva el seu tema."
+
+#: src/ui/settings.rs:407 src/ui/settings.rs:2642
+msgid "Loading local themes…"
+msgstr "S'estan carregant els temes locals…"
+
+#: src/ui/settings.rs:410
+msgid ""
+"The selected theme is unavailable. Keeping the last usable appearance. See "
+"the log for details."
+msgstr ""
+"El tema seleccionat no està disponible. Es manté l'última aparença vàlida. "
+"Consulteu el registre per a més detalls."
+
+#: src/ui/settings.rs:414
+msgid "The themes folder could not be read. See the log for details."
+msgstr ""
+"No s'ha pogut llegir la carpeta de temes. Consulteu el registre per a més "
+"detalls."
+
+#: src/ui/settings.rs:418
+msgid ""
+"The themes folder has more than 512 entries. Keep fewer files there to list "
+"the custom palettes."
+msgstr ""
+"La carpeta de temes té més de 512 elements. Teniu-hi menys fitxers perquè es"
+" puguin llistar les paletes personalitzades."
+
+#: src/ui/settings.rs:422
+msgid ""
+"Only 128 custom palettes can be listed. Keep fewer JSON files in the themes "
+"folder to see the rest."
+msgstr ""
+"Només es poden llistar 128 paletes personalitzades. Teniu menys fitxers JSON"
+" a la carpeta de temes per veure la resta."
+
+#: src/ui/settings.rs:426
+msgid ""
+"The Omarchy palette could not be loaded. Keeping the last usable appearance."
+" See the log for details."
+msgstr ""
+"No s'ha pogut carregar la paleta de l'Omarchy. Es manté l'última aparença "
+"vàlida. Consulteu el registre per a més detalls."
+
+#: src/ui/settings.rs:430
+msgid ""
+"Custom themes could not be loaded. Run zapfast reload-themes to try again."
+msgstr ""
+"No s'han pogut carregar els temes personalitzats. Executeu zapfast reload-"
+"themes per tornar-ho a provar."
+
+#: src/ui/settings.rs:440
+msgid "Appearance"
+msgstr "Aparença"
+
+#: src/ui/settings.rs:450 src/ui/settings.rs:1323
+msgid "Theme"
+msgstr "Tema"
+
+#: src/ui/settings.rs:452
+msgid "Font"
+msgstr "Tipus de lletra"
+
+#: src/ui/settings.rs:455
+msgid ""
+"System is your desktop's interface font. Inter looks the same on every "
+"computer."
+msgstr ""
+"Sistema és el tipus de lletra de la interfície de l'escriptori. Inter es veu"
+" igual a tots els ordinadors."
+
+#: src/ui/settings.rs:460
+msgid "Wallpaper"
+msgstr "Fons"
+
+#: src/ui/settings.rs:464 src/app.rs:4865 src/ui/image_preview.rs:334
+msgid "Image"
+msgstr "Imatge"
+
+#: src/ui/settings.rs:485
+msgid "Zoom"
+msgstr "Zoom"
+
+#: src/ui/settings.rs:488
+msgid "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it."
+msgstr "Ctrl+Més i Ctrl+Menys funcionen arreu, i Ctrl+0 el restableix."
+
+#: src/ui/settings.rs:497
+msgid "Larger"
+msgstr "Més gran"
+
+#: src/ui/settings.rs:515
+msgid "Smaller"
+msgstr "Més petit"
+
+#: src/ui/settings.rs:523
+msgid "Language"
+msgstr "Llengua"
+
+#: src/ui/settings.rs:527 src/ui/settings.rs:2135
+msgid "Custom title bar"
+msgstr "Barra de títol personalitzada"
+
+#: src/ui/settings.rs:530
+msgid ""
+"Draw ZapFast's own title bar and window buttons instead of the desktop's."
+msgstr ""
+"Dibuixa la barra de títol i els botons de finestra propis del ZapFast en "
+"lloc dels de l'escriptori."
+
+#: src/ui/settings.rs:538
+msgid "Enter sends"
+msgstr "Retorn envia"
+
+#: src/ui/settings.rs:539
+msgid "When off, Ctrl+Enter sends."
+msgstr "Si està desactivat, s'envia amb Ctrl+Retorn."
+
+#: src/ui/settings.rs:543
+msgid "Download files automatically"
+msgstr "Baixa els fitxers automàticament"
+
+#: src/ui/settings.rs:546
+msgid "Files up to 64 MiB download as they come into view."
+msgstr "Els fitxers de fins a 64 MiB es baixen a mesura que es veuen."
+
+#: src/ui/settings.rs:551
+msgid "Fetch older history"
+msgstr "Obtén l'historial més antic"
+
+#: src/ui/settings.rs:554
+msgid ""
+"Asks your phone in the background for older messages in the open, pinned and"
+" ten most recent chats."
+msgstr ""
+"Demana al telèfon, en segon pla, missatges més antics del xat obert, dels "
+"fixats i dels deu més recents."
+
+#: src/ui/settings.rs:561
+msgid "Pause other media while recording or playing"
+msgstr "Posa en pausa altres continguts en gravar o reproduir"
+
+#: src/ui/settings.rs:562
+msgid "Music and videos in other apps resume afterwards."
+msgstr "La música i els vídeos d'altres aplicacions es reprenen després."
+
+#: src/ui/settings.rs:567 src/ui/settings.rs:576
+msgid "Keep chats archived"
+msgstr "Mantén els xats arxivats"
+
+#: src/ui/settings.rs:570
+msgid "When off, a new message brings an archived chat back to the list."
+msgstr "Si està desactivat, un missatge nou torna el xat arxivat a la llista."
+
+#: src/ui/settings.rs:591
+msgid "Locked chats code"
+msgstr "Codi dels xats blocats"
+
+#: src/ui/settings.rs:594
+msgid ""
+"Opens the Locked tab on this computer. It hides chats, it does not encrypt "
+"them."
+msgstr ""
+"Obre la pestanya Blocats en aquest ordinador. Amaga els xats, no els xifra."
+
+#: src/ui/settings.rs:601
+msgid "Secret code"
+msgstr "Codi secret"
+
+#: src/ui/settings.rs:628 src/ui/settings.rs:2579
+msgid "Notifications"
+msgstr "Notificacions"
+
+#: src/ui/settings.rs:630
+msgid "Desktop notifications"
+msgstr "Notificacions d'escriptori"
+
+#: src/ui/settings.rs:633
+msgid "For chats you are not looking at. Muted chats stay quiet."
+msgstr "Per als xats que no esteu mirant. Els xats silenciats no avisen."
+
+#: src/ui/settings.rs:640
+msgid "Show message content in notifications"
+msgstr "Mostra el contingut dels missatges a les notificacions"
+
+#: src/ui/settings.rs:641
+msgid "When off, they say only “New message”."
+msgstr "Si està desactivat, només hi diu «Missatge nou»."
+
+#: src/ui/settings.rs:646
+msgid "Limit repeat notifications"
+msgstr "Limita les notificacions repetides"
+
+#: src/ui/settings.rs:649
+msgid ""
+"After one notification, a chat stays quiet for 10 minutes. Opening the chat "
+"resets this. In groups, mentions and replies to you still notify."
+msgstr ""
+"Després d'una notificació, el xat no avisa durant 10 minuts. En obrir el xat"
+" es restableix. Als grups, les mencions i les respostes que rebeu continuen "
+"avisant."
+
+#: src/ui/settings.rs:676 src/ui/settings.rs:2586
+msgid "Play sounds for group messages"
+msgstr "Reprodueix sons per als missatges de grup"
+
+#: src/ui/settings.rs:679
+msgid "When off, only mentions and replies to you make a sound."
+msgstr ""
+"Si està desactivat, només sonen les mencions i les respostes que rebeu."
+
+#: src/ui/settings.rs:687
+msgid "Audio and video"
+msgstr "Àudio i vídeo"
+
+#: src/ui/settings.rs:689 src/ui/call.rs:735
+msgid "Microphone"
+msgstr "Micròfon"
+
+#: src/ui/settings.rs:690
+msgid "For voice messages and calls."
+msgstr "Per a missatges de veu i trucades."
+
+#: src/ui/settings.rs:694 src/ui/call.rs:751
+msgid "Speaker"
+msgstr "Altaveu"
+
+#: src/ui/settings.rs:697
+msgid ""
+"For voice messages, videos, sounds and calls. A sound already playing "
+"finishes where it started."
+msgstr ""
+"Per a missatges de veu, vídeos, sons i trucades. Un so que ja s'està "
+"reproduint acaba allà on ha començat."
+
+#: src/ui/settings.rs:702 src/ui/call.rs:741
+msgid "Camera"
+msgstr "Càmera"
+
+#: src/ui/settings.rs:703
+msgid "For video calls."
+msgstr "Per a videotrucades."
+
+#: src/ui/settings.rs:707
+msgid "Privacy"
+msgstr "Privadesa"
+
+#: src/ui/settings.rs:709
+msgid "Off for your account, so only groups get them."
+msgstr "Desactivat al vostre compte; només els grups les reben."
+
+#: src/ui/settings.rs:711
+msgid "Let people see when you read their messages."
+msgstr "Permet que la gent vegi quan llegiu els seus missatges."
+
+#: src/ui/settings.rs:714
+msgid "Send read receipts"
+msgstr "Envia confirmacions de lectura"
+
+#: src/ui/settings.rs:719
+msgid "Show when you are typing"
+msgstr "Mostra quan esteu escrivint"
+
+#: src/ui/settings.rs:729 src/ui/blocking.rs:107
+msgid "Blocked contacts"
+msgstr "Contactes bloquejats"
+
+#: src/ui/settings.rs:735
+msgid "Manage"
+msgstr "Gestiona"
+
+#: src/ui/settings.rs:754
+msgid ""
+"Could not load your account privacy. Trying again when ZapFast reconnects."
+msgstr ""
+"No s'ha pogut carregar la privadesa del compte. Es tornarà a provar quan el "
+"ZapFast es reconnecti."
+
+#: src/ui/settings.rs:759
+msgid "Connect to WhatsApp to change your account privacy."
+msgstr "Connecteu-vos al WhatsApp per canviar la privadesa del compte."
+
+#: src/ui/settings.rs:764
+msgid "Loading your account privacy…"
+msgstr "S'està carregant la privadesa del compte…"
+
+#: src/ui/settings.rs:789
+msgid "Change who is excluded on your phone."
+msgstr "Canvieu qui en queda exclòs al telèfon."
+
+#: src/ui/settings.rs:807 src/ui/settings.rs:1363
+msgid "System"
+msgstr "Sistema"
+
+#: src/ui/settings.rs:812
+msgid "Show in the menu bar"
+msgstr "Mostra a la barra de menús"
+
+#: src/ui/settings.rs:815
+msgid "Closing the window keeps ZapFast in the Dock. Quit with Ctrl+Q."
+msgstr ""
+"En tancar la finestra, el ZapFast es queda al Dock. Sortiu amb Ctrl+Q."
+
+#: src/ui/settings.rs:821
+msgid "Keep running when the window closes"
+msgstr "Continua executant en tancar la finestra"
+
+#: src/ui/settings.rs:822
+msgid "Quit from the tray or with Ctrl+Q."
+msgstr "Sortiu des de la safata o amb Ctrl+Q."
+
+#: src/ui/settings.rs:827
+msgid "Tray icon"
+msgstr "Icona de la safata"
+
+#: src/ui/settings.rs:828
+msgid "White or black can match your panel or taskbar."
+msgstr ""
+"El blanc o el negre poden combinar amb el tauler o la barra de tasques."
+
+#: src/ui/settings.rs:834 src/ui/settings.rs:842
+msgid "Start at login"
+msgstr "Inicia amb la sessió"
+
+#: src/ui/settings.rs:835
+msgid "Starts in the tray, without a window."
+msgstr "S'inicia a la safata, sense finestra."
+
+#: src/ui/settings.rs:858
+msgid "Check for updates"
+msgstr "Comprova si hi ha actualitzacions"
+
+#: src/ui/settings.rs:861
+msgid "Asks GitHub once a day, sending only the ZapFast version."
+msgstr ""
+"Ho consulta a GitHub un cop al dia i només envia la versió del ZapFast."
+
+#: src/ui/settings.rs:866
+msgid "Check for updates now"
+msgstr "Comprova ara si hi ha actualitzacions"
+
+#: src/ui/settings.rs:870
+msgid "Check now"
+msgstr "Comprova-ho ara"
+
+#: src/ui/settings.rs:882
+msgid "Download updates automatically"
+msgstr "Baixa les actualitzacions automàticament"
+
+#: src/ui/settings.rs:885
+msgid ""
+"You still choose when to restart. Package managers and Flatpak update "
+"ZapFast themselves."
+msgstr ""
+"Vós trieu quan reiniciar. Els gestors de paquets i el Flatpak actualitzen el"
+" ZapFast pel seu compte."
+
+#: src/ui/settings.rs:898
+msgid ""
+"This proxy address can't be used for downloads, so they are blocked. Check "
+"the user name and password."
+msgstr ""
+"Aquesta adreça de servidor intermediari no es pot fer servir per a les "
+"baixades i per això estan blocades. Comproveu el nom d'usuari i la "
+"contrasenya."
+
+#: src/ui/settings.rs:902
+#, rust-format
+msgid "Using {proxy} from the environment."
+msgstr "Es fa servir {proxy} de l'entorn."
+
+#: src/ui/settings.rs:910
+msgid "For WhatsApp, media, and updates. Empty uses ALL_PROXY or HTTPS_PROXY."
+msgstr ""
+"Per al WhatsApp, els fitxers multimèdia i les actualitzacions. Si és buit, "
+"es fa servir ALL_PROXY o HTTPS_PROXY."
+
+#: src/ui/settings.rs:913
+msgid "Proxy"
+msgstr "Servidor intermediari"
+
+#: src/ui/settings.rs:933
+msgid "GIPHY API key"
+msgstr "Clau d'API de GIPHY"
+
+#: src/ui/settings.rs:937
+msgid "For GIF search. Replaces the key this build includes."
+msgstr "Per a la cerca de GIF. Substitueix la clau que inclou aquesta versió."
+
+#: src/ui/settings.rs:942
+msgid "For GIF search. Get a free key at developers.giphy.com."
+msgstr ""
+"Per a la cerca de GIF. Obteniu una clau gratuïta a developers.giphy.com."
+
+#: src/ui/settings.rs:958 src/ui/settings.rs:2688 src/ui/settings.rs:2694
+msgid "Account"
+msgstr "Compte"
+
+#: src/ui/settings.rs:962 src/ui/settings.rs:1924
+msgid "Your name"
+msgstr "El vostre nom"
+
+#: src/ui/settings.rs:964 src/ui/settings.rs:1932
+msgctxt "profile"
+msgid "About"
+msgstr "Info"
+
+#: src/ui/settings.rs:967 src/ui/settings.rs:1901
+msgid "Change profile picture"
+msgstr "Canvia la foto de perfil"
+
+#: src/ui/settings.rs:968 src/ui/settings.rs:1850 src/ui/settings.rs:2690
+msgid "Unlink this computer"
+msgstr "Desenllaça aquest ordinador"
+
+#: src/ui/settings.rs:969 src/ui/settings.rs:1857 src/ui/accounts.rs:173
+msgid "Add account"
+msgstr "Afegeix un compte"
+
+#: src/ui/settings.rs:970 src/ui/settings.rs:1844 src/ui/accounts.rs:385
+msgid "Remove this account"
+msgstr "Elimina aquest compte"
+
+#: src/ui/settings.rs:976
+msgid "Files"
+msgstr "Fitxers"
+
+#: src/ui/settings.rs:979
+msgid "Open folder"
+msgstr "Obre la carpeta"
+
+#: src/ui/settings.rs:981
+msgid "Message archive"
+msgstr "Arxiu de missatges"
+
+#: src/ui/settings.rs:999
+msgid "Downloads"
+msgstr "Baixades"
+
+#: src/ui/settings.rs:1012
+msgid "Change…"
+msgstr "Canvia…"
+
+#: src/ui/settings.rs:1024
+msgid "Use default"
+msgstr "Fes servir el valor per defecte"
+
+#: src/ui/settings.rs:1035 src/ui/settings.rs:1674
+msgid "Storage used"
+msgstr "Emmagatzematge utilitzat"
+
+#: src/ui/settings.rs:1036
+msgid "Media cache"
+msgstr "Memòria cau multimèdia"
+
+#: src/ui/settings.rs:1037 src/ui/settings.rs:1728 src/backend/worker.rs:9451
+#: src/backend/worker.rs:9475 src/backend/worker.rs:9565
+#: src/backend/worker/new_group.rs:30 src/backend/worker/statuses.rs:560
+msgid "Images"
+msgstr "Imatges"
+
+#: src/ui/settings.rs:1038 src/ui/settings.rs:1734
+msgid "Videos and GIFs"
+msgstr "Vídeos i GIF"
+
+#: src/ui/settings.rs:1039 src/ui/settings.rs:1740 src/ui/picker.rs:166
+msgid "Stickers"
+msgstr "Adhesius"
+
+#: src/ui/settings.rs:1040 src/ui/settings.rs:1746
+msgid "Other"
+msgstr "Altres"
+
+#: src/ui/settings.rs:1041 src/ui/settings.rs:1680
+msgid "Clear…"
+msgstr "Buida…"
+
+#: src/ui/settings.rs:1047
+msgid "Log"
+msgstr "Registre"
+
+#: src/ui/settings.rs:1095 src/ui/settings.rs:1122
+msgid "App lock"
+msgstr "Blocatge de l'aplicació"
+
+#: src/ui/settings.rs:1098
+msgid ""
+"Asks for a password at start and after a while unused. It keeps people using"
+" this computer out of your chats and encrypts nothing more. A forgotten "
+"password means unlinking."
+msgstr ""
+"Demana una contrasenya en iniciar i després d'una estona sense ús. Impedeix "
+"que qui faci servir aquest ordinador vegi els vostres xats, però no xifra "
+"res més. Si oblideu la contrasenya, caldrà desenllaçar."
+
+#: src/ui/settings.rs:1105
+msgid "Turn off…"
+msgstr "Desactiva…"
+
+#: src/ui/settings.rs:1106
+msgid "Change password…"
+msgstr "Canvia la contrasenya…"
+
+#: src/ui/settings.rs:1109
+msgid "Set password…"
+msgstr "Defineix una contrasenya…"
+
+#: src/ui/settings.rs:1123 src/ui/settings.rs:1130
+msgid "Lock after"
+msgstr "Bloca després de"
+
+#: src/ui/settings.rs:1133
+msgid ""
+"Time without using ZapFast, also counted while it is in the tray. "
+"Ctrl+Shift+L locks it at once."
+msgstr ""
+"Temps sense fer servir el ZapFast, també mentre és a la safata. Ctrl+Maj+L "
+"el bloca a l'instant."
+
+#: src/ui/settings.rs:1176
+msgid "Set an app lock password"
+msgstr "Defineix una contrasenya de blocatge"
+
+#: src/ui/settings.rs:1177
+msgid "Change the app lock password"
+msgstr "Canvia la contrasenya de blocatge"
+
+#: src/ui/settings.rs:1178
+msgid "Turn off the app lock"
+msgstr "Desactiva el blocatge de l'aplicació"
+
+#: src/ui/settings.rs:1188
+msgid "Current password"
+msgstr "Contrasenya actual"
+
+#: src/ui/settings.rs:1195
+#, rust-format
+msgid "New password, at least {count} characters"
+msgstr "Contrasenya nova, de {count} caràcters com a mínim"
+
+#: src/ui/settings.rs:1200
+msgid "Type the new password again"
+msgstr "Torneu a escriure la contrasenya nova"
+
+#: src/ui/settings.rs:1226
+#, rust-format
+msgid "The password needs at least {count} characters."
+msgstr "La contrasenya ha de tenir almenys {count} caràcters."
+
+#: src/ui/settings.rs:1228
+msgid "The two new passwords are different."
+msgstr "Les dues contrasenyes noves són diferents."
+
+#: src/ui/settings.rs:1229 src/ui/lock.rs:113
+msgid "Wrong password. Try again."
+msgstr "Contrasenya incorrecta. Torneu-ho a provar."
+
+#: src/ui/settings.rs:1236
+msgid "Turn on"
+msgstr "Activa"
+
+#: src/ui/settings.rs:1237
+msgid "Change password"
+msgstr "Canvia la contrasenya"
+
+#: src/ui/settings.rs:1238
+msgid "Turn off"
+msgstr "Desactiva"
+
+#: src/ui/settings.rs:1332
+msgid "Open themes folder"
+msgstr "Obre la carpeta de temes"
+
+#: src/ui/settings.rs:1343
+msgid "How to make a theme"
+msgstr "Com es fa un tema"
+
+#: src/ui/settings.rs:1389 src/ui/settings.rs:1400
+msgid "Auto"
+msgstr "Automàtic"
+
+#: src/ui/settings.rs:1460
+msgid "Back to settings"
+msgstr "Torna a la configuració"
+
+#: src/ui/settings.rs:1468
+msgid "Set chat wallpaper"
+msgstr "Defineix el fons del xat"
+
+#: src/ui/settings.rs:1493
+msgid "Add doodles"
+msgstr "Afegeix dibuixos"
+
+#: src/ui/settings.rs:1498
+msgid "Show the default doodles over the selected colour."
+msgstr "Mostra els dibuixos per defecte sobre el color seleccionat."
+
+#: src/ui/settings.rs:1560
+msgid "Wallpaper preview"
+msgstr "Previsualització del fons"
+
+#: src/ui/settings.rs:1587
+msgid "Choose image…"
+msgstr "Tria una imatge…"
+
+#: src/ui/settings.rs:1588
+msgid "Remove image"
+msgstr "Elimina la imatge"
+
+#: src/ui/settings.rs:1616
+msgctxt "wallpaper colour"
+msgid "Theme"
+msgstr "Tema"
+
+#: src/ui/settings.rs:1709
+#, rust-format
+msgid ""
+"Photos, videos, stickers and files {account} downloaded to this computer. "
+"Clearing them keeps your messages; attachments download again when you open "
+"them."
+msgstr ""
+"Fotos, vídeos, adhesius i fitxers que {account} ha baixat en aquest "
+"ordinador. Si els esborreu, els missatges es conserven; els adjunts es "
+"tornen a baixar quan els obriu."
+
+#: src/ui/settings.rs:1940
+msgid "Linked device"
+msgstr "Dispositiu enllaçat"
+
+#: src/ui/settings.rs:1956
+msgid "Edit your name and About"
+msgstr "Editeu el nom i la info"
+
+#: src/ui/settings.rs:2006
+msgid "Save"
+msgstr "Desa"
+
+#: src/ui/settings.rs:2073
+msgid "A native WhatsApp client built with Rust, egui, and whatsapp-rust."
+msgstr "Un client nadiu del WhatsApp fet amb Rust, egui i whatsapp-rust."
+
+#: src/ui/settings.rs:2084
+#, rust-format
+msgid "Update to {version}"
+msgstr "Actualitza a la versió {version}"
+
+#: src/ui/settings.rs:2157
+msgctxt "tray icon"
+msgid "Colour"
+msgstr "Color"
+
+#: src/ui/settings.rs:2161
+msgctxt "tray icon"
+msgid "White"
+msgstr "Blanc"
+
+#: src/ui/settings.rs:2165
+msgctxt "tray icon"
+msgid "Black"
+msgstr "Negre"
+
+#: src/ui/settings.rs:2250
+msgid "Mention sound"
+msgstr "So de menció"
+
+#: src/ui/settings.rs:2251
+msgid "When a group mentions you or replies to you."
+msgstr "Quan us mencionen o us responen en un grup."
+
+#: src/ui/settings.rs:2254
+msgid "Message sound"
+msgstr "So de missatge"
+
+#: src/ui/settings.rs:2271
+msgid "Pidgin alert"
+msgstr "Avís del Pidgin"
+
+#: src/ui/settings.rs:2272 src/ui/settings.rs:2443 src/ui/call.rs:736
+#: src/ui/call.rs:752
+msgid "System default"
+msgstr "Per defecte del sistema"
+
+#. Translators: no notification sound.
+#: src/ui/settings.rs:2274
+msgctxt "sound"
+msgid "None"
+msgstr "Cap"
+
+#: src/ui/settings.rs:2433
+msgid "not connected"
+msgstr "no connectat"
+
+#: src/ui/settings.rs:2441 src/ui/call.rs:742
+msgid "First camera"
+msgstr "Primera càmera"
+
+#: src/ui/updates.rs:26 src/ui/image_editor.rs:746
+msgid "Green"
+msgstr "Verd"
+
+#: src/ui/updates.rs:27 src/ui/image_editor.rs:747
+msgid "Blue"
+msgstr "Blau"
+
+#: src/ui/updates.rs:28 src/ui/image_editor.rs:748
+msgid "Purple"
+msgstr "Lila"
+
+#: src/ui/updates.rs:29 src/ui/image_editor.rs:744
+msgid "Red"
+msgstr "Vermell"
+
+#: src/ui/updates.rs:30
+msgid "Olive"
+msgstr "Oliva"
+
+#: src/ui/updates.rs:31
+msgid "Gray"
+msgstr "Gris"
+
+#: src/ui/updates.rs:32
+msgid "Color"
+msgstr "Color"
+
+#: src/ui/updates.rs:91
+msgid "My status"
+msgstr "El meu estat"
+
+#: src/ui/updates.rs:173
+msgid "No updates"
+msgstr "No hi ha novetats"
+
+#: src/ui/updates.rs:176
+msgid ""
+"Status updates from your contacts, and the ones you post, appear here for 24"
+" hours."
+msgstr ""
+"Els estats dels vostres contactes, i els que publiqueu, apareixen aquí "
+"durant 24 hores."
+
+#: src/ui/updates.rs:181 src/ui/calls.rs:224 src/ui/message_info.rs:105
+msgid "Loading…"
+msgstr "S'està carregant…"
+
+#: src/ui/updates.rs:182
+msgid "Reading this account's status updates."
+msgstr "S'estan llegint els estats d'aquest compte."
+
+#: src/ui/updates.rs:210
+msgid "1 update"
+msgstr "1 novetat"
+
+#: src/ui/updates.rs:212
+#, rust-format
+msgid "{count} updates"
+msgstr "{count} novetats"
+
+#: src/ui/updates.rs:218
+#, rust-format
+msgid "{count} new"
+msgstr "{count} de noves"
+
+#: src/ui/updates.rs:352
+msgid "Click a person to see their status. Updates disappear after 24 hours."
+msgstr ""
+"Feu clic en una persona per veure'n l'estat. Les novetats desapareixen al "
+"cap de 24 hores."
+
+#: src/ui/updates.rs:555
+msgid "Previous"
+msgstr "Anterior"
+
+#: src/ui/updates.rs:565 src/ui/new_group.rs:114
+msgid "Next"
+msgstr "Següent"
+
+#: src/ui/updates.rs:671
+msgid "Downloading the picture…"
+msgstr "S'està baixant la imatge…"
+
+#: src/ui/updates.rs:672
+msgid "Could not download the picture"
+msgstr "No s'ha pogut baixar la imatge"
+
+#: src/ui/updates.rs:737
+msgid "Downloading the video…"
+msgstr "S'està baixant el vídeo…"
+
+#: src/ui/updates.rs:738
+msgid "Could not download the video"
+msgstr "No s'ha pogut baixar el vídeo"
+
+#: src/ui/updates.rs:923 src/ui/image_preview.rs:1473
+msgid "Play or pause the video"
+msgstr "Reprodueix el vídeo o posa'l en pausa"
+
+#: src/ui/updates.rs:1012
+msgid "Remove the picture"
+msgstr "Elimina la imatge"
+
+#: src/ui/updates.rs:1027 src/ui/updates.rs:1088
+msgid "Post"
+msgstr "Publica"
+
+#: src/ui/updates.rs:1038
+msgid "Caption"
+msgstr "Llegenda"
+
+#: src/ui/updates.rs:1053
+msgid "Type a status"
+msgstr "Escriviu un estat"
+
+#: src/ui/updates.rs:1103
+msgid "Add a picture"
+msgstr "Afegeix una imatge"
+
+#: src/ui/call.rs:168
+msgid "Return to the call"
+msgstr "Torna a la trucada"
+
+#: src/ui/call.rs:307
+msgid "Wants to switch to video: turn on your camera to answer"
+msgstr "Vol passar a vídeo: activeu la càmera per respondre"
+
+#: src/ui/call.rs:317
+msgid "Their camera is off"
+msgstr "Té la càmera apagada"
+
+#: src/ui/call.rs:398
+msgid "Hide the call screen"
+msgstr "Amaga la pantalla de trucada"
+
+#: src/ui/call.rs:414
+msgid "Exit full screen"
+msgstr "Surt de la pantalla completa"
+
+#: src/ui/call.rs:416
+msgid "Full screen"
+msgstr "Pantalla completa"
+
+#: src/ui/call.rs:472 src/ui/call.rs:478 src/ui/call.rs:483
+msgid "Connecting…"
+msgstr "S'està connectant…"
+
+#: src/ui/call.rs:474
+msgid "Calling…"
+msgstr "S'està trucant…"
+
+#: src/ui/call.rs:476
+msgid "Ringing…"
+msgstr "Està sonant…"
+
+#: src/ui/call.rs:487 src/ui/call.rs:495
+msgid "Call ended"
+msgstr "La trucada ha acabat"
+
+#: src/ui/call.rs:496
+msgid "Missed call"
+msgstr "Trucada perduda"
+
+#: src/ui/call.rs:497 src/ui/calls.rs:122
+msgid "Declined"
+msgstr "Rebutjada"
+
+#: src/ui/call.rs:498 src/ui/calls.rs:124
+msgid "Busy"
+msgstr "Ocupat"
+
+#: src/ui/call.rs:499 src/ui/call.rs:504 src/ui/calls.rs:125
+msgid "Could not connect"
+msgstr "No s'ha pogut connectar"
+
+#: src/ui/call.rs:500 src/ui/calls.rs:126
+msgid "No answer"
+msgstr "Sense resposta"
+
+#: src/ui/call.rs:502 src/ui/calls.rs:127 src/app.rs:6808
+msgid "Connection lost"
+msgstr "S'ha perdut la connexió"
+
+#: src/ui/call.rs:506 src/ui/calls.rs:121
+msgid "Answered on another device"
+msgstr "Contestada en un altre dispositiu"
+
+#: src/ui/call.rs:509 src/ui/calls.rs:123
+msgid "Declined on another device"
+msgstr "Rebutjada en un altre dispositiu"
+
+#: src/ui/call.rs:530
+#, rust-format
+msgid "Microphone “{name}” is not available; using the system default"
+msgstr "El micròfon «{name}» no està disponible; es fa servir el del sistema"
+
+#: src/ui/call.rs:534
+#, rust-format
+msgid "Speaker “{name}” is not available; using the system default"
+msgstr "L'altaveu «{name}» no està disponible; es fa servir el del sistema"
+
+#: src/ui/call.rs:536
+#, rust-format
+msgid "Camera “{name}” is not available"
+msgstr "La càmera «{name}» no està disponible"
+
+#: src/ui/call.rs:559
+msgid "No audio is arriving from this call"
+msgstr "No arriba àudio d'aquesta trucada"
+
+#: src/ui/call.rs:561
+msgid "This call's audio cannot be decoded"
+msgstr "No es pot descodificar l'àudio d'aquesta trucada"
+
+#: src/ui/call.rs:569
+msgid "The other side's audio is not getting through"
+msgstr "No arriba l'àudio de l'altra persona"
+
+#: src/ui/call.rs:641
+msgid "Start video"
+msgstr "Inicia el vídeo"
+
+#: src/ui/call.rs:648
+msgid "Turn the camera off"
+msgstr "Apaga la càmera"
+
+#: src/ui/call.rs:655
+msgid "Turn the camera on"
+msgstr "Activa la càmera"
+
+#: src/ui/call.rs:674
+msgid "Turn the speaker on"
+msgstr "Activa l'altaveu"
+
+#: src/ui/call.rs:681
+msgid "Turn the speaker off"
+msgstr "Desactiva l'altaveu"
+
+#: src/ui/call.rs:761
+msgid "Choose a microphone"
+msgstr "Trieu un micròfon"
+
+#: src/ui/call.rs:762
+msgid "Choose a speaker"
+msgstr "Trieu un altaveu"
+
+#: src/ui/call.rs:763
+msgid "Choose a camera"
+msgstr "Trieu una càmera"
+
+#: src/ui/call.rs:838
+msgid "Incoming voice call"
+msgstr "Trucada entrant"
+
+#: src/ui/call.rs:839
+msgid "Incoming video call"
+msgstr "Videotrucada entrant"
+
+#: src/ui/call.rs:841
+#, rust-format
+msgid "Group voice call from {name}"
+msgstr "Trucada de grup de {name}"
+
+#: src/ui/call.rs:844
+#, rust-format
+msgid "Group video call from {name}"
+msgstr "Videotrucada de grup de {name}"
+
+#: src/ui/call.rs:846
+msgid "Incoming group voice call"
+msgstr "Trucada de grup entrant"
+
+#: src/ui/call.rs:847
+msgid "Incoming group video call"
+msgstr "Videotrucada de grup entrant"
+
+#: src/ui/call.rs:940 src/ui/call.rs:1005
+msgid "Decline"
+msgstr "Rebutja"
+
+#: src/ui/call.rs:954
+msgid "Accept"
+msgstr "Accepta"
+
+#: src/ui/call.rs:991
+msgid "Answer without the proxy?"
+msgstr "Voleu contestar sense el servidor intermediari?"
+
+#: src/ui/call.rs:1009
+msgid "Answer anyway"
+msgstr "Contesta igualment"
+
+#: src/ui/calls.rs:103
+msgid "Missed group voice call"
+msgstr "Trucada de grup perduda"
+
+#: src/ui/calls.rs:104
+msgid "Missed group video call"
+msgstr "Videotrucada de grup perduda"
+
+#: src/ui/calls.rs:107
+msgid "Group voice call"
+msgstr "Trucada de grup"
+
+#: src/ui/calls.rs:108
+msgid "Group video call"
+msgstr "Videotrucada de grup"
+
+#: src/ui/calls.rs:186 src/app/calls.rs:113
+msgid "Call link"
+msgstr "Enllaç de trucada"
+
+#: src/ui/calls.rs:216
+msgid "No calls yet"
+msgstr "Encara no hi ha cap trucada"
+
+#: src/ui/calls.rs:219
+msgid ""
+"Calls from your phone's call log and the ones you make here appear here."
+msgstr ""
+"Aquí apareixen les trucades del registre del telèfon i les que feu des "
+"d'aquí."
+
+#: src/ui/calls.rs:225
+msgid "Reading this account's calls."
+msgstr "S'estan llegint les trucades d'aquest compte."
+
+#: src/ui/calls.rs:249
+msgid "No missed calls"
+msgstr "No hi ha cap trucada perduda"
+
+#: src/ui/calls.rs:250
+msgid "Choose All to see every call."
+msgstr "Trieu Tots per veure totes les trucades."
+
+#: src/ui/calls.rs:272
+msgid "No matching calls"
+msgstr "No hi ha cap trucada coincident"
+
+#: src/ui/calls.rs:569
+#, rust-format
+msgid "{} participant"
+msgid_plural "{} participants"
+msgstr[0] "{} participant"
+msgstr[1] "{} participants"
+
+#: src/ui/calls.rs:627
+msgid "Frequently contacted"
+msgstr "Contactats sovint"
+
+#: src/ui/calls.rs:645
+msgid "All contacts"
+msgstr "Tots els contactes"
+
+#: src/ui/calls.rs:709
+#, rust-format
+msgid "Video call {name}"
+msgstr "Videotrucada a {name}"
+
+#: src/ui/calls.rs:723
+#, rust-format
+msgid "Voice call {name}"
+msgstr "Trucada a {name}"
+
+#: src/ui/calls.rs:753
+msgid "Start call"
+msgstr "Inicia una trucada"
+
+#: src/ui/calls.rs:775
+msgid ""
+"Call one person by voice or video, or choose a call in the list to see it."
+msgstr ""
+"Truqueu a una persona per veu o vídeo, o trieu una trucada de la llista per "
+"veure-la."
+
+#: src/app/calls.rs:117 src/app.rs:14164 src/ui/blocking.rs:68
+msgid "Locked chat"
+msgstr "Xat blocat"
+
+#: src/app/calls.rs:428 src/app/calls.rs:806 src/blocking.rs:34
+msgid "Unblock this contact to call them."
+msgstr "Desbloquegeu aquest contacte per trucar-li."
+
+#: src/app/calls.rs:469 src/app/calls.rs:781 src/app/calls.rs:799
+msgid "Hang up the current call first"
+msgstr "Abans heu de penjar la trucada actual"
+
+#: src/app/calls.rs:600 src/app/calls.rs:669
+msgid "Incoming call"
+msgstr "Trucada entrant"
+
+#: src/app/calls.rs:712
+#, rust-format
+msgid ""
+"{caller} is calling {group}. ZapFast can't join group calls yet: answer on "
+"your phone."
+msgstr ""
+"{caller} està trucant a {group}. El ZapFast encara no pot unir-se a trucades"
+" de grup: contesteu al telèfon."
+
+#: src/app/calls.rs:723
+#, rust-format
+msgid ""
+"{caller} is calling you and others. ZapFast can't join group calls yet: "
+"answer on your phone."
+msgstr ""
+"{caller} us està trucant a vós i a altres persones. El ZapFast encara no pot"
+" unir-se a trucades de grup: contesteu al telèfon."
+
+#. Translators: {name} is replaced by the author's name, shown as a link.
+#: src/ui/widgets.rs:1432
+#, rust-format
+msgid "Built with love by {name}"
+msgstr "Fet amb amor per {name}"
+
+#: src/ui/widgets.rs:2176 src/ui/widgets.rs:3333
+#, rust-format
+msgid "{} unread chat"
+msgid_plural "{} unread chats"
+msgstr[0] "{} xat no llegit"
+msgstr[1] "{} xats no llegits"
+
+#: src/ui/message_info.rs:46
+msgid "This message is no longer available."
+msgstr "Aquest missatge ja no està disponible."
+
+#: src/ui/message_info.rs:212
+msgid "Read"
+msgstr "Llegit"
+
+#: src/ui/message_info.rs:226
+msgid "Delivered"
+msgstr "Lliurat"
+
+#: src/ui/message_info.rs:247
+msgid "Time not recorded"
+msgstr "Hora no registrada"
+
+#: src/ui/message_info.rs:269
+msgid ""
+"No receipts were recorded for this message. Details are available for "
+"messages sent from now on."
+msgstr ""
+"No s'ha registrat cap confirmació d'aquest missatge. Els detalls estan "
+"disponibles per als missatges enviats a partir d'ara."
+
+#: src/ui/message_info.rs:281
+msgid ""
+"Some receipts for this message were not recorded. Details are complete for "
+"messages sent from now on."
+msgstr ""
+"Algunes confirmacions d'aquest missatge no s'han registrat. Els detalls són "
+"complets per als missatges enviats a partir d'ara."
+
+#: src/ui/message_info.rs:291
+msgid "Played by"
+msgstr "Reproduït per"
+
+#: src/ui/message_info.rs:300
+msgid "Read by"
+msgstr "Llegit per"
+
+#: src/ui/message_info.rs:308
+msgid "Delivered to"
+msgstr "Lliurat a"
+
+#: src/ui/message_info.rs:318
+#, rust-format
+msgid "{} remaining"
+msgid_plural "{} remaining"
+msgstr[0] "{} pendent"
+msgstr[1] "{} pendents"
+
+#: src/ui/message_info.rs:345
+msgid "No one yet"
+msgstr "Encara ningú"
+
+#: src/app.rs:31 src/backend/worker.rs:383
+msgid "No longer available on WhatsApp's servers"
+msgstr "Ja no està disponible als servidors del WhatsApp"
+
+#: src/app.rs:1343
+msgid "Could not check the number. Please try again."
+msgstr "No s'ha pogut comprovar el número. Torneu-ho a provar."
+
+#: src/app.rs:1347
+msgid "This number is not on WhatsApp"
+msgstr "Aquest número no és al WhatsApp"
+
+#: src/app.rs:1350 src/backend/worker.rs:2755 src/backend/worker.rs:3063
+#: src/backend/worker.rs:3194 src/backend/worker.rs:4734
+#: src/backend/worker.rs:6086 src/backend/worker.rs:8728
+#: src/backend/worker.rs:12028 src/backend/worker.rs:12034
+#: src/backend/worker.rs:12510 src/backend/worker.rs:12899
+#: src/backend/worker.rs:13725 src/backend/worker.rs:14144
+#: src/backend/worker.rs:14782 src/backend/worker.rs:14833
+#: src/backend/worker.rs:15008 src/backend/worker.rs:22346
+#: src/backend/worker/interactive/replies.rs:242
+#: src/backend/worker/polls.rs:410 src/backend/worker/polls.rs:443
+#: src/backend/worker/polls.rs:472 src/backend/worker/statuses.rs:364
+#: src/backend/worker/stickers.rs:1485
+msgid "Not connected to WhatsApp"
+msgstr "Sense connexió al WhatsApp"
+
+#: src/app.rs:1353 src/app.rs:11791
+msgid "Enter a valid international phone number"
+msgstr "Introduïu un número de telèfon internacional vàlid"
+
+#: src/app.rs:1701 src/app.rs:3039 src/app.rs:25095
+msgid "Show or hide ZapFast"
+msgstr "Mostra o amaga el ZapFast"
+
+#: src/app.rs:1702 src/app.rs:3041 src/app.rs:25099
+msgid "Lock ZapFast"
+msgstr "Bloca el ZapFast"
+
+#: src/app.rs:1704 src/app.rs:3042 src/app.rs:25105 src/ui/keys.rs:1580
+msgid "Quit"
+msgstr "Surt"
+
+#: src/app.rs:2676 src/app.rs:2687
+#, rust-format
+msgid "Could not add an account: {error}"
+msgstr "No s'ha pogut afegir un compte: {error}"
+
+#: src/app.rs:2789
+msgid "Could not delete the removed account's files"
+msgstr "No s'han pogut suprimir els fitxers del compte eliminat"
+
+#: src/app.rs:3988
+#, rust-format
+msgid "A label named “{name}” already exists."
+msgstr "Ja hi ha una etiqueta anomenada «{name}»."
+
+#: src/app.rs:4073 src/app.rs:4152 src/app.rs:4175
+msgid "AI assistant"
+msgstr "Assistent d'IA"
+
+#: src/app.rs:4075 src/app.rs:4154 src/app.rs:4295 src/app.rs:4370
+msgid "Unknown"
+msgstr "Desconegut"
+
+#: src/app.rs:4105
+#, rust-format
+msgid "{name} (You)"
+msgstr "{name} (vós)"
+
+#: src/app.rs:5020
+msgid "Media cache cleared"
+msgstr "S'ha buidat la memòria cau multimèdia"
+
+#: src/app.rs:5123 src/backend/worker.rs:4071
+msgid "Couldn't clear call history."
+msgstr "No s'ha pogut esborrar l'historial de trucades."
+
+#: src/app.rs:5202
+#, rust-format
+msgid "Could not refresh communities: {error}"
+msgstr "No s'han pogut actualitzar les comunitats: {error}"
+
+#: src/app.rs:5218
+msgid "Joined community group."
+msgstr "Us heu unit al grup de la comunitat."
+
+#: src/app.rs:5272
+msgctxt "message status"
+msgid "Starred"
+msgstr "Destacat"
+
+#: src/app.rs:5275
+msgid "Star removed"
+msgstr "S'ha deixat de destacar"
+
+#: src/app.rs:5312
+msgid "Pinned for 24 hours"
+msgstr "Fixat durant 24 hores"
+
+#: src/app.rs:5315
+msgid "Pinned for 7 days"
+msgstr "Fixat durant 7 dies"
+
+#: src/app.rs:5318
+msgid "Pinned for 30 days"
+msgstr "Fixat durant 30 dies"
+
+#: src/app.rs:5320
+msgid "Pin removed"
+msgstr "S'ha deixat de fixar"
+
+#: src/app.rs:5702
+#, rust-format
+msgid ""
+"Saved {path}. Messages: {messages}; attachments: {files}; unavailable: "
+"{missing}."
+msgstr ""
+"S'ha desat {path}. Missatges: {messages}; adjunts: {files}; no disponibles: "
+"{missing}."
+
+#: src/app.rs:6131
+msgid "History loaded"
+msgstr "S'ha carregat l'historial"
+
+#: src/app.rs:6136
+msgid "Loading chat history"
+msgstr "S'està carregant l'historial de xats"
+
+#: src/app.rs:6233 src/app.rs:6271
+msgid "Could not use this sound"
+msgstr "No s'ha pogut fer servir aquest so"
+
+#: src/app.rs:6252
+msgid "Could not use this image"
+msgstr "No s'ha pogut fer servir aquesta imatge"
+
+#: src/app.rs:6311
+msgid "Request sent. An admin must approve it before you join."
+msgstr ""
+"S'ha enviat la sol·licitud. Un administrador l'ha d'aprovar abans que us hi "
+"pugueu unir."
+
+#: src/app.rs:6332
+msgid "Could not use this picture."
+msgstr "No s'ha pogut fer servir aquesta imatge."
+
+#: src/app.rs:6554
+#, rust-format
+msgid "ZapFast {} is available"
+msgstr "El ZapFast {} està disponible"
+
+#: src/app.rs:6634 src/app.rs:13119 src/backend/worker.rs:9787
+msgid "This file is no longer on this computer. Download it again."
+msgstr "Aquest fitxer ja no és en aquest ordinador. Torneu-lo a baixar."
+
+#: src/app.rs:6638 src/app.rs:11640
+msgid "This chat already has three pinned messages"
+msgstr "Aquest xat ja té tres missatges fixats"
+
+#: src/app.rs:6643
+msgid ""
+"WhatsApp hasn't turned on group calls from a computer for your account yet. "
+"Ask someone in the group to call it, and answer here."
+msgstr ""
+"El WhatsApp encara no ha activat les trucades de grup des de l'ordinador per"
+" al vostre compte. Demaneu a algú del grup que hi truqui i contesteu aquí."
+
+#: src/app.rs:6648 src/app.rs:10473
+msgid "ZapFast can't join group calls yet: open the link on your phone."
+msgstr ""
+"El ZapFast encara no pot unir-se a trucades de grup: obriu l'enllaç al "
+"telèfon."
+
+#: src/app.rs:6654
+msgid "Connect to WhatsApp to change disappearing messages."
+msgstr "Connecteu-vos al WhatsApp per canviar els missatges temporals."
+
+#: src/app.rs:6660
+msgid "Could not change disappearing messages."
+msgstr "No s'han pogut canviar els missatges temporals."
+
+#: src/app.rs:6665
+msgid "Only admins can change disappearing messages."
+msgstr "Només els administradors poden canviar els missatges temporals."
+
+#: src/app.rs:6670 src/backend/worker.rs:11869
+msgid "Connect to WhatsApp to send this contact"
+msgstr "Connecteu-vos al WhatsApp per enviar aquest contacte"
+
+#: src/app.rs:6674 src/backend/worker.rs:11863
+msgid "This contact has no phone number"
+msgstr "Aquest contacte no té número de telèfon"
+
+#: src/app.rs:6711
+msgid "Connect to WhatsApp to archive this chat"
+msgstr "Connecteu-vos al WhatsApp per arxivar aquest xat"
+
+#: src/app.rs:6715
+msgid "Connect to WhatsApp to unarchive this chat"
+msgstr "Connecteu-vos al WhatsApp per desarxivar aquest xat"
+
+#: src/app.rs:6718
+msgid "Could not read this chat. Try again"
+msgstr "No s'ha pogut llegir aquest xat. Torneu-ho a provar"
+
+#: src/app.rs:6722
+msgid "Could not confirm archiving on WhatsApp. Try again"
+msgstr "No s'ha pogut confirmar l'arxivament al WhatsApp. Torneu-ho a provar"
+
+#: src/app.rs:6726
+msgid "Could not confirm unarchiving on WhatsApp. Try again"
+msgstr ""
+"No s'ha pogut confirmar el desarxivament al WhatsApp. Torneu-ho a provar"
+
+#: src/app.rs:6730
+msgid "WhatsApp updated this chat, but ZapFast could not save the change"
+msgstr ""
+"El WhatsApp ha actualitzat aquest xat, però el ZapFast no ha pogut desar el "
+"canvi"
+
+#: src/app.rs:6818
+msgid "Connecting"
+msgstr "S'està connectant"
+
+#: src/app.rs:6838
+msgid "Back online"
+msgstr "Torna a haver-hi connexió"
+
+#: src/app.rs:6961
+msgid "This device was unlinked from your phone"
+msgstr "Aquest dispositiu s'ha desenllaçat del telèfon"
+
+#: src/app.rs:7753 src/app.rs:9663 src/blocking.rs:31
+msgid "Unblock this contact to send messages."
+msgstr "Desbloquegeu aquest contacte per enviar-li missatges."
+
+#: src/app.rs:7757
+msgid "Not sent: ZapFast is not connected to WhatsApp."
+msgstr "No enviat: el ZapFast no està connectat al WhatsApp."
+
+#: src/app.rs:7761
+msgid ""
+"Not sent: the message you’re replying to isn’t available on this computer. "
+"Cancel the reply to send without a quote."
+msgstr ""
+"No enviat: el missatge que responeu no està disponible en aquest ordinador. "
+"Cancel·leu la resposta per enviar-lo sense citació."
+
+#: src/app.rs:7765 src/app.rs:8963
+msgid ""
+"Not sent: view-once mode is available for one photo or video at a time."
+msgstr ""
+"No enviat: el mode de visualització única està disponible per a una sola "
+"foto o vídeo alhora."
+
+#: src/app.rs:8915 src/app.rs:9094
+msgid "Open a chat first"
+msgstr "Primer obriu un xat"
+
+#: src/app.rs:8974
+msgid ""
+"Not sent: the edited picture is still being saved. Try again in a moment."
+msgstr ""
+"No enviat: encara s'està desant la imatge editada. Torneu-ho a provar d'aquí"
+" a un moment."
+
+#: src/app.rs:8983
+msgid ""
+"Not sent: the changes to a picture could not be saved. Edit it again to save"
+" or discard them."
+msgstr ""
+"No enviat: no s'han pogut desar els canvis d'una imatge. Torneu-la a editar "
+"per desar-los o descartar-los."
+
+#: src/app.rs:9104
+#, rust-format
+msgid "Sending {} file…"
+msgid_plural "Sending {} files…"
+msgstr[0] "S'està enviant {} fitxer…"
+msgstr[1] "S'estan enviant {} fitxers…"
+
+#: src/app.rs:10100
+msgid "History is already being requested for this chat"
+msgstr "Ja s'està sol·licitant l'historial d'aquest xat"
+
+#: src/app.rs:10112
+msgid "Requesting earlier messages from your phone"
+msgstr "S'estan sol·licitant missatges anteriors al telèfon"
+
+#: src/app.rs:10165 src/backend/worker.rs:137 src/backend/worker.rs:22281
+msgid "This attachment is larger than the 64 MiB automatic download limit"
+msgstr "Aquest adjunt supera el límit de 64 MiB de la baixada automàtica"
+
+#: src/app.rs:10216
+msgid "ZapFast could not display this file"
+msgstr "El ZapFast no ha pogut mostrar aquest fitxer"
+
+#: src/app.rs:10457
+msgid "The folder is unavailable"
+msgstr "La carpeta no està disponible"
+
+#: src/app.rs:10483
+msgid "This link type cannot be opened from ZapFast"
+msgstr "Aquest tipus d'enllaç no es pot obrir des del ZapFast"
+
+#: src/app.rs:10514 src/app.rs:15354
+msgid "Copied"
+msgstr "Copiat"
+
+#: src/app.rs:10670
+msgid "A selected chat is no longer writable"
+msgstr "Ja no es pot escriure en un dels xats seleccionats"
+
+#: src/app.rs:11328 src/backend/worker.rs:9947
+msgid "Added to favorites"
+msgstr "S'ha afegit als preferits"
+
+#: src/app.rs:11405
+msgid "Sending the sticker pack…"
+msgstr "S'està enviant el paquet d'adhesius…"
+
+#: src/app.rs:11470
+msgid "Sending GIF…"
+msgstr "S'està enviant el GIF…"
+
+#: src/app.rs:12018 src/ui/labels.rs:248
+#, rust-format
+msgid "You have {limit} labels, the most ZapFast keeps."
+msgstr "Teniu {limit} etiquetes, el màxim que desa el ZapFast."
+
+#: src/app.rs:12211
+msgid "No chat open"
+msgstr "No hi ha cap xat obert"
+
+#: src/app.rs:12239
+msgid "Loading the replied message"
+msgstr "S'està carregant el missatge respost"
+
+#: src/app.rs:12576
+msgid "Invite link copied"
+msgstr "S'ha copiat l'enllaç d'invitació"
+
+#: src/app.rs:12675
+msgid ""
+"This proxy address can't be used for downloads. Check the user name and "
+"password."
+msgstr ""
+"Aquesta adreça de servidor intermediari no es pot fer servir per a les "
+"baixades. Comproveu el nom d'usuari i la contrasenya."
+
+#: src/app.rs:12727
+msgid "Enter the phone number with its country code, using digits only"
+msgstr ""
+"Introduïu el número de telèfon amb el prefix del país, només amb xifres"
+
+#. Translators: an announcement from an account that is not on screen:
+#. the account's name, then what it announced.
+#: src/app.rs:12898
+#, rust-format
+msgid "{}: {}"
+msgstr "{}: {}"
+
+#: src/app.rs:13017
+msgid "The old link no longer works. Here is a new one."
+msgstr "L'enllaç antic ja no funciona. Aquí en teniu un de nou."
+
+#: src/app.rs:13059
+#, rust-format
+msgid "{count} person added to the group"
+msgid_plural "{count} people added to the group"
+msgstr[0] "S'ha afegit {count} persona al grup"
+msgstr[1] "S'han afegit {count} persones al grup"
+
+#: src/app.rs:13161
+msgid "For safety, open this file yourself from its folder"
+msgstr "Per seguretat, obriu aquest fitxer vós mateix des de la seva carpeta"
+
+#: src/app.rs:13554
+msgid "Allow ZapFast in System Settings, under Login Items."
+msgstr "Permeteu el ZapFast a la Configuració del sistema, a Ítems d'inici."
+
+#: src/app.rs:13563
+#, rust-format
+msgid "Could not change the login item: {error}"
+msgstr "No s'ha pogut canviar l'ítem d'inici: {error}"
+
+#: src/app.rs:13737
+msgid "App lock password saved"
+msgstr "S'ha desat la contrasenya de blocatge"
+
+#: src/app.rs:13745
+msgid "App lock turned off"
+msgstr "S'ha desactivat el blocatge de l'aplicació"
+
+#: src/app.rs:13921
+msgid "This video opens in your system player"
+msgstr "Aquest vídeo s'obre al reproductor del sistema"
+
+#: src/app.rs:14361 src/app.rs:14421
+msgid "Replied message not found"
+msgstr "No s'ha trobat el missatge respost"
+
+#: src/app.rs:15369
+msgid "Copied image"
+msgstr "S'ha copiat la imatge"
+
+#: src/app.rs:15372 src/app.rs:15377
+msgid "Failed to copy image"
+msgstr "No s'ha pogut copiar la imatge"
+
+#: src/ui/labels.rs:69
+msgctxt "label colour"
+msgid "Blue"
+msgstr "Blau"
+
+#: src/ui/labels.rs:70
+msgctxt "label colour"
+msgid "Green"
+msgstr "Verd"
+
+#: src/ui/labels.rs:71
+msgctxt "label colour"
+msgid "Yellow"
+msgstr "Groc"
+
+#: src/ui/labels.rs:72
+msgctxt "label colour"
+msgid "Orange"
+msgstr "Taronja"
+
+#: src/ui/labels.rs:73
+msgctxt "label colour"
+msgid "Red"
+msgstr "Vermell"
+
+#: src/ui/labels.rs:74
+msgctxt "label colour"
+msgid "Pink"
+msgstr "Rosa"
+
+#: src/ui/labels.rs:75
+msgctxt "label colour"
+msgid "Purple"
+msgstr "Lila"
+
+#: src/ui/labels.rs:76
+msgctxt "label colour"
+msgid "Teal"
+msgstr "Verd blavós"
+
+#: src/ui/labels.rs:77
+msgctxt "label colour"
+msgid "Grey"
+msgstr "Gris"
+
+#: src/ui/labels.rs:78
+msgctxt "label colour"
+msgid "Sky blue"
+msgstr "Blau cel"
+
+#: src/ui/labels.rs:79
+msgctxt "label colour"
+msgid "Colour"
+msgstr "Color"
+
+#: src/ui/labels.rs:156
+msgid "Manage labels"
+msgstr "Gestiona les etiquetes"
+
+#: src/ui/labels.rs:171
+msgid "Manage labels…"
+msgstr "Gestiona les etiquetes…"
+
+#: src/ui/labels.rs:172 src/ui/labels.rs:214
+msgid "Labels"
+msgstr "Etiquetes"
+
+#: src/ui/labels.rs:237
+msgid ""
+"Labels stay on this computer. They do not reach your phone or anyone you "
+"chat with."
+msgstr ""
+"Les etiquetes es queden en aquest ordinador. No arriben al telèfon ni a "
+"ningú amb qui parleu."
+
+#: src/ui/labels.rs:255
+msgid "New label"
+msgstr "Etiqueta nova"
+
+#: src/ui/labels.rs:275 src/ui/new_group.rs:346
+msgid "Create"
+msgstr "Crea"
+
+#: src/ui/labels.rs:305
+msgid ""
+"No labels yet. Create one above, then add chats to it from their right-click"
+" menu."
+msgstr ""
+"Encara no hi ha cap etiqueta. Creeu-ne una a dalt i afegiu-hi xats des del "
+"menú del clic dret."
+
+#: src/ui/labels.rs:337
+msgid "Next colour"
+msgstr "Color següent"
+
+#: src/ui/labels.rs:385
+#, rust-format
+msgid "{} chat"
+msgid_plural "{} chats"
+msgstr[0] "{} xat"
+msgstr[1] "{} xats"
+
+#: src/ui/labels.rs:406
+msgid "Rename or recolour"
+msgstr "Canvia el nom o el color"
+
+#: src/ui/labels.rs:429
+msgid "Delete this label. Its chats keep their messages."
+msgstr "Suprimeix aquesta etiqueta. Els seus xats conserven els missatges."
+
+#: src/ui/picker.rs:164
+msgid "Emoji"
+msgstr "Emojis"
+
+#: src/ui/picker.rs:225 src/ui/picker.rs:1440
+msgid "Recent"
+msgstr "Recents"
+
+#: src/ui/picker.rs:226
+msgid "Frequently Used"
+msgstr "Utilitzats sovint"
+
+#: src/ui/picker.rs:227
+msgid "Nothing matches"
+msgstr "No hi ha cap coincidència"
+
+#: src/ui/picker.rs:228
+msgid "Smileys & Emotion"
+msgstr "Cares i emocions"
+
+#: src/ui/picker.rs:229
+msgid "People & Body"
+msgstr "Persones i cos"
+
+#: src/ui/picker.rs:230
+msgid "Animals & Nature"
+msgstr "Animals i natura"
+
+#: src/ui/picker.rs:231
+msgid "Food & Drink"
+msgstr "Menjar i beguda"
+
+#: src/ui/picker.rs:232
+msgid "Travel & Places"
+msgstr "Viatges i llocs"
+
+#: src/ui/picker.rs:233
+msgid "Activities"
+msgstr "Activitats"
+
+#: src/ui/picker.rs:234
+msgid "Objects"
+msgstr "Objectes"
+
+#: src/ui/picker.rs:235
+msgid "Symbols"
+msgstr "Símbols"
+
+#: src/ui/picker.rs:236
+msgid "Flags"
+msgstr "Banderes"
+
+#: src/ui/picker.rs:561
+msgid "React to message"
+msgstr "Reacciona al missatge"
+
+#: src/ui/picker.rs:572
+msgid "Close reactions"
+msgstr "Tanca les reaccions"
+
+#: src/ui/picker.rs:751
+msgid "Search emoji"
+msgstr "Cerca emojis"
+
+#: src/ui/picker.rs:1203
+msgid "Search GIFs via GIPHY"
+msgstr "Cerca GIF amb GIPHY"
+
+#: src/ui/picker.rs:1227
+msgid "Searching…"
+msgstr "S'està cercant…"
+
+#: src/ui/picker.rs:1314 src/ui/mod.rs:718
+msgid "Retry"
+msgstr "Torna-ho a provar"
+
+#: src/ui/picker.rs:1316
+msgid "Load more"
+msgstr "Carrega'n més"
+
+#: src/ui/picker.rs:1327
+msgid "Search for a GIF or browse trending results."
+msgstr "Cerqueu un GIF o exploreu les tendències."
+
+#: src/ui/picker.rs:1442
+msgid "Received"
+msgstr "Rebuts"
+
+#: src/ui/picker.rs:1443
+msgid "Add stickers"
+msgstr "Afegeix adhesius"
+
+#: src/ui/picker.rs:1479
+msgid "Search by emoji, word, or pack"
+msgstr "Cerqueu per emoji, paraula o paquet"
+
+#: src/ui/picker.rs:1518
+msgid "No stickers match your search."
+msgstr "Cap adhesiu coincideix amb la cerca."
+
+#: src/ui/picker.rs:1532
+msgid "Loading your stickers…"
+msgstr "S'estan carregant els adhesius…"
+
+#: src/ui/picker.rs:1534
+msgid "Stickers you send appear here."
+msgstr "Els adhesius que envieu apareixen aquí."
+
+#: src/ui/picker.rs:1543
+msgid ""
+"Right-click any sticker to add it to your favorites. They stay in sync with "
+"your phone."
+msgstr ""
+"Feu clic dret en un adhesiu per afegir-lo als preferits. Se sincronitzen amb"
+" el telèfon."
+
+#: src/ui/picker.rs:1549
+msgid "Stickers people send you appear here."
+msgstr "Els adhesius que us envien apareixen aquí."
+
+#: src/ui/picker.rs:1564
+msgid "Remove this pack"
+msgstr "Elimina aquest paquet"
+
+#: src/ui/picker.rs:1578
+msgid "Send this pack to the chat"
+msgstr "Envia aquest paquet al xat"
+
+#: src/ui/picker.rs:1592
+msgid "Nothing here yet. Right-click any sticker to add it to this pack."
+msgstr ""
+"Encara no hi ha res. Feu clic dret en un adhesiu per afegir-lo a aquest "
+"paquet."
+
+#: src/ui/picker.rs:1669
+msgid "Import a pack"
+msgstr "Importa un paquet"
+
+#: src/ui/picker.rs:1677
+msgid ""
+"Paste a signal.art link from signalstickers.org, or open a .wastickers file."
+msgstr ""
+"Enganxeu un enllaç signal.art de signalstickers.org o obriu un fitxer "
+".wastickers."
+
+#: src/ui/picker.rs:1687
+msgid "Make your own"
+msgstr "Feu-ne un de propi"
+
+#: src/ui/picker.rs:1695
+msgid ""
+"Start a pack, then right-click any sticker to add it. Or turn a picture into"
+" a sticker."
+msgstr ""
+"Comenceu un paquet i feu clic dret en un adhesiu per afegir-l'hi. O "
+"convertiu una imatge en adhesiu."
+
+#: src/ui/picker.rs:1707
+msgid "Make a sticker from a picture…"
+msgstr "Fes un adhesiu a partir d'una imatge…"
+
+#: src/ui/picker.rs:1722
+msgid "Create pack"
+msgstr "Crea un paquet"
+
+#: src/ui/picker.rs:1729
+msgid "New pack…"
+msgstr "Paquet nou…"
+
+#: src/ui/picker.rs:1770
+msgid "Find packs"
+msgstr "Cerca paquets"
+
+#: src/ui/picker.rs:1782
+msgid "Paste a signal.art link"
+msgstr "Enganxeu un enllaç signal.art"
+
+#: src/ui/picker.rs:1818
+msgid "Browse signalstickers.org"
+msgstr "Explora signalstickers.org"
+
+#: src/ui/picker.rs:1834
+msgid "Importing the pack…"
+msgstr "S'està important el paquet…"
+
+#: src/ui/picker.rs:1883
+msgid "Remove from recents"
+msgstr "Elimina dels recents"
+
+#: src/ui/pane.rs:237
+msgid "Close search"
+msgstr "Tanca la cerca"
+
+#: src/ui/pane.rs:265 src/ui/pane.rs:459
+msgid "Filter by date"
+msgstr "Filtra per data"
+
+#: src/ui/pane.rs:319
+#, rust-format
+msgid "Search messages with {}"
+msgstr "Cerca missatges amb {}"
+
+#: src/ui/pane.rs:342
+msgid "No messages found"
+msgstr "No s'ha trobat cap missatge"
+
+#: src/ui/pane.rs:343
+msgid "Try another word or pick a different day."
+msgstr "Proveu amb una altra paraula o trieu un altre dia."
+
+#: src/ui/pane.rs:370
+#, rust-format
+msgid ""
+"Only the newest {} matches are listed. Narrow the search or pick a day."
+msgstr ""
+"Només es mostren les {} coincidències més recents. Afineu la cerca o trieu "
+"un dia."
+
+#: src/ui/pane.rs:390
+msgid "Show older matches"
+msgstr "Mostra coincidències més antigues"
+
+#: src/ui/pane.rs:474
+msgid "Clear the day filter"
+msgstr "Treu el filtre de dia"
+
+#: src/ui/pane.rs:542
+msgid "Next month"
+msgstr "Mes següent"
+
+#: src/ui/pane.rs:554
+msgid "Previous month"
+msgstr "Mes anterior"
+
+#: src/ui/keys.rs:1481
+msgid "Search the open chat or the settings"
+msgstr "Cerca al xat obert o a la configuració"
+
+#: src/ui/keys.rs:1485
+msgid "Walk the open chat's search results and jump to one"
+msgstr "Recorre els resultats de cerca del xat obert i salta a un"
+
+#: src/ui/keys.rs:1487
+msgid "Focus the message input"
+msgstr "Posa el focus al quadre de missatge"
+
+#: src/ui/keys.rs:1489
+msgid "Emoji picker (in the message input)"
+msgstr "Selector d'emojis (al quadre de missatge)"
+
+#: src/ui/keys.rs:1491
+msgid "Previous / next chat"
+msgstr "Xat anterior / següent"
+
+#: src/ui/keys.rs:1493
+msgid "Previous / next chat, as in WhatsApp"
+msgstr "Xat anterior / següent, com al WhatsApp"
+
+#: src/ui/keys.rs:1496
+msgid "Open a chat by its position in the chat list"
+msgstr "Obre un xat per la seva posició a la llista"
+
+#: src/ui/keys.rs:1504
+msgid "Edit the previous message (when the input is empty)"
+msgstr "Edita el missatge anterior (amb el quadre buit)"
+
+#: src/ui/keys.rs:1506
+msgid "Send (Shift+Enter for a new line)"
+msgstr "Envia (Maj+Retorn per a una línia nova)"
+
+#: src/ui/keys.rs:1510
+msgid ""
+"Dismiss the current action, close the chat, or return from search, Calls, "
+"Starred or Archived"
+msgstr ""
+"Descarta l'acció actual, tanca el xat o torna de la cerca, Trucades, "
+"Destacats o Arxivats"
+
+#: src/ui/keys.rs:1513
+msgid "New chat or message yourself"
+msgstr "Xat nou o missatge a vós mateix"
+
+#: src/ui/keys.rs:1515
+msgid "Archive or unarchive the open chat"
+msgstr "Arxiva o desarxiva el xat obert"
+
+#: src/ui/keys.rs:1517
+msgid "Switch to the next linked number"
+msgstr "Canvia al número enllaçat següent"
+
+#: src/ui/keys.rs:1519
+msgid "Paste text, or stage a picture from the clipboard"
+msgstr "Enganxa text o prepara una imatge del porta-retalls"
+
+#: src/ui/keys.rs:1521
+msgid "Copy the selected messages"
+msgstr "Copia els missatges seleccionats"
+
+#: src/ui/keys.rs:1522
+msgid "Collapse or expand the chat list"
+msgstr "Replega o desplega la llista de xats"
+
+#: src/ui/keys.rs:1525
+msgid "Bold or italic (with text selected in the message input)"
+msgstr "Negreta o cursiva (amb text seleccionat al quadre de missatge)"
+
+#: src/ui/keys.rs:1529
+msgid "Jump to the newest message (when the input is empty)"
+msgstr "Vés al missatge més recent (amb el quadre buit)"
+
+#: src/ui/keys.rs:1531
+msgid "Go to the message list"
+msgstr "Vés a la llista de missatges"
+
+#: src/ui/keys.rs:1533
+msgid "Move through messages (in the message list)"
+msgstr "Mou-te pels missatges (a la llista de missatges)"
+
+#: src/ui/keys.rs:1536
+msgid "Message menu (in the message list)"
+msgstr "Menú del missatge (a la llista de missatges)"
+
+#: src/ui/keys.rs:1539
+msgid "Reply to the message (in the message list)"
+msgstr "Respon al missatge (a la llista de missatges)"
+
+#: src/ui/keys.rs:1542
+msgid "React to the message (in the message list)"
+msgstr "Reacciona al missatge (a la llista de missatges)"
+
+#: src/ui/keys.rs:1545
+msgid "Copy the message (in the message list)"
+msgstr "Copia el missatge (a la llista de missatges)"
+
+#: src/ui/keys.rs:1548
+msgid "Forward the message (in the message list)"
+msgstr "Reenvia el missatge (a la llista de missatges)"
+
+#: src/ui/keys.rs:1551
+msgid "Delete the message for me (in the message list)"
+msgstr "Suprimeix el missatge per a mi (a la llista de missatges)"
+
+#: src/ui/keys.rs:1555
+msgid "Delete the message for everyone (in the message list)"
+msgstr "Suprimeix el missatge per a tothom (a la llista de missatges)"
+
+#: src/ui/keys.rs:1558
+msgid "Go to the replied message (in the message list)"
+msgstr "Vés al missatge respost (a la llista de missatges)"
+
+#: src/ui/keys.rs:1560
+msgid "Scroll the open chat by a page"
+msgstr "Desplaça el xat obert una pàgina"
+
+#: src/ui/keys.rs:1563
+msgid "Top / bottom of the open chat (when the input is empty)"
+msgstr "Inici / final del xat obert (amb el quadre buit)"
+
+#: src/ui/keys.rs:1566
+msgid "Zoom in / out"
+msgstr "Amplia / redueix"
+
+#: src/ui/keys.rs:1567
+msgid "Reset zoom"
+msgstr "Restableix el zoom"
+
+#: src/ui/keys.rs:1569
+msgid "Previous / next item in the media viewer"
+msgstr "Element anterior / següent al visualitzador"
+
+#: src/ui/keys.rs:1572
+msgid "Keyboard shortcuts (? when not typing)"
+msgstr "Dreceres de teclat (? quan no s'escriu)"
+
+#: src/ui/keys.rs:1575
+msgid "Lock ZapFast (with an app lock password)"
+msgstr "Bloca el ZapFast (amb contrasenya de blocatge)"
+
+#: src/ui/keys.rs:1578
+msgid "Close the window (ZapFast remains in the tray)"
+msgstr "Tanca la finestra (el ZapFast es queda a la safata)"
+
+#: src/privacy.rs:42
+msgctxt "privacy"
+msgid "Last seen"
+msgstr "Última connexió"
+
+#: src/privacy.rs:43
+msgctxt "privacy"
+msgid "Online"
+msgstr "En línia"
+
+#: src/privacy.rs:44
+msgctxt "privacy"
+msgid "Profile photo"
+msgstr "Foto de perfil"
+
+#: src/privacy.rs:45
+msgctxt "privacy"
+msgid "About"
+msgstr "Info"
+
+#: src/privacy.rs:46
+msgctxt "privacy"
+msgid "Groups"
+msgstr "Grups"
+
+#: src/privacy.rs:47
+msgctxt "privacy"
+msgid "Read receipts"
+msgstr "Confirmacions de lectura"
+
+#: src/privacy.rs:48
+msgctxt "privacy"
+msgid "Calls"
+msgstr "Trucades"
+
+#: src/privacy.rs:58
+msgid "Who can add you to groups."
+msgstr "Qui us pot afegir a grups."
+
+#: src/privacy.rs:60
+msgid "For your whole account. Groups always send them."
+msgstr "Per a tot el compte. Als grups sempre s'envien."
+
+#: src/privacy.rs:139
+msgctxt "privacy"
+msgid "Everyone"
+msgstr "Tothom"
+
+#: src/privacy.rs:140
+msgctxt "privacy"
+msgid "My contacts"
+msgstr "Els meus contactes"
+
+#: src/privacy.rs:141
+msgctxt "privacy"
+msgid "My contacts except…"
+msgstr "Els meus contactes excepte…"
+
+#: src/privacy.rs:142
+msgctxt "privacy"
+msgid "Nobody"
+msgstr "Ningú"
+
+#: src/privacy.rs:143
+msgctxt "privacy"
+msgid "Same as last seen"
+msgstr "Igual que l'última connexió"
+
+#: src/privacy.rs:144
+msgctxt "privacy"
+msgid "Silence unknown callers"
+msgstr "Silencia les trucades de desconeguts"
+
+#: src/ui/image_editor.rs:192
+msgid "Cancel (Esc)"
+msgstr "Cancel·la (Esc)"
+
+#: src/ui/image_editor.rs:205
+msgid "Keep changes"
+msgstr "Conserva els canvis"
+
+#: src/ui/image_editor.rs:240
+msgid "Reset"
+msgstr "Restableix"
+
+#: src/ui/image_editor.rs:249
+msgid "Turn right"
+msgstr "Gira a la dreta"
+
+#: src/ui/image_editor.rs:254
+msgid "Turn left"
+msgstr "Gira a l'esquerra"
+
+#: src/ui/image_editor.rs:717
+msgid "Crop"
+msgstr "Escapça"
+
+#: src/ui/image_editor.rs:718
+msgid "Pen"
+msgstr "Llapis"
+
+#: src/ui/image_editor.rs:721
+msgid "Highlighter"
+msgstr "Retolador fluorescent"
+
+#: src/ui/image_editor.rs:723
+msgid "Arrow"
+msgstr "Fletxa"
+
+#: src/ui/image_editor.rs:724
+msgid "Rectangle"
+msgstr "Rectangle"
+
+#: src/ui/image_editor.rs:725
+msgid "Pixelate"
+msgstr "Pixela"
+
+#: src/ui/image_editor.rs:745
+msgid "Yellow"
+msgstr "Groc"
+
+#: src/ui/image_editor.rs:749
+msgid "White"
+msgstr "Blanc"
+
+#: src/ui/image_editor.rs:750
+msgid "Black"
+msgstr "Negre"
+
+#: src/ui/image_editor.rs:772
+msgid "Thin line"
+msgstr "Línia fina"
+
+#: src/ui/image_editor.rs:777
+msgid "Medium line"
+msgstr "Línia mitjana"
+
+#: src/ui/image_editor.rs:782
+msgid "Thick line"
+msgstr "Línia gruixuda"
+
+#: src/ui/image_preview.rs:404
+msgid "Close preview (Esc)"
+msgstr "Tanca la previsualització (Esc)"
+
+#: src/ui/image_preview.rs:417 src/ui/image_preview.rs:1195
+msgid "Open in another app"
+msgstr "Obre en una altra aplicació"
+
+#: src/ui/image_preview.rs:460
+msgid "Zoom in"
+msgstr "Amplia"
+
+#: src/ui/image_preview.rs:470
+msgid "Fit"
+msgstr "Ajusta"
+
+#: src/ui/image_preview.rs:471
+msgid "Show at original size"
+msgstr "Mostra a la mida original"
+
+#: src/ui/image_preview.rs:477
+msgid "Fit to the window (0)"
+msgstr "Ajusta a la finestra (0)"
+
+#: src/ui/image_preview.rs:493
+msgid "Zoom out"
+msgstr "Redueix"
+
+#: src/ui/image_preview.rs:607
+msgid "Show in the chat"
+msgstr "Mostra al xat"
+
+#: src/ui/image_preview.rs:662
+msgid "Show the photo"
+msgstr "Mostra la foto"
+
+#: src/ui/image_preview.rs:666
+msgid "Play motion photo"
+msgstr "Reprodueix la foto en moviment"
+
+#: src/ui/image_preview.rs:1302
+msgid "This image could not be displayed in ZapFast."
+msgstr "Aquesta imatge no s'ha pogut mostrar al ZapFast."
+
+#: src/ui/image_preview.rs:1305
+msgid "Open externally"
+msgstr "Obre externament"
+
+#: src/ui/lock.rs:18
+msgid "ZapFast is locked"
+msgstr "El ZapFast està blocat"
+
+#: src/ui/lock.rs:24
+msgid "Unlinking this computer…"
+msgstr "S'està desenllaçant aquest ordinador…"
+
+#: src/ui/lock.rs:36
+msgid ""
+"ZapFast could not delete the chats stored here, so the app lock stays on. "
+"Quit ZapFast, start it again, and unlink then"
+msgstr ""
+"El ZapFast no ha pogut suprimir els xats desats aquí, de manera que el "
+"blocatge continua actiu. Sortiu del ZapFast, torneu-lo a iniciar i "
+"desenllaceu-lo llavors"
+
+#: src/ui/lock.rs:46
+msgid ""
+"The key to ZapFast's message archive is missing, so it cannot be cleared. "
+"Restore the original keyring, start ZapFast again, and unlink then"
+msgstr ""
+"Falta la clau de l'arxiu de missatges del ZapFast i no es pot buidar. "
+"Restaureu el clauer original, torneu a iniciar el ZapFast i desenllaceu-lo "
+"llavors"
+
+#: src/ui/lock.rs:51
+msgid ""
+"ZapFast cannot read its message archive, so it cannot clear it. Unlock your "
+"keyring if it is locked, quit ZapFast, start it again, and unlink then"
+msgstr ""
+"El ZapFast no pot llegir l'arxiu de missatges i, per tant, no el pot buidar."
+" Desbloqueu el clauer si està blocat, sortiu del ZapFast, torneu-lo a "
+"iniciar i desenllaceu-lo llavors"
+
+#: src/ui/lock.rs:77
+msgid "Enter your password to unlock."
+msgstr "Introduïu la contrasenya per desblocar."
+
+#: src/ui/lock.rs:86
+msgid "Password"
+msgstr "Contrasenya"
+
+#: src/ui/lock.rs:104
+#, rust-format
+msgid "Too many wrong passwords. Try again in {seconds} s."
+msgstr ""
+"Massa contrasenyes incorrectes. Torneu-ho a provar d'aquí a {seconds} s."
+
+#: src/ui/lock.rs:125
+msgid "Unlock"
+msgstr "Desbloca"
+
+#: src/ui/lock.rs:144
+msgid "Forgot password? Unlink this computer"
+msgstr "Heu oblidat la contrasenya? Desenllaceu aquest ordinador"
+
+#: src/ui/lock.rs:167
+msgid ""
+"Without the password, the only way back in is to unlink. This removes the "
+"device from WhatsApp, deletes the chats stored here, and turns the app lock "
+"off. You can link again with a new code."
+msgstr ""
+"Sense la contrasenya, l'única manera de tornar a entrar és desenllaçar. Això"
+" elimina el dispositiu del WhatsApp, suprimeix els xats desats aquí i "
+"desactiva el blocatge. Podeu tornar a enllaçar amb un codi nou."
+
+#. Translators: the body of a notification that hides who wrote and
+#. what: a message has arrived.
+#: src/notify.rs:512
+msgctxt "notification"
+msgid "New message"
+msgstr "Missatge nou"
+
+#: src/notify.rs:529
+#, rust-format
+msgid "{sender}: {summary}"
+msgstr "{sender}: {summary}"
+
+#: src/notify.rs:537
+#, rust-format
+msgid "{chat_name} · {account}"
+msgstr "{chat_name} · {account}"
+
+#: src/settings.rs:59
+msgid "Dark"
+msgstr "Fosc"
+
+#: src/settings.rs:60
+msgid "Light"
+msgstr "Clar"
+
+#: src/settings.rs:61
+msgid "Follow system"
+msgstr "Segons el sistema"
+
+#: src/settings.rs:369
+msgid "After 1 minute"
+msgstr "Després d'1 minut"
+
+#: src/settings.rs:370
+msgid "After 15 minutes"
+msgstr "Després de 15 minuts"
+
+#: src/settings.rs:371
+msgid "After 1 hour"
+msgstr "Després d'1 hora"
+
+#: src/settings.rs:403
+msgid "Direct messages"
+msgstr "Missatges directes"
+
+#: src/settings.rs:405
+msgid "Direct messages and groups"
+msgstr "Missatges directes i grups"
+
+#: src/main.rs:588
+msgid ""
+"ZapFast could not start because the graphics driver does not offer OpenGL 2.1 or newer, which ZapFast needs to draw its window.\n"
+"\n"
+"Install the current driver from the maker of the graphics chip (Intel, AMD or NVIDIA). The Microsoft Basic Display Adapter, some virtual machines and some remote desktop sessions offer no usable OpenGL."
+msgstr ""
+"El ZapFast no s'ha pogut iniciar perquè el controlador gràfic no ofereix OpenGL 2.1 o posterior, que el ZapFast necessita per dibuixar la finestra.\n"
+"\n"
+"Instal·leu el controlador actual del fabricant del xip gràfic (Intel, AMD o NVIDIA). L'adaptador de pantalla bàsic de Microsoft, algunes màquines virtuals i algunes sessions d'escriptori remot no ofereixen un OpenGL utilitzable."
+
+#: src/main.rs:592
+msgid "ZapFast could not start."
+msgstr "El ZapFast no s'ha pogut iniciar."
+
+#: src/main.rs:599
+#, rust-format
+msgid ""
+"{summary}\n"
+"\n"
+"Details: {details}\n"
+"\n"
+"The log may say more: {log}"
+msgstr ""
+"{summary}\n"
+"\n"
+"Detalls: {details}\n"
+"\n"
+"Potser el registre en diu més: {log}"
+
+#: src/account.rs:473
+#, rust-format
+msgid "Account {id}"
+msgstr "Compte {id}"
+
+#: src/backend/worker.rs:150
+msgid "Could not encode the sticker"
+msgstr "No s'ha pogut codificar l'adhesiu"
+
+#: src/backend/worker.rs:153
+msgid "This picture could not be read"
+msgstr "No s'ha pogut llegir aquesta imatge"
+
+#: src/backend/worker.rs:156
+msgid "This picture is too large to draw on"
+msgstr "Aquesta imatge és massa gran per dibuixar-hi"
+
+#: src/backend/worker.rs:158 src/backend/worker.rs:22360
+msgid "A pack needs a name"
+msgstr "El paquet necessita un nom"
+
+#: src/backend/worker.rs:160
+msgid "Missing pack_id. Copy the full signal.art link"
+msgstr "Falta pack_id. Copieu l'enllaç signal.art complet"
+
+#: src/backend/worker.rs:164
+msgid "Missing or invalid pack_key. Copy the full signal.art link"
+msgstr "Falta pack_key o no és vàlid. Copieu l'enllaç signal.art complet"
+
+#: src/backend/worker.rs:167
+msgid "The sticker data is incomplete"
+msgstr "Les dades de l'adhesiu són incompletes"
+
+#: src/backend/worker.rs:170
+msgid "Could not derive the sticker key"
+msgstr "No s'ha pogut derivar la clau de l'adhesiu"
+
+#: src/backend/worker.rs:173
+msgid "The key does not match this pack"
+msgstr "La clau no correspon a aquest paquet"
+
+#: src/backend/worker.rs:176
+msgid "Could not decrypt the sticker pack"
+msgstr "No s'ha pogut desxifrar el paquet d'adhesius"
+
+#: src/backend/worker.rs:179
+msgid "The sticker manifest is incomplete"
+msgstr "El manifest dels adhesius és incomplet"
+
+#: src/backend/worker.rs:182
+msgid "The sticker manifest contains an invalid number"
+msgstr "El manifest dels adhesius conté un número no vàlid"
+
+#: src/backend/worker.rs:185
+msgid "The sticker manifest contains an unknown field"
+msgstr "El manifest dels adhesius conté un camp desconegut"
+
+#: src/backend/worker.rs:188
+msgid "This pack contains no stickers"
+msgstr "Aquest paquet no conté cap adhesiu"
+
+#: src/backend/worker.rs:191
+msgid "No stickers could be read from this pack"
+msgstr "No s'ha pogut llegir cap adhesiu d'aquest paquet"
+
+#: src/backend/worker.rs:194
+msgid "Too many sticker packs have this name"
+msgstr "Hi ha massa paquets d'adhesius amb aquest nom"
+
+#: src/backend/worker.rs:199 src/backend/worker.rs:22117
+#, rust-format
+msgid "This picture could not be read: {error}"
+msgstr "No s'ha pogut llegir aquesta imatge: {error}"
+
+#: src/backend/worker.rs:203
+#, rust-format
+msgid "Could not write the picture: {error}"
+msgstr "No s'ha pogut escriure la imatge: {error}"
+
+#: src/backend/worker.rs:207 src/backend/worker.rs:22364
+#, rust-format
+msgid "Could not open the file: {error}"
+msgstr "No s'ha pogut obrir el fitxer: {error}"
+
+#: src/backend/worker.rs:211
+#, rust-format
+msgid "This file is not a sticker archive: {error}"
+msgstr "Aquest fitxer no és un arxiu d'adhesius: {error}"
+
+#: src/backend/worker.rs:215
+#, rust-format
+msgid "This is not a sticker pack: {error}"
+msgstr "Això no és un paquet d'adhesius: {error}"
+
+#: src/backend/worker.rs:219
+#, rust-format
+msgid "Could not write the sticker pack: {error}"
+msgstr "No s'ha pogut escriure el paquet d'adhesius: {error}"
+
+#: src/backend/worker.rs:223
+#, rust-format
+msgid "Could not create the pack folder: {error}"
+msgstr "No s'ha pogut crear la carpeta del paquet: {error}"
+
+#: src/backend/worker.rs:229
+#, rust-format
+msgid "Could not read the Signal certificate: {error}"
+msgstr "No s'ha pogut llegir el certificat del Signal: {error}"
+
+#: src/backend/worker.rs:234
+#, rust-format
+msgid "signal.art request failed: {error}"
+msgstr "La sol·licitud a signal.art ha fallat: {error}"
+
+#: src/backend/worker.rs:240
+#, rust-format
+msgid "Could not read the signal.art response: {error}"
+msgstr "No s'ha pogut llegir la resposta de signal.art: {error}"
+
+#: src/backend/worker.rs:280
+msgid "Archive has no parent directory"
+msgstr "L'arxiu no té directori pare"
+
+#: src/backend/worker.rs:284 src/backend/worker.rs:22376
+msgid "The OS keyring could not open ZapFast's archive key"
+msgstr ""
+"El clauer del sistema no ha pogut obrir la clau de l'arxiu del ZapFast"
+
+#: src/backend/worker.rs:288 src/backend/worker.rs:22379
+msgid "Unlock your OS keyring and restart ZapFast"
+msgstr "Desbloqueu el clauer del sistema i reinicieu el ZapFast"
+
+#: src/backend/worker.rs:292
+msgid "The archive key in the OS keyring is invalid"
+msgstr "La clau de l'arxiu al clauer del sistema no és vàlida"
+
+#: src/backend/worker.rs:297
+msgid ""
+"The archive is encrypted but its OS keyring key is missing. Restore the "
+"original keyring; the archive has not been changed"
+msgstr ""
+"L'arxiu està xifrat, però en falta la clau al clauer del sistema. Restaureu "
+"el clauer original; l'arxiu no s'ha modificat"
+
+#: src/backend/worker.rs:303
+msgid ""
+"Windows Credential Manager is full. Remove entries you no longer need in "
+"Credential Manager and try again"
+msgstr ""
+"L'Administrador de credencials del Windows és ple. Elimineu-ne les entrades "
+"que ja no necessiteu i torneu-ho a provar"
+
+#: src/backend/worker.rs:308
+msgid "Could not generate an archive key"
+msgstr "No s'ha pogut generar una clau per a l'arxiu"
+
+#: src/backend/worker.rs:312
+msgid "Could not save the archive key in the OS keyring"
+msgstr "No s'ha pogut desar la clau de l'arxiu al clauer del sistema"
+
+#: src/backend/worker.rs:316
+msgid "Could not verify the saved archive key"
+msgstr "No s'ha pogut verificar la clau desada de l'arxiu"
+
+#: src/backend/worker.rs:320
+msgid "The OS keyring did not retain the archive key"
+msgstr "El clauer del sistema no ha conservat la clau de l'arxiu"
+
+#: src/backend/worker.rs:324
+msgid "This build does not support encrypted archives"
+msgstr "Aquesta versió no admet arxius xifrats"
+
+#: src/backend/worker.rs:328
+msgid "The archive could not be unlocked with its OS keyring key"
+msgstr "No s'ha pogut desblocar l'arxiu amb la clau del clauer del sistema"
+
+#: src/backend/worker.rs:332
+msgid "Close other programs using the archive before migrating it"
+msgstr ""
+"Tanqueu els altres programes que facin servir l'arxiu abans de migrar-lo"
+
+#: src/backend/worker.rs:335
+msgid "Archive path is not UTF-8"
+msgstr "El camí de l'arxiu no és UTF-8"
+
+#: src/backend/worker.rs:339
+msgid "The encrypted archive failed its integrity check"
+msgstr "L'arxiu xifrat no ha superat la comprovació d'integritat"
+
+#: src/backend/worker.rs:343
+msgid "Could not replace the archive with its encrypted copy"
+msgstr "No s'ha pogut substituir l'arxiu per la còpia xifrada"
+
+#: src/backend/worker.rs:347
+msgid "Could not verify the copied archive key"
+msgstr "No s'ha pogut verificar la clau copiada de l'arxiu"
+
+#: src/backend/worker.rs:351
+msgid "The OS keyring did not retain the copied archive key"
+msgstr "El clauer del sistema no ha conservat la clau copiada de l'arxiu"
+
+#: src/backend/worker.rs:369 src/backend/worker.rs:22275
+msgid "Download timed out"
+msgstr "S'ha esgotat el temps de la baixada"
+
+#: src/backend/worker.rs:371
+msgid "This attachment is no longer in the archive"
+msgstr "Aquest adjunt ja no és a l'arxiu"
+
+#: src/backend/worker.rs:376
+msgid ""
+"Could not record the downloaded file in the archive. The file has been kept"
+msgstr ""
+"No s'ha pogut registrar a l'arxiu el fitxer baixat. El fitxer s'ha conservat"
+
+#: src/backend/worker.rs:380
+msgid "Could not create a unique attachment staging file"
+msgstr "No s'ha pogut crear un fitxer temporal únic per a l'adjunt"
+
+#: src/backend/worker.rs:387
+msgid "Still fetching from your phone. Try again in a moment"
+msgstr ""
+"Encara s'està obtenint del telèfon. Torneu-ho a provar d'aquí a un moment"
+
+#: src/backend/worker.rs:389
+msgid "Upload cancelled"
+msgstr "S'ha cancel·lat la pujada"
+
+#: src/backend/worker.rs:391
+msgid "The application is shutting down"
+msgstr "L'aplicació s'està tancant"
+
+#: src/backend/worker.rs:394
+msgid "Could not save the group message recipients"
+msgstr "No s'han pogut desar els destinataris del missatge de grup"
+
+#: src/backend/worker.rs:397
+msgid "Clipboard image data is invalid"
+msgstr "Les dades d'imatge del porta-retalls no són vàlides"
+
+#: src/backend/worker.rs:400
+msgid "View once is only available for photos and videos"
+msgstr "La visualització única només està disponible per a fotos i vídeos"
+
+#: src/backend/worker.rs:403
+msgid "Could not attach the reply context"
+msgstr "No s'ha pogut adjuntar el context de la resposta"
+
+#: src/backend/worker.rs:1301
+msgid "Archive unlock worker failed"
+msgstr "Ha fallat el procés de desblocatge de l'arxiu"
+
+#: src/backend/worker.rs:1325
+#, rust-format
+msgid "Could not set the old archive aside: {error}"
+msgstr "No s'ha pogut apartar l'arxiu antic: {error}"
+
+#: src/backend/worker.rs:1892
+msgid "This link was reset or you are not allowed to join."
+msgstr "Aquest enllaç s'ha restablert o no teniu permís per unir-vos-hi."
+
+#: src/backend/worker.rs:1897
+msgid "This invite link is invalid or has been reset."
+msgstr "Aquest enllaç d'invitació no és vàlid o s'ha restablert."
+
+#: src/backend/worker.rs:1899
+msgid "This invite link has expired."
+msgstr "Aquest enllaç d'invitació ha caducat."
+
+#: src/backend/worker.rs:1901
+msgid "You are already in this group."
+msgstr "Ja sou en aquest grup."
+
+#: src/backend/worker.rs:1903
+msgid "This group is full."
+msgstr "Aquest grup és ple."
+
+#: src/backend/worker.rs:1907
+msgid "WhatsApp could not open this invite link. Try again later."
+msgstr ""
+"El WhatsApp no ha pogut obrir aquest enllaç d'invitació. Torneu-ho a provar "
+"més tard."
+
+#: src/backend/worker.rs:2769
+msgid "This message is not on this computer"
+msgstr "Aquest missatge no és en aquest ordinador"
+
+#: src/backend/worker.rs:4082
+#, rust-format
+msgid "Could not open the device store: {error}"
+msgstr "No s'ha pogut obrir el magatzem del dispositiu: {error}"
+
+#: src/backend/worker.rs:4104
+#, rust-format
+msgid "Could not start WhatsApp: {error}"
+msgstr "No s'ha pogut iniciar el WhatsApp: {error}"
+
+#: src/backend/worker.rs:4405
+msgid ""
+"Couldn't confirm which chats are locked on your phone yet. Chats locked "
+"there may appear until they sync."
+msgstr ""
+"Encara no s'ha pogut confirmar quins xats teniu blocats al telèfon. Poden "
+"aparèixer fins que se sincronitzin."
+
+#: src/backend/worker.rs:4528
+msgid "Could not refresh deleted messages"
+msgstr "No s'han pogut actualitzar els missatges suprimits"
+
+#: src/backend/worker.rs:5186
+#, rust-format
+msgid "Could not link by phone number: {}"
+msgstr "No s'ha pogut enllaçar amb el número de telèfon: {}"
+
+#: src/backend/worker.rs:5344
+#, rust-format
+msgid "WhatsApp connection failed ({:?}){detail}"
+msgstr "La connexió al WhatsApp ha fallat ({:?}){detail}"
+
+#: src/backend/worker.rs:5357
+msgid "Another WhatsApp Web session replaced this one"
+msgstr "Una altra sessió del WhatsApp Web ha substituït aquesta"
+
+#: src/backend/worker.rs:5366
+#, rust-format
+msgid "WhatsApp has temporarily blocked this account ({:?})"
+msgstr "El WhatsApp ha blocat temporalment aquest compte ({:?})"
+
+#: src/backend/worker.rs:5375
+msgid "WhatsApp rejected this version of ZapFast. Update the app"
+msgstr ""
+"El WhatsApp ha rebutjat aquesta versió del ZapFast. Actualitzeu l'aplicació"
+
+#: src/backend/worker.rs:5774
+msgid "Connect to WhatsApp to change your profile."
+msgstr "Connecteu-vos al WhatsApp per canviar el perfil."
+
+#: src/backend/worker.rs:5798
+#, rust-format
+msgid "Could not change your name: {error}"
+msgstr "No s'ha pogut canviar el nom: {error}"
+
+#: src/backend/worker.rs:5810
+#, rust-format
+msgid "Could not change your About: {error}"
+msgstr "No s'ha pogut canviar la info: {error}"
+
+#: src/backend/worker.rs:6067
+#, rust-format
+msgid "Could not delete contact: {error}"
+msgstr "No s'ha pogut suprimir el contacte: {error}"
+
+#: src/backend/worker.rs:7744
+#, rust-format
+msgid "Could not read part of the chat history: {error}"
+msgstr "No s'ha pogut llegir una part de l'historial de xats: {error}"
+
+#: src/backend/worker.rs:8477
+msgid "Your phone did not send older messages. Check that it is online"
+msgstr ""
+"El telèfon no ha enviat missatges anteriors. Comproveu que estigui en línia"
+
+#: src/backend/worker.rs:8539
+msgid "This message is no longer in the archive"
+msgstr "Aquest missatge ja no és a l'arxiu"
+
+#: src/backend/worker.rs:8614
+#, rust-format
+msgid "Could not request older messages from your phone: {error}"
+msgstr "No s'han pogut sol·licitar missatges anteriors al telèfon: {error}"
+
+#: src/backend/worker.rs:8790 src/backend/worker.rs:12146
+msgid "This conversation is read-only in ZapFast"
+msgstr "Aquesta conversa és només de lectura al ZapFast"
+
+#: src/backend/worker.rs:9229
+msgid "Could not confirm the deletion. It will be retried after reconnecting"
+msgstr ""
+"No s'ha pogut confirmar la supressió. Es tornarà a provar en reconnectar"
+
+#: src/backend/worker.rs:9241
+msgid "Send to WhatsApp"
+msgstr "Envia al WhatsApp"
+
+#: src/backend/worker.rs:9410 src/backend/worker.rs:9656
+msgid "Choose a notification sound"
+msgstr "Trieu un so de notificació"
+
+#: src/backend/worker.rs:9432
+msgid "Choose a folder for downloads"
+msgstr "Trieu una carpeta per a les baixades"
+
+#: src/backend/worker.rs:9449
+msgid "Choose a wallpaper image"
+msgstr "Trieu una imatge de fons"
+
+#: src/backend/worker.rs:9473
+msgid "Choose a profile picture"
+msgstr "Trieu una foto de perfil"
+
+#: src/backend/worker.rs:9488 src/backend/worker.rs:9581
+#, rust-format
+msgid "Could not use this picture: {error}"
+msgstr "No s'ha pogut fer servir aquesta imatge: {error}"
+
+#: src/backend/worker.rs:9501
+msgid "Connect to WhatsApp to change your profile picture."
+msgstr "Connecteu-vos al WhatsApp per canviar la foto de perfil."
+
+#: src/backend/worker.rs:9526
+#, rust-format
+msgid "Could not change your profile picture: {error}"
+msgstr "No s'ha pogut canviar la foto de perfil: {error}"
+
+#: src/backend/worker.rs:9563 src/backend/worker/new_group.rs:28
+msgid "Choose a group photo"
+msgstr "Trieu una foto de grup"
+
+#: src/backend/worker.rs:9725
+msgid "Save attachment"
+msgstr "Desa l'adjunt"
+
+#: src/backend/worker.rs:9739
+#, rust-format
+msgid "Saved {}"
+msgstr "S'ha desat {}"
+
+#: src/backend/worker.rs:9752
+#, rust-format
+msgid "Could not save the attachment: {error}"
+msgstr "No s'ha pogut desar l'adjunt: {error}"
+
+#: src/backend/worker.rs:9818
+msgid "Save album"
+msgstr "Desa l'àlbum"
+
+#: src/backend/worker.rs:9835
+#, rust-format
+msgid "Saved {saved} album attachments"
+msgstr "Adjunts de l'àlbum desats: {saved}"
+
+#: src/backend/worker.rs:9843
+#, rust-format
+msgid "{saved} saved; {failed} could not be saved: {names}"
+msgstr "Desats: {saved}; no s'han pogut desar: {failed} ({names})"
+
+#: src/backend/worker.rs:9883
+msgid "Pictures"
+msgstr "Imatges"
+
+#: src/backend/worker.rs:9951
+#, rust-format
+msgid "Could not make the sticker: {error}"
+msgstr "No s'ha pogut fer l'adhesiu: {error}"
+
+#: src/backend/worker.rs:10012
+msgid "Add a sticker pack"
+msgstr "Afegeix un paquet d'adhesius"
+
+#: src/backend/worker.rs:10014
+msgid "Sticker packs"
+msgstr "Paquets d'adhesius"
+
+#: src/backend/worker.rs:10060
+#, rust-format
+msgid "Could not save contact: {error}"
+msgstr "No s'ha pogut desar el contacte: {error}"
+
+#: src/backend/worker.rs:10083
+#, rust-format
+msgid "Added {name} to contacts"
+msgstr "S'ha afegit {name} als contactes"
+
+#: src/backend/worker.rs:10182 src/backend/worker/stickers.rs:1470
+#, rust-format
+msgid "Added sticker pack \"{name}\""
+msgstr "S'ha afegit el paquet d'adhesius \"{name}\""
+
+#: src/backend/worker.rs:10188 src/backend/worker/stickers.rs:1475
+#, rust-format
+msgid "Could not add sticker pack: {error}"
+msgstr "No s'ha pogut afegir el paquet d'adhesius: {error}"
+
+#: src/backend/worker.rs:10270
+msgid "Could not update privacy settings."
+msgstr "No s'ha pogut actualitzar la configuració de privadesa."
+
+#: src/backend/worker.rs:10293 src/backend/worker.rs:10329
+#: src/backend/worker/calls.rs:267 src/backend/worker/calls.rs:342
+#: src/backend/worker/calls.rs:425
+msgid "ZapFast is not connected to WhatsApp"
+msgstr "El ZapFast no està connectat al WhatsApp"
+
+#: src/backend/worker.rs:10498
+#, rust-format
+msgid "Could not create the pack: {error}"
+msgstr "No s'ha pogut crear el paquet: {error}"
+
+#: src/backend/worker.rs:10585
+msgid "Connect to WhatsApp to delete this chat"
+msgstr "Connecteu-vos al WhatsApp per suprimir aquest xat"
+
+#: src/backend/worker.rs:10623
+msgid "The phone did not delete this chat. Try again when connected"
+msgstr ""
+"El telèfon no ha suprimit aquest xat. Torneu-ho a provar quan hi hagi "
+"connexió"
+
+#: src/backend/worker.rs:10636
+msgid "Connect to WhatsApp to clear this chat"
+msgstr "Connecteu-vos al WhatsApp per buidar aquest xat"
+
+#: src/backend/worker.rs:10650
+msgid "Could not read this chat's messages. Try again"
+msgstr "No s'han pogut llegir els missatges d'aquest xat. Torneu-ho a provar"
+
+#: src/backend/worker.rs:10688
+msgid "The phone cleared this chat, but ZapFast could not clear it here"
+msgstr ""
+"El telèfon ha buidat aquest xat, però el ZapFast no l'ha pogut buidar aquí"
+
+#: src/backend/worker.rs:10698
+msgid "The phone did not clear this chat. Try again when connected"
+msgstr ""
+"El telèfon no ha buidat aquest xat. Torneu-ho a provar quan hi hagi connexió"
+
+#: src/backend/worker.rs:10865 src/backend/worker.rs:22085
+msgid "Not connected to WhatsApp yet"
+msgstr "Encara no hi ha connexió al WhatsApp"
+
+#: src/backend/worker.rs:10897
+#, rust-format
+msgid "Could not link by phone number: {error}"
+msgstr "No s'ha pogut enllaçar amb el número de telèfon: {error}"
+
+#: src/backend/worker.rs:11020 src/backend/worker/stickers.rs:1731
+#, rust-format
+msgid "Message not sent: {error}"
+msgstr "No s'ha enviat el missatge: {error}"
+
+#: src/backend/worker.rs:11298
+#, rust-format
+msgid "A group name can have at most {} characters."
+msgstr "El nom del grup pot tenir com a màxim {} caràcters."
+
+#: src/backend/worker.rs:11307
+msgid "Connect to WhatsApp to change the group's name."
+msgstr "Connecteu-vos al WhatsApp per canviar el nom del grup."
+
+#: src/backend/worker.rs:11357
+#, rust-format
+msgid "A group description can have at most {} characters."
+msgstr "La descripció del grup pot tenir com a màxim {} caràcters."
+
+#: src/backend/worker.rs:11371
+msgid "Connect to WhatsApp to change the group's description."
+msgstr "Connecteu-vos al WhatsApp per canviar la descripció del grup."
+
+#: src/backend/worker.rs:11409
+msgid "Connect to WhatsApp to change the group's photo."
+msgstr "Connecteu-vos al WhatsApp per canviar la foto del grup."
+
+#: src/backend/worker.rs:11507
+msgid "Could not rename the group."
+msgstr "No s'ha pogut canviar el nom del grup."
+
+#: src/backend/worker.rs:11511
+msgid "Could not change the group's description."
+msgstr "No s'ha pogut canviar la descripció del grup."
+
+#: src/backend/worker.rs:11515
+msgid "Could not change the group's photo."
+msgstr "No s'ha pogut canviar la foto del grup."
+
+#: src/backend/worker.rs:11519
+msgid "Could not remove the group's photo."
+msgstr "No s'ha pogut eliminar la foto del grup."
+
+#: src/backend/worker.rs:11549 src/backend/worker.rs:11576
+msgid "Could not leave the channel."
+msgstr "No s'ha pogut abandonar el canal."
+
+#: src/backend/worker.rs:11551 src/backend/worker.rs:11578
+msgid "Could not leave the group."
+msgstr "No s'ha pogut abandonar el grup."
+
+#: src/backend/worker.rs:12007
+msgid "Messages forwarded many times can be forwarded to only one chat"
+msgstr ""
+"Els missatges reenviats moltes vegades només es poden reenviar a un xat"
+
+#: src/backend/worker.rs:12013
+#, rust-format
+msgid "Messages can be forwarded to up to {limit} chats at once"
+msgstr "Els missatges es poden reenviar a {limit} xats alhora com a màxim"
+
+#: src/backend/worker.rs:12196
+msgid ""
+"Not connected to WhatsApp: the rest of the forwarded messages were not sent"
+msgstr ""
+"Sense connexió al WhatsApp: no s'ha enviat la resta dels missatges reenviats"
+
+#: src/backend/worker.rs:12212 src/backend/worker.rs:13687
+#: src/backend/worker.rs:15024
+msgid "This message is not stored on this computer"
+msgstr "Aquest missatge no està desat en aquest ordinador"
+
+#: src/backend/worker.rs:12229
+msgid "This message cannot be forwarded"
+msgstr "Aquest missatge no es pot reenviar"
+
+#: src/backend/worker.rs:12237
+msgid "The original message data is not available to forward"
+msgstr "Les dades del missatge original no estan disponibles per reenviar-lo"
+
+#: src/backend/worker.rs:12245
+msgid "The original message data could not be read"
+msgstr "No s'han pogut llegir les dades del missatge original"
+
+#: src/backend/worker.rs:12521
+msgid "Attachment download keys are missing"
+msgstr "Falten les claus de baixada de l'adjunt"
+
+#: src/backend/worker.rs:12534
+msgid "This card has no downloadable image"
+msgstr "Aquesta targeta no té cap imatge per baixar"
+
+#: src/backend/worker.rs:12585
+msgid "This message has no downloadable file"
+msgstr "Aquest missatge no té cap fitxer per baixar"
+
+#: src/backend/worker.rs:12900
+msgid "The clip has not arrived"
+msgstr "El clip no ha arribat"
+
+#: src/backend/worker.rs:13604 src/backend/worker.rs:13622
+#, rust-format
+msgid "Could not search: {error}"
+msgstr "No s'ha pogut cercar: {error}"
+
+#: src/backend/worker.rs:13654 src/backend/worker.rs:13713
+#, rust-format
+msgid "Could not read the chat: {error}"
+msgstr "No s'ha pogut llegir el xat: {error}"
+
+#: src/backend/worker.rs:13735
+msgid "Could not prepare the message edit"
+msgstr "No s'ha pogut preparar l'edició del missatge"
+
+#: src/backend/worker.rs:13766
+#, rust-format
+msgid "Could not send the edit: {error}"
+msgstr "No s'ha pogut enviar l'edició: {error}"
+
+#: src/backend/worker.rs:13887
+msgid "Could not read the message's deletion state"
+msgstr "No s'ha pogut llegir l'estat de supressió del missatge"
+
+#: src/backend/worker.rs:13896
+msgid "Connect to WhatsApp to delete this message"
+msgstr "Connecteu-vos al WhatsApp per suprimir aquest missatge"
+
+#: src/backend/worker.rs:13906
+msgid "Could not clear the pending deletion"
+msgstr "No s'ha pogut esborrar la supressió pendent"
+
+#: src/backend/worker.rs:13914
+msgid "Could not read the message to delete"
+msgstr "No s'ha pogut llegir el missatge que cal suprimir"
+
+#: src/backend/worker.rs:13923
+msgid "Could not identify the message to delete"
+msgstr "No s'ha pogut identificar el missatge que cal suprimir"
+
+#: src/backend/worker.rs:13936
+msgid "Could not identify the account for this deletion"
+msgstr "No s'ha pogut identificar el compte d'aquesta supressió"
+
+#: src/backend/worker.rs:13948
+msgid "Could not save the pending deletion"
+msgstr "No s'ha pogut desar la supressió pendent"
+
+#: src/backend/worker.rs:13999
+msgid "Could not recover pending deletions"
+msgstr "No s'han pogut recuperar les supressions pendents"
+
+#: src/backend/worker.rs:14017
+msgid "Could not recover confirmed deletions"
+msgstr "No s'han pogut recuperar les supressions confirmades"
+
+#: src/backend/worker.rs:14077
+msgid "Could not identify the account for the confirmed deletion"
+msgstr "No s'ha pogut identificar el compte de la supressió confirmada"
+
+#: src/backend/worker.rs:14091
+msgid "Could not save the confirmed deletion for local recovery"
+msgstr ""
+"No s'ha pogut desar la supressió confirmada per recuperar-la localment"
+
+#: src/backend/worker.rs:14135
+msgid ""
+"WhatsApp accepted the deletion, but ZapFast could not remove its copy. Local"
+" cleanup is saved for restart or reconnect"
+msgstr ""
+"El WhatsApp ha acceptat la supressió, però el ZapFast no n'ha pogut eliminar"
+" la còpia. La neteja local queda desada per a quan es reiniciï o es "
+"reconnecti"
+
+#: src/backend/worker.rs:14163 src/backend/worker.rs:14197
+#, rust-format
+msgid "Could not delete the message for everyone: {error}"
+msgstr "No s'ha pogut suprimir el missatge per a tothom: {error}"
+
+#: src/backend/worker.rs:14450
+#, rust-format
+msgid "Could not send the file: {error}"
+msgstr "No s'ha pogut enviar el fitxer: {error}"
+
+#: src/backend/worker.rs:14555
+#, rust-format
+msgid "Could not send the picture: {error}"
+msgstr "No s'ha pogut enviar la imatge: {error}"
+
+#: src/backend/worker.rs:14622
+#, rust-format
+msgid "Could not send the voice message: {error}"
+msgstr "No s'ha pogut enviar el missatge de veu: {error}"
+
+#: src/backend/worker.rs:14722
+#, rust-format
+msgid "Could not send the GIF: {error}"
+msgstr "No s'ha pogut enviar el GIF: {error}"
+
+#: src/backend/worker.rs:14787
+msgid "Could not encode the attachment"
+msgstr "No s'ha pogut codificar l'adjunt"
+
+#: src/backend/worker.rs:14798
+msgid "Could not save the message, so it was not sent"
+msgstr "No s'ha pogut desar el missatge i, per tant, no s'ha enviat"
+
+#: src/backend/worker.rs:14965
+msgid ""
+"Could not send the reaction. If this is an old announcement, choose Reload "
+"earlier messages on a newer message and try again."
+msgstr ""
+"No s'ha pogut enviar la reacció. Si és un avís antic, trieu Torna a carregar"
+" els missatges anteriors en un missatge més recent i torneu-ho a provar."
+
+#: src/backend/worker.rs:14968
+msgid "Could not send the reaction."
+msgstr "No s'ha pogut enviar la reacció."
+
+#: src/backend/worker.rs:16875
+msgid "Only admins can change this group's name and photo."
+msgstr ""
+"Només els administradors poden canviar el nom i la foto d'aquest grup."
+
+#: src/backend/worker.rs:17414
+msgid "GIF search needs a GIPHY API key."
+msgstr "La cerca de GIF necessita una clau d'API de GIPHY."
+
+#: src/backend/worker.rs:17437 src/backend/worker.rs:17451
+#, rust-format
+msgid "GIPHY request failed: {error}"
+msgstr "La sol·licitud a GIPHY ha fallat: {error}"
+
+#: src/backend/worker.rs:17444
+#, rust-format
+msgid "GIPHY rejected the API key (error {code})."
+msgstr "GIPHY ha rebutjat la clau d'API (error {code})."
+
+#: src/backend/worker.rs:17458
+#, rust-format
+msgid "Invalid GIPHY response: {error}"
+msgstr "Resposta de GIPHY no vàlida: {error}"
+
+#: src/backend/worker.rs:17468
+#, rust-format
+msgid "GIPHY: {message}"
+msgstr "GIPHY: {message}"
+
+#: src/backend/worker/calls.rs:259
+msgid "Calls are one to one only"
+msgstr "Les trucades són només entre dues persones"
+
+#: src/backend/worker/calls.rs:312 src/backend/worker/calls.rs:387
+#, rust-format
+msgid "The call could not be started: {error}"
+msgstr "No s'ha pogut iniciar la trucada: {error}"
+
+#: src/backend/worker/calls.rs:460 src/backend/worker/calls.rs:714
+#, rust-format
+msgid "The call link could not be joined: {error}"
+msgstr "No us heu pogut unir a l'enllaç de trucada: {error}"
+
+#: src/backend/worker/calls.rs:518
+#, rust-format
+msgid "The call could not be answered: {error}"
+msgstr "No s'ha pogut contestar la trucada: {error}"
+
+#: src/backend/worker/calls.rs:1600
+#, rust-format
+msgid "The call could not be started: {detail}"
+msgstr "No s'ha pogut iniciar la trucada: {detail}"
+
+#: src/backend/worker/chat_export.rs:13
+msgid "The archive is unavailable"
+msgstr "L'arxiu no està disponible"
+
+#: src/backend/worker/chat_export.rs:16
+msgid "This chat is no longer available"
+msgstr "Aquest xat ja no està disponible"
+
+#: src/backend/worker/chat_export.rs:19
+msgid "Locked chats cannot be exported"
+msgstr "Els xats blocats no es poden exportar"
+
+#: src/backend/worker/chat_export.rs:22 src/backend/worker/chat_export.rs:224
+msgid "Choose an export folder"
+msgstr "Trieu una carpeta d'exportació"
+
+#: src/backend/worker/chat_export.rs:25
+msgid "This chat is no longer available for export"
+msgstr "Aquest xat ja no està disponible per exportar-lo"
+
+#: src/backend/worker/chat_export.rs:28
+msgid "An archived message could not be read"
+msgstr "No s'ha pogut llegir un missatge de l'arxiu"
+
+#: src/backend/worker/chat_export.rs:33
+msgid "An attachment could not be read; try exporting without attachments"
+msgstr "No s'ha pogut llegir un adjunt; proveu d'exportar sense adjunts"
+
+#: src/backend/worker/chat_export.rs:38
+msgid "An attachment is not a regular file"
+msgstr "Un adjunt no és un fitxer normal"
+
+#: src/backend/worker/chat_export.rs:40 src/backend/worker/chat_export.rs:209
+msgid "Export cancelled"
+msgstr "S'ha cancel·lat l'exportació"
+
+#: src/backend/worker/chat_export.rs:77
+msgid "The export stopped unexpectedly"
+msgstr "L'exportació s'ha aturat inesperadament"
+
+#: src/backend/worker/chat_export.rs:86
+msgid "Export cancellation is pending while storage finishes responding"
+msgstr ""
+"La cancel·lació de l'exportació està pendent mentre l'emmagatzematge acaba "
+"de respondre"
+
+#: src/backend/worker/chat_export.rs:132
+msgid "This chat is not available for export"
+msgstr "Aquest xat no està disponible per exportar-lo"
+
+#: src/backend/worker/chat_export.rs:151 src/ui/chat_export.rs:14
+msgid "Export chat"
+msgstr "Exporta el xat"
+
+#: src/backend/worker/chat_export.rs:155
+msgid "Chat with attachments"
+msgstr "Xat amb adjunts"
+
+#: src/backend/worker/chat_export.rs:157
+msgid "Text file"
+msgstr "Fitxer de text"
+
+#: src/backend/worker/chat_export.rs:233
+msgid "Choose a folder outside ZapFast's application data"
+msgstr "Trieu una carpeta fora de les dades d'aplicació del ZapFast"
+
+#: src/backend/worker/device_store.rs:21
+msgid "Device store compatibility task failed"
+msgstr "Ha fallat la tasca de compatibilitat del magatzem del dispositiu"
+
+#: src/backend/worker/device_store.rs:25
+msgid "Could not open the device store"
+msgstr "No s'ha pogut obrir el magatzem del dispositiu"
+
+#: src/backend/worker/group_invites.rs:56
+msgid "This group invite is unavailable."
+msgstr "Aquesta invitació al grup no està disponible."
+
+#: src/backend/worker/group_invites.rs:94
+msgid "This group invite has expired."
+msgstr "Aquesta invitació al grup ha caducat."
+
+#: src/backend/worker/interactive/replies.rs:254
+msgid ""
+"This option is unavailable in ZapFast. Open the message in WhatsApp Web or "
+"on your phone."
+msgstr ""
+"Aquesta opció no està disponible al ZapFast. Obriu el missatge al WhatsApp "
+"Web o al telèfon."
+
+#: src/backend/worker/polls.rs:419
+msgid "Polls cannot be sent to this chat."
+msgstr "No es poden enviar enquestes a aquest xat."
+
+#: src/backend/worker/polls.rs:424
+msgid "Poll creation in disappearing-message chats is not supported yet."
+msgstr "Encara no es poden crear enquestes en xats amb missatges temporals."
+
+#: src/backend/worker/polls.rs:459
+msgid "Could not load the group recipients"
+msgstr "No s'han pogut carregar els destinataris del grup"
+
+#: src/backend/worker/polls.rs:485
+msgid "Could not send the poll. Please try again."
+msgstr "No s'ha pogut enviar l'enquesta. Torneu-ho a provar."
+
+#: src/backend/worker/polls.rs:526
+msgid "The account changed while the poll was being sent."
+msgstr "El compte ha canviat mentre s'enviava l'enquesta."
+
+#: src/backend/worker/polls.rs:570
+msgid "The poll was sent, but its voting key could not be saved."
+msgstr ""
+"L'enquesta s'ha enviat, però no se n'ha pogut desar la clau de votació."
+
+#: src/backend/worker/polls.rs:626
+msgid "This poll is not ready for voting. Reconnect and try again."
+msgstr ""
+"Aquesta enquesta no està a punt per votar. Reconnecteu-vos i torneu-ho a "
+"provar."
+
+#: src/backend/worker/polls.rs:644
+msgid "Could not send your vote. Please try again."
+msgstr "No s'ha pogut enviar el vot. Torneu-ho a provar."
+
+#: src/backend/worker/polls.rs:703
+msgid "Your vote was sent, but could not be saved locally."
+msgstr "El vot s'ha enviat, però no s'ha pogut desar localment."
+
+#: src/backend/worker/statuses.rs:296
+msgid "Your status audience has not reached this device yet"
+msgstr "El públic del vostre estat encara no ha arribat a aquest dispositiu"
+
+#: src/backend/worker/statuses.rs:301
+msgid "No contacts to share the status with"
+msgstr "No hi ha contactes amb qui compartir l'estat"
+
+#: src/backend/worker/statuses.rs:341
+msgid "Your status audience names someone this device does not know yet"
+msgstr ""
+"El públic del vostre estat inclou algú que aquest dispositiu encara no "
+"coneix"
+
+#: src/backend/worker/statuses.rs:557
+msgid "Choose a picture for your status"
+msgstr "Trieu una imatge per a l'estat"
+
+#: src/backend/worker/stickers.rs:95
+msgid "This pack has no stickers"
+msgstr "Aquest paquet no té cap adhesiu"
+
+#: src/backend/worker/stickers.rs:103
+msgid "Could not draw the pack's cover"
+msgstr "No s'ha pogut dibuixar la portada del paquet"
+
+#: src/backend/worker/stickers.rs:139
+msgid "Could not build the pack message"
+msgstr "No s'ha pogut crear el missatge del paquet"
+
+#: src/backend/worker/stickers.rs:768
+#, rust-format
+msgid "Could not add to favorites: {error}"
+msgstr "No s'ha pogut afegir als preferits: {error}"
+
+#: src/backend/worker/stickers.rs:805
+#, rust-format
+msgid "Could not remove from favorites: {error}"
+msgstr "No s'ha pogut eliminar dels preferits: {error}"
+
+#: src/backend/worker/stickers.rs:1370
+msgid "This sticker pack is no longer available"
+msgstr "Aquest paquet d'adhesius ja no està disponible"
+
+#: src/backend/worker/stickers.rs:1401
+msgid "Connect to WhatsApp to open this sticker pack"
+msgstr "Connecteu-vos al WhatsApp per obrir aquest paquet d'adhesius"
+
+#: src/backend/worker/stickers.rs:1421
+#, rust-format
+msgid "Could not download the sticker pack: {error}"
+msgstr "No s'ha pogut baixar el paquet d'adhesius: {error}"
+
+#: src/backend/worker/stickers.rs:1526
+#, rust-format
+msgid "Could not send the sticker pack: {error}"
+msgstr "No s'ha pogut enviar el paquet d'adhesius: {error}"
+
+#: src/backend/worker/stickers.rs:1754
+#, rust-format
+msgid "Could not send the sticker: {error}"
+msgstr "No s'ha pogut enviar l'adhesiu: {error}"
+
+#: src/opener.rs:83
+#, rust-format
+msgid "Could not open {path}: {error}. Open it from its folder instead."
+msgstr "No s'ha pogut obrir {path}: {error}. Obriu-lo des de la seva carpeta."
+
+#: src/ui/accounts.rs:39
+msgid "Switch account"
+msgstr "Canvia de compte"
+
+#: src/ui/accounts.rs:121
+msgid "Not linked"
+msgstr "Sense enllaçar"
+
+#: src/ui/accounts.rs:211 src/ui/accounts.rs:329
+msgid "Mute notifications"
+msgstr "Silencia les notificacions"
+
+#: src/ui/accounts.rs:327
+msgid "Unmute notifications"
+msgstr "Deixa de silenciar les notificacions"
+
+#: src/ui/accounts.rs:343
+#, rust-format
+msgid "{count} unread chats"
+msgstr "{count} xats no llegits"
+
+#: src/ui/accounts.rs:349
+msgid "notifications muted"
+msgstr "notificacions silenciades"
+
+#: src/ui/accounts.rs:383
+msgid "Use another account"
+msgstr "Fes servir un altre compte"
+
+#: src/ui/info.rs:61
+msgid "Media, links and docs"
+msgstr "Multimèdia, enllaços i documents"
+
+#: src/ui/info.rs:333
+msgid "Community info"
+msgstr "Informació de la comunitat"
+
+#: src/ui/info.rs:335
+msgid "Group info"
+msgstr "Informació del grup"
+
+#: src/ui/info.rs:337
+msgid "Channel info"
+msgstr "Informació del canal"
+
+#: src/ui/info.rs:339
+msgid "Contact info"
+msgstr "Informació del contacte"
+
+#: src/ui/info.rs:411 src/ui/info.rs:2632
+msgid "View photo"
+msgstr "Mostra la foto"
+
+#: src/ui/info.rs:442
+msgid "Edit group name"
+msgstr "Edita el nom del grup"
+
+#: src/ui/info.rs:553 src/ui/info.rs:2867
+msgid "Save name (Enter)"
+msgstr "Desa el nom (Retorn)"
+
+#: src/ui/info.rs:592 src/ui/info.rs:729 src/ui/info.rs:2464
+msgid "Saving…"
+msgstr "S'està desant…"
+
+#: src/ui/info.rs:620
+msgid "Muted"
+msgstr "Silenciat"
+
+#: src/ui/info.rs:622
+#, rust-format
+msgid "Muted until {}"
+msgstr "Silenciat fins a {}"
+
+#: src/ui/info.rs:765
+msgid "Add group description"
+msgstr "Afegeix una descripció del grup"
+
+#: src/ui/info.rs:775
+msgid "Description"
+msgstr "Descripció"
+
+#: src/ui/info.rs:786
+msgid "Edit group description"
+msgstr "Edita la descripció del grup"
+
+#: src/ui/info.rs:804
+msgid "Read more"
+msgstr "Llegeix-ne més"
+
+#: src/ui/info.rs:835 src/ui/info.rs:2409
+msgid "Group permissions"
+msgstr "Permisos del grup"
+
+#: src/ui/info.rs:899
+msgid "Rename"
+msgstr "Canvia el nom"
+
+#: src/ui/info.rs:901
+msgid "Add to contacts"
+msgstr "Afegeix als contactes"
+
+#: src/ui/info.rs:940
+msgid "Pin"
+msgstr "Fixa"
+
+#: src/ui/info.rs:962
+msgid "Delete contact"
+msgstr "Suprimeix el contacte"
+
+#: src/ui/info.rs:1214
+#, rust-format
+msgid "Options for {name}"
+msgstr "Opcions de {name}"
+
+#: src/ui/info.rs:1264
+msgid "Group admin"
+msgstr "Admin. del grup"
+
+#: src/ui/info.rs:1325
+#, rust-format
+msgid "Members ({})"
+msgstr "Membres ({})"
+
+#: src/ui/info.rs:1330 src/ui/new_group.rs:150
+msgid "Add members"
+msgstr "Afegeix membres"
+
+#: src/ui/info.rs:1357 src/ui/info.rs:1571
+#, rust-format
+msgid "View all ({} more)"
+msgid_plural "View all ({} more)"
+msgstr[0] "Mostra'ls tots ({} més)"
+msgstr[1] "Mostra'ls tots ({} més)"
+
+#: src/ui/info.rs:1391
+msgid "Members"
+msgstr "Membres"
+
+#: src/ui/info.rs:1499
+#, rust-format
+msgid "{} group in common"
+msgid_plural "{} groups in common"
+msgstr[0] "{} grup en comú"
+msgstr[1] "{} grups en comú"
+
+#: src/ui/info.rs:1658
+#, rust-format
+msgid "{}+"
+msgstr "{}+"
+
+#: src/ui/info.rs:1712
+msgid "Could not list the media."
+msgstr "No s'han pogut llistar els fitxers multimèdia."
+
+#: src/ui/info.rs:1832
+msgid "No media"
+msgstr "No hi ha contingut multimèdia"
+
+#: src/ui/info.rs:1835
+msgid "Photos and videos shared in this chat will show here."
+msgstr "Les fotos i els vídeos compartits en aquest xat es mostraran aquí."
+
+#: src/ui/info.rs:2009
+msgid "No documents"
+msgstr "No hi ha cap document"
+
+#: src/ui/info.rs:2010
+msgid "Files shared in this chat will show here."
+msgstr "Els fitxers compartits en aquest xat es mostraran aquí."
+
+#: src/ui/info.rs:2050
+msgid "No links"
+msgstr "No hi ha cap enllaç"
+
+#: src/ui/info.rs:2051
+msgid "Links shared in this chat will show here."
+msgstr "Els enllaços compartits en aquest xat es mostraran aquí."
+
+#: src/ui/info.rs:2134
+msgid "Only the newest items are listed."
+msgstr "Només es llisten els elements més recents."
+
+#: src/ui/info.rs:2150
+msgctxt "info tab"
+msgid "Media"
+msgstr "Multimèdia"
+
+#: src/ui/info.rs:2151
+msgctxt "info tab"
+msgid "Docs"
+msgstr "Documents"
+
+#: src/ui/info.rs:2152
+msgctxt "info tab"
+msgid "Links"
+msgstr "Enllaços"
+
+#: src/ui/info.rs:2278
+msgid "Invite via link"
+msgstr "Convida amb un enllaç"
+
+#: src/ui/info.rs:2288
+msgid "Getting the link…"
+msgstr "S'està obtenint l'enllaç…"
+
+#: src/ui/info.rs:2388
+msgid "Make group admin"
+msgstr "Fes administrador del grup"
+
+#: src/ui/info.rs:2392
+msgid "Dismiss as admin"
+msgstr "Treu com a administrador"
+
+#: src/ui/info.rs:2396
+msgid "Remove from group"
+msgstr "Elimina del grup"
+
+#: src/ui/info.rs:2448
+msgid "Admins can:"
+msgstr "Els administradors poden:"
+
+#: src/ui/info.rs:2450
+msgid "Members can:"
+msgstr "Els membres poden:"
+
+#: src/ui/info.rs:2625
+msgid "Change group photo"
+msgstr "Canvia la foto del grup"
+
+#: src/ui/info.rs:2633 src/ui/new_group.rs:390
+msgid "Change photo"
+msgstr "Canvia la foto"
+
+#: src/ui/info.rs:2634 src/ui/new_group.rs:391
+msgid "Remove photo"
+msgstr "Elimina la foto"
+
+#: src/ui/info.rs:2735
+msgid "Group description"
+msgstr "Descripció del grup"
+
+#: src/ui/info.rs:2777
+msgid "Save description"
+msgstr "Desa la descripció"
+
+#: src/ui/info.rs:2821
+msgid "Group name"
+msgstr "Nom del grup"
+
+#: src/ui/info.rs:2879
+msgid "Cancel (Escape)"
+msgstr "Cancel·la (Esc)"
+
+#: src/ui/login.rs:17
+msgid "A native WhatsApp client."
+msgstr "Un client nadiu del WhatsApp."
+
+#: src/ui/login.rs:42 src/ui/rail.rs:470
+msgid "Settings (Ctrl+,)"
+msgstr "Configuració (Ctrl+,)"
+
+#: src/ui/login.rs:133 src/ui/mod.rs:643
+msgid "Connecting to WhatsApp…"
+msgstr "S'està connectant al WhatsApp…"
+
+#: src/ui/login.rs:140
+msgid "Linked. Waiting for your chats…"
+msgstr "Enllaçat. S'estan esperant els xats…"
+
+#: src/ui/login.rs:149
+msgid "This computer was unlinked from your phone. Requesting a new code."
+msgstr ""
+"Aquest ordinador s'ha desenllaçat del telèfon. S'està sol·licitant un codi "
+"nou."
+
+#: src/ui/login.rs:158
+msgid "Requesting a new code…"
+msgstr "S'està sol·licitant un codi nou…"
+
+#: src/ui/login.rs:186
+msgid "Start over…"
+msgstr "Comença de nou…"
+
+#: src/ui/login.rs:204
+#, rust-format
+msgid "Requesting a code for +{phone}…"
+msgstr "S'està sol·licitant un codi per al +{phone}…"
+
+#: src/ui/login.rs:213
+msgid "Waiting for a code from WhatsApp…"
+msgstr "S'està esperant un codi del WhatsApp…"
+
+#: src/ui/login.rs:224
+msgid ""
+"Unofficial client. Using it may be against WhatsApp's terms of service."
+msgstr ""
+"Client no oficial. Fer-lo servir pot anar contra les condicions del servei "
+"del WhatsApp."
+
+#: src/ui/login.rs:250
+msgid "Link this computer"
+msgstr "Enllaceu aquest ordinador"
+
+#: src/ui/login.rs:264 src/ui/login.rs:320
+msgid "Open WhatsApp on your phone"
+msgstr "Obriu el WhatsApp al telèfon"
+
+#: src/ui/login.rs:265 src/ui/login.rs:321
+msgid "Tap Menu or Settings, then Linked devices"
+msgstr "Toqueu Menú o Configuració i, després, Dispositius enllaçats"
+
+#: src/ui/login.rs:266
+msgid "Tap Link a device and point the phone at this code"
+msgstr "Toqueu Enllaça un dispositiu i apunteu el telèfon cap a aquest codi"
+
+#: src/ui/login.rs:283
+msgid "Link with phone number instead"
+msgstr "Enllaça amb el número de telèfon"
+
+#: src/ui/login.rs:298
+msgid "Enter this code on your phone"
+msgstr "Introduïu aquest codi al telèfon"
+
+#: src/ui/login.rs:303
+#, rust-format
+msgid "for +{phone}"
+msgstr "per al +{phone}"
+
+#: src/ui/login.rs:324
+msgid "Tap Link a device, then Link with phone number instead"
+msgstr ""
+"Toqueu Enllaça un dispositiu i, després, Enllaça amb el número de telèfon"
+
+#: src/ui/rail.rs:369
+msgid "Show the chat list (Ctrl+B)"
+msgstr "Mostra la llista de xats (Ctrl+B)"
+
+#: src/ui/rail.rs:443
+msgid "Unread in every account"
+msgstr "No llegits de tots els comptes"
+
+#: src/ui/rail.rs:449
+msgid "Starred messages"
+msgstr "Missatges destacats"
+
+#: src/ui/rail.rs:463
+msgid "Locked"
+msgstr "Blocats"
+
+#: src/ui/rail.rs:468
+msgid "Close settings (Ctrl+,)"
+msgstr "Tanca la configuració (Ctrl+,)"
+
+#: src/ui/rail.rs:555
+msgid "Mark all as read"
+msgstr "Marca-ho tot com a llegit"
+
+#: src/ui/mod.rs:599
+#, rust-format
+msgid "Drop to send to {name}"
+msgstr "Deixeu-ho anar per enviar-ho a {name}"
+
+#: src/ui/mod.rs:620
+#, rust-format
+msgid "Loading chat history… {percent}%"
+msgstr "S'està carregant l'historial de xats… {percent}%"
+
+#: src/ui/mod.rs:623
+msgid "Loading chat history…"
+msgstr "S'està carregant l'historial de xats…"
+
+#: src/ui/mod.rs:633
+#, rust-format
+msgid "ZapFast {version} is available"
+msgstr "El ZapFast {version} està disponible"
+
+#: src/ui/mod.rs:650
+#, rust-format
+msgid "Offline ({reason}). Reconnecting…"
+msgstr "Sense connexió ({reason}). S'està reconnectant…"
+
+#: src/ui/mod.rs:665
+msgid "Not linked to a phone"
+msgstr "Sense enllaçar a cap telèfon"
+
+#: src/ui/mod.rs:707
+msgid "Update"
+msgstr "Actualitza"
+
+#: src/ui/mod.rs:837
+msgid "Dismiss"
+msgstr "Descarta"
+
+#: src/ui/mod.rs:852
+msgid "Copy this message"
+msgstr "Copia aquest missatge"
+
+#: src/ui/mod.rs:1089
+msgid "Minimize"
+msgstr "Minimitza"
+
+#: src/ui/mod.rs:1090
+msgid "Maximize"
+msgstr "Maximitza"
+
+#: src/ui/mod.rs:1091
+msgid "Restore"
+msgstr "Restaura"
+
+#: src/ui/new_group.rs:112
+msgctxt "add group members"
+msgid "Add"
+msgstr "Afegeix"
+
+#: src/ui/new_group.rs:116
+msgid "Choose at least one person"
+msgstr "Trieu almenys una persona"
+
+#: src/ui/new_group.rs:152
+msgid "Add group members"
+msgstr "Afegeix membres al grup"
+
+#: src/ui/new_group.rs:220
+#, rust-format
+msgid "Remove {name}"
+msgstr "Elimina {name}"
+
+#: src/ui/new_group.rs:340
+msgid "Creating the group…"
+msgstr "S'està creant el grup…"
+
+#: src/ui/new_group.rs:389
+msgid "Add group photo"
+msgstr "Afegeix una foto del grup"
+
+#: src/ui/new_group.rs:420
+msgid "Group name (required)"
+msgstr "Nom del grup (obligatori)"
+
+#: src/ui/new_group.rs:520
+#, rust-format
+msgid "{count} member besides you"
+msgid_plural "{count} members besides you"
+msgstr[0] "{count} membre a més de vós"
+msgstr[1] "{count} membres a més de vós"
+
+#: src/group_admin.rs:60
+msgid "Edit group settings"
+msgstr "Editar la configuració del grup"
+
+#: src/group_admin.rs:61
+msgid "Send new messages"
+msgstr "Enviar missatges nous"
+
+#: src/group_admin.rs:62
+msgid "Add other members"
+msgstr "Afegir altres membres"
+
+#: src/group_admin.rs:63
+msgid "Approve new members"
+msgstr "Aprovar membres nous"
+
+#: src/group_admin.rs:73
+msgid "Change the group's name, photo, description and disappearing messages."
+msgstr ""
+"Canviar el nom, la foto, la descripció i els missatges temporals del grup."
+
+#: src/group_admin.rs:75
+msgid "Write in the group."
+msgstr "Escriure al grup."
+
+#: src/group_admin.rs:76
+msgid "Add people to the group."
+msgstr "Afegir persones al grup."
+
+#: src/group_admin.rs:79
+msgid "When turned on, admins must approve anyone who wants to join."
+msgstr ""
+"Si està activat, els administradors han d'aprovar qui s'hi vulgui unir."
+
+#: src/group_admin.rs:216
+msgid "Connect to WhatsApp to change the group."
+msgstr "Connecteu-vos al WhatsApp per canviar el grup."
+
+#: src/group_admin.rs:217
+msgid "WhatsApp did not answer in time. Try again."
+msgstr "El WhatsApp no ha respost a temps. Torneu-ho a provar."
+
+#: src/group_admin.rs:218
+msgid "Only group admins can do that."
+msgstr "Només els administradors del grup poden fer això."
+
+#: src/group_admin.rs:219
+msgid "Too many changes at once. Try again later."
+msgstr "Massa canvis alhora. Torneu-ho a provar més tard."
+
+#: src/group_admin.rs:220
+msgid "Could not change the group. Try again."
+msgstr "No s'ha pogut canviar el grup. Torneu-ho a provar."
+
+#: src/group_admin.rs:228
+msgid "Connect to WhatsApp to see the invite link."
+msgstr "Connecteu-vos al WhatsApp per veure l'enllaç d'invitació."
+
+#: src/group_admin.rs:229
+msgid "Only group admins can see the invite link."
+msgstr "Només els administradors del grup poden veure l'enllaç d'invitació."
+
+#: src/group_admin.rs:230
+msgid "Could not get the invite link."
+msgstr "No s'ha pogut obtenir l'enllaç d'invitació."
+
+#: src/group_admin.rs:291
+#, rust-format
+msgid ""
+"{names} could not be added to the group. Their privacy settings may not "
+"allow it. You can send them the invite link."
+msgstr ""
+"No s'ha pogut afegir {names} al grup. Potser la configuració de privadesa no"
+" ho permet. Podeu enviar-hi l'enllaç d'invitació."
+
+#: src/group_admin.rs:295
+#, rust-format
+msgid "{names} left the group recently and cannot be added back yet."
+msgstr ""
+"Encara no es pot tornar a afegir {names}, perquè fa poc que ha abandonat el "
+"grup."
+
+#: src/group_admin.rs:297
+#, rust-format
+msgid "The group is full. {names} could not be added."
+msgstr "El grup és ple. No s'ha pogut afegir {names}."
+
+#: src/group_admin.rs:298
+#, rust-format
+msgid "{names} could not be added to the group."
+msgstr "No s'ha pogut afegir {names} al grup."
+
+#: src/group_admin.rs:308
+#, rust-format
+msgid "{name} is now a group admin."
+msgstr "{name} ara administra el grup."
+
+#: src/group_admin.rs:309
+#, rust-format
+msgid "{name} is no longer a group admin."
+msgstr "{name} ja no administra el grup."
+
+#: src/group_admin.rs:310
+#, rust-format
+msgid "{name} was removed from the group."
+msgstr "S'ha eliminat {name} del grup."
+
+#: src/ui/polls.rs:40
+msgid "Question"
+msgstr "Pregunta"
+
+#: src/ui/polls.rs:53
+msgid "Ask a question"
+msgstr "Feu una pregunta"
+
+#: src/ui/polls.rs:68
+msgid "Answers"
+msgstr "Respostes"
+
+#: src/ui/polls.rs:91
+#, rust-format
+msgid "Answer {index}"
+msgstr "Resposta {index}"
+
+#: src/ui/polls.rs:111
+msgid "Remove answer"
+msgstr "Elimina la resposta"
+
+#: src/ui/polls.rs:128
+msgid "Add answer"
+msgstr "Afegeix una resposta"
+
+#: src/ui/polls.rs:140
+msgid "Allow multiple answers"
+msgstr "Permet diverses respostes"
+
+#: src/ui/polls.rs:167
+msgid "Sending…"
+msgstr "S'està enviant…"
+
+#: src/ui/polls.rs:169
+msgid "Send poll"
+msgstr "Envia l'enquesta"
+
+#: src/ui/polls.rs:219
+msgid "Select one answer"
+msgstr "Seleccioneu una resposta"
+
+#: src/ui/polls.rs:221
+msgid "Select answers"
+msgstr "Seleccioneu respostes"
+
+#: src/ui/polls.rs:325
+msgid "Sending vote…"
+msgstr "S'està enviant el vot…"
+
+#: src/ui/polls.rs:329
+msgid "Waiting for your phone · earlier votes may be missing"
+msgstr "S'està esperant el telèfon · poden faltar vots anteriors"
+
+#: src/ui/polls.rs:332
+msgid "Loading earlier votes from your phone…"
+msgstr "S'estan carregant els vots anteriors del telèfon…"
+
+#: src/ui/polls.rs:334
+msgid "Earlier votes have not been loaded yet"
+msgstr "Encara no s'han carregat els vots anteriors"
+
+#: src/ui/polls.rs:336
+#, rust-format
+msgid "{} voter"
+msgid_plural "{} voters"
+msgstr[0] "{} votant"
+msgstr[1] "{} votants"
+
+#: src/ui/polls.rs:355
+msgid "Voting key unavailable · use your phone"
+msgstr "La clau de votació no està disponible · feu servir el telèfon"
+
+#: src/ui/polls.rs:362
+msgid "Reconnect to vote"
+msgstr "Reconnecteu-vos per votar"
+
+#: src/ui/polls.rs:386
+msgid "Poll results"
+msgstr "Resultats de l'enquesta"
+
+#: src/ui/polls.rs:413
+msgid "This poll is no longer available."
+msgstr "Aquesta enquesta ja no està disponible."
+
+#: src/ui/polls.rs:434
+msgid "Earlier votes may still be missing. Results update as they arrive."
+msgstr ""
+"Encara poden faltar vots anteriors. Els resultats s'actualitzen a mesura que"
+" arriben."
+
+#: src/ui/polls.rs:466
+#, rust-format
+msgid "{} vote"
+msgid_plural "{} votes"
+msgstr[0] "{} vot"
+msgstr[1] "{} vots"
+
+#: src/ui/polls.rs:510
+msgid "Participant details are not available yet"
+msgstr "Els detalls dels participants encara no estan disponibles"
+
+#: src/ui/update.rs:25 src/ui/update.rs:38
+msgid "Update ZapFast"
+msgstr "Actualitza el ZapFast"
+
+#: src/ui/update.rs:49
+msgid "Close update"
+msgstr "Tanca l'actualització"
+
+#: src/ui/update.rs:63
+msgid "Release notes"
+msgstr "Notes de la versió"
+
+#: src/ui/update.rs:70
+msgid "Checking download…"
+msgstr "S'està comprovant la baixada…"
+
+#: src/ui/update.rs:72
+msgid "Downloading update…"
+msgstr "S'està baixant l'actualització…"
+
+#: src/ui/update.rs:85
+#, rust-format
+msgid "{received} of {total} MB"
+msgstr "{received} de {total} MB"
+
+#: src/ui/update.rs:104
+msgid "Ready to install"
+msgstr "A punt per instal·lar"
+
+#: src/ui/update.rs:112
+msgid ""
+"Finish any unsent messages or recordings before restarting. ZapFast will "
+"briefly disconnect, then reconnect automatically."
+msgstr ""
+"Acabeu els missatges o les gravacions pendents abans de reiniciar. El "
+"ZapFast es desconnectarà un moment i es reconnectarà automàticament."
+
+#: src/ui/update.rs:118
+msgid "Restart to update"
+msgstr "Reinicia per actualitzar"
+
+#: src/ui/update.rs:127
+msgid "Preparing to restart…"
+msgstr "S'està preparant el reinici…"
+
+#: src/ui/update.rs:145
+msgid "Download from GitHub"
+msgstr "Baixa des de GitHub"
+
+#: src/ui/update.rs:150
+msgid "Retry download"
+msgstr "Torna a provar la baixada"
+
+#: src/ui/update.rs:152
+msgid "Download update"
+msgstr "Baixa l'actualització"
+
+#: src/ui/update.rs:208
+msgid "The update server answered with an error page. Try again later."
+msgstr ""
+"El servidor d'actualitzacions ha respost amb una pàgina d'error. Torneu-ho a"
+" provar més tard."
+
+#: src/a11y.rs:97
+#, rust-format
+msgid "Messages in {name}"
+msgstr "Missatges a {name}"
+
+#: src/a11y.rs:99
+#, rust-format
+msgid "Messages with {name}"
+msgstr "Missatges amb {name}"
+
+#: src/a11y.rs:112
+msgctxt "message status"
+msgid "Unread"
+msgstr "No llegit"
+
+#: src/a11y.rs:122
+#, rust-format
+msgid "replying to {name}: {text}"
+msgstr "en resposta a {name}: {text}"
+
+#: src/a11y.rs:130
+msgid "forwarded"
+msgstr "reenviat"
+
+#: src/a11y.rs:136
+msgid "starred"
+msgstr "destacat"
+
+#: src/a11y.rs:139
+msgid "pinned"
+msgstr "fixat"
+
+#: src/a11y.rs:149
+#, rust-format
+msgid "reactions: {reactions}"
+msgstr "reaccions: {reactions}"
+
+#: src/a11y.rs:167
+#, rust-format
+msgid "{count} photo"
+msgid_plural "{count} photos"
+msgstr[0] "{count} foto"
+msgstr[1] "{count} fotos"
+
+#: src/a11y.rs:173
+#, rust-format
+msgid "{count} video"
+msgid_plural "{count} videos"
+msgstr[0] "{count} vídeo"
+msgstr[1] "{count} vídeos"
+
+#: src/a11y.rs:277
+#, rust-format
+msgid "Poll: {question}, {count} option"
+msgid_plural "Poll: {question}, {count} options"
+msgstr[0] "Enquesta: {question}, {count} opció"
+msgstr[1] "Enquesta: {question}, {count} opcions"
+
+#: src/a11y.rs:293
+#, rust-format
+msgid "Unsupported message ({what})"
+msgstr "Missatge no compatible ({what})"
+
+#: src/a11y.rs:366
+msgid "downloading"
+msgstr "s'està baixant"
+
+#: src/a11y.rs:370
+msgid "download failed"
+msgstr "la baixada ha fallat"
+
+#: src/a11y.rs:375
+msgid "not downloaded"
+msgstr "no baixat"
+
+#: src/a11y.rs:384
+msgid "sending"
+msgstr "s'està enviant"
+
+#: src/a11y.rs:385
+msgid "sent"
+msgstr "enviat"
+
+#: src/a11y.rs:386
+msgid "delivered"
+msgstr "lliurat"
+
+#: src/a11y.rs:387
+msgid "read"
+msgstr "llegit"
+
+#: src/a11y.rs:388
+msgid "played"
+msgstr "reproduït"
+
+#: src/a11y.rs:389
+msgid "not sent"
+msgstr "no enviat"
+
+#: src/blocking.rs:17 src/ui/blocking.rs:119
+msgid "Connect to WhatsApp to block or unblock contacts."
+msgstr "Connecteu-vos al WhatsApp per bloquejar o desbloquejar contactes."
+
+#: src/blocking.rs:21
+msgid ""
+"Could not change this contact's block. Try again, or use WhatsApp on your "
+"phone."
+msgstr ""
+"No s'ha pogut canviar el bloqueig d'aquest contacte. Torneu-ho a provar o "
+"feu servir el WhatsApp al telèfon."
+
+#: src/ui/attachment_preview.rs:152 src/ui/attachment_preview.rs:158
+msgid "Add attachments"
+msgstr "Afegeix adjunts"
+
+#: src/ui/attachment_preview.rs:234
+#, rust-format
+msgid "Photo {}"
+msgstr "Foto {}"
+
+#: src/ui/attachment_preview.rs:238
+#, rust-format
+msgid "Attachment {}"
+msgstr "Adjunt {}"
+
+#: src/ui/attachment_preview.rs:276
+msgid "Remove attachment"
+msgstr "Elimina l'adjunt"
+
+#: src/ui/attachment_preview.rs:317
+msgid "Discard attachments"
+msgstr "Descarta els adjunts"
+
+#: src/ui/attachment_preview.rs:328
+msgid "Edit picture"
+msgstr "Edita la imatge"
+
+#: src/ui/blocking.rs:14
+msgid "Unblock contact"
+msgstr "Desbloqueja el contacte"
+
+#: src/ui/blocking.rs:16
+msgid "Block contact"
+msgstr "Bloqueja el contacte"
+
+#: src/ui/blocking.rs:76
+msgid "Block contact?"
+msgstr "Voleu bloquejar el contacte?"
+
+#: src/ui/blocking.rs:78
+msgid "Unblock contact?"
+msgstr "Voleu desbloquejar el contacte?"
+
+#: src/ui/blocking.rs:81
+#, rust-format
+msgid ""
+"Block {name}? You will no longer receive their direct messages or calls. "
+"This keeps your chat history."
+msgstr ""
+"Voleu bloquejar {name}? Ja no en rebreu missatges directes ni trucades. "
+"L'historial del xat es conserva."
+
+#: src/ui/blocking.rs:83
+#, rust-format
+msgid "Unblock {name}? You will be able to exchange messages and calls again."
+msgstr ""
+"Voleu desbloquejar {name}? Podreu tornar a intercanviar missatges i "
+"trucades."
+
+#: src/ui/blocking.rs:86
+msgid "Block"
+msgstr "Bloqueja"
+
+#: src/ui/blocking.rs:88 src/ui/blocking.rs:152
+msgid "Unblock"
+msgstr "Desbloqueja"
+
+#: src/ui/blocking.rs:128
+msgid "Could not load blocked contacts."
+msgstr "No s'han pogut carregar els contactes bloquejats."
+
+#: src/ui/blocking.rs:147
+msgid "No blocked contacts"
+msgstr "No hi ha cap contacte bloquejat"
+
+#: src/ui/chat_export.rs:25
+msgid ""
+"Save all messages stored on this computer. Missing history and attachments "
+"will not be downloaded."
+msgstr ""
+"Desa tots els missatges desats en aquest ordinador. L'historial i els "
+"adjunts que faltin no es baixaran."
+
+#: src/ui/chat_export.rs:32
+msgid "Exported files are not encrypted. Locked chats cannot be exported."
+msgstr ""
+"Els fitxers exportats no estan xifrats. Els xats blocats no es poden "
+"exportar."
+
+#: src/ui/chat_export.rs:37
+msgid "Include downloaded attachments (ZIP)"
+msgstr "Inclou els adjunts baixats (ZIP)"
+
+#: src/ui/chat_export.rs:55
+msgid "Exporting…"
+msgstr "S'està exportant…"
+
+#: src/ui/chat_export.rs:61
+#, rust-format
+msgid "{messages} messages, {files} attachments; {missing} unavailable"
+msgstr "{messages} missatges, {files} adjunts; {missing} no disponibles"
+
+#: src/ui/chat_export.rs:75
+msgid "Export…"
+msgstr "Exporta…"
+
+#: src/ui/communities.rs:20
+#, rust-format
+msgid "{} group"
+msgid_plural "{} groups"
+msgstr[0] "{} grup"
+msgstr[1] "{} grups"
+
+#: src/ui/communities.rs:175
+msgid "Loading communities"
+msgstr "S'estan carregant les comunitats"
+
+#: src/ui/communities.rs:176
+msgid "Fetching your WhatsApp Communities and subgroups…"
+msgstr "S'estan obtenint les comunitats i els subgrups del WhatsApp…"
+
+#: src/ui/communities.rs:183
+msgid "No communities yet"
+msgstr "Encara no hi ha cap comunitat"
+
+#: src/ui/communities.rs:186
+msgid "Communities you participate in on WhatsApp appear here."
+msgstr "Les comunitats del WhatsApp on participeu apareixen aquí."
+
+#: src/ui/communities.rs:234
+msgid "No matching communities"
+msgstr "No hi ha cap comunitat coincident"
+
+#: src/ui/communities.rs:235
+msgid "Try another community or group name."
+msgstr "Proveu amb un altre nom de comunitat o grup."
+
+#: src/ui/communities.rs:352
+msgid "Pinned"
+msgstr "Fixada"
+
+#: src/ui/communities.rs:377 src/ui/communities.rs:628
+msgid "Expand"
+msgstr "Desplega"
+
+#: src/ui/communities.rs:379 src/ui/communities.rs:630
+msgid "Collapse"
+msgstr "Replega"
+
+#: src/ui/communities.rs:518 src/ui/communities.rs:948
+#: src/ui/communities.rs:1224 src/ui/communities.rs:1404
+msgid "Community"
+msgstr "Comunitat"
+
+#: src/ui/communities.rs:594
+msgid "Unpin community"
+msgstr "Deixa de fixar la comunitat"
+
+#: src/ui/communities.rs:596
+msgid "Pin community"
+msgstr "Fixa la comunitat"
+
+#: src/ui/communities.rs:606
+msgid "Move up"
+msgstr "Mou amunt"
+
+#: src/ui/communities.rs:618
+msgid "Move down"
+msgstr "Mou avall"
+
+#: src/ui/communities.rs:641
+msgid "Open overview"
+msgstr "Obre el resum"
+
+#: src/ui/communities.rs:693
+msgid "View all"
+msgstr "Mostra-ho tot"
+
+#: src/ui/communities.rs:764 src/ui/communities.rs:766
+#: src/ui/communities.rs:1346
+msgid "Not joined"
+msgstr "No us hi heu unit"
+
+#: src/ui/communities.rs:858
+msgid "Back to communities"
+msgstr "Torna a les comunitats"
+
+#: src/ui/communities.rs:940
+msgid ""
+"Choose a community on the left to inspect its announcements and groups."
+msgstr "Trieu una comunitat a l'esquerra per veure'n els avisos i els grups."
+
+#: src/ui/communities.rs:981 src/ui/communities.rs:1449
+msgid "Open Announcements"
+msgstr "Obre els avisos"
+
+#: src/ui/communities.rs:997
+msgid "Refreshing…"
+msgstr "S'està actualitzant…"
+
+#: src/ui/communities.rs:999
+msgid "Refresh"
+msgstr "Actualitza"
+
+#: src/ui/communities.rs:1050
+msgid "Groups you're in"
+msgstr "Grups on sou"
+
+#: src/ui/communities.rs:1064
+msgid "Groups you can join"
+msgstr "Grups on us podeu unir"
+
+#: src/ui/communities.rs:1477
+msgid "Other groups"
+msgstr "Altres grups"
+
+#: src/ui/voice_bar.rs:76
+msgid "Stop"
+msgstr "Atura"
+
+#: src/ui/voice_bar.rs:136
+#, rust-format
+msgid "Voice message playing in {chat}"
+msgstr "Missatge de veu en reproducció a {chat}"
+
+#: src/ui/viewfinder.rs:85
+msgid "The camera could not open"
+msgstr "No s'ha pogut obrir la càmera"
+
+#: src/ui/viewfinder.rs:98
+msgid "Opening the camera…"
+msgstr "S'està obrint la càmera…"
+
+#: src/ui/viewfinder.rs:111
+msgid "Close (Esc)"
+msgstr "Tanca (Esc)"
+
+#: src/ui/viewfinder.rs:131
+msgid "Take photo (Enter)"
+msgstr "Fes la foto (Retorn)"
