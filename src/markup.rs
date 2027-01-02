@@ -53,6 +53,12 @@ impl Text {
         &self.placements
     }
 
+    /// The text as a screen reader reads it, without markup or emoji
+    /// placeholders.
+    pub fn accessible_text(&self) -> &str {
+        &self.accessible_text
+    }
+
     /// Returns the link at a character index.
     pub fn link_at(&self, character: usize) -> Option<&str> {
         self.links
@@ -88,7 +94,7 @@ impl Span {
     }
 }
 
-/// Lays text out within `max_width`.
+/// Lays text out within `max_width`, left aligned.
 pub fn layout(
     ui: &egui::Ui,
     text: &str,
@@ -96,9 +102,25 @@ pub fn layout(
     style: &Style,
     max_width: f32,
 ) -> Text {
+    layout_aligned(ui, text, mentions, style, max_width, egui::Align::Min)
+}
+
+/// Lays text out within `max_width`, with each row aligned by `halign`.
+///
+/// A centred or right-aligned galley sits about its origin rather than to
+/// its right, so painting it takes `origin = rect.min - galley.rect.min`.
+pub fn layout_aligned(
+    ui: &egui::Ui,
+    text: &str,
+    mentions: &[Mention],
+    style: &Style,
+    max_width: f32,
+    halign: egui::Align,
+) -> Text {
     let prepared = prepared(ui, text, mentions, style);
     let mut job = prepared.job.clone();
     job.wrap.max_width = max_width;
+    job.halign = halign;
     // egui keeps the galley for a job it laid out last frame, and lays it out
     // again when its fonts change, so only the parse above is cached here.
     let galley = bidi::layout_job(ui, job);
