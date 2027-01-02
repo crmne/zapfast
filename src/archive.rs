@@ -3436,8 +3436,10 @@ impl Archive {
             .map(Option::flatten)
     }
 
-    /// Advances delivery state, except that `Failed` may replace it. Stores the
-    /// first timestamp for each delivery stage.
+    /// Advances delivery state, except that `Failed` may replace it. Keeps the
+    /// earliest time of each delivery stage, also for a stage the message is
+    /// already past: a delivery receipt may arrive after the read one. A
+    /// receipt proves the message went out, so it lifts a `Failed` one too.
     pub fn set_status(&self, chat: &str, id: &str, status: Delivery, at: i64) -> Result<bool> {
         let rank = status_rank(status);
         let changed = if status == Delivery::Failed {
@@ -3448,10 +3450,13 @@ impl Archive {
         } else if let Some(column) = stamp_column(status) {
             self.connection.execute(
                 &format!(
-                    "UPDATE messages SET status = ?3, {column} = COALESCE({column}, ?4)
-                     WHERE chat = ?1 AND id = ?2 AND status < ?3"
+                    "UPDATE messages SET
+                         status = CASE WHEN status = ?5 THEN ?3 ELSE MAX(status, ?3) END,
+                         {column} = MIN(COALESCE({column}, ?4), ?4)
+                     WHERE chat = ?1 AND id = ?2
+                     AND (status < ?3 OR status = ?5 OR {column} IS NULL OR {column} > ?4)"
                 ),
-                params![chat, id, rank, at],
+                params![chat, id, rank, at, status_rank(Delivery::Failed)],
             )?
         } else {
             self.connection.execute(
@@ -3460,6 +3465,31 @@ impl Archive {
             )?
         };
         Ok(changed > 0)
+    }
+
+    /// [`Archive::set_status`] for a stage a receipt implies without saying
+    /// when: the present stands in for the time only if the message moves, and
+    /// a stage it is already past stays undated.
+    fn reach_status(
+        &self,
+        chat: &str,
+        id: &str,
+        status: Delivery,
+        at: Option<i64>,
+        now: i64,
+    ) -> Result<bool> {
+        if at.is_none() {
+            let past: bool = self.connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2
+                 AND status >= ?3 AND status <> ?4)",
+                params![chat, id, status_rank(status), status_rank(Delivery::Failed)],
+                |row| row.get(0),
+            )?;
+            if past {
+                return Ok(false);
+            }
+        }
+        self.set_status(chat, id, status, at.unwrap_or(now))
     }
 
     /// Replaces the local clock's stamp on a message we sent with the time
@@ -6859,15 +6889,20 @@ pub(crate) mod tests {
                 .set_status(chat, "m1", Delivery::Read, 500)
                 .expect("status")
         );
+        // The delivery receipt may come last: it dates its stage only.
         assert!(
-            !archive
-                .set_status(chat, "m1", Delivery::Delivered, 600)
+            archive
+                .set_status(chat, "m1", Delivery::Delivered, 400)
                 .expect("status")
         );
         let stored = archive.message(chat, "m1").expect("read").expect("exists");
         assert_eq!(stored.status, Delivery::Read);
         assert_eq!(stored.read_at, Some(500));
-        assert_eq!(stored.delivered_at, None);
+        assert_eq!(stored.delivered_at, Some(400));
+        // The earliest time stays, and a repeat changes nothing.
+        for (status, at) in [(Delivery::Delivered, 600), (Delivery::Read, 500)] {
+            assert!(!archive.set_status(chat, "m1", status, at).expect("status"));
+        }
         // History replay must not lower an existing Read state.
         archive
             .insert_message(&message(chat, "m1", 100, true), None)
@@ -6883,6 +6918,52 @@ pub(crate) mod tests {
         assert!(
             archive
                 .set_status(chat, "m1", Delivery::Failed, 700)
+                .expect("status")
+        );
+    }
+
+    #[test]
+    fn a_receipt_lifts_a_message_marked_failed() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "A").expect("chat");
+        let mut row = message(chat, "m1", 100, true);
+        row.status = Delivery::Failed;
+        archive.insert_message(&row, None).expect("insert");
+        // Only a receipt proves it went out: our own bookkeeping does not.
+        assert!(
+            !archive
+                .set_status(chat, "m1", Delivery::Sent, 110)
+                .expect("status")
+        );
+        assert!(
+            archive
+                .set_status(chat, "m1", Delivery::Delivered, 120)
+                .expect("status")
+        );
+        let stored = archive.message(chat, "m1").expect("read").expect("exists");
+        assert_eq!(stored.status, Delivery::Delivered);
+        assert_eq!(stored.delivered_at, Some(120));
+    }
+
+    #[test]
+    fn a_receipt_without_a_time_leaves_a_passed_stage_undated() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive.ensure_chat(chat, "A").expect("chat");
+        let mut row = message(chat, "m1", 100, true);
+        row.status = Delivery::Read;
+        archive.insert_message(&row, None).expect("insert");
+        assert!(
+            !archive
+                .reach_status(chat, "m1", Delivery::Delivered, None, 900)
+                .expect("status")
+        );
+        let stored = archive.message(chat, "m1").expect("read").expect("exists");
+        assert_eq!(stored.delivered_at, None);
+        assert!(
+            archive
+                .reach_status(chat, "m1", Delivery::Played, None, 900)
                 .expect("status")
         );
     }

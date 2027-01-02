@@ -132,14 +132,13 @@ impl Archive {
         let now = crate::util::now();
         let mut changed = false;
         if aggregate >= Delivery::Delivered {
-            changed |=
-                self.set_status(chat, id, Delivery::Delivered, delivered_at.unwrap_or(now))?;
+            changed |= self.reach_status(chat, id, Delivery::Delivered, delivered_at, now)?;
         }
         if aggregate >= Delivery::Read {
-            changed |= self.set_status(chat, id, Delivery::Read, read_at.unwrap_or(now))?;
+            changed |= self.reach_status(chat, id, Delivery::Read, read_at, now)?;
         }
         if aggregate >= Delivery::Played {
-            changed |= self.set_status(chat, id, Delivery::Played, played_at.unwrap_or(now))?;
+            changed |= self.reach_status(chat, id, Delivery::Played, played_at, now)?;
         }
         transaction.commit()?;
         Ok(changed)
@@ -175,9 +174,8 @@ impl Archive {
             (Delivery::Read, read_at),
             (Delivery::Played, played_at),
         ] {
-            let at = at.unwrap_or(now);
-            if furthest >= status && self.set_status(chat, id, status, at)? {
-                changed = Some((status, at));
+            if furthest >= status && self.reach_status(chat, id, status, at, now)? {
+                changed = Some((status, at.unwrap_or(now)));
             }
         }
         transaction.execute(
