@@ -60,14 +60,14 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
             {
                 *texture = Some(ui.ctx().load_texture(
                     format!("pending-picture-{}", staged.id),
-                    std::sync::Arc::clone(image),
+                    crate::bounded_image::for_texture(ui.ctx(), image),
                     egui::TextureOptions::LINEAR,
                 ));
             }
             if texture.is_none() {
                 // Larger buffers are resized by the backend before the UI sees them.
-                if *width > crate::backend::picture_edit::PREVIEW_SIDE
-                    || *height > crate::backend::picture_edit::PREVIEW_SIDE
+                if *width > crate::backend::picture_edit::INLINE_PREVIEW_SIDE
+                    || *height > crate::backend::picture_edit::INLINE_PREVIEW_SIDE
                 {
                     return None;
                 }

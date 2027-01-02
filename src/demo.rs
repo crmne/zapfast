@@ -5140,9 +5140,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "staged-large" => {
                 app.stage(crate::app::Pending::Picture {
-                    width: 4096,
-                    height: 2048,
-                    rgba: std::sync::Arc::new([30, 120, 180, 255].repeat(4096 * 2048)),
+                    width: 2400,
+                    height: 600,
+                    rgba: std::sync::Arc::new(print_screenshot(2400, 600)),
                     texture: None,
                 });
                 app.composer = "Large synthetic pasted photo".into();
@@ -18382,9 +18382,17 @@ mod tests {
         else {
             panic!("uploaded bounded preview")
         };
-        assert_eq!(texture.resolution(), [1024, 512]);
+        assert_eq!(texture.resolution(), [1600, 400]);
         let new_ctx = egui::Context::default();
         app.attach(&new_ctx);
+        let mut output = new_ctx.run_ui(
+            egui::RawInput {
+                max_texture_side: Some(1024),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        output.textures_delta.clear();
         render(&mut app, &new_ctx);
         let crate::app::Pending::Picture {
             texture: Some(texture),
@@ -18393,7 +18401,7 @@ mod tests {
         else {
             panic!("preview reuploaded to the new window")
         };
-        assert_eq!(texture.resolution(), [1024, 512]);
+        assert_eq!(texture.resolution(), [1024, 256]);
         assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
     }
 

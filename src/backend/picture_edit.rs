@@ -19,8 +19,8 @@ pub struct Edited {
     pub extension: &'static str,
 }
 
-/// Largest side of a staged picture's review texture.
-pub(crate) const PREVIEW_SIDE: usize = 1024;
+/// Larger pastes are prepared off the UI thread.
+pub(crate) const INLINE_PREVIEW_SIDE: usize = 1024;
 
 /// Resize pasted pixels on a blocking worker, premultiplying transparent colours first.
 pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::ColorImage> {
@@ -38,7 +38,9 @@ pub(crate) fn preview(width: usize, height: usize, rgba: &[u8]) -> Option<egui::
         }
     }
     let picture = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, &*pixels)?;
-    let scale = (PREVIEW_SIDE as f32 / width.max(height) as f32).min(1.0);
+    // Let wide screenshots use more of the same 1024 × 1024 pixel budget.
+    let area_scale = INLINE_PREVIEW_SIDE as f32 / (width as f32 * height as f32).sqrt();
+    let scale = area_scale.min(1600.0 / width.max(height) as f32).min(1.0);
     let (w, h) = (
         ((width as f32 * scale) as u32).max(1),
         ((height as f32 * scale) as u32).max(1),
@@ -475,8 +477,11 @@ mod tests {
     #[test]
     fn pasted_preview_is_bounded_and_rejects_bad_pixels() {
         for (width, height, expected) in [
-            (2048, 1024, [1024, 512]),
-            (1024, 2048, [512, 1024]),
+            (2400, 600, [1600, 400]),
+            (600, 2400, [400, 1600]),
+            (1440, 360, [1440, 360]),
+            (2048, 1024, [1448, 724]),
+            (2048, 2048, [1024, 1024]),
             (8, 4, [8, 4]),
         ] {
             let pixels = [80, 120, 180, 100].repeat(width * height);
@@ -499,10 +504,10 @@ mod tests {
         let pixels = |hidden: [u8; 4]| {
             [vec![255, 0, 0, 255], hidden.to_vec()]
                 .concat()
-                .repeat(1024)
+                .repeat(1600)
         };
-        let blue = preview(2048, 1, &pixels([0, 0, 255, 0])).unwrap();
-        let black = preview(2048, 1, &pixels([0, 0, 0, 0])).unwrap();
+        let blue = preview(3200, 1, &pixels([0, 0, 255, 0])).unwrap();
+        let black = preview(3200, 1, &pixels([0, 0, 0, 0])).unwrap();
         assert_eq!(blue.pixels(), black.pixels());
         for pixel in blue.pixels() {
             let [red, green, blue, alpha] = pixel.to_array();

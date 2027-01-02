@@ -339,10 +339,12 @@ read, as when you click it. While you edit a message, record, or select
 messages, the open chat stays.
 
 Staged files open a review area below the chat header. The selected photo
-is shown large and fitted whole; other files show their name and size. A
-picture with a side past the largest texture the graphics card takes (4096
-pixels on some) is shown scaled down to that size, as it is in the chat and in
-the viewer; the file itself is sent unchanged. Click
+is shown large and fitted whole. Other files show their name and size.
+Pasted pictures use a preview of up to 1600 pixels on the long side and
+about one megapixel overall. Resizing the window scales this preview without
+changing the picture you send. A picture from disk with a side past the largest
+texture the graphics card takes (4096 pixels on some) is shown scaled down
+to that size, as it is in the chat and in the viewer. Click
 a tile along the bottom to review another file, or **+** to add more. The
 normal composer stays below the preview for your caption, emoji and mentions;
 Send is at the right of the file strip. Enter still follows your send-key

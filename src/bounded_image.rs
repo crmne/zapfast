@@ -580,6 +580,16 @@ fn decode_into(
     Ok(fitted(decoded, texture_side))
 }
 
+/// A staged preview can move to a window with a smaller texture limit.
+pub(crate) fn for_texture(ctx: &egui::Context, image: &Arc<ColorImage>) -> Arc<ColorImage> {
+    let side = texture_side(ctx);
+    if exceeds(image, side) {
+        Arc::new(fit(image, side))
+    } else {
+        Arc::clone(image)
+    }
+}
+
 /// `decoded`, turned and scaled to its box already, scaled down further if a
 /// side is still past `texture_side`: turned first, so a picture stored on
 /// its side is fitted as it shows, and a box can still ask for more than the
