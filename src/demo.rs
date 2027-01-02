@@ -4481,6 +4481,23 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // One pinned message: its line under the chat header and its mark
             // on the bubble.
             "pinned" => pin_sample(app),
+            // The same, but the first pin's message never reached this
+            // computer.
+            "pinned-missing" => {
+                pin_sample(app);
+                if let Some(row) = app
+                    .chat_pins
+                    .get_mut(SAMPLES[0].id)
+                    .and_then(|rows| rows.first_mut())
+                {
+                    let id = std::mem::replace(&mut row.id, "not-stored".into());
+                    row.stored = false;
+                    row.text.clear();
+                    if let Some(ids) = app.pins.get_mut(SAMPLES[0].id) {
+                        ids.remove(&id);
+                    }
+                }
+            }
             "light" => {
                 app.settings.theme = ThemeChoice::Light;
             }
@@ -5601,6 +5618,7 @@ fn pin_sample(app: &mut App) {
             id: id.into(),
             pinned_at: sent_at + after,
             expires_at: sent_at + 7 * 24 * 60 * 60,
+            stored: true,
             text: text.into(),
             from_me: true,
             sent_at,
@@ -8492,6 +8510,7 @@ mod tests {
                 id: last,
                 pinned_at: at - 30,
                 expires_at: at + 7 * 24 * 60 * 60,
+                stored: true,
                 text: String::new(),
                 from_me: false,
                 sent_at: at,
@@ -12773,6 +12792,7 @@ mod tests {
             "updates-composer",
             "updates-rtl",
             "pinned",
+            "pinned-missing",
         ] {
             let mut app = self::app();
             apply_flags(&mut app, Some(page));
@@ -28728,6 +28748,79 @@ mod tests {
         assert!(
             lines[0].starts_with("Pinned message 1 of 3: "),
             "it names the newest pin and the count: {lines:?}"
+        );
+    }
+
+    /// With no other pin to step to, that line has nothing to do, so it is
+    /// not a button.
+    #[test]
+    fn a_pin_without_its_message_says_so_on_the_line() {
+        use egui::accesskit::Role;
+        let line = |pins: usize| {
+            let mut app = app();
+            apply_flags(&mut app, Some("pinned-missing"));
+            let rows = app.chat_pins.get_mut(SAMPLES[0].id).unwrap();
+            rows.truncate(pins);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            accessible_nodes(&mut app, &ctx, Vec::new())
+                .into_iter()
+                .filter(|(text, _, _)| text.starts_with("Pinned message "))
+                .map(|(text, role, _)| (text, role))
+                .collect::<Vec<_>>()
+        };
+        let says = |count: usize| {
+            format!("Pinned message 1 of {count}: This message is not stored on this computer")
+        };
+        assert_eq!(line(3), [(says(3), Role::Button)]);
+        assert_eq!(line(1), [(says(1), Role::Label)]);
+    }
+
+    /// A message from before this computer was linked was often pinned before
+    /// the first one stored here too. Its notice stays with that row, far up,
+    /// and does not move to the first row drawn.
+    #[test]
+    fn a_pin_notice_far_up_stays_with_its_row() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app();
+        app.attach(&ctx);
+        let chat = app.open_chat.clone().unwrap();
+        let start = crate::util::now() - 10_000;
+        app.conversations.get_mut(&chat).unwrap().messages = (0..300)
+            .map(|n| {
+                crate::archive::tests::message(&chat, &format!("row{n}"), start + n * 10, false)
+            })
+            .collect();
+        app.chat_pins.insert(
+            chat.clone(),
+            vec![crate::archive::Pinned {
+                chat: chat.clone(),
+                id: "not-stored".into(),
+                pinned_at: start - 60,
+                expires_at: i64::MAX,
+                stored: false,
+                text: String::new(),
+                from_me: false,
+                sent_at: 0,
+                pinner: crate::archive::Pinner::here(),
+            }],
+        );
+        app.unread_divider = None;
+        app.scroll_to_bottom = true;
+        render(&mut app, &ctx);
+        let labels: Vec<String> = accessible_nodes(&mut app, &ctx, Vec::new())
+            .into_iter()
+            .map(|(text, _, _)| text)
+            .collect();
+        assert!(labels.iter().any(|text| text.contains("message row299")));
+        assert!(
+            !labels
+                .iter()
+                .any(|text| text.contains("You pinned a message")),
+            "{labels:?}"
         );
     }
 

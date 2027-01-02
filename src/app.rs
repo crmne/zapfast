@@ -26561,6 +26561,7 @@ mod tests {
             id: id.to_owned(),
             pinned_at: 1,
             expires_at: i64::MAX,
+            stored: true,
             text: format!("message {id}"),
             from_me: false,
             sent_at: 1,

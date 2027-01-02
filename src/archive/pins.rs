@@ -54,7 +54,11 @@ pub struct Pinned {
     pub id: String,
     pub pinned_at: i64,
     pub expires_at: i64,
-    /// The message's own words, whole, for the line under the header.
+    /// Whether the message is on this computer. A chat can pin one that never
+    /// reached it, such as one from before it was linked.
+    pub stored: bool,
+    /// The message's own words, whole, for the line under the header. Empty
+    /// for a message that is not stored.
     pub text: String,
     pub from_me: bool,
     pub sent_at: i64,
@@ -135,6 +139,17 @@ impl Archive {
         self.set_pin(chat, id, false, at, 0, &Pinner::here())
     }
 
+    /// Whether a message is pinned. Asked for each message that is stored, so
+    /// it reads nothing but the pin.
+    pub fn is_pinned(&self, chat: &str, id: &str) -> Result<bool> {
+        self.connection
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM message_pins
+                 WHERE chat = ?1 AND id = ?2 AND pinned = 1)",
+            )?
+            .query_row(params![chat, id], |row| row.get(0))
+    }
+
     /// Forgets a message's pin, for a message that is gone.
     pub fn delete_pin(&self, chat: &str, id: &str) -> Result<()> {
         self.connection.execute(
@@ -155,55 +170,43 @@ impl Archive {
             .is_some_and(|message| matches!(message.content, crate::model::Content::Revoked)))
     }
 
-    /// Active pins of one chat, newest first, at most three. A pin whose
-    /// message is gone does not count toward the cap, even where an older
-    /// archive still holds its row.
+    /// The ids of [`Self::chat_pins`], so the cap counts the very pins the
+    /// line under the header shows.
     pub fn pinned_ids(&self, chat: &str, now: i64) -> Result<HashSet<String>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id FROM message_pins
-             WHERE chat = ?1 AND pinned = 1 AND expires_at > ?2
-             ORDER BY pinned_at DESC, rowid DESC",
-        )?;
-        let rows = statement.query_map(params![chat, now], |row| row.get::<_, String>(0))?;
-        let mut ids = HashSet::new();
-        for row in rows {
-            let id = row?;
-            if ids.len() < MAX_ACTIVE && !self.message_gone(chat, &id)? {
-                ids.insert(id);
-            }
-        }
-        Ok(ids)
+        let pins = self.chat_pins(chat, now)?;
+        Ok(pins.into_iter().map(|pin| pin.id).collect())
     }
 
-    /// Active pins of one chat in pin order (newest first).
+    /// Active pins of one chat, newest first, at most three. A message that
+    /// never got here keeps its pin, without its words. One that is gone does
+    /// not, even where an older archive still holds the row: it was deleted,
+    /// or its chat was cleared after the pin.
     pub fn chat_pins(&self, chat: &str, now: i64) -> Result<Vec<Pinned>> {
-        self.pinned_rows(
+        let mut statement = self.connection.prepare(
             "SELECT p.chat, p.id, p.pinned_at, p.expires_at, m.content, m.from_me, m.timestamp,
                     p.by_me, p.sender
-             FROM message_pins p JOIN messages m ON m.chat = p.chat AND m.id = p.id
+             FROM message_pins p LEFT JOIN messages m ON m.chat = p.chat AND m.id = p.id
              WHERE p.chat = ?1 AND p.pinned = 1 AND p.expires_at > ?2
-             ORDER BY p.pinned_at DESC, p.rowid DESC LIMIT ?3",
-            params![chat, now, MAX_ACTIVE as i64],
-        )
-    }
-
-    fn pinned_rows(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Pinned>> {
-        let mut statement = self.connection.prepare(sql)?;
-        let rows = statement.query_map(params, |row| {
-            let raw: String = row.get(4)?;
-            let content: crate::model::Content =
+               AND (m.id IS NOT NULL OR p.pinned_at >
+                    COALESCE((SELECT through FROM chat_removals WHERE chat = p.chat), 0))
+             ORDER BY p.pinned_at DESC, p.rowid DESC",
+        )?;
+        let rows = statement.query_map(params![chat, now], |row| {
+            let content = row.get::<_, Option<String>>(4)?.map(|raw| {
                 serde_json::from_str(&raw).unwrap_or(crate::model::Content::Unsupported {
                     what: "pinned".to_owned(),
-                });
+                })
+            });
             Ok(Pinned {
                 chat: row.get(0)?,
                 id: row.get(1)?,
                 pinned_at: row.get(2)?,
                 expires_at: row.get(3)?,
+                stored: content.is_some(),
                 // The whole body: a pin row shows every line of the message.
-                text: content.full_summary(),
-                from_me: row.get(5)?,
-                sent_at: row.get(6)?,
+                text: content.map_or_else(String::new, |content| content.full_summary()),
+                from_me: row.get::<_, Option<bool>>(5)?.unwrap_or_default(),
+                sent_at: row.get::<_, Option<i64>>(6)?.unwrap_or_default(),
                 pinner: Pinner {
                     by_me: row.get(7)?,
                     sender: row.get(8)?,
@@ -212,7 +215,13 @@ impl Archive {
         })?;
         let mut list = Vec::new();
         for row in rows {
-            list.push(row?);
+            let pin = row?;
+            if !self.message_gone(chat, &pin.id)? {
+                list.push(pin);
+                if list.len() == MAX_ACTIVE {
+                    break;
+                }
+            }
         }
         Ok(list)
     }
