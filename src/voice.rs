@@ -26,6 +26,16 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<f32>, String> {
 
 /// [`decode`], refusing a file that decodes to more than `limit` samples.
 fn decode_at_most(bytes: &[u8], limit: usize) -> Result<Vec<f32>, String> {
+    decode_at_rate(bytes, RATE, limit)
+}
+
+/// Let libopus downsample the voice note directly, before allocating the clip.
+pub(crate) fn speech_samples(bytes: &[u8]) -> Result<Vec<f32>, String> {
+    let rate = tinyasr::SAMPLE_RATE;
+    decode_at_rate(bytes, rate, rate as usize * LONGEST_CLIP_SECONDS as usize)
+}
+
+fn decode_at_rate(bytes: &[u8], rate: u32, limit: usize) -> Result<Vec<f32>, String> {
     let bytes = without_stray_first_pages(bytes);
     let mut reader = ogg::PacketReader::new(Cursor::new(&bytes[..]));
     let mut stream: Option<Stream> = None;
@@ -38,7 +48,7 @@ fn decode_at_most(bytes: &[u8], limit: usize) -> Result<Vec<f32>, String> {
             Err(error) => return Err(format!("bad OGG stream: {error}")),
         };
         let Some(current) = stream.as_mut() else {
-            stream = Some(Stream::open(&packet.data)?);
+            stream = Some(Stream::open(&packet.data, rate)?);
             continue;
         };
         if !current.tagged {
@@ -123,7 +133,7 @@ struct Stream {
 
 impl Stream {
     /// Reads the Opus identification header.
-    fn open(head: &[u8]) -> Result<Self, String> {
+    fn open(head: &[u8], rate: u32) -> Result<Self, String> {
         let head = head
             .strip_prefix(b"OpusHead")
             .ok_or_else(|| "not an Opus stream".to_owned())?;
@@ -137,11 +147,12 @@ impl Stream {
             2 => opus::Channels::Stereo,
             other => return Err(format!("{other} channels")),
         };
-        let decoder = opus::Decoder::new(RATE, layout).map_err(|error| error.to_string())?;
+        let decoder = opus::Decoder::new(rate, layout).map_err(|error| error.to_string())?;
         Ok(Self {
             decoder,
             channels,
-            skip,
+            // Ogg Opus pre-skip is always expressed in 48 kHz samples.
+            skip: skip / (RATE / rate) as usize,
             tagged: false,
         })
     }
@@ -318,6 +329,15 @@ mod tests {
         let end = decoded.len().min(original.len());
         let (before, after) = (rms(&original[4800..end]), rms(&decoded[4800..end]));
         assert!((before - after).abs() < 0.08, "{before} in, {after} out");
+    }
+
+    #[test]
+    fn speech_decoding_scales_the_opus_pre_skip() {
+        let bytes = encode(&tone(1.0)).unwrap();
+        let speech = speech_samples(&bytes).unwrap();
+        assert_eq!(speech.len() * 3, decode(&bytes).unwrap().len());
+        assert!(rms(&speech) > 0.1);
+        assert!(speech_samples(b"bad audio").is_err());
     }
 
     #[test]

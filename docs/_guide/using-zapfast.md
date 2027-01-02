@@ -694,6 +694,18 @@ yet.
 
 ## Voice messages
 
+Choose **Transcribe** beside the duration of a downloaded voice note to read
+it without playing it or sending a played receipt. On first use, choose the
+spoken language and confirm the download of the TinyASR pack from GitHub
+(about 33 MiB including the speech detector). One pack covers English,
+Spanish, Italian and Portuguese. To change languages, right-click a voice
+note and choose **Transcription language…**.
+
+The pack stays in the local cache. Recognition runs on your computer.
+ZapFast doesn't upload the audio or save the transcript to chat history.
+Select the text to copy it, use **Read more** on a long note, or choose
+**Hide text** and **Show text** to collapse and reopen it during this session.
+
 Voice messages play in the chat with a seekable waveform; audio files show a
 music icon and a seek bar instead. Click or drag along either to seek. Audio longer than
 an hour (less for a file with more than two channels or above 48 kHz) does not play in
