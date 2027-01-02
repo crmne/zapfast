@@ -4492,6 +4492,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "neteq"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad466397939162761da9c525e3805dd65017d8d560e2992ca23adaf441c64d30"
+dependencies = [
+ "log",
+ "serde",
+ "thiserror 1.0.69",
+ "web-time",
+]
+
+[[package]]
 name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9415,6 +9427,7 @@ dependencies = [
  "log",
  "mime_guess2",
  "mp4",
+ "neteq",
  "nokhwa",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
