@@ -3731,7 +3731,7 @@ msgstr "Fijado durante 30 días"
 
 #: src/app.rs:5320
 msgid "Pin removed"
-msgstr "El mensaje ya no está fijado"
+msgstr "Se dejó de fijar este mensaje"
 
 #: src/app.rs:5702
 #, rust-format
@@ -6388,7 +6388,7 @@ msgstr ""
 #, rust-format
 msgid "{names} left the group recently and cannot be added back yet."
 msgstr ""
-"Aún no se puede volver a añadir a {names} tras su salida reciente del grupo."
+"No se pudo añadir a {names} por haber salido del grupo recientemente."
 
 #: src/group_admin.rs:297
 #, rust-format
