@@ -151,11 +151,17 @@ fn creation_archive(content: &Content, secret: &[u8]) -> wa::Message {
 }
 
 impl Worker {
-    pub(super) fn refresh_poll(&mut self, chat: ChatId, id: String) {
-        if self.archive.has_poll_history(&chat, &id).unwrap_or(false) {
-            self.poll_history.finish(&chat, &id);
+    /// Asks the phone for a poll's votes, unless they should all be here: a
+    /// poll that arrived live has had each vote as it came. A vote that could
+    /// not be stored then is still missing, so the reader can ask `again`.
+    pub(super) fn refresh_poll(&mut self, chat: ChatId, id: String, again: bool) {
+        if !again && self.archive.has_poll_history(&chat, &id).unwrap_or(false) {
+            // One the reader asked for is left to its answer.
+            if !self.poll_history.state(&chat, &id).0 {
+                self.poll_history.finish(&chat, &id);
+            }
         } else {
-            self.poll_history.request(&chat, &id, Instant::now());
+            self.poll_history.request(&chat, &id, again, Instant::now());
         }
         self.emit_message(&chat, &id);
         self.pump_poll_history();
@@ -164,9 +170,12 @@ impl Worker {
     pub(super) fn pump_poll_history(&mut self) {
         let now = Instant::now();
         let retry = self.prefetch.on;
-        if let Some((chat, id)) = self.poll_history.expire(now, retry) {
-            log::info!("poll recovery: phone history timed out; retry={retry}");
+        if let Some(((chat, id), asked)) = self.poll_history.expire(now, retry) {
+            log::info!("poll recovery: phone history timed out; retry={retry}, asked={asked}");
             self.emit_message(&chat, &id);
+            if asked {
+                self.no_poll_votes();
+            }
         }
         if !self.status.is_connected() || !self.pending_older.is_empty() {
             return;
@@ -191,6 +200,8 @@ impl Worker {
             self.emit_message(&chat, &id);
             return;
         };
+        // One that waited after a failure is on its way again.
+        self.emit_message(&chat, &id);
         log::info!(
             "poll recovery: requesting phone history; anchor_present={}",
             !anchor.is_empty()
@@ -221,6 +232,17 @@ impl Worker {
                 log::info!("poll recovery: phone history request sent");
             }
         });
+    }
+
+    /// Tells the reader that the votes they asked for did not come.
+    pub(super) fn no_poll_votes(&self) {
+        self.emit(Event::Error(
+            crate::i18n::gettext(
+                self.locale,
+                "Your phone did not send this poll's votes. Open WhatsApp on it and try again",
+            )
+            .into_owned(),
+        ));
     }
 
     pub(super) fn history_poll_votes(&self, row: &Message, updates: &[wa::PollUpdate]) -> bool {
@@ -348,7 +370,8 @@ impl Worker {
             .has_poll_history(&row.chat, &row.id)
             .unwrap_or(false);
         let (pending, tried, waiting) = self.poll_history.state(&row.chat, &row.id);
-        state.refreshing = pending && !state.history_complete;
+        // One that waits after a failure is not on its way: the reader can ask.
+        state.refreshing = pending && !waiting;
         state.refresh_failed = waiting && !state.history_complete;
         state.refresh_needed = !tried && !state.history_complete;
         state.counts = vec![0; options.len()];
@@ -896,7 +919,7 @@ mod tests {
             assert_eq!(state.counts, vec![0, 0]);
             assert!(!state.refresh_needed && !state.refreshing && !state.refresh_failed);
             // Even a stale UI request must not start a recovery loop.
-            worker.refresh_poll(chat, "live-poll".into());
+            worker.refresh_poll(chat, "live-poll".into(), false);
             assert!(worker.poll_history.next(Instant::now()).is_none());
         }
     }
@@ -947,7 +970,7 @@ mod tests {
             };
             assert!(!state.history_complete, "{source}");
             assert!(state.refresh_needed, "{source}");
-            worker.refresh_poll(chat, "live-poll".into());
+            worker.refresh_poll(chat, "live-poll".into(), false);
             assert!(
                 worker.poll_history.next(Instant::now()).is_some(),
                 "{source}"
@@ -964,7 +987,7 @@ mod tests {
         row.content = content();
         let raw = creation_archive(&row.content, &[7; 32]);
         worker.store_message(row.clone(), Some(raw.encode_to_vec()), None);
-        worker.refresh_poll(chat.into(), row.id.clone());
+        worker.refresh_poll(chat.into(), row.id.clone(), false);
         let now = Instant::now();
         assert!(worker.poll_history.next(now).is_some());
 
@@ -1075,7 +1098,7 @@ mod tests {
         assert_eq!(state.counts, vec![0, 1]);
         assert!(!state.history_complete);
         assert!(state.refresh_needed);
-        worker.refresh_poll(chat.into(), "poll".into());
+        worker.refresh_poll(chat.into(), "poll".into(), false);
         let updates = (0..11)
             .map(|index| {
                 let mut proto = wa::PollUpdate::default();
@@ -1146,6 +1169,44 @@ mod tests {
         assert!(state.history_complete);
         assert!(!state.refreshing);
         assert!(!state.refresh_needed);
+    }
+
+    /// A poll seen live counts as complete. Votes that could not be stored as
+    /// they came are missing all the same, so the reader can ask for them.
+    #[test]
+    fn the_reader_can_ask_for_the_votes_of_a_poll_that_looks_complete() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let chat = "123@g.us";
+        let mut row = crate::archive::tests::message(chat, "poll", 100, false);
+        row.content = content();
+        let raw = creation_archive(&row.content, &[7; 32]);
+        worker.store_message(row.clone(), Some(raw.encode_to_vec()), None);
+        worker.archive.mark_poll_history(chat, "poll").unwrap();
+        let refreshing = |worker: &Worker, row: &mut Message| {
+            worker.polish_poll(row);
+            matches!(&row.content, Content::Poll { state, .. } if state.refreshing)
+        };
+
+        worker.refresh_poll(chat.into(), "poll".into(), false);
+        assert!(!refreshing(&worker, &mut row), "not on its own");
+        worker.refresh_poll(chat.into(), "poll".into(), true);
+        assert!(refreshing(&worker, &mut row));
+        // Polls on screen ask again after a reconnect. This one is waiting.
+        worker.refresh_poll(chat.into(), "poll".into(), false);
+        assert!(refreshing(&worker, &mut row));
+
+        // The phone never answers: the wait ends, and the reader hears of it.
+        let sent = Instant::now();
+        assert!(worker.poll_history.next(sent).is_some());
+        events.try_iter().for_each(drop);
+        worker.poll_history.backdate(Duration::from_secs(31));
+        worker.pump_poll_history();
+        assert!(!refreshing(&worker, &mut row));
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(error) if error.contains("votes")))
+        );
     }
 
     #[test]
@@ -1513,5 +1574,143 @@ mod tests {
         );
         // A second run is a no-op, including for rows archived later.
         worker.backfill_extended_polls();
+    }
+
+    #[test]
+    fn the_reader_need_not_wait_out_a_failed_request() {
+        let (mut worker, _events, _commands, _wa) = super::super::receipt_tests::worker();
+        let chat = "123@g.us";
+        let mut row = crate::archive::tests::message(chat, "poll", 100, false);
+        row.content = content();
+        let raw = creation_archive(&row.content, &[7; 32]);
+        worker.store_message(row.clone(), Some(raw.encode_to_vec()), None);
+        worker.refresh_poll(chat.into(), "poll".into(), false);
+        let sent = Instant::now();
+        assert!(worker.poll_history.next(sent).is_some());
+        worker.poll_history.fail(chat, "poll", sent, sent);
+        worker.polish_poll(&mut row);
+        let Content::Poll { state, .. } = &row.content else {
+            panic!("poll")
+        };
+        assert!(
+            state.refresh_failed && !state.refreshing,
+            "the results offer to ask"
+        );
+
+        worker.refresh_poll(chat.into(), "poll".into(), true);
+        worker.polish_poll(&mut row);
+        let Content::Poll { state, .. } = &row.content else {
+            panic!("poll")
+        };
+        assert!(state.refreshing);
+        assert!(worker.poll_history.next(Instant::now()).is_some());
+    }
+
+    #[test]
+    fn a_request_the_reader_made_stops_even_when_older_history_is_fetched() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        worker.prefetch.on = true;
+        let info = incoming_poll_info();
+        let chat = info.source.chat.to_non_ad_string();
+        worker.ingest(&Arc::new(creation_archive(&content(), &[7; 32])), &info);
+        worker.refresh_poll(chat.clone(), "live-poll".into(), true);
+        assert!(worker.poll_history.next(Instant::now()).is_some());
+        events.try_iter().for_each(drop);
+        worker.poll_history.backdate(Duration::from_secs(31));
+        worker.pump_poll_history();
+
+        assert!(!worker.poll_history.state(&chat, "live-poll").0);
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(error) if error.contains("votes")))
+        );
+    }
+
+    #[test]
+    fn a_silent_phone_is_reported_only_to_a_reader_who_asked() {
+        let (mut worker, events, _commands, _wa) = super::super::receipt_tests::worker();
+        let chat = "123@g.us";
+        let mut row = crate::archive::tests::message(chat, "poll", 100, false);
+        row.content = content();
+        let raw = creation_archive(&row.content, &[7; 32]);
+        worker.store_message(row, Some(raw.encode_to_vec()), None);
+        for again in [false, true] {
+            worker.refresh_poll(chat.into(), "poll".into(), again);
+            assert!(worker.poll_history.next(Instant::now()).is_some());
+            events.try_iter().for_each(drop);
+            worker.poll_history.backdate(Duration::from_secs(31));
+            worker.pump_poll_history();
+            assert_eq!(
+                events
+                    .try_iter()
+                    .any(|event| matches!(event, Event::Error(_))),
+                again
+            );
+        }
+    }
+
+    /// An option added since can make one vote unreadable. The others count,
+    /// and the reader is not told that the phone kept quiet.
+    #[test]
+    fn an_answer_with_an_unusable_vote_still_ends_the_readers_wait() {
+        let (mut worker, _events, _commands, _wa) = super::super::receipt_tests::worker();
+        let chat = "123@g.us";
+        let mut row = crate::archive::tests::message(chat, "poll", 100, false);
+        row.sender = "100@s.whatsapp.net".into();
+        row.content = content();
+        let raw = creation_archive(&row.content, &[7; 32]);
+        worker.store_message(row.clone(), Some(raw.encode_to_vec()), None);
+        worker.archive.mark_poll_history(chat, "poll").unwrap();
+        worker.refresh_poll(chat.into(), "poll".into(), true);
+        assert!(worker.poll_history.next(Instant::now()).is_some());
+
+        let pizza = whatsapp_rust::wacore::poll::compute_option_hash("Pizza").to_vec();
+        let updates = [pizza.clone(), pizza, vec![0; 32]]
+            .into_iter()
+            .enumerate()
+            .map(|(index, hash)| {
+                let mut key = wa::MessageKey::default();
+                key.id = Some(format!("history-{index}"));
+                key.participant = Some(format!("{}@s.whatsapp.net", 200 + index));
+                let mut value = wa::message::PollVoteMessage::default();
+                value.selected_options = vec![hash];
+                let mut update = wa::PollUpdate::default();
+                update.poll_update_message_key = MessageField::some(key);
+                update.vote = MessageField::some(value);
+                update.sender_timestamp_ms = Some(1500);
+                update
+            })
+            .collect();
+        let mut key = wa::MessageKey::default();
+        key.id = Some("poll".into());
+        key.remote_jid = Some(chat.into());
+        key.participant = Some(row.sender.clone());
+        key.from_me = Some(false);
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some(key);
+        info.message = MessageField::some(raw);
+        info.message_timestamp = Some(100);
+        info.poll_updates = updates;
+        let mut entry = wa::HistorySyncMsg::default();
+        entry.message = MessageField::some(info);
+        let mut conversation = wa::Conversation::default();
+        conversation.id = chat.into();
+        conversation.messages = vec![entry];
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parse_conversation(conversation)],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            false,
+        );
+        worker.polish_poll(&mut row);
+        let Content::Poll { state, .. } = &row.content else {
+            panic!("poll")
+        };
+        assert_eq!(state.counts, vec![2, 0]);
+        assert!(!state.refreshing, "the phone has answered");
     }
 }

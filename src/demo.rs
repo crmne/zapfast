@@ -7136,6 +7136,72 @@ mod tests {
         }
     }
 
+    /// The results offer to ask the phone for the votes, once at a time.
+    #[test]
+    fn poll_results_can_ask_the_phone_for_the_votes() {
+        let mut app = app();
+        app.backend.record_demo_commands();
+        poll_sample(&mut app, true, true);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let button = |app: &mut App| {
+            accessible_nodes(app, &ctx, Vec::new())
+                .into_iter()
+                .find(|(label, _, _)| label == "Get all votes from your phone")
+                .map(|(_, _, centre)| centre)
+        };
+        let at = button(&mut app).expect("the results offer it");
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        accessible_nodes(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(at), click(true)],
+        );
+        accessible_nodes(&mut app, &ctx, vec![click(false)]);
+        render(&mut app, &ctx);
+        assert!(
+            app.backend
+                .take_demo_commands()
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    crate::backend::Command::RefreshPoll { message, again: true, .. }
+                        if message == "poll-demo"
+                ))
+        );
+        assert!(button(&mut app).is_none(), "not while the phone is asked");
+    }
+
+    #[test]
+    fn the_results_of_a_deleted_poll_offer_nothing_to_ask_for() {
+        let mut app = app();
+        poll_sample(&mut app, true, true);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        app.apply_backend_event(
+            crate::backend::Event::MessageDeleted {
+                chat: SAMPLES[0].id.into(),
+                id: "poll-demo".into(),
+            },
+            true,
+        );
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        assert!(
+            !nodes
+                .iter()
+                .any(|(label, _, _)| label == "Get all votes from your phone")
+        );
+    }
+
     #[test]
     fn poll_results_keep_zero_vote_options_visible() {
         let mut app = app();
@@ -7361,7 +7427,7 @@ mod tests {
     }
 
     #[test]
-    fn poll_results_open_only_with_votes_and_ballots_send_choices() {
+    fn poll_results_open_with_and_without_votes_and_ballots_send_choices() {
         for voted in [false, true] {
             let mut app = app();
             poll_sample(&mut app, voted, false);
@@ -7387,9 +7453,9 @@ mod tests {
                 vec![egui::Event::PointerMoved(rect.center()), click(true)],
             );
             frame_with(&mut app, &ctx, vec![click(false)]);
-            assert_eq!(
+            assert!(
                 matches!(app.dialog, Some(Dialog::PollResults { .. })),
-                voted
+                "voted: {voted}"
             );
             assert!(
                 !app.backend
@@ -7398,6 +7464,8 @@ mod tests {
                     .any(|c| matches!(c, crate::backend::Command::VotePoll { .. }))
             );
             if !voted {
+                app.dialog = None;
+                render(&mut app, &ctx);
                 let rect = ctx
                     .data(|data| data.get_temp::<egui::Rect>(bubble.with(("poll-option", 1usize))))
                     .unwrap();

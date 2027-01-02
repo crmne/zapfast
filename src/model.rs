@@ -4129,9 +4129,12 @@ pub enum Action {
         chat: ChatId,
         draft: PollDraft,
     },
+    /// Asks the phone for a poll's earlier votes. `again` asks even for a
+    /// poll whose votes should all be here, because the reader wants to.
     RefreshPoll {
         chat: ChatId,
         message: String,
+        again: bool,
     },
     VotePoll {
         chat: ChatId,

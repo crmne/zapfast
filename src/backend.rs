@@ -233,9 +233,12 @@ pub enum Command {
         blocked: bool,
         result: Result<(), ()>,
     },
+    /// Asks the phone for a poll's earlier votes. `again` asks even for a
+    /// poll whose votes should all be here, because the reader wants to.
     RefreshPoll {
         chat: ChatId,
         message: String,
+        again: bool,
     },
     PollHistoryFailed {
         chat: ChatId,
