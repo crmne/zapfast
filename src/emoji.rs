@@ -58,6 +58,12 @@ pub fn available() -> bool {
     fastframe_emoji::available()
 }
 
+/// One emoji as premultiplied pixels this tall, drawn on this thread.
+pub fn render(cluster: &str, height: u32) -> Option<fastframe_emoji::Picture> {
+    setup();
+    fastframe_emoji::get().render(cluster, height)
+}
+
 /// Finds and maps the emoji fonts before the first frame needs them.
 pub fn warm_up() {
     setup();

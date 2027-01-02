@@ -8,8 +8,9 @@ use super::{mirror, widgets};
 use crate::app::{App, Pending};
 use crate::bidi::ResponseExt as _;
 use crate::model::{
-    Action, BlockColours, Brush, CropEdge, Ink, Mark, PictureCrop, PictureEdit, PictureFile,
-    PictureSource, PictureTool, Point, Thickness,
+    Action, BlockColours, Brush, CropEdge, GripKind, Ink, Mark, MarkChange, PictureCrop,
+    PictureEdit, PictureFile, PictureSource, PictureTool, Placed, Point, Thickness, Typing,
+    TypingEnd,
 };
 use crate::theme::{self, Icon};
 
@@ -35,6 +36,12 @@ const CHOICE: f32 = 30.0;
 /// The top row's width: the tools, then the close and keep buttons.
 const TOP_ROW: f32 = PictureTool::ALL.len() as f32 * (CHOICE + TOOL_GAP) + 2.0 * BAR;
 const TOOL_GAP: f32 = 2.0;
+/// How far above a placed mark its turning handle stands, in points.
+const TURN_ARM: f32 = 26.0;
+/// How far outside the picture a placed mark's handles may stand, in points.
+const HANDLE_ROOM: f32 = 12.0;
+/// New text's size, as a share of the picture's longer side.
+const TEXT_SHARE: f32 = 0.06;
 /// How far the pointer moves, in points, before a pen takes another point.
 const PEN_STEP: f32 = 1.5;
 
@@ -72,10 +79,12 @@ struct Placement {
     /// The source's own size, before any turn.
     width: u32,
     height: u32,
+    /// Between the rows of controls, whose presses are never the picture's.
+    clear: Rect,
 }
 
 impl Placement {
-    fn new(picture: Rect, edit: &PictureEdit) -> Self {
+    fn new(picture: Rect, clear: Rect, edit: &PictureEdit) -> Self {
         let (wide, _) = edit.displayed_size();
         Self {
             picture,
@@ -83,6 +92,7 @@ impl Placement {
             turns: edit.turns,
             width: edit.width,
             height: edit.height,
+            clear,
         }
     }
 
@@ -93,7 +103,6 @@ impl Placement {
     }
 
     /// Where a pixel of the source is on screen.
-    #[cfg(test)]
     fn to_screen(self, at: Point) -> Pos2 {
         let [x, y] = crate::model::turned_point(at, self.turns, self.width, self.height);
         self.picture.min + vec2(x, y) * self.scale
@@ -143,13 +152,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             let inner =
                 Rect::from_min_max(pos2(room.min.x, top.max.y), pos2(room.max.x, bottom.min.y));
             let picture = fitted(vec2(wide as f32, tall as f32), inner);
-            let place = Placement::new(picture, &edit);
+            let clear = Rect::from_x_y_ranges(rect.x_range(), inner.y_range());
+            let place = Placement::new(picture, clear, &edit);
             let scale = place.scale;
             let texture = texture(ui, &source, file.as_ref(), pasted.as_ref(), picture.size());
             if let Some(id) = texture {
                 paint_turned(ui, id, picture, edit.turns);
             }
-            let drawn = [edit.marks.as_slice(), edit.drawing.as_slice()];
+            // Text being typed over shows in its field, not under it too.
+            let mut marks = std::borrow::Cow::Borrowed(edit.marks.as_slice());
+            if let Some(at) = edit.typing.as_ref().and_then(|typing| typing.replaces) {
+                marks.to_mut().remove(at);
+            }
+            let drawn = [&*marks, edit.drawing.as_slice()];
             for (layer, marks) in marks_layers.iter_mut().zip(drawn) {
                 if let Some((id, rect)) =
                     marks_texture(ui.ctx(), layer, marks, &edit, place, palette)
@@ -158,11 +173,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     ui.painter().image(id, rect, whole, Color32::WHITE);
                 }
             }
-            let pointer = if brush.tool == PictureTool::Crop {
-                crop_handles(ui, &mut edit, picture, scale);
-                None
-            } else {
-                draw(ui, &mut edit, brush, place)
+            let pointer = match brush.tool {
+                PictureTool::Crop => {
+                    crop_handles(ui, &mut edit, picture, scale);
+                    None
+                }
+                PictureTool::Text => {
+                    place_marks(ui, &mut edit, &mut brush, place);
+                    None
+                }
+                _ => draw(ui, &mut edit, brush, place),
             };
             shade_outside(
                 ui,
@@ -171,12 +191,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 to_screen(edit.crop, picture, scale),
                 brush.tool == PictureTool::Crop,
             );
+            if edit.typing.is_some() {
+                typing_field(ui, &mut edit, brush, place, palette);
+                if let Some(ending) = edit.typing.as_ref().and_then(|typing| typing.ending) {
+                    settle(ui.ctx(), &mut edit, brush);
+                    if ending == TypingEnd::Unselected {
+                        edit.selected = None;
+                    }
+                }
+            } else if let Some(placed) = edit.selected_mark() {
+                paint_handles(ui, placed, place, palette);
+            }
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(top)
                     .layout(mirror::start_to_end(rtl, Align::Center)),
                 |ui| {
                     if let Some(tool) = tools(ui, palette, locale, brush.tool) {
+                        settle(ui.ctx(), &mut edit, brush);
                         edit.pick_tool(&mut brush, tool);
                     }
                 },
@@ -229,7 +261,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     egui::UiBuilder::new()
                         .max_rect(inks_row)
                         .layout(mirror::start_to_end(rtl, Align::Center)),
-                    |ui| inks(ui, palette, locale, &mut brush),
+                    |ui| {
+                        let before = brush;
+                        inks(ui, palette, locale, &mut brush);
+                        if brush.tool == PictureTool::Text {
+                            text_controls(ui, palette, locale, &mut brush, &mut edit);
+                        }
+                        if brush != before {
+                            restyle(ui.ctx(), &mut edit, brush);
+                        }
+                    },
                 );
             }
             ui.scope_builder(
@@ -284,7 +325,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             Icon::Undo,
                             crate::i18n::gettext(locale, "Undo"),
                             Change::Undo,
-                            !edit.marks.is_empty(),
+                            edit.can_undo(),
                         ),
                     ] {
                         // Dimmed rather than disabled: a disabled button
@@ -316,6 +357,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 paint_cursor(ui, brush, at);
             }
         });
+    if change.is_some() {
+        settle(ctx, &mut edit, brush);
+    }
     match change {
         Some(Change::Reset) => edit = edit.reset(),
         Some(Change::Turn { clockwise }) => edit = edit.turned(clockwise),
@@ -442,6 +486,320 @@ fn draw(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: Brush, place: Placemen
     ui.input(|input| input.pointer.latest_pos())
 }
 
+/// The field text is typed in on the picture.
+fn typing_id() -> egui::Id {
+    egui::Id::unique("picture-editor-text")
+}
+
+/// Opens the typing field, without the Undo steps of the text before.
+fn start_typing(ctx: &egui::Context, edit: &mut PictureEdit, typing: Typing) {
+    let id = typing_id();
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.clear_undoer();
+        egui::TextEdit::store_state(ctx, id, state);
+    }
+    edit.typing = Some(typing);
+    ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// Lets go of the mark the pointer holds, drawing a text anew at the size it
+/// was given. The step Undo takes back is already kept by then.
+fn let_go(ctx: &egui::Context, edit: &mut PictureEdit) {
+    if edit.finish_grip()
+        && let Some(at) = edit.selected
+        && let Some(placed) = edit.selected_mark()
+        && let Some(lettering) = placed.lettering.clone()
+        && let Some(sharp) = super::lettering::place(ctx, lettering, placed.centre, placed.angle)
+    {
+        edit.marks[at] = Mark::Placed(sharp);
+    }
+}
+
+/// Finishes what is under way before anything else changes the picture: lets
+/// go of the mark being dragged, and puts the text being typed on the
+/// picture, or takes away a text left empty.
+pub(crate) fn settle(ctx: &egui::Context, edit: &mut PictureEdit, brush: Brush) {
+    let_go(ctx, edit);
+    let Some(typing) = edit.typing.take() else {
+        return;
+    };
+    let lettering = crate::model::Lettering {
+        text: typing.text,
+        ink: brush.ink,
+        background: brush.background,
+        tall: typing.tall,
+    };
+    let placed = super::lettering::place(ctx, lettering, typing.centre, typing.angle);
+    let end = edit.marks.len();
+    let change = match (placed.map(Mark::Placed), typing.replaces) {
+        (Some(mark), Some(at)) if edit.marks[at] == mark => None,
+        (Some(mark), Some(at)) => Some(MarkChange::Replace(at, mark)),
+        (Some(mark), None) => Some(MarkChange::Insert(end, mark)),
+        (None, Some(at)) => Some(MarkChange::Remove(at)),
+        (None, None) => None,
+    };
+    edit.selected = match &change {
+        Some(MarkChange::Remove(_)) => None,
+        Some(MarkChange::Insert(at, _)) => Some(*at),
+        _ => typing.replaces,
+    };
+    if let Some(change) = change {
+        edit.change(change);
+    }
+}
+
+/// Draws the selected text in the brush's ink and background.
+fn restyle(ctx: &egui::Context, edit: &mut PictureEdit, brush: Brush) {
+    if edit.typing.is_some() {
+        return;
+    }
+    let_go(ctx, edit);
+    let Some((at, placed)) = edit.selected.zip(edit.selected_mark()) else {
+        return;
+    };
+    let Some(mut lettering) = placed.lettering.clone() else {
+        return;
+    };
+    lettering.ink = brush.ink;
+    lettering.background = brush.background;
+    if let Some(placed) = super::lettering::place(ctx, lettering, placed.centre, placed.angle) {
+        edit.change(MarkChange::Replace(at, Mark::Placed(placed)));
+    }
+}
+
+/// Where a placed mark's handles are on screen: its corners, which size it,
+/// and the one that turns it. One that would stand far outside the picture
+/// is held near its edge, where the pointer still reaches it.
+fn placed_handles(placed: &Placed, place: Placement) -> ([Pos2; 4], Pos2) {
+    let room = place.picture.expand(HANDLE_ROOM).intersect(place.clear);
+    let on_screen = |at: Point| room.clamp(place.to_screen(at));
+    let arm = placed.size[1] / 2.0 + TURN_ARM / place.scale;
+    (
+        placed.corners().map(on_screen),
+        on_screen(placed.to_source([0.0, -arm])),
+    )
+}
+
+fn paint_handles(ui: &egui::Ui, placed: &Placed, place: Placement, palette: theme::Palette) {
+    let (corners, turn) = placed_handles(placed, place);
+    let line = Stroke::new(BORDER, palette.accent);
+    let painter = ui.painter();
+    painter.line_segment([corners[0].lerp(corners[1], 0.5), turn], line);
+    painter.add(egui::Shape::closed_line(corners.to_vec(), line));
+    for at in corners.into_iter().chain([turn]) {
+        painter.circle(at, HANDLE / 2.0, palette.on_accent, line);
+    }
+}
+
+/// The text tool's pointer: a press on a placed mark selects and moves it,
+/// its handles size and turn it, a double click types over it, and a press
+/// beside them all starts a new text.
+fn place_marks(ui: &mut egui::Ui, edit: &mut PictureEdit, brush: &mut Brush, place: Placement) {
+    let reach = place
+        .picture
+        .expand(HANDLE_ROOM + HANDLE)
+        .intersect(place.clear);
+    let response = ui.interact(reach, ui.scope_id().with("place"), Sense::DRAG);
+    if response.drag_started()
+        && let Some(at) = ui.input(|input| input.pointer.press_origin())
+    {
+        press(ui.ctx(), edit, brush, place, at);
+    } else if edit.grip.is_none()
+        && response.contains_pointer()
+        && let Some([from, _]) = ui.input(|input| pressed_and_released(&input.events))
+    {
+        // A press and its release in one frame are no drag to egui.
+        press(ui.ctx(), edit, brush, place, from);
+        edit.finish_grip();
+    }
+    if (response.dragged() || response.drag_stopped())
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        edit.drag_grip(place.to_source(at));
+    }
+    if edit.grip.is_some() && !response.dragged() {
+        let_go(ui.ctx(), edit);
+    }
+    if response.contains_pointer()
+        && ui.input(|input| {
+            input
+                .pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        })
+        && edit.typing.is_none()
+        && let Some(placed) = edit.selected_mark()
+        && let Some(lettering) = placed.lettering.clone()
+    {
+        let typing = Typing {
+            replaces: edit.selected,
+            text: lettering.text,
+            centre: placed.centre,
+            angle: placed.angle,
+            tall: lettering.tall,
+            ending: None,
+        };
+        start_typing(ui.ctx(), edit, typing);
+    }
+    if let Some(at) = response.hover_pos() {
+        let gripped = edit
+            .selected_mark()
+            .and_then(|placed| handle_at(placed, place, at));
+        let icon = match gripped {
+            Some(GripKind::Size) => egui::CursorIcon::Move,
+            Some(_) => egui::CursorIcon::Grab,
+            None if edit.placed_at(place.to_source(at)).is_some() => egui::CursorIcon::Grab,
+            None if place.picture.contains(at) => egui::CursorIcon::Text,
+            None => egui::CursorIcon::Default,
+        };
+        ui.ctx().set_cursor_icon(icon);
+    }
+}
+
+/// The handle of a placed mark under a point on screen.
+fn handle_at(placed: &Placed, place: Placement, at: Pos2) -> Option<GripKind> {
+    let (corners, turn) = placed_handles(placed, place);
+    let near = |handle: Pos2| handle.distance(at) <= GRIP / 2.0;
+    if near(turn) {
+        Some(GripKind::Turn)
+    } else {
+        corners.into_iter().any(near).then_some(GripKind::Size)
+    }
+}
+
+fn press(
+    ctx: &egui::Context,
+    edit: &mut PictureEdit,
+    brush: &mut Brush,
+    place: Placement,
+    at: Pos2,
+) {
+    let source = place.to_source(at);
+    if let Some(typing) = &mut edit.typing {
+        typing.ending = Some(TypingEnd::Unselected);
+        return;
+    }
+    if let Some(kind) = edit
+        .selected_mark()
+        .and_then(|placed| handle_at(placed, place, at))
+    {
+        edit.begin_grip(kind, source);
+        return;
+    }
+    let before = edit.selected.take();
+    if let Some(under) = edit.placed_at(source) {
+        edit.selected = Some(under);
+        if let Some(lettering) = edit
+            .selected_mark()
+            .and_then(|placed| placed.lettering.as_ref())
+        {
+            brush.ink = lettering.ink;
+            brush.background = lettering.background;
+        }
+        edit.begin_grip(GripKind::Move, source);
+    } else if before.is_none() && place.picture.contains(at) {
+        let typing = Typing {
+            replaces: None,
+            text: String::new(),
+            centre: source,
+            // Upright on the picture as it is turned now.
+            angle: -f32::from(edit.turns) * std::f32::consts::FRAC_PI_2,
+            tall: edit.width.max(edit.height) as f32 * TEXT_SHARE,
+            ending: None,
+        };
+        start_typing(ctx, edit, typing);
+    }
+}
+
+/// The field a text is typed in, upright where the text will stand.
+fn typing_field(
+    ui: &mut egui::Ui,
+    edit: &mut PictureEdit,
+    brush: Brush,
+    place: Placement,
+    palette: theme::Palette,
+) {
+    let Some(typing) = &mut edit.typing else {
+        return;
+    };
+    let id = typing_id();
+    // Picking an ink takes the focus from the field but not the typing, and
+    // so does Escape until the letters typed just before it are in.
+    if ui.memory(|memory| memory.focused().is_none()) {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
+    let size = (typing.tall * place.scale).clamp(10.0, 160.0);
+    let colour = super::lettering::colour(brush.ink, brush.background);
+    let format = egui::TextFormat::simple(theme::bold(size), colour);
+    let mut clusters = Vec::new();
+    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+        let (mut job, found) = crate::emoji::editor_job(text.as_str(), &format);
+        job.halign = Align::Center;
+        clusters = found;
+        crate::bidi::layout_editor_job(ui, job, &format, f32::INFINITY, true)
+    };
+    let galley = layouter(ui, &typing.text, f32::INFINITY);
+    let room = size * 0.25;
+    let inner = vec2(
+        galley.rect.width().max(size) + 4.0,
+        galley.rect.height().max(size),
+    );
+    let frame = Rect::from_center_size(
+        place.to_screen(typing.centre),
+        inner + Vec2::splat(room * 2.0),
+    );
+    if brush.background {
+        let [r, g, b] = brush.ink.rgb();
+        ui.painter()
+            .rect_filled(frame, room, Color32::from_rgb(r, g, b));
+    }
+    ui.painter()
+        .rect_stroke(frame, room, (BORDER, palette.accent), StrokeKind::Outside);
+    let output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(frame.shrink(room)), |ui| {
+            egui::TextEdit::multiline(&mut typing.text)
+                .char_limit(super::lettering::MOST_CHARACTERS)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .font(format.font_id.clone())
+                .text_color(colour)
+                .desired_rows(1)
+                .desired_width(inner.x)
+                .align(egui::Align2::CENTER_TOP)
+                .layouter(&mut layouter)
+                .show(ui)
+        })
+        .inner;
+    // The field answers where the galley's left edge is, and a centred
+    // galley measures from its middle.
+    let origin = output.galley_pos.to_vec2() - vec2(output.galley.rect.left(), 0.0);
+    for (cluster, rect) in super::lettering::emoji_rects(&output.galley, &clusters) {
+        let rect = rect.translate(origin);
+        crate::emoji::paint_cluster(ui, cluster, rect);
+    }
+}
+
+/// The text's background, and taking the selected text away.
+fn text_controls(
+    ui: &mut egui::Ui,
+    palette: theme::Palette,
+    locale: crate::i18n::Locale,
+    brush: &mut Brush,
+    edit: &mut PictureEdit,
+) {
+    let label = crate::i18n::gettext(locale, "Background");
+    if tool_button(ui, palette, Icon::Square, &label, brush.background).clicked() {
+        brush.background = !brush.background;
+    }
+    if edit.selected.is_some() && edit.typing.is_none() {
+        let label = crate::i18n::gettext(locale, "Delete");
+        if tool_button(ui, palette, Icon::Trash, &label, false).clicked() {
+            let_go(ui.ctx(), edit);
+            edit.remove_selected();
+        }
+    }
+}
+
 /// Side of a pointer picture, in points as in the files.
 const POINTER: f32 = 44.0;
 /// What the pointer pictures hold where the ink goes, and the edge around ink
@@ -468,8 +826,8 @@ fn pointer_picture(tool: PictureTool) -> Option<(&'static str, &'static str, Vec
         PictureTool::Arrow => (picture!("arrow"), cross),
         PictureTool::Rectangle => (picture!("rectangle"), cross),
         PictureTool::Pixelate => (picture!("pixelate"), cross),
-        // Its edges and its middle have the system's own cursors.
-        PictureTool::Crop => return None,
+        // The system's own cursors show what these take hold of.
+        PictureTool::Crop | PictureTool::Text => return None,
     };
     Some((name, svg, at))
 }
@@ -723,6 +1081,7 @@ fn tools(
             PictureTool::Arrow => (Icon::ArrowUpRight, crate::i18n::gettext(locale, "Arrow")),
             PictureTool::Rectangle => (Icon::Square, crate::i18n::gettext(locale, "Rectangle")),
             PictureTool::Pixelate => (Icon::Grid, crate::i18n::gettext(locale, "Pixelate")),
+            PictureTool::Text => (Icon::Type, crate::i18n::gettext(locale, "Text")),
         };
         if tool_button(ui, palette, icon, &label, current == tool).clicked() {
             picked = Some(tool);
@@ -731,7 +1090,7 @@ fn tools(
     picked
 }
 
-/// The inks and the three thicknesses, for the tools that draw in them.
+/// The inks, and the three thicknesses for the tools that draw lines.
 fn inks(
     ui: &mut egui::Ui,
     palette: theme::Palette,
@@ -765,6 +1124,9 @@ fn inks(
         }
     }
     ui.add_space(10.0);
+    if brush.tool == PictureTool::Text {
+        return;
+    }
     let [r, g, b] = brush.ink.rgb();
     for (thickness, label, radius) in [
         (
@@ -1076,7 +1438,7 @@ mod tests {
         }
         let (wide, tall) = edit.displayed_size();
         let picture = Rect::from_min_size(pos2(10.0, 20.0), vec2(wide as f32, tall as f32) * 0.5);
-        Placement::new(picture, &edit)
+        Placement::new(picture, Rect::EVERYTHING, &edit)
     }
 
     /// Runs the editor for one frame of a 1180 by 780 window with these
@@ -1113,6 +1475,300 @@ mod tests {
         }
     }
 
+    /// Clicking an ink or the background while typing leaves the letters
+    /// that follow going to the text.
+    #[test]
+    fn styling_a_text_does_not_interrupt_typing_it() {
+        // A wide picture leaves room above the inks; a 16:9 one reaches them.
+        for size in [(400, 200), (1600, 900)] {
+            style_while_typing(size);
+        }
+    }
+
+    fn style_while_typing((width, height): (u32, u32)) {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.picture_edit = Some(PictureEdit::new(
+            0,
+            PictureSource::File(std::path::PathBuf::from("photo.png")),
+            width,
+            height,
+        ));
+        app.picture_brush.tool = PictureTool::Text;
+        let click = |app: &mut App, at: Pos2| {
+            frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            frame(app, &ctx, vec![button(at, true)]);
+            frame(app, &ctx, vec![button(at, false)]);
+            frame(app, &ctx, vec![]);
+        };
+        let at = frame(&mut app, &ctx, vec![]).center();
+        click(&mut app, at);
+        frame(&mut app, &ctx, vec![egui::Event::Text("a".into())]);
+        for (name, letter) in [("Blue", "b"), ("Blue", "c"), ("Background", "d")] {
+            let id = crate::ui::focus::named_button(&ctx, name).expect(name);
+            let at = ctx.read_response(id).expect(name).rect.center();
+            click(&mut app, at);
+            frame(&mut app, &ctx, vec![egui::Event::Text(letter.into())]);
+        }
+        let typing = app.picture_edit.as_ref().unwrap().typing.as_ref();
+        assert_eq!(
+            typing.expect("still typing").text,
+            "abcd",
+            "{width}x{height}"
+        );
+        assert_eq!(app.picture_brush.ink, Ink::Blue);
+        assert!(app.picture_brush.background);
+    }
+
+    /// A letter that arrives in the same frame as the Escape or the click
+    /// that ends the typing is still in the text.
+    #[test]
+    fn the_last_letter_is_kept_however_typing_ends() {
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for by_click in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut app = App::headless(
+                crate::paths::AppDirs::under(root.path()),
+                crate::settings::Settings::default(),
+            )
+            .0;
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            app.picture_edit = Some(PictureEdit::new(
+                0,
+                PictureSource::File(std::path::PathBuf::from("photo.png")),
+                400,
+                200,
+            ));
+            app.picture_brush.tool = PictureTool::Text;
+            let run = |app: &mut App, events: Vec<egui::Event>| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180.0, 780.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::ui::keys::handle(app, ui.ctx());
+                        show(app, ui.ctx());
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            let at = pos2(590.0, 390.0);
+            let beside = at + vec2(250.0, 150.0);
+            run(&mut app, vec![]);
+            run(&mut app, vec![egui::Event::PointerMoved(at)]);
+            run(&mut app, vec![button(at, true)]);
+            run(&mut app, vec![button(at, false)]);
+            run(&mut app, vec![egui::Event::Text("A".into())]);
+            let last = egui::Event::Text("B".into());
+            if by_click {
+                run(&mut app, vec![egui::Event::PointerMoved(beside)]);
+                run(&mut app, vec![last, button(beside, true)]);
+                run(&mut app, vec![button(beside, false)]);
+            } else {
+                run(&mut app, vec![last, escape.clone()]);
+            }
+            let edit = app.picture_edit.as_ref().expect("the editor stays open");
+            assert!(edit.typing.is_none());
+            assert_eq!(edit.selected.is_none(), by_click);
+            let [Mark::Placed(placed)] = edit.marks.as_slice() else {
+                panic!("not one text: {:?}", edit.marks);
+            };
+            assert_eq!(placed.lettering.as_ref().unwrap().text, "AB", "{by_click}");
+        }
+    }
+
+    /// Undo pressed from the keyboard while the pointer still sizes a text
+    /// takes the sizing back, and Redo brings it back as sharp as if the
+    /// pointer had let go.
+    #[test]
+    fn sizing_cut_short_by_undo_comes_back_sharp() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.picture_brush.tool = PictureTool::Text;
+        let mut edit = PictureEdit::new(
+            0,
+            PictureSource::File(std::path::PathBuf::from("photo.png")),
+            400,
+            200,
+        );
+        edit.typing = Some(Typing {
+            replaces: None,
+            text: "Hi".into(),
+            centre: [200.0, 100.0],
+            angle: 0.0,
+            tall: 20.0,
+            ending: None,
+        });
+        app.picture_edit = Some(edit);
+        let middle = frame(&mut app, &ctx, vec![]).center();
+        settle(&ctx, app.picture_edit.as_mut().unwrap(), Brush::default());
+        frame(&mut app, &ctx, vec![]);
+        let text = |app: &App| match app.picture_edit.as_ref().unwrap().marks.as_slice() {
+            [Mark::Placed(placed)] => placed.clone(),
+            other => panic!("not one text: {other:?}"),
+        };
+        let before = text(&app);
+
+        let picture = Rect::from_center_size(middle, vec2(1124.0, 562.0));
+        let edit = app.picture_edit.as_ref().unwrap();
+        let place = Placement::new(picture, Rect::EVERYTHING, edit);
+        let corner = place.to_screen(before.corners()[2]);
+        let to = middle + (corner - middle) * 3.0;
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(corner)]);
+        frame(&mut app, &ctx, vec![button(corner, true)]);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(to)]);
+        assert!(
+            text(&app).size[0] > before.size[0] * 2.5,
+            "it is being sized"
+        );
+
+        let undo = crate::ui::focus::named_button(&ctx, "Undo").expect("Undo");
+        ctx.memory_mut(|memory| memory.request_focus(undo));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![enter]);
+        assert_eq!(text(&app), before, "Undo takes the sizing back");
+        app.picture_edit.as_mut().unwrap().redo();
+        let after = text(&app);
+        assert!(after.size[0] > before.size[0] * 2.5);
+        assert!(
+            after.picture.height > before.picture.height * 2,
+            "drawn anew at its size, not stretched"
+        );
+    }
+
+    /// Undo in a new text never brings back the words of another one.
+    #[test]
+    fn a_new_text_starts_without_the_last_one_s_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.picture_edit = Some(PictureEdit::new(
+            0,
+            PictureSource::File(std::path::PathBuf::from("photo.png")),
+            400,
+            200,
+        ));
+        app.picture_brush.tool = PictureTool::Text;
+        let picture = frame(&mut app, &ctx, vec![]);
+        let click = |app: &mut App, at: Pos2| {
+            frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            frame(app, &ctx, vec![button(at, true)]);
+            frame(app, &ctx, vec![button(at, false)]);
+        };
+        click(&mut app, picture.center());
+        frame(&mut app, &ctx, vec![egui::Event::Text("first".into())]);
+        // The field keeps a step for Undo once the text rests for a second.
+        for _ in 0..90 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let corner = picture.min + vec2(60.0, 60.0);
+        // The first click puts the text down, the second starts another.
+        click(&mut app, corner);
+        for _ in 0..60 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        click(&mut app, corner);
+        frame(&mut app, &ctx, vec![]);
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(&mut app, &ctx, vec![undo]);
+        let edit = app.picture_edit.as_ref().unwrap();
+        assert_eq!(edit.marks.len(), 1);
+        assert_eq!(edit.typing.as_ref().expect("a new text").text, "");
+    }
+
+    /// Text typed on a turned picture stands upright where it was clicked,
+    /// can be dragged, and is taken back step by step.
+    #[test]
+    fn text_is_typed_moved_and_undone() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = App::headless(
+            crate::paths::AppDirs::under(root.path()),
+            crate::settings::Settings::default(),
+        )
+        .0;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let edit = PictureEdit::new(
+            0,
+            PictureSource::File(std::path::PathBuf::from("photo.png")),
+            400,
+            200,
+        );
+        app.picture_edit = Some(edit.turned(true));
+        app.picture_brush.tool = PictureTool::Text;
+        let picture = frame(&mut app, &ctx, vec![]);
+        let at = picture.center();
+        let moved = |to| egui::Event::PointerMoved(to);
+        frame(&mut app, &ctx, vec![moved(at)]);
+        frame(&mut app, &ctx, vec![button(at, true)]);
+        frame(&mut app, &ctx, vec![button(at, false)]);
+        assert!(app.picture_edit.as_ref().unwrap().typing.is_some());
+        frame(&mut app, &ctx, vec![egui::Event::Text("Hi".into())]);
+        let brush = app.picture_brush;
+        settle(&ctx, app.picture_edit.as_mut().unwrap(), brush);
+        let placed = |app: &App| {
+            let edit = app.picture_edit.as_ref().unwrap();
+            edit.selected_mark().expect("the text is selected").clone()
+        };
+        let text = placed(&app);
+        assert_eq!(text.lettering.as_ref().unwrap().text, "Hi");
+        assert!(near(text.centre, [200.0, 100.0]), "{:?}", text.centre);
+        assert_eq!(text.angle, -std::f32::consts::FRAC_PI_2);
+
+        // To the right on a picture turned clockwise is up in the source.
+        frame(&mut app, &ctx, vec![]);
+        let to = at + vec2(30.0, 0.0);
+        frame(&mut app, &ctx, vec![button(at, true)]);
+        frame(&mut app, &ctx, vec![moved(to)]);
+        frame(&mut app, &ctx, vec![button(to, false)]);
+        let after = placed(&app);
+        assert!((after.centre[0] - 200.0).abs() < 0.01);
+        assert!(after.centre[1] < 90.0, "{:?}", after.centre);
+        let edit = app.picture_edit.as_mut().unwrap();
+        edit.undo();
+        assert_eq!(edit.marks, [Mark::Placed(text)]);
+        edit.undo();
+        assert!(edit.marks.is_empty() && !edit.can_undo());
+    }
+
     fn near(a: Point, b: Point) -> bool {
         (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
     }
@@ -1139,7 +1795,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let picture = frame(&mut app, &ctx, Vec::new());
-        let place = Placement::new(picture, &edit);
+        let place = Placement::new(picture, Rect::EVERYTHING, &edit);
         let (from, to) = ([40.0, 30.0], [300.0, 150.0]);
         let (start, end) = (place.to_screen(from), place.to_screen(to));
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(start)]);
@@ -1263,7 +1919,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.attach(&ctx);
         let picture = frame(&mut app, &ctx, Vec::new());
-        let place = Placement::new(picture, &edit);
+        let place = Placement::new(picture, Rect::EVERYTHING, &edit);
         let (start, end) = (
             place.to_screen([40.0, 30.0]),
             place.to_screen([300.0, 150.0]),
@@ -1321,7 +1977,7 @@ mod tests {
         let picture = Rect::from_min_size(Pos2::ZERO, vec2(most as f32 * 2.0, most as f32));
         let mut cache = None;
         let palette = theme::Palette::dark();
-        let place = Placement::new(picture, &edit);
+        let place = Placement::new(picture, Rect::EVERYTHING, &edit);
         let shown = marks_texture(&ctx, &mut cache, &edit.marks, &edit, place, palette);
         assert_eq!(shown.map(|(_, rect)| rect), Some(picture));
         let size = cache

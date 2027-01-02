@@ -11053,6 +11053,7 @@ impl App {
                 if let Some(mut edit) = self.picture_edit.take() {
                     // Enter can keep the edit with the pointer still down.
                     edit.finish_mark();
+                    crate::ui::image_editor::settle(ctx, &mut edit, self.picture_brush);
                     // Held against the attachment until the file lands, so a
                     // second edit started meanwhile cannot take its origin.
                     let origin = edit.origin();

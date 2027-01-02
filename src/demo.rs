@@ -5201,7 +5201,59 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     tool: crate::model::PictureTool::Highlighter,
                     ink: crate::model::Ink::Yellow,
                     thickness: crate::model::Thickness::Thick,
+                    ..Default::default()
                 };
+            }
+            // Two texts, the second selected with its handles showing.
+            "picture-text" => {
+                let (photo, _) = sample_files(app);
+                let (width, height) = image::image_dimensions(&photo).unwrap_or((4, 3));
+                let target = app.stage(crate::app::Pending::File(photo.clone()));
+                let mut edit = crate::model::PictureEdit::new(
+                    target,
+                    crate::model::PictureSource::File(photo),
+                    width,
+                    height,
+                );
+                app.picture_brush.tool = crate::model::PictureTool::Text;
+                let tall = width.max(height) as f32;
+                for (text, [x, y], angle, share, ink, background) in [
+                    (
+                        "Summer 🌊",
+                        [0.5, 0.25],
+                        0.0,
+                        0.09,
+                        crate::model::Ink::White,
+                        false,
+                    ),
+                    (
+                        "Wish you\nwere here",
+                        [0.6, 0.65],
+                        -0.15,
+                        0.06,
+                        crate::model::Ink::Blue,
+                        true,
+                    ),
+                ] {
+                    app.picture_brush.ink = ink;
+                    app.picture_brush.background = background;
+                    edit.typing = Some(crate::model::Typing {
+                        replaces: None,
+                        text: text.into(),
+                        centre: [x * width as f32, y * height as f32],
+                        angle,
+                        tall: tall * share,
+                        ending: None,
+                    });
+                    // No window yet to take the fonts from.
+                    let ctx = egui::Context::default();
+                    crate::theme::install_fonts(&ctx);
+                    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        crate::ui::image_editor::settle(ui.ctx(), &mut edit, app.picture_brush);
+                    });
+                    output.textures_delta.clear();
+                }
+                app.picture_edit = Some(edit);
             }
             // Beside a page that opens the editor, picks what it draws with.
             "tool-pen" => app.picture_brush.tool = crate::model::PictureTool::Pen,
@@ -11765,7 +11817,8 @@ mod tests {
         };
         let mut seen = Vec::new();
         for tool in PictureTool::ALL {
-            if tool == PictureTool::Crop {
+            // These take the system's cursors.
+            if matches!(tool, PictureTool::Crop | PictureTool::Text) {
                 continue;
             }
             app.picture_brush.tool = tool;
@@ -12028,6 +12081,8 @@ mod tests {
             for (page, mac) in [
                 ("picture-marks", false),
                 ("picture-marks", true),
+                ("picture-text", false),
+                ("picture-text", true),
                 ("crop", false),
                 ("crop", true),
             ] {

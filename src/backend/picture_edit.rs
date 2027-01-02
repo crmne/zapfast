@@ -294,10 +294,39 @@ fn turned(turns: u8, width: u32, height: u32) -> tiny_skia::Transform {
     }
 }
 
+/// Draws a placed mark on `layer` through `transform`, answering whether it
+/// drew anything.
+fn stamp(
+    layer: &mut tiny_skia::Pixmap,
+    placed: &crate::model::Placed,
+    transform: tiny_skia::Transform,
+) -> bool {
+    let picture = &placed.picture;
+    let (width, height) = (picture.width, picture.height);
+    let Some(pixels) = tiny_skia::PixmapRef::from_bytes(&picture.rgba, width, height) else {
+        return false;
+    };
+    let [wide, tall] = placed.size;
+    let onto = tiny_skia::Transform::from_translate(-(width as f32) / 2.0, -(height as f32) / 2.0)
+        .post_scale(wide / width as f32, tall / height as f32)
+        .post_rotate(placed.angle.to_degrees())
+        .post_translate(placed.centre[0], placed.centre[1])
+        .post_concat(transform);
+    let paint = tiny_skia::PixmapPaint {
+        quality: tiny_skia::FilterQuality::Bilinear,
+        ..Default::default()
+    };
+    layer.draw_pixmap(0, 0, pixels, &paint, onto, None);
+    true
+}
+
 /// Draws one inked mark on `layer` through `transform`, answering whether
 /// it drew anything.
 fn stroke(layer: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Transform) -> bool {
     use tiny_skia::{LineCap, LineJoin, PathBuilder};
+    if let Mark::Placed(placed) = mark {
+        return stamp(layer, placed, transform);
+    }
     let Some([r, g, b, a]) = mark.rgba() else {
         return false;
     };
@@ -350,7 +379,7 @@ fn stroke(layer: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Tran
             path.close();
             (path, *width, LineCap::Butt, LineJoin::Miter)
         }
-        Mark::Pixelate { .. } => return false,
+        Mark::Pixelate { .. } | Mark::Placed(_) => return false,
     };
     let Some(path) = path.finish() else {
         return false;
@@ -787,6 +816,32 @@ mod tests {
             ink: crate::model::Ink::Red,
             width: 4.0,
         }
+    }
+
+    /// A wide stamp turned a quarter covers a tall area around its centre,
+    /// also on the picture turned with it.
+    #[test]
+    fn a_placed_mark_is_written_where_it_was_put() {
+        let mark = Mark::Placed(crate::model::Placed {
+            picture: std::sync::Arc::new(crate::model::Stamp {
+                width: 2,
+                height: 1,
+                rgba: [0, 0, 255, 255].repeat(2),
+            }),
+            centre: [50.0, 40.0],
+            size: [40.0, 10.0],
+            angle: std::f32::consts::FRAC_PI_2,
+            lettering: None,
+        });
+        let marks = [mark];
+        let drawn = marked(white(100, 80), &marks).unwrap();
+        let blue = |x: u32, y: u32| drawn.get_pixel(x, y).0[0] < 60;
+        assert!(blue(50, 40) && blue(50, 25) && blue(50, 55));
+        assert!(!blue(65, 40) && !blue(35, 40) && !blue(50, 10));
+        assert_eq!(
+            marked_area(&marks, (100, 80), 0, [100, 80]),
+            Some([44, 19, 56, 61])
+        );
     }
 
     #[test]

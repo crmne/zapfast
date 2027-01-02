@@ -2932,10 +2932,19 @@ pub struct PictureEdit {
     pub turns: u8,
     /// What has been drawn on the picture, oldest first.
     pub marks: Vec<Mark>,
-    /// Marks taken back by Undo, the latest last, for Redo to put back.
-    pub undone: Vec<Mark>,
+    /// What takes back each change to the marks, the latest last. A picture
+    /// opened again has none, and Undo then takes its marks off in turn.
+    pub done: Vec<MarkChange>,
+    /// What puts back each change Undo took back, the latest last.
+    pub undone: Vec<MarkChange>,
     /// The mark the pointer is drawing now, until it lets go.
     pub drawing: Option<Mark>,
+    /// The placed mark that shows its handles, by its place in `marks`.
+    pub selected: Option<usize>,
+    /// How the pointer is moving the selected mark, until it lets go.
+    pub grip: Option<Grip>,
+    /// The text being typed on the picture.
+    pub typing: Option<Typing>,
     /// The colours a pixelated region is painted in.
     pub blocks: BlockColours,
 }
@@ -2957,8 +2966,12 @@ impl PictureEdit {
             crop: PictureCrop::full(width, height),
             turns: 0,
             marks: Vec::new(),
+            done: Vec::new(),
             undone: Vec::new(),
             drawing: None,
+            selected: None,
+            grip: None,
+            typing: None,
             blocks: BlockColours::Unread,
         }
     }
@@ -3025,8 +3038,115 @@ impl PictureEdit {
         if let Some(mark) = self.drawing.take()
             && mark.visible(self.width, self.height)
         {
-            self.marks.push(mark);
+            self.change(MarkChange::Insert(self.marks.len(), mark));
+        }
+    }
+
+    /// Changes the marks so that Undo can take it back. It leaves nothing
+    /// for Redo.
+    pub fn change(&mut self, change: MarkChange) {
+        self.finish_grip();
+        let back = self.swap(change);
+        self.done.push(back);
+        self.undone.clear();
+    }
+
+    /// Makes a change to the marks and answers the one that takes it back.
+    fn swap(&mut self, change: MarkChange) -> MarkChange {
+        match change {
+            MarkChange::Insert(at, mark) => {
+                self.marks.insert(at, mark);
+                MarkChange::Remove(at)
+            }
+            MarkChange::Replace(at, mark) => {
+                MarkChange::Replace(at, std::mem::replace(&mut self.marks[at], mark))
+            }
+            MarkChange::Remove(at) => MarkChange::Insert(at, self.marks.remove(at)),
+        }
+    }
+
+    /// The placed mark that shows its handles.
+    pub fn selected_mark(&self) -> Option<&Placed> {
+        match self.marks.get(self.selected?)? {
+            Mark::Placed(placed) => Some(placed),
+            _ => None,
+        }
+    }
+
+    /// The topmost placed mark under a point of the source.
+    pub fn placed_at(&self, at: Point) -> Option<usize> {
+        self.marks
+            .iter()
+            .rposition(|mark| matches!(mark, Mark::Placed(placed) if placed.contains(at)))
+    }
+
+    /// Starts moving, sizing or turning the selected mark from `at`.
+    pub fn begin_grip(&mut self, kind: GripKind, at: Point) {
+        self.grip = self.selected_mark().map(|placed| Grip {
+            kind,
+            from: at,
+            before: placed.clone(),
+        });
+    }
+
+    /// Carries the gripped mark to `at`.
+    pub fn drag_grip(&mut self, at: Point) {
+        let Some(Grip { kind, from, before }) = &self.grip else {
+            return;
+        };
+        let mut placed = before.clone();
+        let [x, y] = before.centre;
+        match kind {
+            GripKind::Move => {
+                placed.centre = self.inside([x + at[0] - from[0], y + at[1] - from[1]]);
+            }
+            GripKind::Size => {
+                let reach = |to: &Point| (to[0] - x).hypot(to[1] - y).max(1.0);
+                let most = self.width.max(self.height) as f32 * 2.0;
+                let long = before.size[0].max(before.size[1]);
+                let least = (16.0 / before.size[1]).min(1.0);
+                let most = (most / long).max(1.0);
+                placed.scale((reach(&at) / reach(from)).clamp(least, most));
+            }
+            GripKind::Turn => {
+                let angle = |to: &Point| (to[1] - y).atan2(to[0] - x);
+                placed.angle = before.angle + angle(&at) - angle(from);
+            }
+        }
+        if let Some(mark) = self.selected.and_then(|at| self.marks.get_mut(at)) {
+            *mark = Mark::Placed(placed);
+        }
+    }
+
+    /// Lets the gripped mark go where it is, as one step for Undo. Answers
+    /// whether its size changed, so its text can be drawn anew.
+    pub fn finish_grip(&mut self) -> bool {
+        let (Some(grip), Some(at)) = (self.grip.take(), self.selected) else {
+            return false;
+        };
+        let Some(now) = self.selected_mark() else {
+            return false;
+        };
+        let sized = now.size != grip.before.size;
+        if *now != grip.before {
+            self.done
+                .push(MarkChange::Replace(at, Mark::Placed(grip.before)));
             self.undone.clear();
+        }
+        sized
+    }
+
+    /// Whether the pointer or the keyboard is in the middle of a change.
+    pub fn busy(&self) -> bool {
+        self.drawing.is_some() || self.grip.is_some() || self.typing.is_some()
+    }
+
+    /// Takes the selected mark off the picture.
+    pub fn remove_selected(&mut self) {
+        // While the mark is still selected, or the drag is lost to Undo.
+        self.finish_grip();
+        if let Some(at) = self.selected.take() {
+            self.change(MarkChange::Remove(at));
         }
     }
 
@@ -3035,19 +3155,32 @@ impl PictureEdit {
     pub fn pick_tool(&mut self, brush: &mut Brush, tool: PictureTool) {
         if brush.tool != tool {
             self.finish_mark();
+            self.finish_grip();
+            self.selected = None;
             brush.tool = tool;
         }
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.done.is_empty() || !self.marks.is_empty()
+    }
+
     pub fn undo(&mut self) {
-        if let Some(mark) = self.marks.pop() {
-            self.undone.push(mark);
+        self.finish_grip();
+        let last = self.marks.len().checked_sub(1).map(MarkChange::Remove);
+        if let Some(change) = self.done.pop().or(last) {
+            self.selected = None;
+            let back = self.swap(change);
+            self.undone.push(back);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(mark) = self.undone.pop() {
-            self.marks.push(mark);
+        self.finish_grip();
+        if let Some(change) = self.undone.pop() {
+            self.selected = None;
+            let back = self.swap(change);
+            self.done.push(back);
         }
     }
 
@@ -3106,8 +3239,12 @@ impl PictureEdit {
             crop: PictureCrop::full(self.width, self.height),
             turns: 0,
             marks: Vec::new(),
+            done: Vec::new(),
             undone: Vec::new(),
             drawing: None,
+            selected: None,
+            grip: None,
+            typing: None,
             ..self
         }
     }
@@ -3142,20 +3279,22 @@ pub enum PictureTool {
     Arrow,
     Rectangle,
     Pixelate,
+    Text,
 }
 
 impl PictureTool {
     /// Every tool, in the order the editor offers them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Crop,
         Self::Pen,
         Self::Highlighter,
         Self::Arrow,
         Self::Rectangle,
         Self::Pixelate,
+        Self::Text,
     ];
 
-    /// Whether the tool draws in an ink and a thickness.
+    /// Whether the tool draws in an ink.
     pub fn inked(self) -> bool {
         !matches!(self, Self::Crop | Self::Pixelate)
     }
@@ -3230,6 +3369,8 @@ pub struct Brush {
     pub tool: PictureTool,
     pub ink: Ink,
     pub thickness: Thickness,
+    /// Whether text gets a box of the ink behind it.
+    pub background: bool,
 }
 
 impl Default for Brush {
@@ -3238,8 +3379,129 @@ impl Default for Brush {
             tool: PictureTool::Pen,
             ink: Ink::Red,
             thickness: Thickness::Medium,
+            background: false,
         }
     }
+}
+
+/// A small picture to place on another: premultiplied RGBA, rows top to
+/// bottom.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Stamp {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for Stamp {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Stamp")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a text mark says, kept so it can be typed over or drawn anew.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lettering {
+    pub text: String,
+    pub ink: Ink,
+    pub background: bool,
+    /// The letters' size, in the source's own pixels.
+    pub tall: f32,
+}
+
+/// A stamp on a picture, which can be moved, sized and turned afterwards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub picture: std::sync::Arc<Stamp>,
+    pub centre: Point,
+    /// Its width and height in the source's own pixels.
+    pub size: [f32; 2],
+    /// How far it is turned clockwise on the unturned source, in radians.
+    pub angle: f32,
+    /// The text it shows, when it is text.
+    pub lettering: Option<Lettering>,
+}
+
+impl Placed {
+    /// Where a point measured from its centre, before it is turned, is on
+    /// the source.
+    pub fn to_source(&self, [x, y]: Point) -> Point {
+        let (sin, cos) = self.angle.sin_cos();
+        [
+            self.centre[0] + x * cos - y * sin,
+            self.centre[1] + x * sin + y * cos,
+        ]
+    }
+
+    /// Its corners on the source, clockwise from its own top left.
+    pub fn corners(&self) -> [Point; 4] {
+        let [x, y] = self.size.map(|side| side / 2.0);
+        [[-x, -y], [x, -y], [x, y], [-x, y]].map(|corner| self.to_source(corner))
+    }
+
+    fn contains(&self, at: Point) -> bool {
+        let (x, y) = (at[0] - self.centre[0], at[1] - self.centre[1]);
+        let (sin, cos) = self.angle.sin_cos();
+        (x * cos + y * sin).abs() <= self.size[0] / 2.0
+            && (y * cos - x * sin).abs() <= self.size[1] / 2.0
+    }
+
+    fn scale(&mut self, by: f32) {
+        self.size = self.size.map(|side| side * by);
+        if let Some(lettering) = &mut self.lettering {
+            lettering.tall *= by;
+        }
+    }
+}
+
+/// One change to a picture's marks, by their place in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MarkChange {
+    Insert(usize, Mark),
+    Replace(usize, Mark),
+    Remove(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GripKind {
+    Move,
+    Size,
+    Turn,
+}
+
+/// A placed mark being moved, sized or turned by the pointer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grip {
+    pub kind: GripKind,
+    /// Where the pointer took hold of it.
+    pub from: Point,
+    pub before: Placed,
+}
+
+/// Text being typed on a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typing {
+    /// The text mark it was opened from, hidden meanwhile.
+    pub replaces: Option<usize>,
+    pub text: String,
+    pub centre: Point,
+    pub angle: f32,
+    pub tall: f32,
+    /// How it ends, once the field has taken the letters typed before.
+    pub ending: Option<TypingEnd>,
+}
+
+/// What becomes of a text when it is put down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypingEnd {
+    /// It stays selected.
+    Selected,
+    /// It is let go of, as by a click beside it.
+    Unselected,
 }
 
 /// Something drawn on a picture, in the source's own pixels before any turn.
@@ -3270,7 +3532,11 @@ pub enum Mark {
     },
     /// Every block of `pixel_block`'s side the region touches is painted
     /// over with its average colour.
-    Pixelate { from: Point, to: Point },
+    Pixelate {
+        from: Point,
+        to: Point,
+    },
+    Placed(Placed),
 }
 
 impl Mark {
@@ -3302,6 +3568,7 @@ impl Mark {
                 from, to, width, ..
             } => around(&[*from, *to], *width),
             Self::Pixelate { from, to } => around(&[*from, *to], pixel_block(width, height) as f32),
+            Self::Placed(placed) => around(&placed.corners(), 0.0),
         }
     }
 
@@ -3310,7 +3577,7 @@ impl Mark {
         let ink = brush.ink;
         let line = brush.thickness.pixels(width, height);
         Some(match brush.tool {
-            PictureTool::Crop => return None,
+            PictureTool::Crop | PictureTool::Text => return None,
             PictureTool::Pen => Self::Pen {
                 points: vec![at],
                 ink,
@@ -3350,6 +3617,7 @@ impl Mark {
             Self::Arrow { to, .. } | Self::Rectangle { to, .. } | Self::Pixelate { to, .. } => {
                 *to = at;
             }
+            Self::Placed(_) => {}
         }
     }
 
@@ -3359,7 +3627,7 @@ impl Mark {
     fn visible(&self, width: u32, height: u32) -> bool {
         let sized = |from: &Point, to: &Point| (from[0] - to[0]).hypot(from[1] - to[1]) >= 1.0;
         match self {
-            Self::Pen { .. } | Self::Highlighter { .. } => true,
+            Self::Pen { .. } | Self::Highlighter { .. } | Self::Placed(_) => true,
             Self::Arrow { from, to, .. } | Self::Rectangle { from, to, .. } => sized(from, to),
             Self::Pixelate { from, to } => {
                 sized(from, to) && !pixel_cells(*from, *to, width, height).is_empty()
@@ -3374,7 +3642,7 @@ impl Mark {
                 (ink.rgb(), u8::MAX)
             }
             Self::Highlighter { ink, .. } => (ink.rgb(), HIGHLIGHTER_ALPHA),
-            Self::Pixelate { .. } => return None,
+            Self::Pixelate { .. } | Self::Placed(_) => return None,
         };
         Some([r, g, b, alpha])
     }
@@ -5357,6 +5625,108 @@ mod tests {
         edit.redo();
         assert_eq!(edit.marks.len(), 2);
         assert!(edit.undone.is_empty());
+    }
+
+    fn stamped() -> PictureEdit {
+        let mut edit =
+            PictureEdit::new(0, PictureSource::File(PathBuf::from("photo.jpg")), 800, 600);
+        edit.change(super::MarkChange::Insert(
+            0,
+            super::Mark::Placed(super::Placed {
+                picture: std::sync::Arc::new(super::Stamp {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![255; 4],
+                }),
+                centre: [400.0, 300.0],
+                size: [100.0, 40.0],
+                angle: 0.0,
+                lettering: None,
+            }),
+        ));
+        edit.selected = Some(0);
+        edit
+    }
+
+    #[test]
+    fn a_placed_mark_moves_sizes_and_turns_and_undo_takes_each_back() {
+        use super::GripKind;
+        let mut edit = stamped();
+        let start = edit.selected_mark().unwrap().clone();
+        for (kind, from, to) in [
+            (GripKind::Move, [400.0, 300.0], [450.0, 320.0]),
+            (GripKind::Size, [450.0, 320.0], [500.0, 340.0]),
+            (GripKind::Turn, [500.0, 300.0], [400.0, 400.0]),
+        ] {
+            edit.selected = Some(0);
+            edit.begin_grip(kind, from);
+            edit.drag_grip(to);
+            assert_eq!(edit.finish_grip(), kind == GripKind::Size);
+            let now = edit.selected_mark().unwrap().clone();
+            match kind {
+                GripKind::Move => assert_eq!(now.centre, [450.0, 320.0]),
+                GripKind::Size => assert_eq!(now.size, [200.0, 80.0]),
+                GripKind::Turn => {
+                    assert!((now.angle - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+                }
+            }
+            edit.undo();
+            assert_eq!(edit.marks, [super::Mark::Placed(start.clone())]);
+        }
+        edit.redo();
+        assert_ne!(edit.marks, [super::Mark::Placed(start)]);
+    }
+
+    /// The keyboard reaches Undo and Delete while the pointer holds a mark.
+    #[test]
+    fn a_change_in_the_middle_of_a_drag_keeps_the_drag_as_its_own_step() {
+        use super::GripKind;
+        let centre = |edit: &PictureEdit| match &edit.marks[0] {
+            super::Mark::Placed(placed) => placed.centre,
+            other => panic!("not a placed mark: {other:?}"),
+        };
+        let mut edit = stamped();
+        edit.begin_grip(GripKind::Move, [400.0, 300.0]);
+        edit.drag_grip([450.0, 320.0]);
+        edit.undo();
+        assert_eq!(edit.marks.len(), 1, "the drag is what is undone");
+        assert_eq!(centre(&edit), [400.0, 300.0]);
+
+        edit.selected = Some(0);
+        edit.begin_grip(GripKind::Move, [400.0, 300.0]);
+        edit.drag_grip([450.0, 320.0]);
+        edit.remove_selected();
+        assert!(edit.marks.is_empty());
+        edit.undo();
+        assert_eq!(centre(&edit), [450.0, 320.0]);
+        edit.undo();
+        assert_eq!(centre(&edit), [400.0, 300.0]);
+    }
+
+    #[test]
+    fn a_placed_mark_stays_reachable_and_comes_back_after_deleting() {
+        use super::GripKind;
+        let mut edit = stamped();
+        edit.begin_grip(GripKind::Move, [400.0, 300.0]);
+        edit.drag_grip([9000.0, -9000.0]);
+        edit.finish_grip();
+        assert_eq!(edit.selected_mark().unwrap().centre, [800.0, 0.0]);
+        assert_eq!(edit.placed_at([790.0, 5.0]), Some(0));
+        assert_eq!(edit.placed_at([400.0, 300.0]), None);
+        edit.remove_selected();
+        assert!(edit.marks.is_empty() && edit.can_undo());
+        edit.undo();
+        assert_eq!(edit.marks.len(), 1);
+    }
+
+    #[test]
+    fn undo_works_on_a_picture_opened_again() {
+        let edit = stamped();
+        let mut again = PictureEdit::reopened(0, edit.origin());
+        again.undo();
+        assert!(again.marks.is_empty());
+        again.redo();
+        assert_eq!(again.marks, edit.marks);
     }
 
     #[test]
