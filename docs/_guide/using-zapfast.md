@@ -1162,6 +1162,8 @@ ZapFast. A private invitation shows the group name and picture on a card, with
 the sender’s note below it. Choose **View invite**, then **Join group** to
 accept an incoming invitation. Once an invitation expires, the card says
 **Invite expired** instead and you can still read the note.
+When ZapFast restores an older invitation, it uses the names it knows for
+people mentioned in the note, including when you copy it.
 
 A group's details list its first ten members; when it has more, **View all**
 opens a page with every member and a search by name or number. Click a
