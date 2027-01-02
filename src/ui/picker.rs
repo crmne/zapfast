@@ -1482,6 +1482,9 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     ui.add_space(2.0);
     let query = app.sticker_search.trim().to_owned();
     let shelf = app.sticker_shelf.clone();
+    if query.is_empty() {
+        app.cached_sticker_search("");
+    }
     if query.is_empty() && shelf == StickerShelf::Add {
         add_page(app, ui, palette);
         return;
@@ -1501,16 +1504,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let mut delete_pack = None;
     let mut share_pack = None;
     if !query.is_empty() {
-        let found = crate::sticker_search::search(
-            &crate::sticker_search::Library {
-                recent: &app.stickers,
-                favorites: &app.stickers_saved,
-                packs: &app.sticker_packs,
-                received: &app.stickers_received,
-                emojis: &app.sticker_emojis,
-            },
-            &query,
-        );
+        let found = app.cached_sticker_search(&query);
         if found.is_empty() {
             shelf_hint(
                 ui,
@@ -1522,7 +1516,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 .id_salt("sticker-results")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    sticker_grid(ui, palette, &found, Shelf::Pack, &grid, &mut choices);
+                    sticker_grid(ui, palette, found, Shelf::Pack, &grid, &mut choices);
                 });
         }
     } else {

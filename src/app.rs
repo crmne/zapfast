@@ -971,6 +971,7 @@ pub struct App {
     pub sticker_shelf: StickerShelf,
     /// Text in the sticker search field.
     pub sticker_search: String,
+    sticker_search_cache: crate::sticker_search::Cache,
     /// Emojis each listed sticker is tagged with.
     pub sticker_emojis: std::collections::HashMap<PathBuf, Vec<String>>,
     /// Text in the "New pack" field.
@@ -2170,6 +2171,7 @@ impl App {
             gif_key: None,
             sticker_shelf: StickerShelf::default(),
             sticker_search: String::new(),
+            sticker_search_cache: Default::default(),
             sticker_emojis: std::collections::HashMap::new(),
             sticker_pack_name: String::new(),
             sticker_pack_created: None,
@@ -2317,6 +2319,21 @@ impl App {
         // The chip comes back with its account; a label is the window's.
         app.label_filter = app.remembered_label();
         app
+    }
+
+    /// Search results belong to the displayed library, not to a widget frame.
+    pub(crate) fn cached_sticker_search(&mut self, query: &str) -> &[PathBuf] {
+        let account = &self.accounts[self.active];
+        self.sticker_search_cache.results(
+            &crate::sticker_search::Library {
+                recent: &account.stickers,
+                favorites: &account.stickers_saved,
+                packs: &account.sticker_packs,
+                received: &account.stickers_received,
+                emojis: &self.sticker_emojis,
+            },
+            query,
+        )
     }
 
     pub fn account(&self) -> &Account {
@@ -2620,6 +2637,7 @@ impl App {
         self.sticker_shelf = StickerShelf::default();
         self.sticker_view = None;
         self.sticker_emojis.clear();
+        self.sticker_search_cache.clear();
         self.sticker_pack_created = None;
         self.account_menu = false;
         // The info panel shows the previous account's chat and its listing.
@@ -5965,6 +5983,7 @@ impl App {
                     return;
                 }
                 self.sticker_emojis = emojis;
+                self.sticker_search_cache.clear();
                 // Show a pack made here as soon as it exists. Packs list
                 // newest first, so the first match is the new one.
                 if let Some(name) = self.sticker_pack_created.take() {
@@ -6890,6 +6909,9 @@ impl App {
                 }
             }
             LinkStatus::LoggedOut => {
+                if live {
+                    self.sticker_search_cache.clear();
+                }
                 // Settings can stay open without an account, so the linking
                 // screen would wait unseen behind them. Someone who opened
                 // them there stays.
@@ -11375,6 +11397,7 @@ impl App {
             }
             Action::RemoveRecentSticker(path) => {
                 self.stickers.retain(|recent| *recent != path);
+                self.sticker_search_cache.clear();
                 self.backend.send(Command::RemoveRecentSticker { path });
             }
             Action::ForgetSticker(path) => {
@@ -21506,6 +21529,33 @@ mod tests {
             received: Vec::new(),
             emojis: std::collections::HashMap::new(),
         }
+    }
+
+    #[test]
+    fn sticker_search_refreshes_after_updates_removal_and_account_switch() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _commands) = two_accounts(directory.path());
+        let ctx = egui::Context::default();
+        let first = PathBuf::from("first.webp");
+        let second = PathBuf::from("second.webp");
+        let library = |path: &PathBuf| Event::Stickers {
+            favorites: Vec::new(),
+            packs: Vec::new(),
+            recent: vec![path.clone()],
+            received: Vec::new(),
+            emojis: [(path.clone(), vec!["🐸".into()])].into(),
+        };
+        app.apply_backend_event(library(&first), true);
+        assert_eq!(
+            app.cached_sticker_search("frog"),
+            std::slice::from_ref(&first)
+        );
+        app.apply(Action::RemoveRecentSticker(first), &ctx);
+        assert!(app.cached_sticker_search("frog").is_empty());
+        app.apply_backend_event(library(&second), true);
+        assert_eq!(app.cached_sticker_search("frog"), [second]);
+        app.switch_account(&AccountId::parse("2").unwrap());
+        assert!(app.cached_sticker_search("frog").is_empty());
     }
 
     #[test]

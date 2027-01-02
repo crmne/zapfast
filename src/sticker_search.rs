@@ -45,6 +45,39 @@ pub struct Library<'a> {
     pub emojis: &'a HashMap<PathBuf, Vec<String>>,
 }
 
+/// Keep just the current query's result while the library is unchanged.
+/// Its owner clears it whenever the displayed account or library changes.
+#[derive(Default)]
+pub(crate) struct Cache {
+    entry: Option<(String, Vec<PathBuf>)>,
+}
+
+impl Cache {
+    pub(crate) fn clear(&mut self) {
+        self.entry = None;
+    }
+
+    pub(crate) fn results(&mut self, library: &Library<'_>, query: &str) -> &[PathBuf] {
+        let query = query.trim();
+        if query.is_empty() {
+            self.clear();
+            return &[];
+        }
+        if self
+            .entry
+            .as_ref()
+            .is_none_or(|(previous, _)| previous != query)
+        {
+            self.entry = Some((query.to_owned(), search(library, query)));
+        }
+        &self
+            .entry
+            .as_ref()
+            .expect("a nonempty query has an entry")
+            .1
+    }
+}
+
 /// Stickers matching `query`, favorites and recent ones first, received ones
 /// last, each once.
 pub fn search(library: &Library<'_>, query: &str) -> Vec<PathBuf> {
@@ -197,5 +230,81 @@ mod tests {
     #[test]
     fn a_sticker_only_in_received_is_found() {
         assert_eq!(library_search("🐱"), vec!["/received/cat.webp"]);
+    }
+
+    #[test]
+    fn a_cached_query_preserves_order_and_deduplication_until_invalidated() {
+        let first = PathBuf::from("first.webp");
+        let second = PathBuf::from("second.webp");
+        let tags = [
+            (first.clone(), vec!["🐸".to_owned()]),
+            (second.clone(), vec!["🐸".to_owned()]),
+        ]
+        .into();
+        let mut cache = Cache::default();
+        let favorites = [first.clone(), second.clone()];
+        let recent = [second.clone(), first.clone()];
+        let library = Library {
+            recent: &recent,
+            favorites: &favorites,
+            packs: &[],
+            received: &[],
+            emojis: &tags,
+        };
+        assert_eq!(cache.results(&library, "frog"), search(&library, "frog"));
+        let empty_tags = HashMap::new();
+        let updated = Library {
+            emojis: &empty_tags,
+            ..library
+        };
+        assert_eq!(cache.results(&updated, "frog"), favorites);
+        cache.clear();
+        assert!(cache.results(&updated, "frog").is_empty());
+        assert!(cache.results(&updated, " ").is_empty());
+        assert!(cache.entry.is_none());
+    }
+
+    #[test]
+    #[ignore = "manual timing benchmark"]
+    fn repeated_redraw_search_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for count in [100, 1_000, 5_000] {
+            let paths: Vec<_> = (0..count)
+                .map(|i| PathBuf::from(format!("{i}.webp")))
+                .collect();
+            let emojis = paths
+                .iter()
+                .enumerate()
+                .map(|(i, path)| {
+                    (
+                        path.clone(),
+                        vec![if i % 2 == 0 { "🐸" } else { "😂" }.to_owned()],
+                    )
+                })
+                .collect();
+            let library = Library {
+                recent: &paths,
+                favorites: &paths[..count / 4],
+                received: &[],
+                packs: &[],
+                emojis: &emojis,
+            };
+            let expected = search(&library, "frog");
+            let start = Instant::now();
+            for _ in 0..120 {
+                black_box(search(black_box(&library), black_box("frog")));
+            }
+            let uncached = start.elapsed();
+            let mut cache = Cache::default();
+            let start = Instant::now();
+            for _ in 0..120 {
+                black_box(cache.results(black_box(&library), black_box("frog")));
+            }
+            let cached = start.elapsed();
+            assert_eq!(cache.results(&library, "frog"), expected);
+            println!("{count} stickers; 120 redraws: uncached {uncached:?}, cached {cached:?}");
+        }
     }
 }
