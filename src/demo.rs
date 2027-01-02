@@ -13040,6 +13040,49 @@ mod tests {
         assert!(oldest(&app) < narrow, "with the text that came with it");
     }
 
+    /// A row's text also wraps by the language, the font and the scale. When
+    /// one of them changes, the rows out of view are measured again too.
+    #[test]
+    fn starred_messages_are_measured_again_in_another_language_font_or_scale() {
+        use crate::{i18n::Locale, settings::FontChoice};
+        let draw = |app: &mut App, ctx: &egui::Context, scale: f32| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+        };
+        for what in ["language", "font", "scale"] {
+            let (mut app, ctx) = many_starred();
+            let width = || ctx.read_response(many_starred_id(0)).unwrap().rect.width();
+            let drawn = width();
+            // No text is this tall, so the row is seen to get its own place.
+            app.info_star_heights.1.insert("star-299".into(), 5000.0);
+            draw(&mut app, &ctx, 1.0);
+            let kept = app.info_star_heights.1["star-299"];
+            assert_eq!(kept, 5000.0, "the same {what}");
+            let mut scale = 1.0;
+            match what {
+                "language" => app.locale = Locale::German,
+                "font" => app.settings.font = FontChoice::Inter,
+                _ => scale = 1.25,
+            }
+            draw(&mut app, &ctx, scale);
+            let measured = app.info_star_heights.1["star-299"];
+            assert!(measured < 1000.0, "another {what}: {measured}");
+            assert_eq!(width(), drawn, "in a panel as wide");
+        }
+    }
+
     /// Dragging the panel's edge gives every frame another width. The rows out
     /// of view keep their old place until it is let go, rather than all being
     /// laid out on every frame.

@@ -422,7 +422,8 @@ pub enum Command {
         full: bool,
         force: bool,
     },
-    /// Loads archived messages from `id` through the current page.
+    /// Loads archived messages from `id` through the current page, which starts
+    /// at `before`, or toward the chat's end when `id` is not older than that.
     LoadUntil {
         chat: ChatId,
         id: String,
@@ -1610,7 +1611,8 @@ pub enum Event {
     /// What the info panel lists for a chat changed in the archive: a
     /// picture, a video, a document, a linked text or a starred message was
     /// filed, imported, edited, revoked or deleted, a star was added or
-    /// removed, or the chat was cleared.
+    /// removed, what was filed under a privacy id joined the chat, or the chat
+    /// was cleared.
     ChatSharedChanged(ChatId),
     /// A page of a chat's photos and playable videos, oldest first, answering
     /// `Command::LoadChatMedia` with the `around` it was asked with.

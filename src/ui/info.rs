@@ -1897,6 +1897,16 @@ fn starred_view(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
     app.info_media = listing;
 }
 
+/// What decides how a starred message's text wraps, and so how tall its row is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StarLayout {
+    width: f32,
+    /// A picture or a voice message is named in the interface's language.
+    locale: crate::i18n::Locale,
+    font: crate::settings::FontChoice,
+    scale: f32,
+}
+
 /// The chat's starred messages, newest first, in the rows of the list the
 /// rail's star opens. That list names each message's chat; here the chat is
 /// known, so a row names who sent it. Clicking one goes to the message.
@@ -1917,19 +1927,25 @@ fn starred_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: 
     }
     let mut actions = Vec::new();
     // Taken for the frame, as the listing is.
-    let (mut width, mut heights) = std::mem::take(&mut app.info_star_heights);
+    let (mut layout, mut heights) = std::mem::take(&mut app.info_star_heights);
     egui::ScrollArea::vertical()
         .id_salt(("info-starred", listing.chat.as_str()))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let area = ui.available_rect_before_wrap();
-            // Another width wraps every row again. While the panel's edge is
+            let now = StarLayout {
+                width: area.width(),
+                locale: app.locale,
+                font: app.settings.font,
+                scale: ui.pixels_per_point(),
+            };
+            // Another layout wraps every row again. While the panel's edge is
             // dragged the old places do, if there are any, or each frame would
             // measure them all.
-            if width != area.width()
+            if layout != now
                 && (heights.is_empty() || !ui.input(|input| input.pointer.primary_down()))
             {
-                width = area.width();
+                layout = now;
                 heights.clear();
             }
             for message in &listing.starred {
@@ -1951,12 +1967,12 @@ fn starred_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: 
                     super::conversation::Marks { starred: true },
                     &mut actions,
                 );
-                if width == area.width() {
+                if layout == now {
                     heights.insert(message.id.clone(), ui.cursor().top() - top);
                 }
             }
         });
-    app.info_star_heights = (width, heights);
+    app.info_star_heights = (layout, heights);
     // Over a narrow chat the panel would hide the message a row, or its
     // menu, goes to.
     if overlay

@@ -4526,6 +4526,11 @@ impl Worker {
             // without its lock for one frame. Apply both snapshots together.
             self.emit_chats_mapped(Some((lid_chat.clone(), chat.clone())));
         }
+        if changed {
+            // The pictures, documents, links and stars filed under the privacy
+            // id are in the number's chat now.
+            self.emit(Event::ChatSharedChanged(chat.clone()));
+        }
         if statuses_moved {
             self.emit_statuses();
         }
@@ -8137,6 +8142,12 @@ impl Worker {
                 // so a change to its pictures, documents, links or starred
                 // messages is told.
                 let before = existing.as_ref().map(|existing| existing.content.clone());
+                // A starred message's menu reads its reactions. A row that
+                // comes without any leaves the stored ones.
+                let reacted = !row.reactions.is_empty()
+                    && existing
+                        .as_ref()
+                        .is_some_and(|existing| existing.reactions != row.reactions);
                 if let Some(existing) = existing {
                     existed = true;
                     row.content.keep_local_paths(&existing.content);
@@ -8179,10 +8190,11 @@ impl Worker {
                     } else {
                         added += 1;
                     }
-                    if before.as_ref() != Some(&row.content)
-                        && (before.as_ref().is_some_and(Content::listable)
-                            || row.content.listable()
-                            || self.is_starred(&id, &row.id))
+                    let changed = before.as_ref() != Some(&row.content);
+                    let listable =
+                        before.as_ref().is_some_and(Content::listable) || row.content.listable();
+                    if (changed && listable)
+                        || ((changed || reacted) && self.is_starred(&id, &row.id))
                     {
                         media_changed_in.insert(id.clone());
                     }
@@ -13725,6 +13737,15 @@ impl Worker {
                 .into_owned(),
             });
             return;
+        };
+        // `before` is where the chat's loaded messages start. A message that
+        // is not older can still be missing among them: a jump far back loads
+        // a page, which is cut, and a history sync files messages without
+        // showing them. Its own page goes toward the chat's end, cut as well.
+        let before = if before.0 <= target.timestamp {
+            (i64::MAX, String::new())
+        } else {
+            before
         };
         match self
             .archive
@@ -21684,6 +21705,42 @@ mod tests {
         assert!(worker.withheld_pages.is_empty());
     }
 
+    /// A jump far back loads the page its message starts, not everything
+    /// from there on. A message after that page, as the next starred one can
+    /// be, is missing from the chat though newer than where it starts.
+    #[test]
+    fn a_message_newer_than_where_the_chat_starts_is_loaded() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        const PEER: &str = "fixture@s.whatsapp.net";
+        worker.archive.ensure_chat(PEER, "Fixture").unwrap();
+        worker.archive.execute_for_tests(&format!(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 3000)
+             INSERT INTO messages (chat, id, sender, from_me, timestamp, content)
+             SELECT '{PEER}', 'm' || n, '{PEER}', 0, n, '{{\"kind\":\"text\",\"text\":\"Fixture\"}}' FROM seq"
+        ));
+        // Filed by a history sync, in the same second as another.
+        let late = crate::archive::tests::message(PEER, "late", 2500, false);
+        worker.archive.insert_message(&late, None).unwrap();
+        let mut ends = |id: &str, before: (i64, &str)| {
+            worker.load_until(PEER.into(), id.into(), (before.0, before.1.into()));
+            let messages = events
+                .try_iter()
+                .find_map(|event| match event {
+                    Event::Messages { messages, .. } => Some(messages),
+                    _ => None,
+                })
+                .expect("a page");
+            [messages.first(), messages.last()].map(|row| row.expect("rows").id.clone())
+        };
+        assert_eq!(ends("m1", (3000, "m3000")), ["m1", "m2000"], "a cut page");
+        assert_eq!(ends("m2500", (1, "m1")), ["m2500", "m3000"]);
+        assert_eq!(
+            ends("late", (2500, "m2500")),
+            ["m2500", "m3000"],
+            "in its second"
+        );
+    }
+
     /// The info panel's listing is private content too: asked for while
     /// lock state is unknown, it is answered once content is shown, so the
     /// panel does not wait forever (as the transcript did in #180).
@@ -28519,20 +28576,30 @@ mod receipt_tests {
         assert_eq!(changes(&events), [PEER]);
         worker.store_message(own_message("late", 110), None, None);
         assert_eq!(changes(&events), [PEER], "its message arrives");
-        let history = || ParsedHistory {
+        let reacted = |emoji: &str| {
+            let mut proto = wa::Reaction::default();
+            proto.key = MessageField::some({
+                let mut key = wa::MessageKey::default();
+                key.from_me = Some(true);
+                key
+            });
+            proto.text = Some(emoji.into());
+            proto
+        };
+        let history_with = |star: Option<&str>, plain: Option<&str>| ParsedHistory {
             chats: vec![parse_conversation({
                 let mut proto = wa::Conversation::default();
                 proto.id = PEER.into();
-                proto.messages = ["old-star", "old-plain"]
+                proto.messages = [("old-star", star), ("old-plain", plain)]
                     .into_iter()
-                    .map(|id| {
+                    .map(|(id, emoji)| {
                         history_entry(
                             PEER,
                             id,
                             false,
                             None,
                             wa::Message::text("Fixture"),
-                            Vec::new(),
+                            emoji.map(reacted).into_iter().collect(),
                             None,
                         )
                     })
@@ -28543,16 +28610,78 @@ mod receipt_tests {
             lids: Vec::new(),
             stickers: Vec::new(),
         };
+        let history = || history_with(None, None);
         star(&mut worker, "old-star", true, 500);
         assert_eq!(changes(&events), [PEER]);
         worker.apply_history(history(), false);
         assert_eq!(changes(&events), [PEER], "or the history brings it");
         worker.apply_history(history(), false);
         assert!(changes(&events).is_empty(), "the same history again");
+        // A row's menu marks our reaction, which can come inside a message
+        // that is otherwise the one already here.
+        for (star, plain, reported) in [
+            (Some("👍"), None, true),
+            (Some("👍"), Some("👍"), false),
+            (None, None, false),
+            (Some("❤️"), None, true),
+        ] {
+            worker.apply_history(history_with(star, plain), false);
+            assert_eq!(!changes(&events).is_empty(), reported, "{star:?} {plain:?}");
+        }
         let mut taken_back = history();
         taken_back.chats[0].revoked = vec!["old-star".into()];
         worker.apply_history(taken_back, false);
         assert_eq!(changes(&events), [PEER], "or takes it back");
+    }
+
+    /// A contact's messages can be filed under their privacy id until their
+    /// number is known. They join the number's chat then, stars and all, and
+    /// a panel open on it lists them.
+    #[test]
+    fn a_star_that_joins_the_numbers_chat_is_reported() {
+        let (mut worker, events, _, _) = worker();
+        let learn = |worker: &mut Worker, id: &str, number: &str| -> Vec<String> {
+            events.try_iter().for_each(drop);
+            worker.learn_lid(id, number);
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::ChatSharedChanged(chat) => Some(chat),
+                    _ => None,
+                })
+                .collect()
+        };
+        let file = |worker: &Worker, chat: &str| {
+            worker.archive.ensure_chat(chat, "Fixture").unwrap();
+            let row = crate::archive::tests::message(chat, "kept", 100, false);
+            worker.archive.insert_message(&row, None).unwrap();
+        };
+        let (lid, pn) = ("9@lid", "200@s.whatsapp.net");
+        worker.archive.ensure_chat(pn, "Fixture").unwrap();
+        file(&worker, lid);
+        worker.archive.star(lid, "kept", 200).unwrap();
+        assert_eq!(learn(&mut worker, "9", "200"), [pn]);
+        assert_eq!(worker.archive.starred_in(pn).unwrap().len(), 1);
+        assert!(learn(&mut worker, "9", "200").is_empty(), "known already");
+        assert!(learn(&mut worker, "8", "201").is_empty(), "nothing to join");
+        // A star, or an unstar, can name the privacy id while its message is
+        // already under the number. It waits there alone, with no chat.
+        for (lid, pn, starred) in [
+            ("7@lid", "203@s.whatsapp.net", true),
+            ("6@lid", "204@s.whatsapp.net", false),
+        ] {
+            file(&worker, pn);
+            for (chat, starred, at) in [(pn, !starred, 200), (lid, starred, 300)] {
+                let set = worker.archive.set_star(chat, "kept", starred, at, false);
+                assert!(set.unwrap());
+            }
+            let (id, number) = (
+                lid.split_once('@').unwrap().0,
+                pn.split_once('@').unwrap().0,
+            );
+            assert_eq!(learn(&mut worker, id, number), [pn], "{starred}");
+            assert_eq!(worker.archive.is_starred(pn, "kept").unwrap(), starred);
+        }
     }
 
     /// The panel's listing carries the chat's starred messages beside its

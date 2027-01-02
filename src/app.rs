@@ -753,10 +753,10 @@ pub struct App {
     /// Texture names a new listing or another chat's left out, freed on
     /// the panel's next frame though the panel stays open.
     pub(crate) info_released: Vec<String>,
-    /// How tall each listed starred message's row is, by its id, at the
-    /// panel width they were laid out in. A row out of view keeps its place
-    /// with this instead of being laid out again.
-    pub(crate) info_star_heights: (f32, HashMap<String, f32>),
+    /// How tall each listed starred message's row is, by its id, and the
+    /// layout they were measured in. A row out of view keeps its place with
+    /// this instead of being laid out again.
+    pub(crate) info_star_heights: (crate::ui::info::StarLayout, HashMap<String, f32>),
     /// The request the panel is waiting for; an earlier one's answer is
     /// ignored.
     info_media_request: u64,
@@ -14376,7 +14376,7 @@ impl App {
         }
     }
 
-    /// Scrolls the open chat to message `id`, loading older history toward it
+    /// Scrolls the open chat to message `id`, loading the history it is in
     /// when it is not loaded; `follow` also makes it the list's current one.
     /// Returns whether it asked for that history.
     fn scroll_to_message(&mut self, id: String, follow: bool) -> bool {
@@ -14393,11 +14393,9 @@ impl App {
         asked
     }
 
-    /// Asks for older archive pages down to message `id` when it is not
-    /// loaded and no older page is already on its way. Returns whether it
-    /// asked.
+    /// Asks for the archive's messages from `id` on when it is not loaded and
+    /// no older page is already on its way. Returns whether it asked.
     fn load_until(&mut self, chat: &str, id: &str) -> bool {
-        // Load older archive pages toward the target.
         let load = {
             let conversation = self.conversations.entry(chat.to_owned()).or_default();
             if conversation.message(id).is_none() && !conversation.loading_older {

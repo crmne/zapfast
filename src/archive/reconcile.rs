@@ -9,12 +9,13 @@ impl Archive {
     /// Newer marks win; equal timestamps keep the canonical chat's state.
     /// A missing target is allowed only when its source message is also absent
     /// (metadata may arrive first), never when a removal excluded the source.
+    /// Returns whether a star, or an unstar, moved.
     pub(super) fn move_message_metadata(
         transaction: &super::Batch<'_>,
         source: &str,
         target: &str,
-    ) -> Result<()> {
-        transaction.execute(
+    ) -> Result<bool> {
+        let stars = transaction.execute(
             "INSERT INTO stars (chat, id, starred, starred_at)
              SELECT ?2, s.id, s.starred, s.starred_at FROM stars s
              LEFT JOIN messages original ON original.chat = ?1 AND original.id = s.id
@@ -72,6 +73,6 @@ impl Archive {
                     AND c.parent = messages.id AND c.sender = messages.sender)",
             [target],
         )?;
-        Ok(())
+        Ok(stars > 0)
     }
 }

@@ -1875,7 +1875,7 @@ impl Archive {
              SELECT ?2, id FROM cleared_calls WHERE chat = ?1",
             params![lid_chat, phone_chat],
         )?;
-        Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
+        let stars = Self::move_message_metadata(&transaction, &lid_chat, &phone_chat)?;
         self.settle_duplicates(&phone_chat, copies, Reactions::Kept)?;
         transaction.execute(
             "INSERT OR IGNORE INTO polls (chat, id, creator, secret) SELECT ?2, id, creator, secret FROM polls WHERE chat = ?1",
@@ -1982,7 +1982,7 @@ impl Archive {
         self.purge_chat_rows(&lid_chat)?;
         transaction.execute("DELETE FROM chats WHERE id = ?1", params![lid_chat])?;
         transaction.commit()?;
-        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0)
+        Ok(changed > 0 || favorite || removed > 0 || had_lid_chat || restored > 0 || stars)
     }
 
     /// How many distinct messages the unread counts of `from` and `to` cover,
