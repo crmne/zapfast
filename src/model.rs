@@ -4699,6 +4699,10 @@ pub enum Action {
     SetTheme(crate::settings::ThemeChoice),
     /// Draws the interface in the platform's font or in the bundled Inter.
     SetFont(crate::settings::FontChoice),
+    /// Draws the interface in a custom `.ttf` / `.otf` font from the fonts folder.
+    SetCustomFont(String),
+    /// Opens a file picker to import a custom `.ttf` / `.otf` font file.
+    PickCustomFont,
     /// Windows and Linux: draws ZapFast's own title bar and window buttons
     /// (`true`) or the desktop's. Decorations are fixed when a window is
     /// made, so the window is replaced.

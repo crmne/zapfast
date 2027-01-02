@@ -782,13 +782,119 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
 /// platform's font (Settings, Appearance, Font).
 static INTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Currently active custom font file (filename and raw `.ttf`/`.otf` bytes).
+static CUSTOM_FONT: std::sync::Mutex<Option<(String, std::sync::Arc<Vec<u8>>)>> =
+    std::sync::Mutex::new(None);
+
+/// Maximum accepted custom font file size (50 MiB).
+const MAX_CUSTOM_FONT_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Directory where user-imported custom fonts are stored.
+pub fn fonts_dir(config_dir: &std::path::Path) -> std::path::PathBuf {
+    config_dir.join("fonts")
+}
+
+/// Returns `true` when `filename` is a plain `.ttf` or `.otf` filename with no path separators.
+fn is_valid_font_filename(filename: &str) -> bool {
+    let path = std::path::Path::new(filename);
+    let mut components = path.components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) && !filename.starts_with('.')
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
+}
+
+/// Returns `true` when `bytes` start with a recognized TrueType or OpenType SFNT header.
+pub fn is_valid_font_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && matches!(
+            &bytes[..4],
+            [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1"
+        )
+}
+
+/// Lists valid `.ttf` / `.otf` filenames found in `<config_dir>/fonts/`, sorted alphabetically.
+pub fn list_custom_fonts(config_dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(fonts_dir(config_dir)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_valid_font_filename(name))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Loads and validates a custom font file from `<config_dir>/fonts/<filename>`.
+/// Returns `None` if the filename is unsafe, the file is missing/too large, or it is not a valid TTF/OTF.
+pub fn load_custom_font_bytes(config_dir: &std::path::Path, filename: &str) -> Option<Vec<u8>> {
+    if !is_valid_font_filename(filename) {
+        return None;
+    }
+    let path = fonts_dir(config_dir).join(filename);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CUSTOM_FONT_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    is_valid_font_bytes(&bytes).then_some(bytes)
+}
+
+/// Copies a picked `.ttf`/`.otf` file into `<config_dir>/fonts/` after validating it.
+/// Returns `(filename, bytes)` on success.
+pub fn import_custom_font(
+    config_dir: &std::path::Path,
+    source: &std::path::Path,
+) -> Option<(String, Vec<u8>)> {
+    let filename = source.file_name()?.to_str()?.to_owned();
+    if !is_valid_font_filename(&filename) {
+        return None;
+    }
+    let meta = std::fs::metadata(source).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CUSTOM_FONT_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(source).ok()?;
+    if !is_valid_font_bytes(&bytes) {
+        return None;
+    }
+    let dir = fonts_dir(config_dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(dir.join(&filename), &bytes).ok()?;
+    Some((filename, bytes))
+}
+
 /// Chooses the interface's typeface and installs it. Call it before
 /// [`install`] with the saved choice, and again when the choice changes.
 pub fn set_font(ctx: &egui::Context, font: crate::settings::FontChoice) {
+    let cleared_custom = CUSTOM_FONT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .is_some();
     let inter = font == crate::settings::FontChoice::Inter;
-    if INTER.swap(inter, std::sync::atomic::Ordering::AcqRel) != inter {
+    let changed = INTER.swap(inter, std::sync::atomic::Ordering::AcqRel) != inter;
+    if changed || cleared_custom {
         install_fonts(ctx);
     }
+}
+
+/// Installs a custom `.ttf` / `.otf` font as the primary interface font,
+/// keeping all bundled/system fallback fonts behind it.
+pub fn set_custom_font(ctx: &egui::Context, name: &str, bytes: Vec<u8>) {
+    let mut slot = CUSTOM_FONT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = Some((name.to_owned(), std::sync::Arc::new(bytes)));
+    drop(slot);
+    install_fonts(ctx);
 }
 
 /// Whether Inter is the chosen typeface.
@@ -816,6 +922,30 @@ fn install_fonts(ctx: &egui::Context) {
     let mut fonts = fastframe_fonts::FontSetup::default()
         .primary(primary)
         .definitions();
+    if let Some((_, bytes)) = CUSTOM_FONT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .cloned()
+    {
+        const KEY: &str = "zapfast-custom-font";
+        fonts.font_data.insert(
+            KEY.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned((*bytes).clone())),
+        );
+        for weight in fastframe_fonts::Weight::ALL {
+            fonts
+                .families
+                .entry(weight.family())
+                .or_default()
+                .insert(0, KEY.to_owned());
+        }
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, KEY.to_owned());
+    }
     add_tabular(&mut fonts);
     text_rendering().apply_to(&mut fonts);
     ctx.set_fonts(fonts);

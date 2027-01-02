@@ -24,6 +24,11 @@ use crate::settings::{AccountRoster, NotificationSound, Settings, ThemeChoice};
 use crate::single_instance::{ControlCommand, Guard};
 use crate::theme::{self, Palette};
 
+type PendingCustomFont = Option<(String, Vec<u8>)>;
+
+static PENDING_CUSTOM_FONT: std::sync::OnceLock<std::sync::Mutex<PendingCustomFont>> =
+    std::sync::OnceLock::new();
+
 /// The notice a failed attachment download shows, in the chat bubble and in
 /// the viewer alike: an expired file has a name of its own.
 fn download_notice(locale: crate::i18n::Locale, error: String) -> String {
@@ -3604,7 +3609,20 @@ impl App {
         // Colour emoji in labels, menus, tooltips and text fields; message
         // bodies paint their own over placeholders, which it leaves alone.
         ctx.add_plugin(crate::emoji::plugin());
-        crate::theme::set_font(ctx, self.settings.font);
+        if let Some(name) = self.settings.custom_font.as_deref() {
+            if let Some(bytes) = crate::theme::load_custom_font_bytes(&self.dirs.config, name) {
+                crate::theme::set_custom_font(ctx, name, bytes);
+            } else {
+                log::warn!(
+                    "custom font {name:?} could not be loaded; falling back to built-in font"
+                );
+                self.settings.custom_font = None;
+                self.mark_settings_dirty();
+                crate::theme::set_font(ctx, self.settings.font);
+            }
+        } else {
+            crate::theme::set_font(ctx, self.settings.font);
+        }
         crate::theme::install(ctx);
         // Zoom stays in the settings, so egui must not change it behind the
         // app's back: the shortcuts below go through `Action::ZoomBy`.
@@ -9577,6 +9595,17 @@ impl App {
     }
 
     fn apply_actions(&mut self, ctx: &egui::Context) {
+        if let Some((filename, bytes)) = PENDING_CUSTOM_FONT
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            self.settings.custom_font = Some(filename.clone());
+            self.mark_settings_dirty();
+            crate::theme::set_custom_font(ctx, &filename, bytes);
+            ctx.request_repaint();
+        }
         let deferred = std::mem::take(&mut self.deferred_account_actions);
         for (id, action) in deferred {
             let Some(index) = self.accounts.iter().position(|account| account.id == id) else {
@@ -12392,9 +12421,47 @@ impl App {
             }
             Action::SetFont(choice) => {
                 self.settings.font = choice;
+                self.settings.custom_font = None;
                 self.mark_settings_dirty();
                 crate::theme::set_font(ctx, choice);
                 ctx.request_repaint();
+            }
+            Action::SetCustomFont(filename) => {
+                if let Some(bytes) =
+                    crate::theme::load_custom_font_bytes(&self.dirs.config, &filename)
+                {
+                    self.settings.custom_font = Some(filename.clone());
+                    self.mark_settings_dirty();
+                    crate::theme::set_custom_font(ctx, &filename, bytes);
+                    ctx.request_repaint();
+                } else {
+                    self.settings.custom_font = None;
+                    self.mark_settings_dirty();
+                    crate::theme::set_font(ctx, self.settings.font);
+                    ctx.request_repaint();
+                }
+            }
+            Action::PickCustomFont => {
+                let config_dir = self.dirs.config.clone();
+                let ctx_clone = ctx.clone();
+                std::thread::spawn(move || {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Font files", &["ttf", "otf"])
+                        .pick_file()
+                    {
+                        if let Some(picked) = crate::theme::import_custom_font(&config_dir, &path) {
+                            if let Ok(mut slot) = PENDING_CUSTOM_FONT
+                                .get_or_init(|| std::sync::Mutex::new(None))
+                                .lock()
+                            {
+                                *slot = Some(picked);
+                                ctx_clone.request_repaint();
+                            }
+                        } else {
+                            log::warn!("failed to import custom font from {}", path.display());
+                        }
+                    }
+                });
             }
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {
