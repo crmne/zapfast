@@ -949,6 +949,7 @@ fn formatted_phone(input: &str) -> std::sync::Arc<str> {
     }
     let formatted: Arc<str> = Arc::from(
         international_format(digits)
+            .or_else(|| mexican_mobile_with_one(digits))
             .or_else(|| brazilian_eight_digit(digits))
             .unwrap_or_else(|| grouped(digits)),
     );
@@ -984,6 +985,16 @@ fn international_format(digits: &str) -> Option<String> {
             .mode(phonenumber::Mode::International)
             .to_string()
     })
+}
+
+/// Some Mexican WhatsApp numbers still include the former mobile prefix 1.
+/// Use the current number to obtain the area-code grouping, then put the
+/// original 1 back on display. Leave unrecognised numbers to the fallback.
+fn mexican_mobile_with_one(digits: &str) -> Option<String> {
+    let national = digits.strip_prefix("521").filter(|n| n.len() == 10)?;
+    let formatted = international_format(&format!("52{national}"))?;
+    let grouped = formatted.strip_prefix("+52 ")?;
+    Some(format!("+52 1 {grouped}"))
 }
 
 /// Brazilian mobiles gained a leading 9 in 2012-2016, but WhatsApp still
@@ -1555,6 +1566,28 @@ mod tests {
         // marker (#396).
         let svg = std::str::from_utf8(MARK).expect("the icon is UTF-8");
         assert!(!svg.contains("<filter"), "packaging/icons/zapfast.svg");
+    }
+
+    #[test]
+    fn mexican_mobile_prefix_stays_separate_from_the_area_code() {
+        for (digits, expected) in [
+            ("5215512345678", "+52 1 55 1234 5678"),
+            ("5215612345678", "+52 1 56 1234 5678"),
+            ("5213312345678", "+52 1 33 1234 5678"),
+            ("5218112345678", "+52 1 81 1234 5678"),
+            ("5212221234567", "+52 1 222 123 4567"),
+            ("5219991234567", "+52 1 999 123 4567"),
+            ("525512345678", "+52 55 1234 5678"),
+            ("522221234567", "+52 222 123 4567"),
+        ] {
+            assert_eq!(phone(digits), expected);
+            assert_eq!(phone(expected), expected);
+            assert_eq!(international_phone(expected).as_deref(), Some(digits));
+            assert!(phone_title_matches(digits, expected));
+        }
+        for digits in ["5210012345678", "521551234567", "52155123456789"] {
+            assert_eq!(phone(digits), grouped(digits));
+        }
     }
 
     #[test]
