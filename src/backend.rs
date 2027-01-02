@@ -1009,6 +1009,53 @@ pub enum Command {
     StickerPicturePicked {
         result: Result<(PathBuf, u32, u32, bool), String>,
     },
+    /// Opens a file dialog filtered for static, animated, or video stickers.
+    PickStickerSource {
+        kind: crate::model::StickerSourceKind,
+        generation: u64,
+    },
+    /// Inspects a local file and opens the sticker maker with it.
+    InspectStickerSource {
+        path: PathBuf,
+        kind: crate::model::StickerSourceKind,
+        generation: u64,
+    },
+    /// Internal result of picking/inspecting a sticker source file.
+    StickerSourcePicked {
+        generation: u64,
+        result: Result<crate::model::StickerSourceInspection, String>,
+    },
+    /// Converts the drafted media into a 512x512 WebP sticker.
+    CreateSticker {
+        source: PathBuf,
+        kind: crate::model::StickerSourceKind,
+        crop: crate::model::StickerCrop,
+        transparent: bool,
+        trim_start: f32,
+        trim_duration: f32,
+        audio_duration: f32,
+        include_audio: bool,
+        emojis: Vec<String>,
+        generation: u64,
+    },
+    /// Internal result of `CreateSticker`.
+    StickerCreated {
+        generation: u64,
+        result: Result<(PathBuf, bool, usize, Option<PathBuf>), String>,
+    },
+    /// Renders one video frame for the sticker maker crop preview.
+    RenderStickerVideoPreview {
+        source: PathBuf,
+        start: f32,
+        generation: u64,
+    },
+    /// Internal result of sticker preview frame rendering.
+    StickerVideoPreviewRendered {
+        generation: u64,
+        source: PathBuf,
+        start: f32,
+        result: Result<PathBuf, String>,
+    },
     /// Makes a sticker from a picture, then adds it to favorites or, with a
     /// chat, sends it there.
     MakeSticker {
@@ -1751,6 +1798,35 @@ pub enum Event {
         width: u32,
         height: u32,
         transparent: bool,
+    },
+    /// Inspected static/animated/video source ready in the sticker creator.
+    StickerSourceReady {
+        generation: u64,
+        inspection: crate::model::StickerSourceInspection,
+    },
+    /// A sticker source inspection was cancelled or failed.
+    StickerSourceFailed {
+        generation: u64,
+        error: String,
+    },
+    /// Created 512x512 WebP sticker ready to preview and add/send.
+    StickerCreated {
+        generation: u64,
+        result: Result<(PathBuf, bool, usize, Option<PathBuf>), String>,
+    },
+    /// Rendered frame for the sticker maker video crop preview.
+    StickerVideoPreviewReady {
+        generation: u64,
+        source: PathBuf,
+        start: f32,
+        path: PathBuf,
+    },
+    /// A sticker maker video crop preview frame could not be rendered.
+    StickerVideoPreviewFailed {
+        generation: u64,
+        source: PathBuf,
+        start: f32,
+        error: String,
     },
     /// Bounded preview pixels; only the UI uploads the texture.
     PicturePreviewReady {

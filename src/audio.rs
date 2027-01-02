@@ -370,6 +370,11 @@ impl Player {
         self.loaded.as_ref().map(|loaded| loaded.message.as_str())
     }
 
+    /// The message being decoded, before it is loaded.
+    pub fn pending(&self) -> Option<&str> {
+        self.decoding.as_ref().map(|d| d.message.as_str())
+    }
+
     /// Plays or pauses the clip in the player, whichever chat is on screen.
     pub fn toggle_current(&mut self) -> Result<(), String> {
         match self.current().map(str::to_owned) {

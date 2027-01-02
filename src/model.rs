@@ -3499,12 +3499,68 @@ pub fn unturned_point([x, y]: Point, turns: u8, width: u32, height: u32) -> Poin
     }
 }
 
-/// A picture on its way to becoming a sticker.
+/// Media source type for the built-in sticker creator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StickerSourceKind {
+    #[default]
+    Static,
+    Animated,
+    Video,
+}
+
+/// Inspected metadata for a picked sticker source file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StickerSourceInspection {
+    pub source: PathBuf,
+    pub preview: PathBuf,
+    pub kind: StickerSourceKind,
+    pub width: u32,
+    pub height: u32,
+    pub transparent: bool,
+    pub duration_secs: Option<f32>,
+    /// True when a video source contains an audio track that can be embedded.
+    pub has_audio: bool,
+}
+
+/// A finished sticker created by the built-in sticker maker, ready to preview,
+/// add to favorites, or send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedSticker {
+    pub path: PathBuf,
+    pub animated: bool,
+    pub bytes: usize,
+    /// Optional companion OGG/Opus audio file when created as an audio sticker.
+    pub audio_path: Option<PathBuf>,
+}
+
+/// A picture, animated GIF/WebP, or video on its way to becoming a sticker.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StickerDraft {
     pub source: PathBuf,
+    /// Preview image displayed in the crop editor (`source` for images/GIFs,
+    /// extracted poster frame for videos).
+    pub preview: PathBuf,
+    pub kind: StickerSourceKind,
     pub width: u32,
     pub height: u32,
+    /// Total duration in seconds for video clips.
+    pub duration_secs: Option<f32>,
+    /// Start offset in seconds when trimming a video sticker.
+    pub trim_start: f32,
+    /// Preview frame time currently shown/requested for video trimming.
+    pub preview_start: f32,
+    /// Clip length in seconds when trimming a video sticker.
+    pub trim_duration: f32,
+    /// Audio clip length in seconds when creating an audio sticker.
+    pub audio_duration: f32,
+    /// Use the entire video from start to finish (up to the active duration limit).
+    pub use_full_video: bool,
+    /// End audio together with the video clip without looping the video.
+    pub no_loop: bool,
+    /// True when the selected video has an audio track.
+    pub has_audio: bool,
+    /// User choice: include the video's audio track to build an audio sticker.
+    pub include_audio: bool,
     /// The picture has see-through pixels.
     pub transparent: bool,
     pub crop: StickerCrop,
@@ -3512,6 +3568,14 @@ pub struct StickerDraft {
     pub keep_transparent: bool,
     /// Emojis typed for search, WhatsApp's suggestions, or both.
     pub emojis: String,
+    /// True while background conversion is in progress.
+    pub converting: bool,
+    /// Identifies the active conversion request.
+    pub create_generation: u64,
+    /// Inline error message if conversion failed.
+    pub error: Option<String>,
+    /// Finished 512x512 WebP ready for preview and send/add.
+    pub created: Option<CreatedSticker>,
 }
 
 /// Sticker pack stored as a folder of WebP files, imported or made here.
@@ -4451,6 +4515,26 @@ pub enum Action {
     ShareStickerPack(PathBuf),
     /// Chooses a picture for the sticker maker.
     PickStickerPicture,
+    /// Opens the sticker maker.
+    OpenStickerMaker,
+    /// Opens a file picker for a sticker source kind.
+    PickStickerSource(StickerSourceKind),
+    /// Converts the current sticker draft into a sticker.
+    CreateSticker,
+    /// Sends a created sticker to the current chat.
+    SendCreatedSticker(PathBuf),
+    /// Saves a created sticker to favorites.
+    SaveCreatedSticker(PathBuf),
+    /// Returns from the created-sticker preview to the draft editor.
+    StickerMakerBack,
+    /// Renders a sticker-maker video preview frame for the selected trim start.
+    RenderStickerVideoPreview(f32),
+    /// Plays or pauses a sticker maker audio preview.
+    PlayStickerAudio {
+        message: String,
+        path: PathBuf,
+        picture: PathBuf,
+    },
     /// Makes the drafted sticker, then sends it to the open chat or adds it
     /// to favorites.
     MakeSticker {

@@ -32,6 +32,12 @@ pub struct StickerInfo {
         skip_serializing_if = "String::is_empty"
     )]
     pub publisher: String,
+    #[serde(
+        rename = "sound-sha256",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sound_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emojis: Vec<String>,
 }
@@ -259,6 +265,7 @@ mod tests {
             pack_id: "zapfast.test".into(),
             pack_name: "Ducks".into(),
             publisher: String::new(),
+            sound_sha256: None,
             emojis: vec!["🦆".into(), "😂".into()],
         }
     }

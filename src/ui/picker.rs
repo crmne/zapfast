@@ -1703,13 +1703,13 @@ fn add_page(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             if theme::soft_button(
                 ui,
                 palette,
-                Some(Icon::Image),
-                &gettext(locale, "Make a sticker from a picture…"),
+                Some(Icon::Sticker),
+                &gettext(locale, "Make a sticker…"),
                 false,
             )
             .clicked()
             {
-                app.actions.push(Action::PickStickerPicture);
+                app.actions.push(Action::OpenStickerMaker);
             }
         });
 }

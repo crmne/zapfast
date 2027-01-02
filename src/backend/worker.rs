@@ -156,6 +156,30 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
             crate::i18n::gettext(locale, "This picture is too large to draw on")
         }
         "A pack needs a name" => crate::i18n::gettext(locale, "A pack needs a name"),
+        "Could not open this video. Install ffmpeg or choose an MP4 (H.264) file." => {
+            crate::i18n::gettext(
+                locale,
+                "Could not open this video. Install ffmpeg or choose an MP4 (H.264) file.",
+            )
+        }
+        "Could not decode this video. Install ffmpeg to create video stickers." => {
+            crate::i18n::gettext(
+                locale,
+                "Could not decode this video. Install ffmpeg to create video stickers.",
+            )
+        }
+        "Could not render a video preview frame" => {
+            crate::i18n::gettext(locale, "Could not render a video preview frame")
+        }
+        "Audio extraction thread panicked" => {
+            crate::i18n::gettext(locale, "Audio extraction thread panicked")
+        }
+        "Could not encode the animated sticker" => {
+            crate::i18n::gettext(locale, "Could not encode the animated sticker")
+        }
+        "No frames available for the animated sticker" => {
+            crate::i18n::gettext(locale, "No frames available for the animated sticker")
+        }
         "Missing pack_id. Copy the full signal.art link" => {
             crate::i18n::gettext(locale, "Missing pack_id. Copy the full signal.art link")
         }
@@ -197,6 +221,89 @@ fn sticker_failure(locale: crate::i18n::Locale, failure: &str) -> String {
         written => {
             if let Some(rest) = written.strip_prefix("This picture could not be read: ") {
                 return crate::i18n::gettext(locale, "This picture could not be read: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not read the file: ") {
+                return crate::i18n::gettext(locale, "Could not read the file: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not read the video: ") {
+                return crate::i18n::gettext(locale, "Could not read the video: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not generate video preview: ") {
+                return crate::i18n::gettext(locale, "Could not generate video preview: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Error running ffmpeg: ") {
+                return crate::i18n::gettext(locale, "Error running ffmpeg: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not convert video with ffmpeg: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not convert video with ffmpeg: {error}",
+                )
+                .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not convert video: ") {
+                return crate::i18n::gettext(locale, "Could not convert video: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Failed to extract audio with ffmpeg: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Failed to extract audio with ffmpeg: {error}",
+                )
+                .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Failed to extract sticker audio: ") {
+                return crate::i18n::gettext(locale, "Failed to extract sticker audio: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not decode the GIF: ") {
+                return crate::i18n::gettext(locale, "Could not decode the GIF: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not read a GIF frame: ") {
+                return crate::i18n::gettext(locale, "Could not read a GIF frame: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not decode the animated WebP: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not decode the animated WebP: {error:?}",
+                )
+                .replace("{error:?}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not read the image: ") {
+                return crate::i18n::gettext(locale, "Could not read the image: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not start the animated WebP: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not start the animated WebP: {error:?}",
+                )
+                .replace("{error:?}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not add a WebP frame: ") {
+                return crate::i18n::gettext(locale, "Could not add a WebP frame: {error:?}")
+                    .replace("{error:?}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Could not finish the animated WebP: ") {
+                return crate::i18n::gettext(
+                    locale,
+                    "Could not finish the animated WebP: {error:?}",
+                )
+                .replace("{error:?}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Sticker is too large: ") {
+                return crate::i18n::gettext(locale, "Sticker is too large: {error}")
+                    .replace("{error}", rest);
+            }
+            if let Some(rest) = written.strip_prefix("Animated sticker is too large: ") {
+                return crate::i18n::gettext(locale, "Animated sticker is too large: {error}")
                     .replace("{error}", rest);
             }
             if let Some(rest) = written.strip_prefix("Could not write the picture: ") {
@@ -9987,6 +10094,167 @@ impl Worker {
                 }),
                 Err(error) if error.is_empty() => {}
                 Err(error) => self.emit(Event::Error(sticker_failure(self.locale, &error))),
+            },
+            Command::PickStickerSource { kind, generation } => {
+                let commands = self.commands.clone();
+                let locale = self.locale;
+                let cache = self.dirs.sticker_cache_dir().join("preview");
+                tokio::task::spawn_blocking(move || {
+                    let title = match kind {
+                        crate::model::StickerSourceKind::Static => {
+                            crate::i18n::gettext(locale, "Choose a picture")
+                        }
+                        crate::model::StickerSourceKind::Animated => {
+                            crate::i18n::gettext(locale, "Choose an animated image")
+                        }
+                        crate::model::StickerSourceKind::Video => {
+                            crate::i18n::gettext(locale, "Choose a video")
+                        }
+                    };
+                    let mut dialog = rfd::FileDialog::new().set_title(title);
+                    dialog = match kind {
+                        crate::model::StickerSourceKind::Static => dialog.add_filter(
+                            crate::i18n::gettext(locale, "Pictures"),
+                            &["png", "jpg", "jpeg", "webp", "gif"],
+                        ),
+                        crate::model::StickerSourceKind::Animated => dialog.add_filter(
+                            crate::i18n::gettext(locale, "Animated images"),
+                            &["gif", "webp"],
+                        ),
+                        crate::model::StickerSourceKind::Video => dialog.add_filter(
+                            crate::i18n::gettext(locale, "Videos"),
+                            &["mp4", "webm", "mov", "mkv", "avi", "m4v"],
+                        ),
+                    };
+                    let result = match dialog.pick_file() {
+                        Some(path) => super::sticker_maker::inspect_media(&path, kind, &cache),
+                        None => Err(String::new()),
+                    };
+                    let _ = commands.send(Command::StickerSourcePicked { generation, result });
+                });
+            }
+            Command::InspectStickerSource {
+                path,
+                kind,
+                generation,
+            } => {
+                let commands = self.commands.clone();
+                let cache = self.dirs.sticker_cache_dir().join("preview");
+                tokio::task::spawn_blocking(move || {
+                    let result = super::sticker_maker::inspect_media(&path, kind, &cache);
+                    let _ = commands.send(Command::StickerSourcePicked { generation, result });
+                });
+            }
+            Command::StickerSourcePicked { generation, result } => match result {
+                Ok(inspection) => self.emit(Event::StickerSourceReady {
+                    generation,
+                    inspection,
+                }),
+                Err(error) if error.is_empty() => {
+                    self.emit(Event::StickerSourceFailed {
+                        generation,
+                        error: String::new(),
+                    });
+                }
+                Err(error) => self.emit(Event::StickerSourceFailed {
+                    generation,
+                    error: sticker_failure(self.locale, &error),
+                }),
+            },
+            Command::CreateSticker {
+                source,
+                kind,
+                crop,
+                transparent,
+                trim_start,
+                trim_duration,
+                audio_duration,
+                include_audio,
+                emojis,
+                generation,
+            } => {
+                let commands = self.commands.clone();
+                let dir = self.dirs.sticker_cache_dir().join("made");
+                tokio::task::spawn_blocking(move || {
+                    let result = (|| {
+                        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                        let (webp, animated, audio) = super::sticker_maker::make_media(
+                            &source,
+                            kind,
+                            crop,
+                            transparent,
+                            trim_start,
+                            trim_duration,
+                            audio_duration,
+                            include_audio,
+                            false,
+                            "",
+                            &emojis,
+                        )?;
+                        let hash = super::sticker_store::content_hash(&webp);
+                        let path = dir.join(format!("{hash}.webp"));
+                        std::fs::write(&path, &webp).map_err(|error| error.to_string())?;
+                        let audio_path = if let Some(audio) = audio {
+                            let audio_path = super::sticker_maker::audio_sidecar(&path);
+                            std::fs::write(&audio_path, &audio)
+                                .map_err(|error| error.to_string())?;
+                            Some(audio_path)
+                        } else {
+                            None
+                        };
+                        Ok::<_, String>((path, animated, webp.len(), audio_path))
+                    })();
+                    let _ = commands.send(Command::StickerCreated { generation, result });
+                });
+            }
+            Command::StickerCreated { generation, result } => match result {
+                Ok(ok) => self.emit(Event::StickerCreated {
+                    generation,
+                    result: Ok(ok),
+                }),
+                Err(error) => {
+                    self.emit(Event::StickerCreated {
+                        generation,
+                        result: Err(sticker_failure(self.locale, &error)),
+                    });
+                }
+            },
+            Command::RenderStickerVideoPreview {
+                source,
+                start,
+                generation,
+            } => {
+                let commands = self.commands.clone();
+                let cache = self.dirs.sticker_cache_dir().join("preview");
+                tokio::task::spawn_blocking(move || {
+                    let result =
+                        super::sticker_maker::render_video_preview_frame(&source, start, &cache);
+                    let _ = commands.send(Command::StickerVideoPreviewRendered {
+                        generation,
+                        source,
+                        start,
+                        result,
+                    });
+                });
+            }
+            Command::StickerVideoPreviewRendered {
+                generation,
+                source,
+                start,
+                result,
+            } => match result {
+                Ok(path) => self.emit(Event::StickerVideoPreviewReady {
+                    generation,
+                    source,
+                    start,
+                    path,
+                }),
+                Err(error) => self.emit(Event::StickerVideoPreviewFailed {
+                    generation,
+                    source,
+                    start,
+                    error: sticker_failure(self.locale, &error),
+                }),
             },
             Command::MakeSticker {
                 source,

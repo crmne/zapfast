@@ -977,6 +977,12 @@ pub struct App {
     pub sticker_pack_name: String,
     /// The picture being made into a sticker.
     pub sticker_draft: Option<crate::model::StickerDraft>,
+    /// Monotonic id for sticker creation requests, so stale results from a
+    /// replaced draft are never applied.
+    pub sticker_create_generation: u64,
+    /// Monotonic id for sticker source picks, so an inspection superseded
+    /// by a later pick is never applied.
+    pub sticker_pick_generation: u64,
     /// The camera, while it is open to take a photo.
     pub camera: Option<crate::camera::Viewfinder>,
     /// The account and chat the camera was opened for, the only ones its
@@ -2176,6 +2182,8 @@ impl App {
             sticker_preview: None,
             sticker_preview_pending: false,
             sticker_draft: None,
+            sticker_create_generation: 0,
+            sticker_pick_generation: 0,
             camera: None,
             camera_chat: None,
             camera_texture: None,
@@ -2653,6 +2661,7 @@ impl App {
         self.unread_divider = None;
         self.scroll_anchor = None;
         self.dialog = None;
+        self.sticker_draft = None;
         self.player.stop();
         self.video.stop();
         self.video_chat = None;
@@ -6453,19 +6462,182 @@ impl App {
                 height,
                 transparent,
             } => {
+                if !live || self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    return;
+                }
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
                 self.picked_from_disk(&path);
                 self.sticker_draft = Some(crate::model::StickerDraft {
-                    source: path,
+                    source: path.clone(),
+                    preview: path,
+                    kind: crate::model::StickerSourceKind::Static,
                     width,
                     height,
+                    duration_secs: None,
+                    trim_start: 0.0,
+                    preview_start: 0.0,
+                    trim_duration: 6.0,
+                    audio_duration: 6.0,
+                    use_full_video: false,
+                    no_loop: false,
+                    has_audio: false,
+                    include_audio: false,
                     transparent,
                     crop: crate::model::StickerCrop::centered(width, height),
                     keep_transparent: transparent,
                     emojis: String::new(),
+                    converting: false,
+                    create_generation: 0,
+                    error: None,
+                    created: None,
                 });
-                if live {
-                    self.picker = None;
-                    self.dialog = Some(Dialog::StickerMaker);
+                self.picker = None;
+                self.dialog = Some(Dialog::StickerMaker);
+            }
+            Event::StickerSourceReady {
+                generation,
+                inspection,
+            } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
+                    || self.sticker_draft.as_ref().is_some_and(|d| d.converting)
+                {
+                    return;
+                }
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
+                self.picked_from_disk(&inspection.source);
+                let mut trim_duration = inspection.duration_secs.unwrap_or(6.0).min(6.0);
+                if trim_duration < 0.5 {
+                    trim_duration = 0.5;
+                }
+                let audio_duration = inspection.duration_secs.unwrap_or(6.0).clamp(0.5, 60.0);
+                self.sticker_draft = Some(crate::model::StickerDraft {
+                    source: inspection.source.clone(),
+                    preview: inspection.preview,
+                    kind: inspection.kind,
+                    width: inspection.width,
+                    height: inspection.height,
+                    duration_secs: inspection.duration_secs,
+                    trim_start: 0.0,
+                    preview_start: 0.0,
+                    trim_duration,
+                    audio_duration,
+                    use_full_video: false,
+                    no_loop: false,
+                    has_audio: inspection.has_audio,
+                    include_audio: false,
+                    transparent: inspection.transparent,
+                    crop: crate::model::StickerCrop::centered(inspection.width, inspection.height),
+                    keep_transparent: inspection.transparent,
+                    emojis: String::new(),
+                    converting: false,
+                    create_generation: 0,
+                    error: None,
+                    created: None,
+                });
+                self.picker = None;
+            }
+            Event::StickerSourceFailed { generation, error } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
+                {
+                    return;
+                }
+                if !error.is_empty() {
+                    self.toast_error(error);
+                }
+            }
+            Event::StickerVideoPreviewReady {
+                generation,
+                source,
+                start,
+                path,
+            } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
+                {
+                    return;
+                }
+                let Some(draft) = self.sticker_draft.as_mut() else {
+                    return;
+                };
+                if draft.converting
+                    || draft.kind != crate::model::StickerSourceKind::Video
+                    || draft.created.is_some()
+                    || draft.source != source
+                {
+                    return;
+                }
+                if (draft.trim_start - start).abs() > 0.01 {
+                    return;
+                }
+                draft.preview = path;
+                draft.preview_start = start;
+                draft.error = None;
+            }
+            Event::StickerVideoPreviewFailed {
+                generation,
+                source,
+                start,
+                error,
+            } => {
+                if !(live && self.dialog == Some(Dialog::StickerMaker))
+                    || generation != self.sticker_pick_generation
+                {
+                    return;
+                }
+                let Some(draft) = self.sticker_draft.as_mut() else {
+                    return;
+                };
+                if draft.converting
+                    || draft.kind != crate::model::StickerSourceKind::Video
+                    || draft.created.is_some()
+                    || draft.source != source
+                    || (draft.trim_start - start).abs() > 0.01
+                {
+                    return;
+                }
+                if !error.is_empty() {
+                    draft.error = Some(error);
+                }
+            }
+            Event::StickerCreated { generation, result } => {
+                if !live {
+                    return;
+                }
+                if let Some(draft) = self.sticker_draft.as_mut() {
+                    if !draft.converting || draft.create_generation != generation {
+                        return;
+                    }
+                    draft.converting = false;
+                    match result {
+                        Ok((path, animated, bytes, audio_path)) => {
+                            draft.error = None;
+                            draft.created = Some(crate::model::CreatedSticker {
+                                path,
+                                animated,
+                                bytes,
+                                audio_path,
+                            });
+                        }
+                        Err(error) => {
+                            draft.error = Some(error);
+                        }
+                    }
                 }
             }
             Event::PicturePreviewReady { target, image } => {
@@ -9653,11 +9825,13 @@ impl App {
                 Some((chat.as_str(), quoting.as_ref()))
             }
             Action::SendPending { chat, .. } => Some((chat.as_str(), self.reply_to.as_ref())),
-            Action::SendGif(_) | Action::SendSticker(_) | Action::MakeSticker { send: true } => {
-                self.open_chat
-                    .as_deref()
-                    .map(|chat| (chat, self.reply_to.as_ref()))
-            }
+            Action::SendGif(_)
+            | Action::SendSticker(_)
+            | Action::SendCreatedSticker(_)
+            | Action::MakeSticker { send: true } => self
+                .open_chat
+                .as_deref()
+                .map(|chat| (chat, self.reply_to.as_ref())),
             _ => None,
         };
         if let Some((chat, Some(target))) = reply_send
@@ -9697,6 +9871,7 @@ impl App {
             }
             Action::SendGif(_)
             | Action::SendSticker(_)
+            | Action::SendCreatedSticker(_)
             | Action::StartRecording
             | Action::MakeSticker { send: true } => self.open_chat.as_deref(),
             _ => None,
@@ -11417,7 +11592,168 @@ impl App {
                 }
             }
             Action::PickStickerPicture => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    return;
+                }
                 self.backend.send(Command::PickStickerPicture);
+            }
+            Action::OpenStickerMaker => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    self.dialog = Some(Dialog::StickerMaker);
+                    return;
+                }
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
+                // Invalidate stale source inspections from a previous session.
+                self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                // Keep a completed result so a failed send/save can be retried.
+                if !self
+                    .sticker_draft
+                    .as_ref()
+                    .is_some_and(|d| d.created.is_some())
+                {
+                    self.sticker_draft = None;
+                }
+                self.dialog = Some(Dialog::StickerMaker);
+            }
+            Action::PickStickerSource(kind) => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    return;
+                }
+                self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                let generation = self.sticker_pick_generation;
+                self.backend
+                    .send(Command::PickStickerSource { kind, generation });
+            }
+            Action::CreateSticker => {
+                let generation = self.sticker_create_generation.wrapping_add(1);
+                // A source pick may still be inspecting; invalidate it so its
+                // late result cannot replace this draft's finished sticker.
+                let invalidate_pick = self.sticker_draft.as_ref().is_some_and(|d| !d.converting);
+                let cmd = self.sticker_draft.as_mut().and_then(|draft| {
+                    if draft.converting {
+                        return None;
+                    }
+                    draft.converting = true;
+                    draft.error = None;
+                    draft.created = None;
+                    draft.create_generation = generation;
+                    Some(Command::CreateSticker {
+                        source: draft.source.clone(),
+                        kind: draft.kind,
+                        crop: draft.crop,
+                        transparent: draft.transparent && draft.keep_transparent,
+                        trim_start: draft.trim_start,
+                        trim_duration: draft.trim_duration,
+                        audio_duration: draft.audio_duration,
+                        include_audio: draft.include_audio && draft.has_audio,
+                        emojis: crate::sticker_meta::clean_emojis(&draft.emojis),
+                        generation,
+                    })
+                });
+                if let Some(cmd) = cmd {
+                    if invalidate_pick {
+                        self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                    }
+                    self.sticker_create_generation = generation;
+                    self.backend.send(cmd);
+                }
+            }
+            Action::SendCreatedSticker(path) => {
+                if let Some(chat) = self.open_chat.clone() {
+                    if self
+                        .player
+                        .current()
+                        .or_else(|| self.player.pending())
+                        .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                    {
+                        self.player.stop();
+                    }
+                    let quoting = self.reply_to.take();
+                    self.backend.send(Command::SendSticker {
+                        chat,
+                        path,
+                        quoting,
+                    });
+                    self.dialog = None;
+                }
+            }
+            Action::SaveCreatedSticker(path) => {
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
+                self.backend.send(Command::SaveSticker { path });
+                self.dialog = None;
+            }
+            Action::StickerMakerBack => {
+                if self
+                    .player
+                    .current()
+                    .or_else(|| self.player.pending())
+                    .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                {
+                    self.player.stop();
+                }
+                if let Some(draft) = self.sticker_draft.as_mut() {
+                    draft.created = None;
+                    draft.error = None;
+                }
+            }
+            Action::RenderStickerVideoPreview(start) => {
+                if self.sticker_draft.as_ref().is_some_and(|d| d.converting) {
+                    return;
+                }
+                let Some(cmd) = self.sticker_draft.as_ref().and_then(|draft| {
+                    if draft.kind != crate::model::StickerSourceKind::Video
+                        || draft.created.is_some()
+                    {
+                        return None;
+                    }
+                    Some(Command::RenderStickerVideoPreview {
+                        source: draft.source.clone(),
+                        start,
+                        generation: self.sticker_pick_generation,
+                    })
+                }) else {
+                    return;
+                };
+                self.backend.send(cmd);
+            }
+            Action::PlayStickerAudio {
+                message,
+                path,
+                picture,
+            } => {
+                self.video.stop();
+                self.voice_wanted = None;
+                self.video_wanted = None;
+                self.cancel_sticker_sound();
+                self.player.set_speed(1.0);
+                let starting_fresh = self.player.current() != Some(message.as_str());
+                let was_playing =
+                    self.player.status(&message).state == crate::audio::State::Playing;
+                if let Err(error) = self.player.toggle(&message, &path) {
+                    self.toast_error(error);
+                } else if starting_fresh && !was_playing {
+                    let state = self.player.status(&message).state;
+                    if matches!(
+                        state,
+                        crate::audio::State::Playing | crate::audio::State::Loading
+                    ) {
+                        crate::animation::restart(ctx, &picture);
+                    }
+                }
             }
             Action::MakeSticker { send } => {
                 if let Some(draft) = self.sticker_draft.take() {
@@ -11763,6 +12099,26 @@ impl App {
                 self.dialog = Some(dialog);
             }
             Action::CloseDialog => {
+                if matches!(self.dialog, Some(Dialog::StickerMaker)) {
+                    if self
+                        .player
+                        .current()
+                        .or_else(|| self.player.pending())
+                        .is_some_and(|id| id.starts_with("sticker-maker-preview"))
+                    {
+                        self.player.stop();
+                    }
+                    // Cancel discards a completed draft; send/save already closed
+                    // the dialog and rely on reopening for retry recovery.
+                    if self
+                        .sticker_draft
+                        .as_ref()
+                        .is_some_and(|d| d.created.is_some())
+                    {
+                        self.sticker_pick_generation = self.sticker_pick_generation.wrapping_add(1);
+                        self.sticker_draft = None;
+                    }
+                }
                 if matches!(self.dialog, Some(Dialog::ExportChat { .. }))
                     && self.chat_export.is_some()
                 {
@@ -18703,6 +19059,245 @@ mod tests {
         app.apply_actions(&ctx);
         assert_eq!(app.dialog, Some(Dialog::StickerMaker));
         assert_eq!(app.open_chat.as_deref(), Some("15550000001@s.whatsapp.net"));
+    }
+
+    #[test]
+    fn a_late_source_pick_cannot_replace_a_completed_sticker() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.dialog = Some(Dialog::StickerMaker);
+        let source = PathBuf::from("synthetic-sticker.png");
+        app.sticker_draft = Some(crate::model::StickerDraft {
+            source: source.clone(),
+            preview: source.clone(),
+            kind: crate::model::StickerSourceKind::Static,
+            width: 100,
+            height: 100,
+            duration_secs: None,
+            trim_start: 0.0,
+            preview_start: 0.0,
+            trim_duration: 6.0,
+            audio_duration: 6.0,
+            use_full_video: false,
+            no_loop: false,
+            has_audio: false,
+            include_audio: false,
+            transparent: false,
+            crop: crate::model::StickerCrop::centered(100, 100),
+            keep_transparent: false,
+            emojis: String::new(),
+            converting: false,
+            create_generation: 0,
+            error: None,
+            created: None,
+        });
+
+        app.apply(
+            Action::PickStickerSource(crate::model::StickerSourceKind::Video),
+            &ctx,
+        );
+        let pick_generation = app.sticker_pick_generation;
+        assert_eq!(pick_generation, 1);
+
+        app.apply(Action::CreateSticker, &ctx);
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert!(draft.converting);
+        let create_generation = draft.create_generation;
+        assert_eq!(create_generation, 1);
+        assert_eq!(app.sticker_pick_generation, 2);
+
+        app.apply_backend_event(
+            Event::StickerCreated {
+                generation: create_generation,
+                result: Ok((PathBuf::from("made.webp"), false, 123, None)),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert!(!draft.converting);
+        assert_eq!(
+            draft.created.as_ref().map(|created| created.path.clone()),
+            Some(PathBuf::from("made.webp"))
+        );
+
+        app.apply_backend_event(
+            Event::StickerSourceReady {
+                generation: pick_generation,
+                inspection: crate::model::StickerSourceInspection {
+                    source: PathBuf::from("picked.mp4"),
+                    preview: PathBuf::from("picked.png"),
+                    kind: crate::model::StickerSourceKind::Video,
+                    width: 200,
+                    height: 200,
+                    transparent: false,
+                    duration_secs: Some(5.0),
+                    has_audio: true,
+                },
+            },
+            true,
+        );
+
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.source, source);
+        assert_eq!(
+            draft.created.as_ref().map(|created| created.path.clone()),
+            Some(PathBuf::from("made.webp"))
+        );
+    }
+
+    #[test]
+    fn sticker_video_preview_events_only_apply_to_the_matching_source() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        app.dialog = Some(Dialog::StickerMaker);
+        app.sticker_pick_generation = 7;
+        let source_a = PathBuf::from("a.mp4");
+        let source_b = PathBuf::from("b.mp4");
+        app.sticker_draft = Some(crate::model::StickerDraft {
+            source: source_b.clone(),
+            preview: PathBuf::from("old-preview.png"),
+            kind: crate::model::StickerSourceKind::Video,
+            width: 100,
+            height: 100,
+            duration_secs: Some(10.0),
+            trim_start: 2.0,
+            preview_start: 0.0,
+            trim_duration: 4.0,
+            audio_duration: 4.0,
+            use_full_video: false,
+            no_loop: false,
+            has_audio: true,
+            include_audio: false,
+            transparent: false,
+            crop: crate::model::StickerCrop::centered(100, 100),
+            keep_transparent: false,
+            emojis: String::new(),
+            converting: false,
+            create_generation: 0,
+            error: Some("old error".into()),
+            created: None,
+        });
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewReady {
+                generation: 7,
+                source: source_a.clone(),
+                start: 2.0,
+                path: PathBuf::from("a-frame.png"),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.source, source_b);
+        assert_eq!(draft.preview, PathBuf::from("old-preview.png"));
+        assert_eq!(draft.preview_start, 0.0);
+        assert_eq!(draft.error.as_deref(), Some("old error"));
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewFailed {
+                generation: 7,
+                source: source_a,
+                start: 2.0,
+                error: "boom".into(),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.preview, PathBuf::from("old-preview.png"));
+        assert_eq!(draft.preview_start, 0.0);
+        assert_eq!(draft.error.as_deref(), Some("old error"));
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewFailed {
+                generation: 7,
+                source: source_b.clone(),
+                start: 2.0,
+                error: "render failed".into(),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.error.as_deref(), Some("render failed"));
+
+        app.apply_backend_event(
+            Event::StickerVideoPreviewReady {
+                generation: 7,
+                source: source_b,
+                start: 2.0,
+                path: PathBuf::from("b-frame.png"),
+            },
+            true,
+        );
+        let draft = app.sticker_draft.as_ref().expect("draft");
+        assert_eq!(draft.preview, PathBuf::from("b-frame.png"));
+        assert_eq!(draft.preview_start, 2.0);
+        assert_eq!(draft.error, None);
+    }
+
+    #[test]
+    fn cancelling_a_completed_sticker_discards_it_but_save_close_keeps_it_for_retry() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        let make_draft = || crate::model::StickerDraft {
+            source: PathBuf::from("synthetic-sticker.png"),
+            preview: PathBuf::from("synthetic-sticker.png"),
+            kind: crate::model::StickerSourceKind::Static,
+            width: 100,
+            height: 100,
+            duration_secs: None,
+            trim_start: 0.0,
+            preview_start: 0.0,
+            trim_duration: 6.0,
+            audio_duration: 6.0,
+            use_full_video: false,
+            no_loop: false,
+            has_audio: false,
+            include_audio: false,
+            transparent: false,
+            crop: crate::model::StickerCrop::centered(100, 100),
+            keep_transparent: false,
+            emojis: String::new(),
+            converting: false,
+            create_generation: 0,
+            error: None,
+            created: Some(crate::model::CreatedSticker {
+                path: PathBuf::from("made.webp"),
+                animated: false,
+                bytes: 123,
+                audio_path: None,
+            }),
+        };
+
+        app.dialog = Some(Dialog::StickerMaker);
+        app.sticker_draft = Some(make_draft());
+        app.apply(Action::SaveCreatedSticker(PathBuf::from("made.webp")), &ctx);
+        assert_eq!(app.dialog, None);
+        assert!(
+            app.sticker_draft
+                .as_ref()
+                .is_some_and(|d| d.created.is_some())
+        );
+
+        app.apply(Action::OpenStickerMaker, &ctx);
+        assert_eq!(app.dialog, Some(Dialog::StickerMaker));
+        assert!(
+            app.sticker_draft
+                .as_ref()
+                .is_some_and(|d| d.created.is_some())
+        );
+
+        app.apply(Action::CloseDialog, &ctx);
+        assert_eq!(app.dialog, None);
+        assert!(app.sticker_draft.is_none());
+
+        app.apply(Action::OpenStickerMaker, &ctx);
+        assert_eq!(app.dialog, Some(Dialog::StickerMaker));
+        assert!(app.sticker_draft.is_none());
     }
 
     /// Settings cancel number-entry lookups while shared-contact requests remain active.
@@ -30863,7 +31458,7 @@ mod tests {
     #[test]
     fn hidden_private_quotes_cannot_be_sent_by_any_composer_action() {
         for authorized in [false, true] {
-            for kind in 0..7 {
+            for kind in 0..8 {
                 let mut app = app();
                 let (backend, mut commands) = Backend::recording();
                 app.backend = backend;
@@ -30922,18 +31517,34 @@ mod tests {
                             ]));
                         Action::SendRecording
                     }
-                    _ => {
+                    6 => {
                         app.sticker_draft = Some(crate::model::StickerDraft {
                             source: PathBuf::from("synthetic-sticker.png"),
+                            preview: PathBuf::from("synthetic-sticker.png"),
+                            kind: crate::model::StickerSourceKind::Static,
                             width: 1,
                             height: 1,
+                            duration_secs: None,
+                            trim_start: 0.0,
+                            preview_start: 0.0,
+                            trim_duration: 6.0,
+                            audio_duration: 6.0,
+                            use_full_video: false,
+                            no_loop: false,
+                            has_audio: false,
+                            include_audio: false,
                             transparent: false,
                             crop: crate::model::StickerCrop::centered(1, 1),
                             keep_transparent: false,
                             emojis: String::new(),
+                            converting: false,
+                            create_generation: 0,
+                            error: None,
+                            created: None,
                         });
                         Action::MakeSticker { send: true }
                     }
+                    _ => Action::SendCreatedSticker(PathBuf::from("synthetic-sticker.webp")),
                 };
                 app.apply(action, &egui::Context::default());
                 let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();

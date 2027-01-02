@@ -505,7 +505,10 @@ impl Worker {
     pub(super) fn favorite_sticker(&mut self, path: &Path) {
         match self.archived_sticker_sound(path) {
             Err(error) => self.favorite_failed(None, &error),
-            Ok(None) => self.save_favorite(path, None, None),
+            Ok(None) => match sidecar_sound(path) {
+                Ok(sound) => self.save_favorite(path, sound, None),
+                Err(error) => self.favorite_failed(None, &error),
+            },
             Ok(Some(FavoriteSound::Saved(sound))) => self.save_favorite(path, Some(sound), None),
             Ok(Some(FavoriteSound::Download {
                 chat,
@@ -1552,13 +1555,35 @@ impl Worker {
     }
 }
 
+/// Reads a sticker's audio sidecar when present.
+fn sidecar_sound(path: &Path) -> Result<Option<super::super::sticker_store::SavedSound>, String> {
+    let sidecar = super::super::sticker_maker::audio_sidecar(path);
+    match std::fs::read(&sidecar) {
+        Ok(audio) if !audio.is_empty() => {
+            let seconds = super::super::sticker_maker::ogg_opus_duration_secs(&audio);
+            Ok(Some(super::super::sticker_store::SavedSound {
+                bytes: audio,
+                mime: "audio/ogg; codecs=opus".to_owned(),
+                seconds: Some(seconds),
+            }))
+        }
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Reads and checks a sticker and copies it to `file` in the media cache.
 /// Runs off the worker: a sticker from an imported pack may be any size.
 fn prepare_sticker(source: &Path, file: &Path, saved: &Path) -> Result<PreparedSticker, String> {
     let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
     // A favorite carries its sound; an identical picture from a pack or
-    // Recent stays silent.
-    let sound = super::super::sticker_store::sound_for(source, saved, &bytes)?;
+    // Recent stays silent. A sticker made with audio keeps its sound in a
+    // sidecar next to the file.
+    let sound = match super::super::sticker_store::sound_for(source, saved, &bytes)? {
+        Some(sound) => Some(sound),
+        None => sidecar_sound(source)?,
+    };
     let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
         .map_err(|error| error.to_string())?;
     let animated = decoder.has_animation();
