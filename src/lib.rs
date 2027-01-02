@@ -68,6 +68,7 @@ pub mod ui;
 pub mod updates;
 pub mod util;
 pub mod video;
+mod video_playout;
 pub mod video_rate;
 pub mod voice;
 pub mod wallpaper;

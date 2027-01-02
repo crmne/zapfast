@@ -97,6 +97,7 @@ pub struct VideoCounters {
     largest_keyframe: AtomicU32,
     decoded: AtomicU32,
     undecodable: AtomicU32,
+    render_skipped: AtomicU32,
 }
 
 /// What [`VideoCounters::take`] read.
@@ -109,6 +110,8 @@ pub struct VideoCounts {
     /// The peer's frames that decoded, and the ones the decoder refused.
     pub decoded: u32,
     pub undecodable: u32,
+    /// Decoded pictures skipped while catching up on a direct call.
+    pub render_skipped: u32,
 }
 
 impl VideoCounters {
@@ -130,6 +133,11 @@ impl VideoCounters {
         self.undecodable.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn render_skipped(&self, count: usize) {
+        self.render_skipped
+            .fetch_add(count as u32, Ordering::Relaxed);
+    }
+
     /// The counts since the last time this was asked.
     pub fn take(&self) -> VideoCounts {
         VideoCounts {
@@ -138,6 +146,7 @@ impl VideoCounters {
             largest_keyframe: self.largest_keyframe.swap(0, Ordering::Relaxed),
             decoded: self.decoded.swap(0, Ordering::Relaxed),
             undecodable: self.undecodable.swap(0, Ordering::Relaxed),
+            render_skipped: self.render_skipped.swap(0, Ordering::Relaxed),
         }
     }
 }
@@ -281,11 +290,13 @@ mod tests {
         counters.sent(&[0, 0, 1, 0x41, 0x9a]);
         counters.decoded();
         counters.undecodable();
+        counters.render_skipped(2);
         let counts = counters.take();
         assert_eq!(counts.sent_frames, 2);
         assert_eq!(counts.sent_keyframes, 1);
         assert_eq!(counts.largest_keyframe, keyframe().len() as u32);
         assert_eq!((counts.decoded, counts.undecodable), (1, 1));
+        assert_eq!(counts.render_skipped, 2);
         assert_eq!(counters.take(), VideoCounts::default());
     }
 
