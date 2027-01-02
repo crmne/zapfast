@@ -58,16 +58,19 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
             if texture.is_none()
                 && let Some(image) = &staged.preview
             {
+                let image =
+                    crate::bounded_image::review_texture(ui.ctx(), image, &mut staged.review_fit)?;
                 *texture = Some(ui.ctx().load_texture(
                     format!("pending-picture-{}", staged.id),
-                    std::sync::Arc::clone(image),
+                    image,
                     egui::TextureOptions::LINEAR,
                 ));
+                staged.preview = None;
             }
             if texture.is_none() {
-                // Larger buffers are resized by the backend before the UI sees them.
-                if *width > crate::backend::picture_edit::PREVIEW_SIDE
-                    || *height > crate::backend::picture_edit::PREVIEW_SIDE
+                // Larger buffers are prepared by the backend before the UI sees them.
+                if *width > crate::backend::picture_edit::INLINE_PREVIEW_SIDE
+                    || *height > crate::backend::picture_edit::INLINE_PREVIEW_SIDE
                 {
                     return None;
                 }
@@ -89,6 +92,12 @@ fn image(ui: &egui::Ui, staged: &mut Staged) -> Option<egui::Image<'static>> {
 
 /// Bottom file strip and Send. The composer consumes the click through its normal send path.
 pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
+    if !ui
+        .ctx()
+        .input(|input| input.viewport().minimized == Some(true))
+    {
+        app.request_attachment_previews();
+    }
     let palette = app.palette;
     let selection_key = selection_key(app);
     let selected = selected(app, ui.ctx());

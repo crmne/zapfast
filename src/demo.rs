@@ -18351,50 +18351,53 @@ mod tests {
             ),
             "rendering did not copy or resize the full buffer"
         );
-        let command = std::iter::from_fn(|| commands.try_recv().ok())
-            .find(|command| {
-                matches!(
-                    command,
-                    crate::backend::Command::PreparePicturePreview { .. }
-                )
+        for (index, ctx) in [ctx, egui::Context::default()].iter().enumerate() {
+            if index != 0 {
+                app.attach(ctx);
+                render(&mut app, ctx);
+            }
+            let command = std::iter::from_fn(|| commands.try_recv().ok())
+                .find(|command| {
+                    matches!(
+                        command,
+                        crate::backend::Command::PreparePicturePreview { .. }
+                    )
+                })
+                .unwrap();
+            let crate::backend::Command::PreparePicturePreview {
+                target,
+                width,
+                height,
+                rgba,
+            } = command
+            else {
+                unreachable!()
+            };
+            let image = std::thread::spawn(move || {
+                crate::backend::picture_edit::preview(width, height, &rgba)
             })
+            .join()
             .unwrap();
-        let crate::backend::Command::PreparePicturePreview {
-            target,
-            width,
-            height,
-            rgba,
-        } = command
-        else {
-            unreachable!()
-        };
-        app.pending[0].preview =
-            std::thread::spawn(move || crate::backend::picture_edit::preview(width, height, &rgba))
-                .join()
-                .unwrap()
-                .map(std::sync::Arc::new);
-        assert_eq!(app.pending[0].id, target);
-        render(&mut app, &ctx);
-        let crate::app::Pending::Picture {
-            texture: Some(texture),
-            ..
-        } = &app.pending[0].item
-        else {
-            panic!("uploaded bounded preview")
-        };
-        assert_eq!(texture.resolution(), [1024, 512]);
-        let new_ctx = egui::Context::default();
-        app.attach(&new_ctx);
-        render(&mut app, &new_ctx);
-        let crate::app::Pending::Picture {
-            texture: Some(texture),
-            ..
-        } = &app.pending[0].item
-        else {
-            panic!("preview reuploaded to the new window")
-        };
-        assert_eq!(texture.resolution(), [1024, 512]);
-        assert!(new_ctx.tex_manager().read().meta(texture.id()).is_some());
+            app.apply_backend_event(
+                crate::backend::Event::PicturePreviewReady { target, image },
+                true,
+            );
+            assert_eq!(app.pending[0].id, target);
+            render(&mut app, ctx);
+            let crate::app::Pending::Picture {
+                texture: Some(texture),
+                ..
+            } = &app.pending[0].item
+            else {
+                panic!("uploaded bounded preview")
+            };
+            assert_eq!(texture.resolution(), [2048, 1024]);
+            assert!(ctx.tex_manager().read().meta(texture.id()).is_some());
+            assert!(
+                app.pending[0].preview.is_none(),
+                "drop CPU preview after upload"
+            );
+        }
     }
 
     /// Tab reaches review controls and Space activates the focused close button.
