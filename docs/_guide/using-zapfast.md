@@ -1386,11 +1386,26 @@ source build run through Cargo uses ZapFast's icon too. Starting hidden
 lets you open the first window from the menu-bar menu. On Linux and
 Windows, notifications show the chat picture. On Linux, Windows, and macOS, a
 click on a notification opens the chat at the message it announced. This holds for the 32 most recent tracked notifications on all three platforms;
-older notifications remain in system history without a message click listener.
+older notifications remain in system history without a message click listener
+or a reply field.
 On Linux, when the click brings the window back from the tray, or reopens it
 on Wayland to bring it forward, the window uses the activation token the
 desktop sent with the click, so GNOME's busy cursor stops as soon as it
 appears.
+
+On Linux desktops whose notifications take replies, such as KDE Plasma, a
+message's notification has a **Reply** field while ZapFast is running, also in
+the tray. The reply goes to the chat and number the notification was for, and
+leaves the window, the open chat and every draft as they are. The chat stays
+unread. The field is not there while ZapFast is locked, with message content
+turned off, for calls, or in a chat you cannot write to. On other desktops, on
+Windows and on macOS, click the notification to reply in ZapFast.
+A reply that cannot be sent, for example because ZapFast is offline or was
+locked meanwhile, is never sent later by itself. ZapFast says so in another
+notification and keeps the text in its window, where you can **Retry**, copy
+or **Discard** it until you quit. One that fails on its way stays in its chat
+as **Not sent**.
+
 Reading a chat removes its tracked notifications, including Windows toasts.
 New message notifications wait briefly (about one second) for read sync from
 your phone or another linked device so a chat you are already reading elsewhere

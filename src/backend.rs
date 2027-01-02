@@ -275,6 +275,9 @@ pub enum Command {
         /// A preview built here for the first link in `text`.
         preview: Option<crate::model::ComposedPreview>,
     },
+    /// Sends a reply typed in a desktop notification. One that cannot go out
+    /// comes back with [`Event::ReplyRefused`], never to the composer.
+    ReplyNotification(crate::notify::Reply),
     /// Reads the page behind a link in the composer; answered by
     /// [`Event::LinkPreview`]. A newer request replaces an unfinished one.
     FetchLinkPreview {
@@ -1991,6 +1994,21 @@ pub enum Event {
         unsent: Unsent,
         reason: Refusal,
     },
+    /// The account's session, which changes when its number is unlinked. A
+    /// notification's reply is sent only in the session it was shown in.
+    AccountSession(u64),
+    /// A reply typed in a notification did not go out. It names the chat by
+    /// its current id.
+    ReplyRefused {
+        reply: crate::notify::Reply,
+        reason: ReplyRefusal,
+    },
+    /// A reply typed in a notification failed on its way. Its text is in the
+    /// chat, as the message `message` that was not sent.
+    ReplyFailed {
+        chat: ChatId,
+        message: String,
+    },
     /// Unlinking was refused: the archive cannot be read, so it could not be
     /// cleared either.
     UnlinkRefused,
@@ -2131,6 +2149,20 @@ pub enum Refusal {
     QuoteUnavailable,
     /// View-once sends must be one photo or video, not a document or batch.
     UnsupportedViewOnce,
+}
+
+/// Why a reply typed in a desktop notification did not go out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyRefusal {
+    AppLocked,
+    ChatLocked,
+    Blocked,
+    /// Its chat takes no messages from us, or cannot be checked right now.
+    ReadOnly,
+    /// There is no WhatsApp connection.
+    Offline,
+    /// The number the notification was for has been unlinked since.
+    Unlinked,
 }
 
 /// The content of a refused send.
@@ -2336,6 +2368,20 @@ impl Backend {
             return;
         }
         let _ = self.commands.send(command);
+    }
+
+    /// Queues a notification's reply, or gives it back when nothing is left
+    /// to send it.
+    pub(crate) fn send_reply(
+        &self,
+        reply: crate::notify::Reply,
+    ) -> Result<(), crate::notify::Reply> {
+        if self.offline {
+            return Err(reply);
+        }
+        self.commands
+            .send(Command::ReplyNotification(reply.clone()))
+            .map_err(|_| reply)
     }
 
     /// Wake an offline demo when its local preview worker finishes.

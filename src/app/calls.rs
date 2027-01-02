@@ -631,6 +631,7 @@ impl App {
                 message: None,
             },
             std::sync::Arc::clone(&self.notification_opens),
+            None,
             move || waker.wake(),
             // A ringing call always notifies; the limit is for repeated messages.
             false,
@@ -692,6 +693,7 @@ impl App {
                 message: None,
             },
             std::sync::Arc::clone(&self.notification_opens),
+            None,
             move || waker.wake(),
             false,
         );
@@ -1004,6 +1006,7 @@ mod tests {
         );
         assert_eq!(app.notifications.shown.len(), 1, "the desktop is told");
         assert_eq!(app.notifications.shown[0].title, "Ada");
+        assert!(!app.notifications.shown[0].can_reply);
         // The same call again is not a second ring.
         app.handle_call_update(update(1, CallPhase::Incoming));
         assert_eq!(app.notifications.shown.len(), 1);

@@ -798,16 +798,20 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                     .show(ui, |ui| {
                         // Size to the message up to a readable maximum.
                         let font = theme::medium(13.5);
+                        let message = app.toast_text(toast);
                         let laid = ui.painter().bidi_layout(
-                            toast.message.clone(),
+                            message.clone(),
                             font.clone(),
                             palette.text,
                             (ctx.content_rect().width() - 150.0).clamp(80.0, 360.0),
                         );
-                        let buttons = if error { 2.0 * 26.0 + 12.0 } else { 0.0 };
+                        let mut buttons = if error { 2.0 * 26.0 + 12.0 } else { 0.0 };
+                        if toast.reply.is_some() {
+                            buttons += 26.0 + ui.spacing().item_spacing.x;
+                        }
                         let text = widgets::line(
                             ui,
-                            &toast.message,
+                            &message,
                             font,
                             palette.text,
                             laid.size().x + 1.0,
@@ -837,7 +841,11 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                         14.0,
                                         palette.secondary,
                                         palette.text,
-                                        &crate::i18n::gettext(app.locale, "Dismiss"),
+                                        &if toast.reply.is_some() {
+                                            crate::i18n::gettext(app.locale, "Discard")
+                                        } else {
+                                            crate::i18n::gettext(app.locale, "Dismiss")
+                                        },
                                     );
                                     // Store the rect for interaction tests.
                                     ui.ctx().data_mut(|data| {
@@ -856,7 +864,29 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                     )
                                     .clicked()
                                     {
-                                        actions.push(Action::CopyText(toast.message.clone()));
+                                        actions.push(Action::CopyText(match &toast.reply {
+                                            Some(unsent) => unsent.reply.text.clone(),
+                                            None => toast.message.clone(),
+                                        }));
+                                    }
+                                    if toast.reply.is_some() {
+                                        let retry = theme::icon_button(
+                                            ui,
+                                            Icon::Refresh,
+                                            14.0,
+                                            palette.secondary,
+                                            palette.text,
+                                            &crate::i18n::gettext(app.locale, "Retry"),
+                                        );
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(
+                                                toast_close_id(index).with("retry"),
+                                                retry.rect,
+                                            )
+                                        });
+                                        if retry.clicked() {
+                                            actions.push(Action::RetryReply(index));
+                                        }
                                     }
                                 });
                             }
