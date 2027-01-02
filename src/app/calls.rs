@@ -34,6 +34,8 @@ pub struct CallPerson {
     pub joined: bool,
     /// Whether their camera's picture is arriving.
     pub video: bool,
+    /// Whether they say they are sharing their screen.
+    pub screen: bool,
 }
 
 /// How long a call may stay placing with no word from its worker before the
@@ -142,6 +144,7 @@ impl App {
                 id,
                 joined: true,
                 video: false,
+                screen: false,
             })
         })
     }
@@ -165,6 +168,7 @@ impl App {
                     picture: app.avatar(&person.id),
                     joined: person.joined,
                     video: person.video,
+                    screen: person.screen,
                     id: person.id,
                 })
                 .collect()
@@ -333,7 +337,13 @@ impl App {
         if !update.remote_video || other_account {
             self.call_remote_frame = None;
         }
-        if !update.camera_on || other_account {
+        // Our screen is our picture while it is shared, though the camera reads as off; the last
+        // picture of one source is never shown as the other's.
+        let source_changed = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.sharing_screen != update.sharing_screen);
+        if !(update.camera_on || update.sharing_screen) || source_changed || other_account {
             self.call_local_frame = None;
         }
         // Likewise a member whose video stopped, or who left: their tile goes back to their photo.
@@ -813,6 +823,9 @@ impl App {
                 }
             }
             Action::SetCallCamera(on) => self.send_call_command(Command::SetCallCamera(on)),
+            Action::SetCallScreenShare(on) => {
+                self.send_call_command(Command::SetCallScreenShare(on));
+            }
             Action::SetCallCameraDevice(device) => {
                 self.send_call_command(Command::SetCallCameraDevice(device));
             }
@@ -972,9 +985,11 @@ mod tests {
             started: (phase == CallPhase::Active).then(Instant::now),
             muted: false,
             camera_on: false,
+            sharing_screen: false,
             speaker_muted: false,
             remote_video: false,
             video_requested: false,
+            peer_screen: false,
             outcome: None,
             peer_audio: None,
             lost_devices: Vec::new(),
@@ -1144,6 +1159,7 @@ mod tests {
                     id: ADA.to_owned(),
                     joined: true,
                     video,
+                    screen: false,
                 }],
             });
             update
