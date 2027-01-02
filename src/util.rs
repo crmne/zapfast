@@ -931,7 +931,9 @@ pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
     if digits.contains(needle) || needle == "+" {
         return true;
     }
-    if formatted_phone_matches(digits, needle, false) {
+    if formatted_phone_matches(digits, needle, false)
+        || formatted_phone_matches(digits, needle, true)
+    {
         return true;
     }
     if !needle
@@ -1600,6 +1602,7 @@ mod tests {
         assert!(!phone_title_matches(digits, "ana 55"));
         assert!(!phone_title_matches(digits, "---"));
         assert!(phone_title_matches(digits, "+52 55 1234-5678"));
+        assert!(phone_title_matches(digits, "52 55 1234 5678"));
         assert!(phone_title_matches(digits, "5512-3456"));
         assert!(!phone_title_matches(digits, "1 1 9"));
         assert!(phone_number_matches(digits, "+52 55 1234-5678"));
