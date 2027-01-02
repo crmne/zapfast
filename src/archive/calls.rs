@@ -11,6 +11,8 @@ use crate::model::{CALL_ENTRY_PREFIX, CALL_ENTRY_WINDOW, Content, Message};
 pub const CALL_LOG_LIMIT: usize = 500;
 
 const CALL_LOG_CLEARED_THROUGH: &str = "call_log_cleared_through";
+// Older versions also clear this metadata when unlinking an account.
+const CALL_REMOVALS_LINK: &str = "call_removals_current_link";
 
 /// Only a shared call id proves that two entries are the same call. Nearby
 /// calls are useful for display deduplication, not for deciding what to hide.
@@ -134,12 +136,19 @@ impl Archive {
     /// A call entry moves from chat `from` to chat `to`: cleared from the
     /// Calls page there, it stays cleared here.
     pub fn keep_call_cleared(&self, id: &str, from: &str, to: &str) -> Result<()> {
-        self.connection.execute(
+        let transaction = Batch::begin(&self.connection)?;
+        transaction.execute(
             "INSERT OR IGNORE INTO cleared_calls (chat, id)
              SELECT ?3, id FROM cleared_calls WHERE chat = ?2 AND id = ?1",
             params![id, from, to],
         )?;
-        Ok(())
+        transaction.execute(
+            "INSERT OR IGNORE INTO hidden_call_entries (chat, id)
+             SELECT ?4, id FROM hidden_call_entries
+             WHERE chat = ?3 AND id IN (?1, ?2)",
+            params![id, paired_call_key(id), from, to],
+        )?;
+        transaction.commit()
     }
 
     /// The ids of ZapFast's own call entries in one chat.
@@ -173,6 +182,7 @@ impl Archive {
     pub(crate) fn reset_call_log_state(&self) -> Result<()> {
         let transaction = Batch::begin(&self.connection)?;
         transaction.execute("DELETE FROM cleared_calls", [])?;
+        transaction.execute("DELETE FROM hidden_call_entries", [])?;
         transaction.execute(
             "DELETE FROM meta WHERE key = ?1",
             [CALL_LOG_CLEARED_THROUGH],
@@ -230,16 +240,63 @@ impl Archive {
         transaction.commit()
     }
 
+    /// Reset removals if an older version wiped the link's archive metadata.
+    pub(crate) fn reconcile_call_removals(&self) -> Result<()> {
+        if self.meta(CALL_REMOVALS_LINK)?.is_some() {
+            return Ok(());
+        }
+        let transaction = Batch::begin(&self.connection)?;
+        transaction.execute("DELETE FROM hidden_call_entries", [])?;
+        self.set_meta(CALL_REMOVALS_LINK, "1")?;
+        transaction.commit()
+    }
+
+    /// Hide one exact call and return the updated list as a single operation.
+    /// If neither spelling of that call ID exists, leave the list unchanged.
+    pub(crate) fn remove_call_log_entry(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Option<Vec<Message>>> {
+        let transaction = Batch::begin(&self.connection)?;
+        let paired = paired_call_key(id);
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM messages WHERE chat = ?1 AND id IN (?2, ?3)
+                 AND json_extract(content, '$.kind') = 'call'
+             )",
+            params![chat, id, paired],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        self.reconcile_call_removals()?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO hidden_call_entries (chat, id) VALUES (?1, ?2), (?1, ?3)",
+            params![chat, id, paired],
+        )?;
+        let entries = self.call_log(CALL_LOG_LIMIT)?;
+        transaction.commit()?;
+        Ok(Some(entries))
+    }
+
     /// The account's visible call entries, newest first.
     pub fn call_log(&self, limit: usize) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(
             "SELECT m.chat, m.id FROM messages AS m
              WHERE json_extract(m.content, '$.kind') = 'call'
              AND NOT EXISTS (SELECT 1 FROM cleared_calls AS c WHERE c.chat = m.chat AND c.id = m.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM hidden_call_entries AS h, meta AS link
+                  WHERE h.chat = m.chat AND h.id = m.id AND link.key = ?2
+              )
              ORDER BY m.timestamp DESC, m.rowid DESC LIMIT ?1",
         )?;
         let keys: Vec<(String, String)> = statement
-            .query_map([limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![limit as i64, CALL_REMOVALS_LINK], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
             .collect::<Result<_>>()?;
         let mut entries = Vec::with_capacity(keys.len());
         for (chat, id) in keys {
@@ -282,6 +339,212 @@ mod tests {
             forwarded: false,
             thumbnail: None,
         }
+    }
+
+    #[test]
+    fn removing_one_call_survives_restart_and_exact_phone_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("archive.db");
+        let open = || Archive::prepare(super::super::Connection::open(&db).unwrap()).unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        let other = "15550002222@s.whatsapp.net";
+        let id = format!("{CALL_ENTRY_PREFIX}first");
+        let archive = open();
+        for name in [chat, other] {
+            archive.ensure_chat(name, "Example").unwrap();
+            archive
+                .insert_message(&entry(name, &id, false, 100), None)
+                .unwrap();
+        }
+        archive
+            .insert_message(&entry(chat, "nearby", false, 101), None)
+            .unwrap();
+
+        let visible = archive.remove_call_log_entry(chat, &id).unwrap().unwrap();
+        assert_eq!(visible.len(), 2);
+        assert!(visible.iter().any(|call| call.id == "nearby"));
+        assert!(visible.iter().any(|call| call.chat == other));
+        drop(archive);
+
+        let archive = open();
+        archive
+            .insert_message(&entry(chat, "first", false, 100), None)
+            .unwrap();
+        assert_eq!(archive.call_log(10).unwrap().len(), 2);
+        assert!(archive.message(chat, &id).unwrap().is_some());
+        assert!(archive.message(chat, "first").unwrap().is_some());
+    }
+
+    #[test]
+    fn clearing_all_then_hiding_one_keeps_both_kinds_of_removal_local() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Example").unwrap();
+        for (id, timestamp) in [("before-clear", 100), ("selected", 300), ("remaining", 301)] {
+            archive
+                .insert_message(&entry(chat, id, false, timestamp), None)
+                .unwrap();
+            if id == "before-clear" {
+                archive.clear_call_log(200).unwrap();
+            }
+        }
+
+        let visible = archive
+            .remove_call_log_entry(chat, "selected")
+            .unwrap()
+            .unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "remaining");
+
+        archive
+            .insert_with_call_log_state(&entry(chat, "backfilled", false, 150), None, true)
+            .unwrap();
+        let visible = archive.call_log(10).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "remaining");
+        for id in ["before-clear", "selected", "remaining", "backfilled"] {
+            assert!(archive.message(chat, id).unwrap().is_some());
+        }
+
+        archive.reset_call_log_state().unwrap();
+        assert_eq!(archive.call_log(10).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn an_individually_hidden_call_stays_hidden_when_moved_to_its_group() {
+        let archive = Archive::in_memory().unwrap();
+        let person = "15550001111@s.whatsapp.net";
+        let group = "120363000000000000@g.us";
+        let local = format!("{CALL_ENTRY_PREFIX}first");
+        archive
+            .insert_message(&entry(person, &local, false, 100), None)
+            .unwrap();
+        archive.remove_call_log_entry(person, &local).unwrap();
+        archive.keep_call_cleared(&local, person, group).unwrap();
+        archive
+            .insert_with_call_log_state(&entry(group, "first", false, 100), None, false)
+            .unwrap();
+
+        assert!(archive.call_log(10).unwrap().is_empty());
+        assert!(archive.message(group, "first").unwrap().is_some());
+    }
+
+    #[test]
+    fn removing_a_stale_row_uses_its_exact_phone_replacement() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Example").unwrap();
+        archive
+            .insert_message(&entry(chat, "first", false, 100), None)
+            .unwrap();
+        let id = format!("{CALL_ENTRY_PREFIX}first");
+        assert!(
+            archive
+                .remove_call_log_entry(chat, &id)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(archive.message(chat, "first").unwrap().is_some());
+    }
+
+    #[test]
+    fn an_unknown_call_does_not_hide_a_nearby_call() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive
+            .insert_message(&entry(chat, "unrelated", false, 100), None)
+            .unwrap();
+        assert!(
+            archive
+                .remove_call_log_entry(chat, "missing")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(archive.call_log(10).unwrap()[0].id, "unrelated");
+    }
+
+    #[test]
+    fn an_older_unlink_does_not_restore_stale_removals_on_reupgrade() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive
+            .insert_message(&entry(chat, "first", false, 100), None)
+            .unwrap();
+        assert!(
+            archive
+                .remove_call_log_entry(chat, "first")
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        archive.reconcile_call_removals().unwrap();
+        assert!(archive.call_log(10).unwrap().is_empty());
+
+        // The older app wipes rows and metadata, but doesn't know the new
+        // table. The same phone can then send the same call into its new link.
+        archive
+            .connection
+            .execute_batch("DELETE FROM messages; DELETE FROM meta;")
+            .unwrap();
+        archive
+            .insert_message(&entry(chat, "first", false, 100), None)
+            .unwrap();
+        assert_eq!(archive.call_log(10).unwrap()[0].id, "first");
+        archive.reconcile_call_removals().unwrap();
+        assert_eq!(archive.call_log(10).unwrap()[0].id, "first");
+    }
+
+    #[test]
+    fn hiding_a_call_does_not_change_chat_deduplication() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        let local = format!("{CALL_ENTRY_PREFIX}first");
+        archive
+            .insert_message(&entry(chat, &local, false, 100), None)
+            .unwrap();
+        archive.remove_call_log_entry(chat, &local).unwrap();
+        assert!(
+            archive
+                .call_entry_near(chat, 101, false, "new", false)
+                .unwrap()
+        );
+        assert_eq!(
+            archive.local_call_twins(chat, 101, false, "new").unwrap(),
+            [local]
+        );
+    }
+
+    #[test]
+    fn a_failed_refresh_does_not_commit_a_removal() {
+        let archive = Archive::in_memory().unwrap();
+        let chat = "15550001111@s.whatsapp.net";
+        archive.ensure_chat(chat, "Example").unwrap();
+        for (id, timestamp) in [("first", 100), ("unrelated", 101)] {
+            archive
+                .insert_message(&entry(chat, id, false, timestamp), None)
+                .unwrap();
+        }
+        // Keep the call JSON valid for the archive's indexes, but make the
+        // unrelated row fail to decode when the updated list is read.
+        archive
+            .connection
+            .execute(
+                "UPDATE messages SET status = 'invalid' WHERE chat = ?1 AND id = 'unrelated'",
+                [chat],
+            )
+            .unwrap();
+        assert!(matches!(
+            archive.remove_call_log_entry(chat, "first"),
+            Err(rusqlite::Error::InvalidColumnType(_, ref name, _)) if name == "status"
+        ));
+        let marked: i64 = archive
+            .connection
+            .query_row("SELECT count(*) FROM hidden_call_entries", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(marked, 0);
     }
 
     #[test]

@@ -1212,11 +1212,17 @@ impl Worker {
                     false
                 });
         }
-        let mut moved = false;
-        for (chat, _) in elsewhere.into_iter().filter(|(_, group)| !group) {
+        let direct = elsewhere.into_iter().filter(|(_, group)| !group);
+        // Copy the Calls-list markers before removing any notice. On failure,
+        // leave the original in place so a later phone record can retry.
+        for (chat, _) in direct.clone() {
             if let Err(error) = self.archive.keep_call_cleared(id, &chat, &entry.chat) {
-                log::warn!("[CALL] a cleared call may be listed again: {error}");
+                log::warn!("[CALL] could not preserve how the call was listed: {error}");
+                return true;
             }
+        }
+        let mut moved = false;
+        for (chat, _) in direct {
             match self.archive.delete_message(&chat, id) {
                 Ok(_) => {
                     self.emit(Event::MessageDeleted {
@@ -1461,8 +1467,32 @@ impl Worker {
         }
     }
 
+    pub(super) fn remove_call_log_entry(&mut self, chat: &str, message: &str) {
+        let chat = if chat == crate::model::CALL_LINK_CHAT {
+            chat.to_owned()
+        } else {
+            self.canonical_str(chat)
+        };
+        match self.archive.remove_call_log_entry(&chat, message) {
+            Ok(Some(entries)) => self.emit(Event::CallLog {
+                entries,
+                session: self.account_session,
+            }),
+            Ok(None) => self.emit(Event::CallLogRemoveFailed),
+            Err(error) => {
+                log::warn!("[CALL] the call could not be removed from the list: {error}");
+                self.emit(Event::CallLogRemoveFailed);
+            }
+        }
+    }
+
     /// Hands the Calls page this account's calls.
     pub(super) fn emit_call_log(&mut self) {
+        if self.archive.in_batch() {
+            self.call_log_refresh_pending = true;
+            return;
+        }
+        self.call_log_refresh_pending = false;
         match self.archive.call_log(crate::archive::CALL_LOG_LIMIT) {
             Ok(entries) => self.emit(Event::CallLog {
                 entries,
@@ -2170,6 +2200,235 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn remove_individual_call_updates_the_list_without_changing_the_chat() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let chat = "15550002222@s.whatsapp.net";
+        for (call_id, timestamp) in [("first-call", 100), ("second-call", 400)] {
+            worker.file_call_entry(CallEntry {
+                chat: chat.into(),
+                caller: None,
+                call_id: call_id.into(),
+                from_me: false,
+                timestamp,
+                video: false,
+                status: calls::CallOutcome::Missed,
+                duration: 0,
+                group: false,
+                participants: None,
+            });
+        }
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 2);
+        let message = format!("{}first-call", crate::model::CALL_ENTRY_PREFIX);
+        let _ = events.try_iter().count();
+
+        let session = worker.account_session;
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: chat.into(),
+                message: message.clone(),
+                session: session + 1,
+            })
+            .await;
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 2);
+        assert!(events.try_iter().next().is_none());
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: chat.into(),
+                message: message.clone(),
+                session,
+            })
+            .await;
+
+        let events = events.try_iter().collect::<Vec<_>>();
+        assert!(
+            matches!(events.as_slice(), [Event::CallLog { entries, session: event_session }]
+            if *event_session == session && entries.len() == 1 && entries[0].timestamp == 400)
+        );
+        assert!(worker.archive.message(chat, &message).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_call_can_be_removed_after_the_contact_id_changes() {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let lid = "167650256810092";
+        let phone = "4917663430455";
+        let old_chat = format!("{lid}@lid");
+        let new_chat = format!("{phone}@s.whatsapp.net");
+        worker.file_call_entry(CallEntry {
+            chat: old_chat.clone(),
+            caller: None,
+            call_id: "translated-call".into(),
+            from_me: false,
+            timestamp: 100,
+            video: false,
+            status: calls::CallOutcome::Missed,
+            duration: 0,
+            group: false,
+            participants: None,
+        });
+        let id = worker.archive.call_log(10).unwrap().remove(0).id;
+        let _ = events.try_iter().count();
+        worker.learn_lid(lid, phone);
+        assert!(worker.archive.message(&old_chat, &id).unwrap().is_none());
+        assert!(worker.archive.message(&new_chat, &id).unwrap().is_some());
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::CallLog { .. }))
+        );
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: old_chat,
+                message: id.clone(),
+                session: worker.account_session,
+            })
+            .await;
+        assert!(matches!(events.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::CallLog { entries, .. }] if entries.is_empty()));
+        assert!(worker.archive.message(&new_chat, &id).unwrap().is_some());
+    }
+
+    #[derive(Clone, Copy)]
+    enum MappingBatch {
+        Commit,
+        RollBack,
+    }
+
+    #[tokio::test]
+    async fn mapping_a_contact_refreshes_the_call_log_after_an_individual_removal() {
+        check_call_log_after_contact_mapping(None).await;
+    }
+
+    #[tokio::test]
+    async fn mapping_a_contact_waits_for_the_outer_commit_to_refresh_calls() {
+        check_call_log_after_contact_mapping(Some(MappingBatch::Commit)).await;
+    }
+
+    #[tokio::test]
+    async fn mapping_a_contact_refreshes_calls_from_the_archive_after_rollback() {
+        check_call_log_after_contact_mapping(Some(MappingBatch::RollBack)).await;
+    }
+
+    async fn check_call_log_after_contact_mapping(batch: Option<MappingBatch>) {
+        let (mut worker, events, _, _) = super::super::receipt_tests::worker();
+        let lid = "167650256810092";
+        let phone = "4917663430455";
+        let old_chat = format!("{lid}@lid");
+        let new_chat = format!("{phone}@s.whatsapp.net");
+        for (chat, call_id, timestamp) in [
+            (&old_chat, "duplicate-call", 100),
+            (&new_chat, "duplicate-call", 100),
+            (&new_chat, "other-call", 1_000),
+        ] {
+            worker.file_call_entry(CallEntry {
+                chat: chat.clone(),
+                caller: None,
+                call_id: call_id.into(),
+                from_me: false,
+                timestamp,
+                video: false,
+                status: calls::CallOutcome::Missed,
+                duration: 0,
+                group: false,
+                participants: None,
+            });
+        }
+        assert_eq!(worker.archive.call_log(10).unwrap().len(), 3);
+        let removed = format!("{}duplicate-call", crate::model::CALL_ENTRY_PREFIX);
+        let other = format!("{}other-call", crate::model::CALL_ENTRY_PREFIX);
+        let session = worker.account_session;
+        let _ = events.try_iter().count();
+
+        worker
+            .handle_command(Command::RemoveCallLogEntry {
+                chat: old_chat,
+                message: removed.clone(),
+                session,
+            })
+            .await;
+        assert!(matches!(events.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::CallLog { entries, .. }]
+            if entries.len() == 2 && entries.iter().any(|entry| entry.chat == new_chat && entry.id == removed)));
+
+        let fail_commit = matches!(batch, Some(MappingBatch::RollBack));
+        if fail_commit {
+            // The nested savepoint can release, but the outermost RELEASE fails.
+            worker.archive.execute_for_tests(
+                "PRAGMA foreign_keys = ON;
+                 CREATE TEMP TABLE fixture_parent (id INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE fixture_child (
+                    parent INTEGER REFERENCES fixture_parent(id) DEFERRABLE INITIALLY DEFERRED
+                 );",
+            );
+        }
+        if batch.is_some() {
+            let outer = worker.open_batch();
+            assert!(outer);
+            worker.in_one_commit(|worker| worker.learn_lid(lid, phone));
+            assert!(worker.archive.in_batch());
+            assert!(
+                !events
+                    .try_iter()
+                    .any(|event| matches!(event, Event::CallLog { .. })),
+                "releasing a nested savepoint must not refresh Calls"
+            );
+            assert_eq!(worker.archive.call_log(10).unwrap().len(), 1);
+            if fail_commit {
+                worker
+                    .archive
+                    .execute_for_tests("INSERT INTO fixture_child VALUES (1)");
+            }
+            worker.close_batch(outer);
+            assert!(!worker.archive.in_batch());
+        } else {
+            worker.learn_lid(lid, phone);
+        }
+
+        assert!(
+            worker
+                .archive
+                .message(&new_chat, &removed)
+                .unwrap()
+                .is_some()
+        );
+        let mut expected = vec![(&new_chat, &other)];
+        if fail_commit {
+            expected.push((&new_chat, &removed));
+        }
+        let visible = worker.archive.call_log(10).unwrap();
+        assert_eq!(
+            visible
+                .iter()
+                .map(|entry| (&entry.chat, &entry.id))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let snapshots = events
+            .try_iter()
+            .filter(|event| matches!(event, Event::CallLog { .. }))
+            .collect::<Vec<_>>();
+        let [
+            Event::CallLog {
+                entries,
+                session: event_session,
+            },
+        ] = snapshots.as_slice()
+        else {
+            panic!("expected exactly one Calls snapshot after the archive settled");
+        };
+        assert_eq!(*event_session, session);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (&entry.chat, &entry.id))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[tokio::test]
     async fn clear_call_log_command_refreshes_the_view_without_changing_the_chat() {
         let (mut worker, events, _, _) = super::super::receipt_tests::worker();
         let chat = "15550002222@s.whatsapp.net";
@@ -2713,6 +2972,45 @@ mod tests {
         assert!(worker.archive.call_log(10).unwrap().is_empty());
         let id = format!("{}CALLGROUP", crate::model::CALL_ENTRY_PREFIX);
         assert!(worker.archive.message(group, &id).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_hidden_group_call_stays_hidden_when_a_marker_copy_is_retried() {
+        let caller: Jid = "4917000000002@s.whatsapp.net".parse().unwrap();
+        let direct = caller.to_string();
+        let group = "120363000000000001@g.us";
+        let at = 1_700_000_000;
+        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        worker.missed_call_entry(&whatsapp_rust::types::call::MissedCall::new(
+            caller.clone(),
+            "CALLGROUP".to_owned(),
+            whatsapp_rust::wacore::time::from_secs(at).unwrap(),
+            whatsapp_rust::types::call::MissedReason::Offline,
+        ));
+        let id = worker.archive.call_log(10).unwrap().remove(0).id;
+        worker.remove_call_log_entry(&direct, &id);
+        assert!(worker.archive.call_log(10).unwrap().is_empty());
+
+        worker.archive.execute_for_tests(
+            "CREATE TRIGGER reject_call_markers BEFORE INSERT ON hidden_call_entries
+             BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
+        );
+        let mut record = wa::CallLogRecord::default();
+        record.call_result = Some(wa::call_log_record::CallResult::MISSED);
+        record.start_time = Some(at);
+        record.group_jid = Some(group.to_owned());
+        worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+        assert!(worker.archive.message(&direct, &id).unwrap().is_some());
+        assert!(worker.archive.message(group, &id).unwrap().is_none());
+        assert!(worker.archive.call_log(10).unwrap().is_empty());
+
+        worker
+            .archive
+            .execute_for_tests("DROP TRIGGER reject_call_markers");
+        worker.call_log_entry("CALLGROUP", Some(&caller), Some(false), &record, false);
+        assert!(worker.archive.message(&direct, &id).unwrap().is_none());
+        assert!(worker.archive.message(group, &id).unwrap().is_some());
+        assert!(worker.archive.call_log(10).unwrap().is_empty());
     }
 
     /// Call entries an earlier version filed under our own chat are removed
