@@ -2622,24 +2622,57 @@ fn chat_search_sample(app: &mut App, query: &str) {
     app.chat_search_hits = hits;
 }
 
-/// Opens the info panel on `chat`, listed from the sample's own messages:
-/// the demo has no worker to answer for the archive.
+/// Opens the info panel on `chat`, listed from the sample's own messages
+/// and stars: the demo has no worker to answer for the archive.
 fn info_sample(app: &mut App, chat: &str, view: InfoView) {
     let rows = app
         .conversations
         .get(chat)
         .map(|conversation| conversation.messages.clone())
         .unwrap_or_default();
+    let mut starred: Vec<Message> = rows
+        .iter()
+        .filter(|row| app.stars.get(chat).is_some_and(|ids| ids.contains(&row.id)))
+        .cloned()
+        .collect();
+    starred.sort_by_key(|row| std::cmp::Reverse(row.timestamp));
     app.info = Some(InfoPanel {
         chat: chat.to_owned(),
         view,
         back_to: None,
     });
-    app.set_info_media(ChatMedia::collect(
-        chat.to_owned(),
-        rows,
-        crate::model::MEDIA_LIST_LIMIT,
-    ));
+    app.set_info_media(ChatMedia {
+        starred,
+        ..ChatMedia::collect(chat.to_owned(), rows, crate::model::MEDIA_LIST_LIMIT)
+    });
+}
+
+/// Stars some of Ada's messages and some of Rust Berlin's, from both sides,
+/// for the info panel opened after it.
+fn stars_sample(app: &mut App) {
+    for (sample, ids) in [
+        (
+            &SAMPLES[0],
+            &[
+                "ada-format",
+                "ada-location",
+                "ada-photo",
+                "ada-doc",
+                "ada-voice",
+                "ada-reply",
+                "ada-link",
+            ][..],
+        ),
+        (
+            &SAMPLES[1],
+            &["group-photo", "group-reply", "group-everyone"][..],
+        ),
+    ] {
+        app.stars.insert(
+            sample.id.to_owned(),
+            ids.iter().map(|id| (*id).to_owned()).collect(),
+        );
+    }
 }
 
 /// The made-up members [`large_group_sample`] adds, as many as it takes to
@@ -4013,11 +4046,14 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.typing.clear();
                 info_sample(app, "491701111111@s.whatsapp.net", InfoView::Overview);
             }
-            "info" | "info-rename" | "info-media" | "info-docs" | "info-links" => {
+            // Before an info page, whose panel then counts and lists them.
+            "stars" => stars_sample(app),
+            "info" | "info-rename" | "info-media" | "info-docs" | "info-links" | "info-starred" => {
                 let view = match part {
                     "info-media" => InfoView::Media(MediaTab::Media),
                     "info-docs" => InfoView::Media(MediaTab::Docs),
                     "info-links" => InfoView::Media(MediaTab::Links),
+                    "info-starred" => InfoView::Starred,
                     _ => InfoView::Overview,
                 };
                 if let Some(chat) = app.open_chat.clone() {
@@ -4090,6 +4126,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             | "group-info-rename"
             | "group-info-locked"
             | "group-info-saving"
+            | "group-info-starred"
             | "disappearing-readonly-group" => {
                 // A group whose name and photo we may change, the same with its
                 // name being typed or its change on the way, and one locked for us.
@@ -4104,7 +4141,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     chat.ephemeral_expiration = Some(86_400);
                 }
                 app.open_chat = Some(group.to_owned());
-                info_sample(app, group, InfoView::Overview);
+                let view = if part == "group-info-starred" {
+                    InfoView::Starred
+                } else {
+                    InfoView::Overview
+                };
+                info_sample(app, group, view);
                 if part == "group-info-rename" {
                     app.group_name_edit = Some("Rust Berlin 🦀".to_owned());
                 }
@@ -7217,6 +7259,119 @@ mod tests {
         let size = (900.0, 700.0);
         info_frame(app, &ctx, size, Vec::new());
         drawn_text(&info_frame(app, &ctx, size, Vec::new()))
+    }
+
+    /// A starred message can be older than the loaded transcript. Its message
+    /// info shows the copy the info panel's list holds.
+    #[test]
+    fn message_info_shows_a_listed_message_the_transcript_lacks() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("stars,info-starred"));
+        let listing = app.info_media.as_mut().expect("listed");
+        let older = Message {
+            id: "before-the-transcript".into(),
+            from_me: true,
+            content: Content::text("Sent long ago"),
+            ..listing.starred[0].clone()
+        };
+        app.dialog = Some(Dialog::MessageInfo {
+            chat: older.chat.clone(),
+            message: older.id.clone(),
+        });
+        let gone = "This message is no longer available.";
+        let size = (1180.0, 780.0);
+        let drawn = |app: &mut App| {
+            info_frame(app, &ctx, size, Vec::new());
+            drawn_text(&info_frame(app, &ctx, size, Vec::new()))
+        };
+        assert!(drawn(&mut app).iter().any(|text| text == gone));
+        // Listed last, out of view behind the dialog: only the dialog has it.
+        app.info_media.as_mut().unwrap().starred.push(older);
+        let drawn = drawn(&mut app);
+        assert!(drawn.iter().all(|text| text != gone), "{drawn:?}");
+        assert!(
+            drawn.iter().any(|text| text == "Sent long ago"),
+            "{drawn:?}"
+        );
+    }
+
+    /// A starred row opens the emoji picker on a message that can be older
+    /// than the loaded transcript. The picker shows the copy the list holds,
+    /// and choosing the reaction the message has from us takes it back. It
+    /// goes by what the row last showed, as the phone can change the reaction
+    /// under the open picker, and take the row away with its star.
+    #[test]
+    fn the_emoji_picker_knows_a_listed_message_the_transcript_lacks() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("stars,info-starred"));
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        app.settings.reaction_emoji = vec![("👍".into(), 1)];
+        let listing = app.info_media.as_mut().expect("listed");
+        let plain = Message {
+            id: "before-the-transcript".into(),
+            content: Content::text("Sent long ago"),
+            reactions: Vec::new(),
+            ..listing.starred[0].clone()
+        };
+        let liked = Message {
+            reactions: vec![Reaction {
+                sender: ME.into(),
+                from_me: true,
+                emoji: "👍".into(),
+            }],
+            ..plain.clone()
+        };
+        let line = format!("{}: Sent long ago", app.display_name(&plain.sender));
+        let (chat, id) = (plain.chat.clone(), plain.id.clone());
+        let size = (1180.0, 780.0);
+        let hold = |app: &mut App, row: Option<&Message>| {
+            let starred = &mut app.info_media.as_mut().unwrap().starred;
+            starred.retain(|listed| listed.id != id);
+            starred.extend(row.cloned());
+        };
+        // The row when the picker opens, and from the first frame that draws
+        // it on, then what choosing 👍 sends.
+        for (opened, rows, expected) in [
+            (Some(&plain), vec![Some(&liked)], ""),
+            (Some(&liked), vec![None], ""),
+            (None, vec![None], "👍"),
+            (Some(&liked), vec![Some(&plain), None], "👍"),
+        ] {
+            hold(&mut app, opened);
+            app.actions
+                .push(crate::ui::conversation::open_reaction_picker_action(
+                    &chat, &id, false,
+                ));
+            app.background_frame(&ctx);
+            for row in rows {
+                hold(&mut app, row);
+                for _ in 0..3 {
+                    info_frame(&mut app, &ctx, size, Vec::new());
+                }
+                let drawn = drawn_text(&info_frame(&mut app, &ctx, size, Vec::new()));
+                assert_eq!(
+                    drawn.contains(&line),
+                    row.is_some(),
+                    "{line:?} in {drawn:?}"
+                );
+            }
+            press_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+            let sent =
+                std::iter::from_fn(|| commands.try_recv().ok()).find_map(|sent| match sent {
+                    crate::backend::Command::React {
+                        chat,
+                        message,
+                        emoji,
+                    } => Some((chat, message, emoji)),
+                    _ => None,
+                });
+            assert_eq!(sent, Some((chat.clone(), id.clone(), expected.to_owned())));
+        }
     }
 
     /// Message info names the people a message mentions, as the chat does,
@@ -12548,10 +12703,14 @@ mod tests {
             "info-media",
             "info-docs",
             "info-links",
+            "info-starred",
+            "stars,info",
+            "stars,info-starred",
             "group-info",
             "group-info-rename",
             "group-info-locked",
             "group-info-saving",
+            "stars,group-info-starred",
             "group-info-large",
             "group-members",
             "group-admin",
@@ -12786,6 +12945,363 @@ mod tests {
             apply_flags(&mut app, Some(page));
             render(&mut app, &ctx);
             assert!(!app.is_linked());
+        }
+    }
+
+    /// The chat is known in its info panel, so a starred message's row names
+    /// who sent it there: us, the member of a group, or the contact.
+    #[test]
+    fn the_panels_starred_messages_name_who_sent_them() {
+        let group = [
+            ("group-everyone", "You"),
+            ("group-reply", "Mira"),
+            ("group-photo", "Tom"),
+        ];
+        let contact = [
+            ("ada-link", "You"),
+            ("ada-voice", "Ada Lovelace"),
+            ("ada-doc", "You"),
+        ];
+        for (page, chat, rows) in [
+            ("stars,group-info-starred", SAMPLES[1].id, group),
+            ("stars,info-starred", SAMPLES[0].id, contact),
+        ] {
+            let (ctx, drawn) = painted_texts(page);
+            for (id, name) in rows {
+                let row = ctx
+                    .read_response(crate::ui::info::starred_row_id(chat, id))
+                    .unwrap_or_else(|| panic!("{page}: no row for {id}"))
+                    .rect;
+                assert!(
+                    drawn
+                        .iter()
+                        .any(|(text, at)| text == name && row.contains(at.center())),
+                    "{page}: {id} does not name {name}"
+                );
+            }
+        }
+    }
+
+    /// A title too long for a narrow panel is cut short of its count.
+    #[test]
+    fn a_long_title_stays_off_its_count() {
+        use crate::i18n::Locale;
+        for locale in [Locale::English, Locale::Polish, Locale::Arabic] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some("stars,info"));
+            app.locale = locale;
+            app.settings.info_pane_width = 260.0;
+            let starred = &mut app.info_media.as_mut().expect("listed").starred;
+            *starred = vec![starred[0].clone(); 1234];
+            render(&mut app, &ctx);
+            let panel = if locale.rtl() {
+                0.0..=260.0
+            } else {
+                920.0..=1180.0
+            };
+            let texts: Vec<(String, egui::Rect)> = render_events(&mut app, &ctx, Vec::new())
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .filter(|(_, at)| panel.contains(&at.center().x))
+                .collect();
+            let count = painted_rect(&texts, "1234");
+            let titles: Vec<_> = texts
+                .iter()
+                .filter(|(_, at)| *at != count && at.y_range().contains(count.center().y))
+                .collect();
+            let [(title, at)] = titles[..] else {
+                panic!("{locale:?}: {titles:?} beside {count:?}");
+            };
+            let gap = if locale.rtl() {
+                at.left() - count.right()
+            } else {
+                count.left() - at.right()
+            };
+            assert!(gap > 4.0, "{locale:?}: {title:?} at {at:?}, {count:?}");
+        }
+    }
+
+    /// Ada's info panel on 300 starred messages, from one line to several.
+    fn many_starred() -> (App, egui::Context) {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("stars,info-starred"));
+        let listing = app.info_media.as_mut().expect("listed");
+        let sample = listing.starred[0].clone();
+        listing.starred = (0..300)
+            .map(|n| Message {
+                id: format!("star-{n}"),
+                content: Content::text("words ".repeat(1 + n % 40)),
+                ..sample.clone()
+            })
+            .collect();
+        render(&mut app, &ctx);
+        (app, ctx)
+    }
+
+    /// The row of one of `many_starred`.
+    fn many_starred_id(n: usize) -> egui::Id {
+        crate::ui::info::starred_row_id(SAMPLES[0].id, &format!("star-{n}"))
+    }
+
+    /// Scrolls what is under `at` by `points`, down when negative.
+    fn wheel(app: &mut App, ctx: &egui::Context, at: egui::Pos2, points: f32) {
+        let events = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, points),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ];
+        render_events(app, ctx, events);
+        render(app, ctx);
+    }
+
+    /// The panel's starred messages are not cut, so the ones out of view only
+    /// keep their place, and the list still scrolls to its last and back.
+    #[test]
+    fn starred_messages_out_of_view_only_keep_their_place() {
+        let (mut app, ctx) = many_starred();
+        let row = |n: usize| ctx.read_response(many_starred_id(n)).map(|row| row.rect);
+        let first = row(0).expect("the newest is in view");
+        let step = row(1).expect("the next is in view").top() - first.top();
+        let kept = app.info_star_heights.1["star-0"];
+        assert!(
+            (kept - step).abs() < 0.1,
+            "a row that takes {step} keeps {kept}"
+        );
+        assert!(row(299).is_none(), "the oldest is not laid out");
+        for (delta, shown, passed_over) in [(-1e6, 299, 0), (1e6, 0, 299)] {
+            wheel(&mut app, &ctx, first.center(), delta);
+            assert!(row(shown).is_some(), "star-{shown} is in view");
+            assert!(row(passed_over).is_none(), "star-{passed_over} is not");
+            if shown == 299 {
+                let end = row(299).unwrap().bottom();
+                assert!((770.0..=780.0).contains(&end), "the last ends at {end}");
+            }
+        }
+        assert_eq!(row(0), Some(first), "the newest is where it was");
+        // A narrower window squeezes the panel, and every row wraps again, the
+        // ones out of view too.
+        let oldest = |app: &App| app.info_star_heights.1["star-299"];
+        let wide = oldest(&app);
+        render_sized(&mut app, &ctx, egui::vec2(900.0, 780.0));
+        assert!(row(299).is_none(), "the oldest is still out of view");
+        let narrow = oldest(&app);
+        assert!(narrow > wide, "and keeps the place it needs now");
+        // So does an edit, for its own row.
+        let mut edited = app.info_media.as_ref().unwrap().starred[299].clone();
+        edited.content = Content::text("words ".repeat(200));
+        app.apply_backend_event(crate::backend::Event::MessageUpdated(edited.into()), true);
+        render_sized(&mut app, &ctx, egui::vec2(900.0, 780.0));
+        assert!(row(299).is_none(), "the oldest is still out of view");
+        assert!(oldest(&app) > narrow, "and keeps the place its text needs");
+        // And a listing made again, as after a history sync.
+        let mut listing = app.info_media.clone().unwrap();
+        listing.starred[299].content = Content::text("word");
+        app.set_info_media(listing);
+        render_sized(&mut app, &ctx, egui::vec2(900.0, 780.0));
+        assert!(row(299).is_none(), "the oldest is still out of view");
+        assert!(oldest(&app) < narrow, "with the text that came with it");
+    }
+
+    /// A row's text also wraps by the language, the font and the scale. When
+    /// one of them changes, the rows out of view are measured again too.
+    #[test]
+    fn starred_messages_are_measured_again_in_another_language_font_or_scale() {
+        use crate::{i18n::Locale, settings::FontChoice};
+        let draw = |app: &mut App, ctx: &egui::Context, scale: f32| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+        };
+        for what in ["language", "font", "scale"] {
+            let (mut app, ctx) = many_starred();
+            let width = || ctx.read_response(many_starred_id(0)).unwrap().rect.width();
+            let drawn = width();
+            // No text is this tall, so the row is seen to get its own place.
+            app.info_star_heights.1.insert("star-299".into(), 5000.0);
+            draw(&mut app, &ctx, 1.0);
+            let kept = app.info_star_heights.1["star-299"];
+            assert_eq!(kept, 5000.0, "the same {what}");
+            let mut scale = 1.0;
+            match what {
+                "language" => app.locale = Locale::German,
+                "font" => app.settings.font = FontChoice::Inter,
+                _ => scale = 1.25,
+            }
+            draw(&mut app, &ctx, scale);
+            let measured = app.info_star_heights.1["star-299"];
+            assert!(measured < 1000.0, "another {what}: {measured}");
+            assert_eq!(width(), drawn, "in a panel as wide");
+        }
+    }
+
+    /// Dragging the panel's edge gives every frame another width. The rows out
+    /// of view keep their old place until it is let go, rather than all being
+    /// laid out on every frame.
+    #[test]
+    fn starred_messages_are_measured_again_once_the_panels_edge_is_let_go() {
+        let (mut app, ctx) = many_starred();
+        let left = || ctx.read_response(many_starred_id(0)).unwrap().rect.left();
+        let oldest = |app: &App| app.info_star_heights.1["star-299"];
+        let (start, wide) = (left(), oldest(&app));
+        let edge = |by: f32| egui::pos2(start + by, 400.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drag = |app: &mut App, by: f32| {
+            render_events(app, &ctx, vec![egui::Event::PointerMoved(edge(by))]);
+            render(app, &ctx);
+        };
+        // A wider panel shows more rows, all shorter. Back where it was, they
+        // have the places they had.
+        let places = app.info_star_heights.clone();
+        drag(&mut app, 0.0);
+        render_events(&mut app, &ctx, vec![button(edge(0.0), true)]);
+        drag(&mut app, -150.0);
+        assert!(left() < start - 50.0, "the panel follows the pointer");
+        drag(&mut app, 0.0);
+        render_events(&mut app, &ctx, vec![button(edge(0.0), false)]);
+        render(&mut app, &ctx);
+        assert_eq!(left(), start);
+        assert!(app.info_star_heights == places, "no row took another");
+        render_events(&mut app, &ctx, vec![button(edge(0.0), true)]);
+        drag(&mut app, 150.0);
+        assert!(left() > start + 50.0, "the panel follows the pointer");
+        assert_eq!(oldest(&app), wide, "the oldest keeps its old place");
+        render_events(&mut app, &ctx, vec![button(edge(150.0), false)]);
+        render(&mut app, &ctx);
+        assert!(left() > start + 50.0, "the panel stays");
+        assert!(oldest(&app) > wide, "and the oldest gets a new one");
+        // A list read again while the edge is held has no old places. It is
+        // measured once, and not on every frame until the button is let go.
+        let held = left() - start;
+        drag(&mut app, held);
+        render_events(&mut app, &ctx, vec![button(edge(held), true)]);
+        drag(&mut app, held - 50.0);
+        assert!(left() < start + held, "the panel follows the pointer");
+        let listing = app.info_media.clone().unwrap();
+        app.set_info_media(listing);
+        render(&mut app, &ctx);
+        assert_eq!(app.info_star_heights.1.len(), 300);
+        render(&mut app, &ctx);
+        let oldest = ctx.read_response(many_starred_id(299));
+        assert!(oldest.is_none(), "the oldest is passed over");
+    }
+
+    /// A message scrolled half under the panel's header opens its menu where
+    /// it shows, and not from the header over the rest of it.
+    #[test]
+    fn a_starred_messages_menu_opens_only_where_it_shows() {
+        for hidden in [true, false] {
+            let (mut app, ctx) = many_starred();
+            let top = ctx.read_response(many_starred_id(0)).unwrap().rect.top();
+            let bubble = || {
+                ctx.data(|data| data.get_temp::<egui::Rect>(many_starred_id(4).with("bubble")))
+                    .expect("in view")
+            };
+            let at = bubble().center();
+            // egui eases the scroll over several frames.
+            wheel(&mut app, &ctx, at, top - at.y);
+            settle_key_scroll(&mut app, &ctx);
+            let bubble = bubble();
+            assert!((bubble.center().y - top).abs() < 1.0, "{bubble:?} at {top}");
+            let pos = bubble.center() + egui::vec2(0.0, if hidden { -4.0 } else { 4.0 });
+            for pressed in [true, false] {
+                let click = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                render_events(&mut app, &ctx, vec![egui::Event::PointerMoved(pos), click]);
+            }
+            assert_eq!(egui::Popup::is_any_open(&ctx), !hidden);
+        }
+    }
+
+    /// Select needs its message in the transcript, and so do messages reloaded
+    /// from the phone, which join it before the chosen one. A starred message
+    /// its chat has not loaded offers neither.
+    #[test]
+    fn only_a_loaded_starred_message_is_selected_or_reloads_the_ones_before_it() {
+        for loaded in [true, false] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some("stars,info-starred"));
+            let message = app.info_media.as_ref().expect("listed").starred[0].clone();
+            if !loaded {
+                let conversation = app.conversations.get_mut(&message.chat).expect("open");
+                conversation.messages.retain(|row| row.id != message.id);
+            }
+            app.open_list_menu = Some((message.chat, message.id));
+            render(&mut app, &ctx);
+            for entry in ["Select", "Reload earlier messages"] {
+                let disabled = button_disabled(&mut app, &ctx, entry);
+                assert_eq!(disabled, !loaded, "{entry}");
+            }
+        }
+    }
+
+    /// When the archive could not be read, each of the panel's pages says what
+    /// it could not list.
+    #[test]
+    fn a_failed_listing_names_what_is_missing() {
+        for (page, missing, other) in [
+            (
+                "info-starred",
+                "Could not list the starred messages.",
+                "Could not list the media.",
+            ),
+            (
+                "info-media",
+                "Could not list the media.",
+                "Could not list the starred messages.",
+            ),
+        ] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            apply_flags(&mut app, Some(page));
+            app.info_media = None;
+            app.info_media_failed = true;
+            let size = (1180.0, 780.0);
+            info_frame(&mut app, &ctx, size, Vec::new());
+            let drawn = drawn_text(&info_frame(&mut app, &ctx, size, Vec::new()));
+            assert!(
+                drawn.iter().any(|text| text == missing),
+                "{page}: {drawn:?}"
+            );
+            assert!(drawn.iter().all(|text| text != other), "{page}: {drawn:?}");
         }
     }
 
@@ -15801,8 +16317,9 @@ mod tests {
         );
         let ctx = egui::Context::default();
         app.attach(&ctx);
+        // Tall enough for the members to show under the rest of the panel.
         let shapes = (0..3)
-            .map(|_| frame_sized(&mut app, &ctx, 780.0, Vec::new()))
+            .map(|_| frame_sized(&mut app, &ctx, 900.0, Vec::new()))
             .last()
             .unwrap();
         let mut drawn = Vec::new();

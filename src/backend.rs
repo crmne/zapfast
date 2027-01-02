@@ -422,7 +422,8 @@ pub enum Command {
         full: bool,
         force: bool,
     },
-    /// Loads archived messages from `id` through the current page.
+    /// Loads archived messages from `id` through the current page, which starts
+    /// at `before`, or toward the chat's end when `id` is not older than that.
     LoadUntil {
         chat: ChatId,
         id: String,
@@ -464,9 +465,10 @@ pub enum Command {
         session: u64,
         result: Result<(), String>,
     },
-    /// Lists one chat's pictures, videos, documents and links for the info
-    /// panel. `request` comes back with the answer, so a late answer to an
-    /// earlier request is told apart from the one being waited for.
+    /// Lists one chat's pictures, videos, documents, links and starred
+    /// messages for the info panel. `request` comes back with the answer, so
+    /// a late answer to an earlier request is told apart from the one being
+    /// waited for.
     ListChatShared {
         chat: ChatId,
         request: u64,
@@ -1600,15 +1602,17 @@ pub enum Event {
     /// The archive could not answer the in-chat search of this `request`. The
     /// reason comes as an `Error`.
     ChatSearchFailed(u64),
-    /// One chat's media, documents and links, newest first, for the info
-    /// panel, or why they could not be listed.
+    /// One chat's media, documents, links and starred messages, newest
+    /// first, for the info panel, or why they could not be listed.
     ChatShared {
         request: u64,
         result: Result<crate::model::ChatMedia, String>,
     },
     /// What the info panel lists for a chat changed in the archive: a
-    /// picture, a video, a document or a linked text was filed, imported,
-    /// edited, revoked or deleted, or the chat was cleared.
+    /// picture, a video, a document, a linked text or a starred message was
+    /// filed, imported, edited, revoked or deleted, a star was added or
+    /// removed, what was filed under a privacy id joined the chat, or the chat
+    /// was cleared.
     ChatSharedChanged(ChatId),
     /// A page of a chat's photos and playable videos, oldest first, answering
     /// `Command::LoadChatMedia` with the `around` it was asked with.

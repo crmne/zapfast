@@ -229,12 +229,18 @@ another linked device show up here too, and the other way round. Stars made
 before your copy of ZapFast followed them are read from the phone once, the
 next time it connects. The star near the foot of the rail on the left of the
 chat list, above **Archived** and **Settings**, opens **Starred**, which lists
-every starred message, newest star first, with its chat's name and when it was
+the last 200 stars, newest first, each message with its chat and when it was
 sent. Text shows as written; a photo, video, document, or voice message shows
 the same label the chat list uses. Clicking a row opens the chat at that
 message, and right-clicking it offers the chat's own menu, including
 **Unstar**. Messages from locked chats stay out of the list. Click **Chats** in
 the rail, or press Escape, to go back to the chats.
+
+Each chat also lists its own. Click the chat header to open the
+[info panel](#chats), then **Starred messages**, under **Media, links and
+docs**, where a number says how many there are. Every starred message of that
+chat that is stored here is listed, newest message first, under the name of
+whoever sent it. Clicking and right-clicking work as in the other list.
 
 ## Pinned messages
 
@@ -1203,8 +1209,9 @@ Press Escape to go back to the overview, and again to close the panel. Drag its
 edge to change its width. The conversation narrows beside the panel, and when the
 window is too tight for the chat list as well, the list steps aside until the
 panel closes. In a narrow window the panel is a page of its own: **Back**
-returns to the chat. A locked
-chat's media is listed only while the locked folder is open.
+returns to the chat. **Starred messages**, under the media, opens the chat's
+own [starred messages](#starred-messages). A locked chat's media and starred
+messages are listed only while the locked folder is open.
 
 A person's details also list the groups you are both in, under a heading
 such as **3 groups in common**: click one to open it. The first five show

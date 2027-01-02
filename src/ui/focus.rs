@@ -28,8 +28,8 @@ pub enum Stop {
     /// Show older matches, under a list that was cut.
     ChatSearchMore,
     /// The info panel's close or back button, then its buttons and tabs
-    /// in reading order. Its members, pictures, documents and links are
-    /// pointer and accessibility targets, like chat rows.
+    /// in reading order. Its members, pictures, documents, links and starred
+    /// messages are pointer and accessibility targets, like chat rows.
     InfoClose,
     InfoControl(u8),
     /// The link that asks the phone for an empty or short chat's history.

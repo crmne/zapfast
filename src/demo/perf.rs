@@ -379,6 +379,8 @@ pub(super) fn scroll(h: &mut Harness, label: &str, at: egui::Pos2, n: usize) {
 const OVER_CHAT: egui::Pos2 = egui::pos2(800.0, 400.0);
 /// Over the chat list.
 const OVER_LIST: egui::Pos2 = egui::pos2(200.0, 400.0);
+/// Over the info panel.
+const OVER_INFO: egui::Pos2 = egui::pos2(1050.0, 400.0);
 /// Over the chat header, away from any text field.
 const OVER_HEADER: egui::Pos2 = egui::pos2(800.0, 30.0);
 
@@ -730,6 +732,20 @@ fn perf_heavy_screens() {
         h.settle();
         rest(&mut h, "chat-list-5000", 300);
         scroll(&mut h, "chat-list-5000", OVER_LIST, 150);
+    }
+    // Every message of a chat starred, and listed in the info panel.
+    {
+        let mut app = app();
+        grow(&mut app, 1, 1, 5000, false);
+        let chat = "491500000000@s.whatsapp.net";
+        let messages = &app.conversations[chat].messages;
+        let stars = messages.iter().map(|message| message.id.clone()).collect();
+        app.stars.insert(chat.to_owned(), stars);
+        info_sample(&mut app, chat, InfoView::Starred);
+        let mut h = Harness::with_app(app, true);
+        h.settle();
+        rest(&mut h, "info-starred-5000", 300);
+        scroll(&mut h, "info-starred-5000", OVER_INFO, 150);
     }
     for (label, flags) in [
         ("demo-chat", "chat"),

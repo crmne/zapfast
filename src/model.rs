@@ -852,13 +852,16 @@ pub const MEDIA_LIST_LIMIT: usize = 500;
 pub const CHAT_SEARCH_PAGE: usize = 80;
 
 /// What the info panel lists for one chat: its pictures and videos, its
-/// documents, and the web links in its text, each newest first.
+/// documents, the web links in its text, and the messages starred in it,
+/// each newest first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatMedia {
     pub chat: ChatId,
     pub media: Vec<Message>,
     pub docs: Vec<Message>,
     pub links: Vec<ChatLink>,
+    /// Every starred message, however many: this list is never cut.
+    pub starred: Vec<Message>,
     /// Whether the archive held more than each list carries.
     pub media_truncated: bool,
     pub docs_truncated: bool,
@@ -868,7 +871,8 @@ pub struct ChatMedia {
 impl ChatMedia {
     /// Files `rows` under their tabs, newest first, each list cut at
     /// `limit`. Stickers, audio, deleted and phone-only messages, and text
-    /// without a web link are left out.
+    /// without a web link are left out. The starred messages are not among
+    /// `rows`; the worker adds them.
     pub fn collect(chat: ChatId, mut rows: Vec<Message>, limit: usize) -> Self {
         rows.sort_by_key(|row| std::cmp::Reverse(row.timestamp));
         let mut media = Self {
@@ -1635,8 +1639,9 @@ impl Content {
         links
     }
 
-    /// Whether the info panel lists this message: a picture, a video, a
-    /// document, or text with a web link.
+    /// Whether the info panel lists this message for what it holds: a
+    /// picture, a video, a document, or text with a web link. A starred one
+    /// is listed whatever it holds.
     pub fn listable(&self) -> bool {
         match self {
             Self::Image { .. } | Self::Video { .. } | Self::Document { .. } => true,
@@ -3581,12 +3586,15 @@ pub enum MediaTab {
     Links,
 }
 
-/// What the info panel shows: the chat's overview, or its media view on one
-/// of the tabs.
+/// What the info panel shows: the chat's overview, or one of the lists it
+/// leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfoView {
     Overview,
+    /// The chat's media, documents and links, on one of the tabs.
     Media(MediaTab),
+    /// The messages starred in this chat.
+    Starred,
     /// A group's permissions, for its admins.
     Permissions,
     /// Every member of a group, with a search over them.
@@ -4307,6 +4315,9 @@ pub enum Action {
     CancelSelection,
     /// Loads an outgoing message into the composer for editing.
     Edit(String),
+    /// Goes to a starred row's message and edits it. The row's copy comes
+    /// along, as its chat may not have loaded the message yet.
+    EditListed(Box<Message>),
     CancelEdit,
     /// Revokes an outgoing message for everyone. The chat travels with the
     /// message because the reader may switch chats before confirming.

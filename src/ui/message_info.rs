@@ -35,12 +35,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
             }
         });
     });
-    let Some(message) = app
-        .conversations
-        .get(chat)
-        .and_then(|c| c.message(id))
-        .cloned()
-    else {
+    let Some(message) = app.shown_message(chat, id).cloned() else {
         widgets::rich_text(
             ui,
             &gettext(locale, "This message is no longer available."),
