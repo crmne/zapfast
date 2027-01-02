@@ -12783,6 +12783,9 @@ impl App {
                     self.backend.send(Command::PairWithPhone(digits));
                 }
             }
+            Action::SetLinkHistory(history) => {
+                self.backend.send(Command::SetLinkHistory(history));
+            }
             Action::Unlink => {
                 self.dialog = None;
                 self.backend.send(Command::Unlink);
@@ -19906,6 +19909,7 @@ mod tests {
             qr: None,
             pair_code: None,
             pairing_phone: None,
+            history: Default::default(),
         };
         app.apply(Action::CancelAddAccount, &ctx);
         assert_eq!(app.account().id, AccountId::first());
@@ -36948,6 +36952,7 @@ mod app_lock_tests {
                     qr: None,
                     pair_code: None,
                     pairing_phone: None,
+                    history: Default::default(),
                 },
                 false,
             );
@@ -36962,6 +36967,7 @@ mod app_lock_tests {
             qr: None,
             pair_code: None,
             pairing_phone: None,
+            history: Default::default(),
         };
         for (status, locked) in [(LinkStatus::Connected, true), (unlinked(), false)] {
             let mut app = app_with(settings(Some(PASSWORD)));
