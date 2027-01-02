@@ -530,16 +530,12 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
     } else {
         place_picker(screen, menu, outer_width, outer_height)
     };
-    let preview = app
-        .conversations
-        .get(&chat)
-        .and_then(|conversation| conversation.message(&message))
-        .map(|message| {
-            (
-                app.display_name(&message.sender),
-                message.content.summary_in(app.locale),
-            )
-        });
+    let preview = app.shown_message(&chat, &message).map(|message| {
+        (
+            app.display_name(&message.sender),
+            message.content.summary_in(app.locale),
+        )
+    });
     let area = egui::Area::new(reaction_area_id())
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
@@ -610,14 +606,13 @@ fn reaction_picker(app: &mut App, ctx: &egui::Context) {
                                         "Frequently Used",
                                     ) {
                                         let current = app
-                                            .conversations
-                                            .get(&chat)
-                                            .and_then(|conversation| conversation.message(&message))
+                                            .shown_message(&chat, &message)
                                             .and_then(conversation::own_reaction);
+                                        let emoji = conversation::reaction_choice(current, &emoji);
                                         app.actions.push(Action::React {
                                             chat: chat.clone(),
                                             message: message.clone(),
-                                            emoji: conversation::reaction_choice(current, &emoji),
+                                            emoji,
                                         });
                                     }
                                 },

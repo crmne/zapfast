@@ -3716,8 +3716,9 @@ impl App {
 
     /// Takes everything on screen away from a chat the user can no longer
     /// reach, whether it was locked or deleted: its notifications, search
-    /// hits and dialogs, and, when it is open, the conversation with its
-    /// composer, recording and playback. Keeping a draft is up to the caller.
+    /// hits, dialogs and emoji picker, and, when it is open, the conversation
+    /// with its composer, recording and playback. Keeping a draft is up to
+    /// the caller.
     fn leave_chat(&mut self, id: &str) {
         if !self.events_hidden && self.open_chat.as_deref() == Some(id) {
             self.invalidate_composer_undo();
@@ -3738,6 +3739,11 @@ impl App {
         }
         if self.image_preview.as_ref().map(PreviewState::chat) == Some(id) {
             self.image_preview = None;
+        }
+        // A starred row reacts in a chat other than the open one too.
+        if matches!(&self.reaction_target, Some((chat, _)) if chat == id) {
+            self.reaction_target = None;
+            self.reaction_anchor = None;
         }
         if matches!(
             &self.dialog,
@@ -7140,10 +7146,17 @@ impl App {
         self.chat_lock_session = None;
         self.clear_chat_lock_entry();
         self.chat_lock_check.borrow_mut().take();
-        if let Some(id) = self.open_chat.clone()
-            && self.chat(&id).is_some_and(|chat| chat.locked)
-        {
-            self.hide_locked_chat(&id);
+        // Every locked chat, not only the open one: the dialog or the emoji
+        // picker a starred row opened is about the row's own chat, and can
+        // still be there once the panel that listed it is gone.
+        let locked: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|chat| chat.locked)
+            .map(|chat| chat.id.clone())
+            .collect();
+        for id in &locked {
+            self.hide_locked_chat(id);
         }
         // A live call in a locked chat goes back behind the bar.
         self.hide_private_call();
@@ -31321,13 +31334,31 @@ mod tests {
         assert_eq!(app.shown_message(ada, "mine"), Some(&loaded));
     }
 
-    /// A member's panel opens Message info over the group. It shows nothing
-    /// of a chat locked since, nor once the locked folder closes again.
+    /// A row of a member's starred messages opens Message info, Forward, a
+    /// deletion's confirmation and the emoji picker over the group. None stays
+    /// once that chat is locked, or the locked folder closes again, and nothing
+    /// shows its message, even when the search pane had taken the panel's place
+    /// before. Another chat that goes takes none of them along.
     #[test]
-    fn message_info_hides_a_chat_locked_under_it() {
+    fn what_a_members_starred_row_opened_leaves_with_a_locked_chat() {
+        use crate::ui::conversation::{
+            delete_for_me_action, forward_action, open_reaction_picker_action,
+        };
         let ctx = egui::Context::default();
         let (group, mira) = ("1-2@g.us", "2@s.whatsapp.net");
-        for in_folder in [false, true] {
+        let opens = [
+            Action::ShowDialog(Dialog::MessageInfo {
+                chat: mira.into(),
+                message: "mine".into(),
+            }),
+            forward_action(mira, "mine"),
+            delete_for_me_action(mira, "mine"),
+            open_reaction_picker_action(mira, "mine", false),
+        ];
+        let ways = [(false, false), (false, true), (true, false), (true, true)];
+        for (open, (in_folder, searched)) in
+            opens.iter().flat_map(|open| ways.map(|way| (open, way)))
+        {
             let mut app = app();
             app.settings.set_chat_lock_code(Some("fixture-code"));
             app.chats.push(Chat::new(group.into(), "Rust".into()));
@@ -31343,20 +31374,27 @@ mod tests {
                 app.enter_locked_folder();
             }
             app.apply(Action::OpenInfo(mira.into()), &ctx);
-            app.dialog = Some(Dialog::MessageInfo {
-                chat: mira.into(),
-                message: "mine".into(),
-            });
+            app.apply(open.clone(), &ctx);
+            if searched {
+                app.apply(Action::OpenChatSearch, &ctx);
+            }
+            assert_eq!(app.info.is_none(), searched);
+            app.leave_chat("3@s.whatsapp.net");
+            let opened = |app: &App| app.dialog.is_some() || app.reaction_target.is_some();
+            assert!(opened(&app), "{open:?} opens, and stays");
             assert!(app.shown_message(mira, "mine").is_some());
             if in_folder {
                 app.close_locked_folder();
             } else {
                 private.locked = true;
                 app.handle_chat_updated(private, true);
-                assert!(app.dialog.is_none(), "it closes with the chat");
             }
             assert_eq!(app.open_chat.as_deref(), Some(group));
             assert!(app.info.is_none());
+            assert!(
+                !opened(&app),
+                "{open:?}, in the folder: {in_folder}, searched: {searched}"
+            );
             assert!(app.shown_message(mira, "mine").is_none());
         }
     }

@@ -7297,6 +7297,54 @@ mod tests {
         );
     }
 
+    /// A starred row opens the emoji picker on a message that can be older
+    /// than the loaded transcript. The picker shows the copy the list holds,
+    /// and choosing the reaction it already has from us takes it back.
+    #[test]
+    fn the_emoji_picker_knows_a_listed_message_the_transcript_lacks() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("stars,info-starred"));
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        app.settings.reaction_emoji = vec![("👍".into(), 1)];
+        let listing = app.info_media.as_mut().expect("listed");
+        let older = Message {
+            id: "before-the-transcript".into(),
+            content: Content::text("Sent long ago"),
+            reactions: vec![Reaction {
+                sender: ME.into(),
+                from_me: true,
+                emoji: "👍".into(),
+            }],
+            ..listing.starred[0].clone()
+        };
+        let line = format!("{}: Sent long ago", app.display_name(&older.sender));
+        let (chat, id) = (older.chat.clone(), older.id.clone());
+        app.info_media.as_mut().unwrap().starred.push(older);
+        app.actions
+            .push(crate::ui::conversation::open_reaction_picker_action(
+                &chat, &id, false,
+            ));
+        let size = (1180.0, 780.0);
+        for _ in 0..3 {
+            info_frame(&mut app, &ctx, size, Vec::new());
+        }
+        let drawn = drawn_text(&info_frame(&mut app, &ctx, size, Vec::new()));
+        assert!(drawn.contains(&line), "{line:?} in {drawn:?}");
+        press_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        let sent = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|sent| match sent {
+            crate::backend::Command::React {
+                chat,
+                message,
+                emoji,
+            } => Some((chat, message, emoji)),
+            _ => None,
+        });
+        assert_eq!(sent, Some((chat, id, String::new())));
+    }
+
     /// Message info names the people a message mentions, as the chat does,
     /// privacy ids included, instead of showing their number.
     #[test]
