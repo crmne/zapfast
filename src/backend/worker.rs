@@ -3190,18 +3190,22 @@ impl Worker {
                 error: Some(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                 ),
+                pending: false,
             });
             return;
         };
         let commands = self.commands.clone();
         let session = self.account_session;
         tokio::spawn(async move {
-            let result = client
+            let result = match client
                 .community()
                 .join_subgroup(&community_jid, &subgroup_jid)
                 .await
-                .map(|_| ())
-                .map_err(|error| error.to_string());
+            {
+                Ok(_) => Ok(false),
+                Err(whatsapp_rust::CommunityError::MembershipApprovalRequired(_)) => Ok(true),
+                Err(error) => Err(error.to_string()),
+            };
             let _ = commands.send(Command::JoinSubgroupResult {
                 session,
                 community,
@@ -11148,7 +11152,13 @@ impl Worker {
                     return;
                 }
                 match result {
-                    Ok(()) => {
+                    Ok(true) => self.emit(Event::SubgroupJoined {
+                        community,
+                        subgroup,
+                        error: None,
+                        pending: true,
+                    }),
+                    Ok(false) => {
                         let name = self.archive.communities().ok().and_then(|list| {
                             list.into_iter().find(|c| c.id == community).and_then(|c| {
                                 c.subgroups
@@ -11173,6 +11183,7 @@ impl Worker {
                             community,
                             subgroup,
                             error: None,
+                            pending: false,
                         });
                     }
                     Err(error) => {
@@ -11180,6 +11191,7 @@ impl Worker {
                             community,
                             subgroup,
                             error: Some(error),
+                            pending: false,
                         });
                     }
                 }

@@ -5202,11 +5202,17 @@ impl App {
                 community: _,
                 subgroup,
                 error,
+                pending,
             } => {
                 self.joining_subgroups.remove(&subgroup);
                 if live {
                     if let Some(error) = error {
                         self.toast_error(error);
+                    } else if pending {
+                        self.toast(crate::i18n::gettext(
+                            self.locale,
+                            "Request sent. An admin must approve it before you join.",
+                        ));
                     } else {
                         self.toast(
                             crate::i18n::gettext(self.locale, "Joined community group.").as_ref(),
@@ -33700,6 +33706,27 @@ mod tests {
         }
     }
 
+    /// A group that admits people through an admin is asked, not joined: no
+    /// chat opens, and nothing reads as a failure.
+    #[test]
+    fn a_community_group_awaiting_approval_reads_as_a_request() {
+        let mut app = app();
+        app.joining_subgroups.insert("sub@g.us".into());
+        app.apply_backend_event(
+            Event::SubgroupJoined {
+                community: "parent@g.us".into(),
+                subgroup: "sub@g.us".into(),
+                error: None,
+                pending: true,
+            },
+            true,
+        );
+        assert!(app.joining_subgroups.is_empty());
+        assert!(app.actions.is_empty());
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].kind, ToastKind::Info);
+    }
+
     #[test]
     fn our_own_chat_is_titled_and_found_by_our_name() {
         let mut app = app();
@@ -35157,6 +35184,7 @@ mod tests {
                 community: parent_id.into(),
                 subgroup: subgroup_id.into(),
                 error: None,
+                pending: false,
             },
             true,
         );

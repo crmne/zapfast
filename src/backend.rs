@@ -1439,7 +1439,8 @@ pub enum Command {
         session: u64,
         community: ChatId,
         subgroup: ChatId,
-        result: Result<(), String>,
+        /// Whether an admin still has to let us in.
+        result: Result<bool, String>,
     },
     /// Internal pairing-code result.
     PairCode {
@@ -1568,6 +1569,8 @@ pub enum Event {
         community: ChatId,
         subgroup: ChatId,
         error: Option<String>,
+        /// The group lets people in by an admin's approval, now asked for.
+        pending: bool,
     },
     /// Unsent text stored for each chat, sent once at startup.
     Drafts(Vec<(ChatId, String)>),
