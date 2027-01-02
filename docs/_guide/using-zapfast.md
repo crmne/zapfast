@@ -30,7 +30,8 @@ turned blinking off there. After five seconds without input, it stays visible
 without blinking; it starts blinking again when you use the window.
 The emoji picker stays open while you choose emoji and closes when you send
 the text. Its search field finds emoji by name, by shortcode, and by
-English keyword. Press `Ctrl+.` or `Ctrl+;` in the message field (Control on
+English or Arabic keyword. Arabic search ignores vowel marks and tatweel,
+and treats أ, إ and آ as ا, ى as ي and ة as ه, so اكل finds what أكل would. Press `Ctrl+.` or `Ctrl+;` in the message field (Control on
 macOS too) to open it with its search focused, as in GTK apps; Escape returns to
 the message. Typing `:` and at least two letters of a name (`:smi`) suggests
 emoji: arrow keys choose, Enter or Tab inserts, and Escape or a space leaves
