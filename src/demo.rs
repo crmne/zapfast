@@ -631,6 +631,7 @@ pub fn populate(app: &mut App) {
             .map(|last| crate::model::LastMessage {
                 labelled: last.content.labelled(),
                 missed_call: last.content.is_missed_call(),
+                mentions: Vec::new(),
                 from_me: last.from_me,
                 sender: last.sender.clone(),
                 sender_name: last.sender_name.clone(),
@@ -1037,6 +1038,7 @@ pub fn populate(app: &mut App) {
                         crate::model::LastMessage {
                             labelled: last.content.labelled(),
                             missed_call: last.content.is_missed_call(),
+                            mentions: Vec::new(),
                             from_me: last.from_me,
                             sender: last.sender.clone(),
                             sender_name: last.sender_name.clone(),
@@ -1137,6 +1139,7 @@ fn long_document_names_sample(app: &mut App) {
         chat.last = Some(crate::model::LastMessage {
             labelled: last.content.labelled(),
             missed_call: last.content.is_missed_call(),
+            mentions: Vec::new(),
             from_me: last.from_me,
             sender: last.sender.clone(),
             sender_name: last.sender_name.clone(),
@@ -1371,6 +1374,7 @@ fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
         chat.last = Some(crate::model::LastMessage {
             labelled: last.content.labelled(),
             missed_call: last.content.is_missed_call(),
+            mentions: Vec::new(),
             from_me: last.from_me,
             sender: last.sender.clone(),
             sender_name: last.sender_name.clone(),
@@ -1616,6 +1620,7 @@ fn meta_ai_sample(app: &mut App) {
     chat.last = Some(crate::model::LastMessage {
         labelled: reply.content.labelled(),
         missed_call: false,
+        mentions: Vec::new(),
         from_me: false,
         sender: reply.sender.clone(),
         sender_name: None,
@@ -1749,6 +1754,7 @@ fn interactive_sample(app: &mut App, with_image: bool) {
         chat.last = Some(crate::model::LastMessage {
             labelled: last.content.labelled(),
             missed_call: last.content.is_missed_call(),
+            mentions: Vec::new(),
             from_me: last.from_me,
             sender: last.sender.clone(),
             sender_name: None,
@@ -3534,6 +3540,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 chat.last = messages.last().map(|last| crate::model::LastMessage {
                     labelled: last.content.labelled(),
                     missed_call: last.content.is_missed_call(),
+                    mentions: Vec::new(),
                     from_me: true,
                     sender: last.sender.clone(),
                     sender_name: None,
@@ -4458,6 +4465,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                             chat.last = Some(crate::model::LastMessage {
                                 labelled: false,
                                 missed_call: false,
+                                mentions: Vec::new(),
                                 from_me: false,
                                 sender,
                                 sender_name,
@@ -4591,6 +4599,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 chat.last = messages.last().map(|last| crate::model::LastMessage {
                     labelled: last.content.labelled(),
                     missed_call: last.content.is_missed_call(),
+                    mentions: Vec::new(),
                     from_me: true,
                     sender: last.sender.clone(),
                     sender_name: None,
@@ -14388,6 +14397,7 @@ mod tests {
                 chat.last = Some(crate::model::LastMessage {
                     labelled: false,
                     missed_call: false,
+                    mentions: Vec::new(),
                     from_me: false,
                     sender: sender.into(),
                     sender_name: Some("Linus Example".into()),
@@ -14399,6 +14409,7 @@ mod tests {
                 chat.last = Some(crate::model::LastMessage {
                     labelled: false,
                     missed_call: false,
+                    mentions: Vec::new(),
                     from_me: false,
                     sender: direct.into(),
                     sender_name: None,
@@ -14534,6 +14545,7 @@ mod tests {
             chat.last = Some(crate::model::LastMessage {
                 labelled: false,
                 missed_call: false,
+                mentions: Vec::new(),
                 from_me: false,
                 sender: chat.id.clone(),
                 sender_name: None,

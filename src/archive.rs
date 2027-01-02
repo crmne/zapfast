@@ -288,7 +288,7 @@ const CHAT_COLUMNS: &str =
                     c.info_locked, c.group_admin, c.group_description, c.voice_speed,
                     c.group_settings, c.parent_group_jid,
                     (c.is_parent_group != 0 OR EXISTS(SELECT 1 FROM communities cm WHERE cm.id = c.id)),
-                    c.is_default_sub_group";
+                    c.is_default_sub_group, m.mentions";
 
 /// The indexes `Archive::unread_mention` reads. They name columns that
 /// `MIGRATIONS` adds, so they are created after it.
@@ -490,6 +490,10 @@ fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
                 summary: content.summary(),
                 full: content.full_summary(),
                 status: status_from_rank(row.get(11)?),
+                mentions: row
+                    .get::<_, Option<String>>(31)?
+                    .and_then(|mentions| serde_json::from_str(&mentions).ok())
+                    .unwrap_or_default(),
             })
         }
         None => None,
@@ -2346,7 +2350,31 @@ impl Archive {
             })?;
         let mut messages: Vec<Message> = rows.collect::<Result<_>>()?;
         messages.reverse();
+        self.name_quoted_mentions(&mut messages)?;
         Ok(messages)
+    }
+
+    /// Gives a quote kept without its mentions those of the message it
+    /// quotes, so it names people instead of showing their privacy ids.
+    fn name_quoted_mentions(&self, messages: &mut [Message]) -> Result<()> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT mentions FROM messages WHERE chat = ?1 AND id = ?2")?;
+        for message in messages {
+            let Some(quoted) = &mut message.quoted else {
+                continue;
+            };
+            if !quoted.mentions.is_empty() || !quoted.summary.contains('@') {
+                continue;
+            }
+            let chat = quoted.chat.as_deref().unwrap_or(&message.chat);
+            quoted.mentions = statement
+                .query_row(params![chat, quoted.id], |row| row.get::<_, String>(0))
+                .optional()?
+                .and_then(|mentions| serde_json::from_str(&mentions).ok())
+                .unwrap_or_default();
+        }
+        Ok(())
     }
 
     /// Searches one chat, optionally inside a Unix-second range (`from`
@@ -2508,7 +2536,9 @@ impl Archive {
                 })
             },
         )?;
-        rows.collect()
+        let mut messages: Vec<Message> = rows.collect::<Result<_>>()?;
+        self.name_quoted_mentions(&mut messages)?;
+        Ok(messages)
     }
 
     /// Returns downloaded stickers we sent (`from_me`) or received, newest
@@ -6766,6 +6796,44 @@ pub(crate) mod tests {
             archive.upsert_chat(&history).unwrap();
             assert!(!archive.chat(phone).unwrap().unwrap().archived);
         }
+    }
+
+    #[test]
+    fn previews_and_quotes_carry_who_the_message_mentions() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@g.us";
+        archive.ensure_chat(chat, "Group").expect("chat");
+        let named = vec![crate::model::MentionRef {
+            user: "271790000000001".into(),
+            id: "2@s.whatsapp.net".into(),
+        }];
+        let mut original = message(chat, "m1", 100, false);
+        original.mentions = named.clone();
+        archive.insert_message(&original, None).expect("insert");
+        assert_eq!(
+            archive.chat(chat).unwrap().unwrap().last.unwrap().mentions,
+            named
+        );
+        let mut reply = message(chat, "m2", 200, true);
+        reply.quoted = Some(crate::model::Quoted {
+            chat: None,
+            id: "m1".into(),
+            sender: "3@s.whatsapp.net".into(),
+            sender_name: None,
+            summary: "@271790000000001 can you share it?".into(),
+            labelled: Some(false),
+            mentions: Vec::new(),
+        });
+        archive.insert_message(&reply, None).expect("insert");
+        let quoted = |messages: Vec<Message>| messages.last().unwrap().quoted.clone().unwrap();
+        assert_eq!(
+            quoted(archive.messages(chat, None, 9).unwrap()).mentions,
+            named
+        );
+        assert_eq!(
+            quoted(archive.messages_range(chat, 0, (i64::MAX, ""), 9).unwrap()).mentions,
+            named
+        );
     }
 
     #[test]

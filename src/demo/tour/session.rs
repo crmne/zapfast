@@ -389,6 +389,7 @@ pub(super) fn append(app: &mut App, row: Message) {
         chat.last = Some(LastMessage {
             labelled: row.content.labelled(),
             missed_call: false,
+            mentions: Vec::new(),
             from_me: row.from_me,
             sender: row.sender.clone(),
             sender_name: row.sender_name.clone(),

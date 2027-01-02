@@ -395,6 +395,8 @@ pub struct LastMessage {
     /// Whether this preview stands in for a missed or unanswered call.
     pub missed_call: bool,
     pub status: Delivery,
+    /// The people the message mentions, to name them in the preview.
+    pub mentions: Vec<MentionRef>,
 }
 
 /// Kind of labelled content shown in a chat-list preview row.
@@ -5994,6 +5996,7 @@ mod tests {
         let words = LastMessage {
             from_me: false,
             missed_call: false,
+            mentions: Vec::new(),
             sender: "1@s.whatsapp.net".into(),
             sender_name: None,
             summary: "Unsupported message: please call".into(),
@@ -6034,6 +6037,7 @@ mod tests {
             full: "Photo: look\nagain".into(),
             labelled,
             missed_call: false,
+            mentions: Vec::new(),
             status: Delivery::Read,
         };
         assert_eq!(last(true).full_in(Locale::Spanish), "Foto: look\nagain");

@@ -727,7 +727,7 @@ fn community_rows_ltr(
 }
 
 fn last_message_preview(app: &App, last: &crate::model::LastMessage) -> String {
-    let text = crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
+    let text = app.last_message_text(&last.full_in(app.locale), last);
     super::chats::preview_words(app.locale, &text)
 }
 
