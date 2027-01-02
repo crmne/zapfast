@@ -4497,6 +4497,8 @@ pub enum Action {
         start: usize,
         end: usize,
     },
+    /// Puts the formatting bar away until the selection changes.
+    CloseFormatBar,
     /// Copies the composer's selected character range.
     CopyComposer {
         start: usize,

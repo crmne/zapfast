@@ -11,6 +11,7 @@ pub mod communities;
 pub mod conversation;
 pub mod dialogs;
 pub(crate) mod focus;
+pub(crate) mod format_bar;
 mod glass;
 pub mod image_editor;
 pub mod image_preview;
