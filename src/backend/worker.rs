@@ -17433,6 +17433,23 @@ fn percent_encode(text: &str) -> String {
 /// A search result with its still and animated renditions.
 type GifResult = (Gif, Option<String>, Option<(String, &'static str)>);
 
+/// The GIPHY address for a query, or for trending GIFs when it is empty. The
+/// key is escaped too: pasted with a stray character it made an address the
+/// HTTP client refuses, and its error repeats the address, key included.
+fn gif_search_url(key: &str, query: &str, offset: usize) -> String {
+    let key = percent_encode(key);
+    let query = query.trim();
+    if query.is_empty() {
+        return format!(
+            "https://api.giphy.com/v1/gifs/trending?api_key={key}&limit=24&offset={offset}&rating=pg-13"
+        );
+    }
+    format!(
+        "https://api.giphy.com/v1/gifs/search?api_key={key}&q={}&limit=24&offset={offset}&rating=pg-13",
+        percent_encode(query)
+    )
+}
+
 /// Searches GIPHY and downloads result stills. Animated previews are fetched
 /// when their tiles first show. Empty queries list trending GIFs.
 fn search_gifs(
@@ -17452,16 +17469,7 @@ fn search_gifs(
             bad_key: true,
         });
     }
-    let url = if query.trim().is_empty() {
-        format!(
-            "https://api.giphy.com/v1/gifs/trending?api_key={key}&limit=24&offset={offset}&rating=pg-13"
-        )
-    } else {
-        format!(
-            "https://api.giphy.com/v1/gifs/search?api_key={key}&q={}&limit=24&offset={offset}&rating=pg-13",
-            percent_encode(query.trim())
-        )
-    };
+    let url = gif_search_url(key, query, offset);
     let body = match crate::proxy::agent()
         .get(&url)
         .config()
@@ -19218,6 +19226,18 @@ mod tests {
         let other = root.path().join("other.pdf");
         copy_unless_same_file(&source, &other).unwrap();
         assert_eq!(std::fs::read(&other).unwrap(), b"synthetic");
+    }
+
+    #[test]
+    fn a_gif_search_address_carries_any_key_and_query_escaped() {
+        assert_eq!(
+            gif_search_url("a b&c", " ", 24),
+            "https://api.giphy.com/v1/gifs/trending?api_key=a%20b%26c&limit=24&offset=24&rating=pg-13"
+        );
+        assert_eq!(
+            gif_search_url("key", "cats & dogs", 0),
+            "https://api.giphy.com/v1/gifs/search?api_key=key&q=cats%20%26%20dogs&limit=24&offset=0&rating=pg-13"
+        );
     }
 
     #[test]
