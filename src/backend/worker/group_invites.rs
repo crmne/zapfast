@@ -105,30 +105,37 @@ impl Worker {
 
     pub(super) fn backfill_group_invites(&mut self) {
         const KEY: &str = "group_invitation_cards";
-        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+        const VERSION: &str = "2";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some(VERSION) {
             return;
         }
         let upgrade = || -> rusqlite::Result<bool> {
             let mut changed = false;
-            for (chat, id, raw) in self.archive.unsupported_kind_with_raw("group invite")? {
+            for (chat, id, raw) in self.archive.group_invites_with_raw()? {
                 let Ok(message) = wa::Message::decode_from_slice(&raw) else {
                     continue;
                 };
                 let Some(card @ Content::GroupInvitation { .. }) = classify(&message) else {
                     continue;
                 };
-                if let Some(mut row) = self.archive.message(&chat, &id)?
-                    && !row.edited
-                {
+                let Some(mut row) = self.archive.message(&chat, &id)? else {
+                    continue;
+                };
+                let base = message.base_message();
+                if row.mentions.is_empty() {
+                    row.mentions = self.mentions_of(&recorded_mention_ids(base));
+                }
+                if matches!(row.content, Content::Unsupported { .. }) {
                     row.content = card;
-                    let base = message.base_message();
                     row.thumbnail = row.thumbnail.or_else(|| thumbnail_of(base));
                     row.forwarded |= forwarded_of(base);
-                    self.archive.insert_message(&row, None)?;
-                    changed = true;
+                } else if row.mentions.is_empty() {
+                    continue;
                 }
+                self.archive.insert_message(&row, None)?;
+                changed = true;
             }
-            self.archive.set_meta(KEY, "1")?;
+            self.archive.set_meta(KEY, VERSION)?;
             Ok(changed)
         };
         match upgrade() {
@@ -207,6 +214,47 @@ mod tests {
         );
         assert!(events.try_iter().any(|event| matches!(event, Event::Error(text) if text == "This message cannot be forwarded")));
         assert!(!crate::app::can_select(&row.content));
+    }
+
+    #[test]
+    fn group_invite_backfill_restores_mentions_in_old_notes() {
+        let mut raw = fixture(42);
+        let invite = raw.group_invite_message.as_option_mut().unwrap();
+        invite.caption = Some("Bring @987654321012345".into());
+        invite.context_info.get_or_insert_default().mentioned_jid =
+            vec!["987654321012345@lid".into()];
+
+        for already_upgraded in [false, true] {
+            let (mut worker, ..) = worker();
+            worker.learn_lid("987654321012345", "15550003333");
+            let mut row = own_message("invite", 1);
+            row.content = if already_upgraded {
+                worker
+                    .archive
+                    .set_meta("group_invitation_cards", "1")
+                    .unwrap();
+                classify(&raw).unwrap()
+            } else {
+                Content::Unsupported {
+                    what: "group invite".into(),
+                }
+            };
+            worker
+                .archive
+                .insert_message(&row, Some(&raw.encode_to_vec()))
+                .unwrap();
+
+            worker.backfill_group_invites();
+            let restored = worker.archive.message(PEER, "invite").unwrap().unwrap();
+            let copied = crate::ui::conversation::copy_key_action(&restored, &|id| {
+                assert_eq!(id, "15550003333@s.whatsapp.net");
+                "Mira".into()
+            });
+            let Some(crate::model::Action::CopyText(text)) = copied else {
+                panic!("the restored invitation should have a copyable note");
+            };
+            assert_eq!(text, "Bring @Mira", "already upgraded: {already_upgraded}");
+        }
     }
 
     #[test]
