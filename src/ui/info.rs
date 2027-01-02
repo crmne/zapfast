@@ -830,6 +830,13 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
             common_groups(app, ui, &groups);
         }
     }
+    if shown.has_chat && !shown.channel {
+        ui.add_space(4.0);
+        let label = crate::i18n::gettext(app.locale, "Wallpaper");
+        if nav_row(app, ui, Icon::Image, &label, 33).clicked() {
+            app.actions.push(Action::OpenChatWallpaper(id.to_owned()));
+        }
+    }
     if shown.can_manage {
         ui.add_space(4.0);
         let label = crate::i18n::gettext(app.locale, "Group permissions");

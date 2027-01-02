@@ -9536,6 +9536,32 @@ impl Worker {
                 });
             }
             Command::RemoveWallpaperImage => crate::wallpaper::remove(&self.dirs.state),
+            Command::PickChatWallpaperImage { chat, token } => {
+                let dirs = self.dirs.clone();
+                let events = self.events.clone();
+                let waker = self.waker.clone();
+                let locale = self.locale;
+                tokio::task::spawn_blocking(move || {
+                    let result = rfd::FileDialog::new()
+                        .set_title(crate::i18n::gettext(locale, "Choose a wallpaper image"))
+                        .add_filter(
+                            crate::i18n::gettext(locale, "Images"),
+                            &["jpg", "jpeg", "png", "webp", "gif"],
+                        )
+                        .pick_file()
+                        .map(|path| crate::wallpaper::import_chat(&path, &dirs.state))
+                        .transpose();
+                    let _ = events.send(Event::ChatWallpaperImagePicked {
+                        chat,
+                        token,
+                        result,
+                    });
+                    waker.wake();
+                });
+            }
+            Command::RemoveChatWallpaperImage(path) => {
+                crate::wallpaper::remove_chat(&path, &self.dirs.state);
+            }
             Command::SetProfile { name, about } => self.set_profile(name, about),
             Command::PickProfilePicture => {
                 let commands = self.commands.clone();

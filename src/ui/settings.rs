@@ -1481,21 +1481,30 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                             ),
                         |ui| {
                             ui.add_space(24.0);
+                            let back = if app.chat_wallpaper_editor.is_some() {
+                                crate::i18n::gettext(app.locale, "Back")
+                            } else {
+                                crate::i18n::gettext(app.locale, "Back to settings")
+                            };
                             if theme::icon_button(
                                 ui,
                                 super::mirror::icon(Icon::ArrowLeft, super::mirror::rtl(ui.ctx())),
                                 20.0,
                                 palette.secondary,
                                 palette.text,
-                                crate::i18n::gettext(app.locale, "Back to settings").as_ref(),
+                                &back,
                             )
                             .clicked()
                             {
-                                app.actions.push(Action::Open(Page::Settings));
+                                app.actions.push(Action::CloseWallpaper);
                             }
                             theme::text(
                                 ui,
-                                crate::i18n::gettext(app.locale, "Set chat wallpaper"),
+                                if app.chat_wallpaper_editor.is_some() {
+                                    crate::i18n::gettext(app.locale, "Chat wallpaper")
+                                } else {
+                                    crate::i18n::gettext(app.locale, "Set chat wallpaper")
+                                },
                                 theme::bold(18.0),
                                 palette.text,
                             );
@@ -1519,7 +1528,7 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                         vec2(palette_width, 28.0),
                                         Layout::top_down(Align::Center),
                                         |ui| {
-                                            let mut doodles = app.settings.show_wallpaper;
+                                            let mut doodles = app.wallpaper_doodles();
                                             let add_doodles = crate::i18n::gettext(app.locale, "Add doodles");
                                             let checkbox = super::mirror::in_place(ui, |ui| ui.checkbox(&mut doodles, crate::bidi::atom(&*add_doodles)))
                                                 .bidi_name(&add_doodles);
@@ -1527,13 +1536,26 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                                 app.locale,
                                                 "Show the default doodles over the selected colour.",
                                             ));
-                                            if doodles != app.settings.show_wallpaper {
+                                            if doodles != app.wallpaper_doodles() {
                                                 app.actions.push(Action::SetWallpaperDoodles(doodles));
                                             }
                                         },
                                     );
                                     ui.add_space(12.0);
                                     image_buttons(app, ui, palette_width);
+                                    if let Some((chat, _)) = &app.chat_wallpaper_editor
+                                        && app.account().settings.chat_wallpapers.contains_key(chat)
+                                        && !app.account().chat_wallpaper_picking.contains_key(chat)
+                                        && theme::soft_button(
+                                            ui,
+                                            &palette,
+                                            None,
+                                            &crate::i18n::gettext(app.locale, "Use default wallpaper"),
+                                            false,
+                                        ).clicked()
+                                    {
+                                        app.actions.push(Action::ResetChatWallpaper);
+                                    }
                                     ui.add_space(18.0);
                                     let button_width = 80.0;
                                     let item_spacing = ui.spacing().item_spacing.x;
@@ -1548,7 +1570,7 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                         ui.add_space((palette_width - grid_width).max(0.0) / 2.0);
                                         ui.horizontal_wrapped(|ui| {
                                             let selected =
-                                                app.settings.wallpaper_color_for(palette.dark);
+                                                app.wallpaper_color();
                                             for color in WallpaperColor::choices(palette.dark) {
                                                 if wallpaper_color_button(
                                                     ui,
@@ -1616,7 +1638,20 @@ fn image_buttons(app: &mut App, ui: &mut egui::Ui, width: f32) {
     let palette = app.palette;
     let choose = crate::i18n::gettext(app.locale, "Choose image…");
     let remove = crate::i18n::gettext(app.locale, "Remove image");
-    let has_image = app.account().settings.wallpaper_image.is_some();
+    let has_image = app.wallpaper_path().is_some();
+    let pending = app
+        .chat_wallpaper_editor
+        .as_ref()
+        .is_some_and(|(chat, _)| app.account().chat_wallpaper_picking.contains_key(chat));
+    if pending {
+        theme::text(
+            ui,
+            crate::i18n::gettext(app.locale, "Choosing image…"),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+        return;
+    }
     let spacing = ui.spacing().item_spacing.x;
     let mut row_width = theme::soft_button_width(ui, &choose, true);
     if has_image {

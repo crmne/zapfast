@@ -376,6 +376,14 @@ impl CustomImage {
         self.shared.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Only hand a view the image belonging to its current settings. In-flight
+    /// decodes and a just-replaced account must not flash an earlier image.
+    pub fn ready_for(&self, path: &Path) -> Option<Ready> {
+        (self.path.as_deref() == Some(path))
+            .then(|| self.ready())
+            .flatten()
+    }
+
     /// The decoded image, once the file has decoded.
     pub fn ready(&self) -> Option<Ready> {
         self.decoded.then(|| Ready {
@@ -448,6 +456,37 @@ pub fn import(source: &Path, state: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// Store one chat's chosen image separately from all other chat and account
+/// wallpapers. Unique directories also keep an in-flight replacement from
+/// overwriting the previous choice before the interface accepts it.
+pub fn import_chat(source: &Path, state: &Path) -> Result<PathBuf, String> {
+    let directory = tempfile::Builder::new()
+        .prefix("chat-wallpaper-")
+        .tempdir_in(state)
+        .map_err(|error| error.to_string())?;
+    let path = import(source, directory.path())?;
+    drop(directory.keep());
+    Ok(path)
+}
+
+/// Remove only a wallpaper copied into this account's own generated folder.
+pub fn remove_chat(path: &Path, state: &Path) {
+    let Some(parent) = path.parent() else { return };
+    if parent.parent() == Some(state)
+        && parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("chat-wallpaper-"))
+        && EXTENSIONS.iter().any(|extension| {
+            path.file_name()
+                .is_some_and(|name| name == std::ffi::OsStr::new(&format!("wallpaper.{extension}")))
+        })
+    {
+        remove(parent);
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
 fn encode(image: &image::DynamicImage) -> Result<(Vec<u8>, &'static str), String> {
     let mut contents = Vec::new();
     let extension = if image.color().has_alpha() {
@@ -483,6 +522,22 @@ mod tests {
     use super::*;
     use crate::paths::AppDirs;
     use egui::vec2;
+
+    #[test]
+    fn chat_imports_have_independent_copies_and_do_not_remove_account_image() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.png");
+        image::RgbaImage::new(2, 2).save(&source).unwrap();
+        let account = import(&source, root.path()).unwrap();
+        let first = import_chat(&source, root.path()).unwrap();
+        let second = import_chat(&source, root.path()).unwrap();
+        assert_ne!(first, second);
+        remove_chat(&account, root.path());
+        remove_chat(&first, root.path());
+        assert!(!first.exists());
+        assert!(second.exists());
+        assert!(account.exists());
+    }
 
     #[test]
     fn default_tile_keeps_its_intrinsic_dimensions() {

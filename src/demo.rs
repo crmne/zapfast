@@ -3601,6 +3601,21 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.settings_search = choice["settings-search=".len()..].to_owned();
             }
             "wallpaper" => app.page = Page::Wallpaper,
+            "chat-wallpaper" => {
+                if let Some(chat) = app.open_chat.clone() {
+                    app.account_mut().settings.chat_wallpapers.insert(
+                        chat.clone(),
+                        crate::settings::ChatWallpaper {
+                            light: crate::settings::WallpaperColor::Cruise,
+                            dark: crate::settings::WallpaperColor::Nordic,
+                            doodles: true,
+                            image: None,
+                        },
+                    );
+                    app.chat_wallpaper_editor = Some((chat, Page::Chats));
+                    app.page = Page::Wallpaper;
+                }
+            }
             // The call surface itself: the incoming call waiting to be answered, and a call that
             // has been up for a few minutes.
             "call" => call_sample(app, true, false),
@@ -12531,6 +12546,8 @@ mod tests {
             "clear-media",
             "wallpaper",
             "wallpaper,light",
+            "chat-wallpaper",
+            "chat-wallpaper,light",
             "wallpaper,wallpaper-image",
             "wallpaper,wallpaper-image,light",
             "wallpaper,theme=Nord.json",

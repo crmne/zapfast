@@ -29,6 +29,8 @@ pub struct Account {
     pub dirs: AccountDirs,
     pub settings: AccountSettings,
     pub(crate) settings_dirty: bool,
+    pub(crate) chat_wallpaper_picking: HashMap<ChatId, u64>,
+    pub(crate) chat_wallpaper_sequence: u64,
     pub backend: Backend,
     pub link: LinkStatus,
     /// Its number was unlinked and its chats are gone, until one is linked
@@ -268,6 +270,8 @@ impl Account {
             dirs,
             settings,
             settings_dirty: false,
+            chat_wallpaper_picking: HashMap::new(),
+            chat_wallpaper_sequence: 0,
             backend,
             link: LinkStatus::Starting,
             emptied: false,
