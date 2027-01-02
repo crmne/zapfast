@@ -836,6 +836,9 @@ pub struct App {
     pub picker_focus: bool,
     /// Message the full emoji reaction picker is targeting.
     pub reaction_target: Option<(ChatId, String)>,
+    /// Our reaction on that message, as last shown: the list the picker was
+    /// opened from can close, or lose the row, before an emoji is chosen.
+    pub reaction_own: Option<String>,
     /// Control that opened the reaction picker.
     pub reaction_anchor: Option<egui::Rect>,
     /// The reaction picker came from a message's context menu, which stays
@@ -2093,6 +2096,7 @@ impl App {
             picker_recent: None,
             picker_focus: false,
             reaction_target: None,
+            reaction_own: None,
             reaction_anchor: None,
             reaction_beside_menu: false,
             open_message_menu: None,
@@ -11322,6 +11326,10 @@ impl App {
                 self.reaction_anchor =
                     ctx.data(|data| data.get_temp::<egui::Rect>(id.with(anchor)));
                 self.reaction_beside_menu = beside_menu;
+                self.reaction_own = self
+                    .shown_message(&chat, &message)
+                    .and_then(crate::ui::conversation::own_reaction)
+                    .map(str::to_owned);
                 self.reaction_target = Some((chat, message));
                 let frequent: Vec<String> = self
                     .settings
@@ -37408,6 +37416,27 @@ mod app_lock_tests {
         }
         for message in [plain, mention, reply] {
             assert_eq!(shown(locked, message), 0);
+        }
+    }
+
+    /// A chat locked while the locked folder is open keeps a notification
+    /// that was waiting. Closing the folder withdraws it, whether or not that
+    /// chat is on screen.
+    #[test]
+    fn a_notification_from_before_a_lock_leaves_with_the_locked_folder() {
+        for open in [false, true] {
+            let mut app = unlocked_app();
+            app.settings.set_chat_lock_code(Some("fixture-code"));
+            app.enter_locked_folder();
+            let message = incoming(&mut app);
+            app.queue_notification(CHAT, &message, Instant::now());
+            app.open_chat = open.then(|| CHAT.into());
+            let mut locked = app.chat(CHAT).unwrap().clone();
+            locked.locked = true;
+            app.handle_chat_updated(locked, true);
+            assert_eq!(app.pending_notifications.len(), 1, "the folder is open");
+            app.close_locked_folder();
+            assert!(app.pending_notifications.is_empty(), "open: {open}");
         }
     }
 

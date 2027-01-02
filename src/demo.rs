@@ -7299,7 +7299,9 @@ mod tests {
 
     /// A starred row opens the emoji picker on a message that can be older
     /// than the loaded transcript. The picker shows the copy the list holds,
-    /// and choosing the reaction it already has from us takes it back.
+    /// and choosing the reaction the message has from us takes it back. It
+    /// goes by what the row last showed, as the phone can change the reaction
+    /// under the open picker, and take the row away with its star.
     #[test]
     fn the_emoji_picker_knows_a_listed_message_the_transcript_lacks() {
         let mut app = app();
@@ -7310,39 +7312,66 @@ mod tests {
         app.backend = backend;
         app.settings.reaction_emoji = vec![("👍".into(), 1)];
         let listing = app.info_media.as_mut().expect("listed");
-        let older = Message {
+        let plain = Message {
             id: "before-the-transcript".into(),
             content: Content::text("Sent long ago"),
+            reactions: Vec::new(),
+            ..listing.starred[0].clone()
+        };
+        let liked = Message {
             reactions: vec![Reaction {
                 sender: ME.into(),
                 from_me: true,
                 emoji: "👍".into(),
             }],
-            ..listing.starred[0].clone()
+            ..plain.clone()
         };
-        let line = format!("{}: Sent long ago", app.display_name(&older.sender));
-        let (chat, id) = (older.chat.clone(), older.id.clone());
-        app.info_media.as_mut().unwrap().starred.push(older);
-        app.actions
-            .push(crate::ui::conversation::open_reaction_picker_action(
-                &chat, &id, false,
-            ));
+        let line = format!("{}: Sent long ago", app.display_name(&plain.sender));
+        let (chat, id) = (plain.chat.clone(), plain.id.clone());
         let size = (1180.0, 780.0);
-        for _ in 0..3 {
-            info_frame(&mut app, &ctx, size, Vec::new());
+        let hold = |app: &mut App, row: Option<&Message>| {
+            let starred = &mut app.info_media.as_mut().unwrap().starred;
+            starred.retain(|listed| listed.id != id);
+            starred.extend(row.cloned());
+        };
+        // The row when the picker opens, and from the first frame that draws
+        // it on, then what choosing 👍 sends.
+        for (opened, rows, expected) in [
+            (Some(&plain), vec![Some(&liked)], ""),
+            (Some(&liked), vec![None], ""),
+            (None, vec![None], "👍"),
+            (Some(&liked), vec![Some(&plain), None], "👍"),
+        ] {
+            hold(&mut app, opened);
+            app.actions
+                .push(crate::ui::conversation::open_reaction_picker_action(
+                    &chat, &id, false,
+                ));
+            app.background_frame(&ctx);
+            for row in rows {
+                hold(&mut app, row);
+                for _ in 0..3 {
+                    info_frame(&mut app, &ctx, size, Vec::new());
+                }
+                let drawn = drawn_text(&info_frame(&mut app, &ctx, size, Vec::new()));
+                assert_eq!(
+                    drawn.contains(&line),
+                    row.is_some(),
+                    "{line:?} in {drawn:?}"
+                );
+            }
+            press_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+            let sent =
+                std::iter::from_fn(|| commands.try_recv().ok()).find_map(|sent| match sent {
+                    crate::backend::Command::React {
+                        chat,
+                        message,
+                        emoji,
+                    } => Some((chat, message, emoji)),
+                    _ => None,
+                });
+            assert_eq!(sent, Some((chat.clone(), id.clone(), expected.to_owned())));
         }
-        let drawn = drawn_text(&info_frame(&mut app, &ctx, size, Vec::new()));
-        assert!(drawn.contains(&line), "{line:?} in {drawn:?}");
-        press_key(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        let sent = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|sent| match sent {
-            crate::backend::Command::React {
-                chat,
-                message,
-                emoji,
-            } => Some((chat, message, emoji)),
-            _ => None,
-        });
-        assert_eq!(sent, Some((chat, id, String::new())));
     }
 
     /// Message info names the people a message mentions, as the chat does,
