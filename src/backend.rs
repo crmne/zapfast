@@ -380,6 +380,14 @@ pub enum Command {
         chat: ChatId,
         explicit: bool,
     },
+    /// One page of a reader-started recovery, even past a saved stop.
+    RecoverHistory {
+        chat: ChatId,
+        /// Number of clear/removal events the interface has seen for this chat.
+        generation: u64,
+        /// Oldest row displayed when the reader requested this page.
+        before: Option<PageKey>,
+    },
     /// Requests phone history immediately before an archived message to repair
     /// gaps or ordering inside an already loaded conversation.
     ReloadHistory {
@@ -1506,6 +1514,26 @@ pub enum Command {
     },
 }
 
+/// Outcome of a history request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OlderOutcome {
+    Delivered,
+    /// A page already shown as late advanced the retry's archive anchor
+    /// and was its only answer by the deadline.
+    DeliveredAtDeadline,
+    /// Rows arrived but the stop may belong to an earlier request. Pause
+    /// automatic continuation without declaring the phone exhausted.
+    UnconfirmedEnd,
+    /// A full local page or identified recovery reply advanced the submitted
+    /// cursor, even if a late reply already showed those rows.
+    DeliveredFromCursor,
+    Empty,
+    TimedOut,
+    Failed,
+    /// An archive update that must not complete a foreground request.
+    Silent,
+}
+
 #[derive(Debug)]
 pub enum Event {
     Blocklist {
@@ -1824,12 +1852,10 @@ pub enum Event {
     /// Reported history-sync percentage.
     SyncProgress(u32),
     /// Phone-history result. `more` indicates whether another request may help.
-    /// `silent` marks a background page the reader did not ask for, which must
-    /// not count against the phone's answers.
     OlderFetched {
         chat: ChatId,
         more: bool,
-        silent: bool,
+        outcome: OlderOutcome,
     },
     /// Whether account privacy disables direct-chat read receipts.
     ReceiptsPrivacy {

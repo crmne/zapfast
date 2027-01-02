@@ -2302,6 +2302,31 @@ impl Archive {
         Ok(())
     }
 
+    /// Tests just the candidate ids against the same boundary as messages().
+    /// Older history can arrive out of order, beyond the visible page.
+    pub(crate) fn any_message_before<'a>(
+        &self,
+        chat: &str,
+        before: (i64, &str),
+        ids: impl Iterator<Item = &'a String>,
+    ) -> Result<bool> {
+        let mut statement = self.connection.prepare(
+            "SELECT EXISTS(SELECT 1 FROM messages
+             WHERE chat = ?1 AND id = ?4 AND (timestamp < ?2 OR
+               (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) <
+                 (SELECT COALESCE(history_order, 9223372036854775807), rowid
+                  FROM messages WHERE chat = ?1 AND id = ?3))))",
+        )?;
+        for id in ids {
+            if statement.query_row(params![chat, before.0, before.1, id], |row| {
+                row.get::<_, bool>(0)
+            })? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Returns up to `limit` messages before an optional timestamp/id boundary,
     /// in ascending order.
     pub fn messages(

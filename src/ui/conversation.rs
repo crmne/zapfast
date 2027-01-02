@@ -2992,6 +2992,7 @@ pub(crate) fn reply_strip_id() -> egui::Id {
 
 /// App data needed while drawing a checked-out conversation.
 struct View<'a> {
+    account: &'a crate::model::AccountId,
     palette: Palette,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
@@ -3496,6 +3497,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let list_label =
         || crate::a11y::messages_list_label(app.locale, &app.chat_title(chat), chat.is_group());
     let view = View {
+        account: &app.account().id,
         palette,
         locale: app.locale,
         chat,
@@ -3557,6 +3559,42 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         download_progress: app.download_progress.get(&chat.id),
     };
     let mut actions = Vec::new();
+    // A fixed progress row cannot scroll out from behind the glass header.
+    let under = if conversation.recovering_history && under > 0.0 {
+        ui.add_space(under);
+        0.0
+    } else {
+        under
+    };
+    if conversation.recovering_history {
+        super::mirror::horizontal(ui, view.locale.rtl(), |ui| {
+            theme::spinner(ui, 16.0, palette.accent);
+            crate::bidi::label(
+                ui,
+                crate::i18n::ngettext(
+                    view.locale,
+                    "Loading older history… {count} batch received (attempt {attempt})",
+                    "Loading older history… {count} batches received (attempt {attempt})",
+                    conversation.recovered_pages as u32,
+                )
+                .replace("{count}", &conversation.recovered_pages.to_string())
+                .replace(
+                    "{attempt}",
+                    &(conversation.recovery_timeouts + 1).to_string(),
+                ),
+            );
+            if ui
+                .button(crate::i18n::gettext(view.locale, "Cancel"))
+                .tab_stop(Stop::CancelHistoryRecovery)
+                .clicked()
+            {
+                actions.push(Action::CancelHistoryRecovery {
+                    account: view.account.clone(),
+                    chat: chat.id.clone(),
+                });
+            }
+        });
+    }
     let mut anchored = false;
     // The first unread message is the count-th incoming one from the end.
     let divider = app
@@ -4858,7 +4896,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 grew_above = now - was;
             }
             held_place = grew_above.abs() >= 0.5;
-            conversation.keep_place = None;
+            // The next page may already be in flight by the time this one
+            // is drawn. Only now can its first row replace the old anchor.
+            conversation.keep_place = if conversation.recovering_history {
+                conversation.messages.first().map(|m| m.id.clone())
+            } else {
+                None
+            };
         } else if complete && !awaiting_older {
             // At the very start of the history there is nothing left to hold.
             conversation.keep_place = None;
@@ -5127,6 +5171,10 @@ fn top_of_history(
     let palette = &view.palette;
     let locale = view.locale;
     ui.vertical_centered(|ui| {
+        // Progress and Cancel stay visible above the transcript.
+        if conversation.recovering_history {
+            return;
+        }
         if !conversation.complete {
             if conversation.loading_older {
                 theme::spinner(ui, 18.0, palette.accent);
@@ -5195,10 +5243,9 @@ fn phone_history_link_wanted(
     connected: bool,
     conversation: &Conversation,
 ) -> bool {
-    (!history_prefetch || conversation.phone_quiet)
-        && connected
-        && !conversation.fetching_phone
-        && !conversation.phone_exhausted
+    connected
+        && conversation.can_recover_history()
+        && (!history_prefetch || conversation.phone_quiet || conversation.phone_exhausted)
 }
 
 /// Whether the link is drawn this frame: wanted, and not waiting out the
@@ -5222,6 +5269,18 @@ fn phone_history_link(
 ) {
     if !phone_history_link_wanted(view.history_prefetch, view.connected, conversation) {
         return;
+    }
+    if conversation.recovered_pages > 0 {
+        crate::bidi::label(
+            ui,
+            crate::i18n::ngettext(
+                view.locale,
+                "{} history batch received",
+                "{} history batches received",
+                conversation.recovered_pages as u32,
+            )
+            .replace("{}", &conversation.recovered_pages.to_string()),
+        );
     }
     if !phone_history_link_offered(view.history_prefetch, view.connected, conversation) {
         // Only the cooldown can be left: it ends by itself, so repaint then,
@@ -5254,9 +5313,16 @@ fn phone_history_link(
                 input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
             }));
     if activated {
-        actions.push(Action::FetchOlder(view.chat.id.clone()));
+        actions.push(Action::RecoverHistory {
+            account: view.account.clone(),
+            chat: view.chat.id.clone(),
+        });
     }
-    response.tab_stop(Stop::HistoryLink);
+    // A retry past a saved stop should not pull the reader away from
+    // recent messages. Home reveals it, after which Tab can reach it.
+    if !conversation.phone_exhausted || ui.is_rect_visible(response.rect) || response.has_focus() {
+        response.tab_stop(Stop::HistoryLink);
+    }
 }
 
 /// Live chat activity with stacked avatars, typing dots, and a recording icon.
@@ -8538,6 +8604,7 @@ pub(crate) fn list_menu(
     let avatars = HashMap::new();
     let keyboard_navigation = std::cell::Cell::new(false);
     let view = View {
+        account: &app.account().id,
         palette: app.palette,
         locale: app.locale,
         chat,
@@ -16635,6 +16702,7 @@ END:VCARD"
         let avatars = HashMap::new();
         let keyboard_navigation = std::cell::Cell::new(false);
         let view = View {
+            account: &app.account().id,
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
@@ -16710,8 +16778,8 @@ END:VCARD"
         conversation.phone_answered = None;
         conversation.phone_exhausted = true;
         assert!(
-            !phone_history_link_offered(false, true, &conversation),
-            "the phone has nothing older"
+            phone_history_link_offered(false, true, &conversation),
+            "only the reader can retry past a saved stop"
         );
     }
 
@@ -16772,7 +16840,7 @@ END:VCARD"
             };
             let (_, actions) = draw(&ctx, &conversation, vec![enter]);
             assert!(
-                matches!(actions.as_slice(), [Action::FetchOlder(chat)] if chat == &view.chat.id),
+                matches!(actions.as_slice(), [Action::RecoverHistory { account, chat }] if account == view.account && chat == &view.chat.id),
                 "Enter on the focused link asks"
             );
 
@@ -17658,6 +17726,7 @@ mod reaction_tests {
         let keyboard_navigation = std::cell::Cell::new(false);
         let pins = pinned.then(|| HashSet::from([msg.id.clone()]));
         let view = View {
+            account: &app.account().id,
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,

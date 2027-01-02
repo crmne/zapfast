@@ -746,8 +746,19 @@ protocol. These notes are for coding agents and new contributors.
   link) reports a silent phone, once per chat until it answers or the link
   reconnects. Poll vote recovery asks for history whatever the setting says,
   but once per poll with it off (see the polls note). A chunk saying nothing more
-  remains on the phone sets `chats.history_start`, and that chat is not
-  asked again.
+  remains on the phone sets `chats.history_start`, which stops scrolling and
+  automatic requests. Only the reader's history link starts `RecoverHistory`
+  past that marker. Each advancing page requests another, with up to five
+  attempts per page on silence. A reply identified as late cannot complete a
+  newer request. With no usable request id, a pending recovery retry gives
+  the first nonempty page to an earlier timed-out foreground request for that chat.
+  The rows appear immediately. If no clearer answer arrives by the retry's
+  deadline, it gets credit only for rows before its own archive anchor.
+  Each recovery command carries the transcript's oldest row so the worker
+  can display any intervening archive rows before asking the phone again.
+  Full local pages continue only if the transcript moved from the submitted
+  cursor. Both sides count each ChatCleared and ChatRemoved per chat so a
+  queued recovery command from before a clear cannot restart it.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps
   edited snapshots under the protocol target id, even when the outer envelope
