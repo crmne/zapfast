@@ -3167,20 +3167,36 @@ impl Call {
                     .filter(|item| item.packet_type == RTCP_PAYLOAD_SPECIFIC && item.fmt == 15)
                     .filter_map(|item| crate::video_rate::remb_bitrate(&item.fci))
                     .collect();
+                let receiving = report_blocks
+                    .first()
+                    .filter(|_| *reports_video && !*reports_audio)
+                    .and_then(|block| crate::video_rate::peer_receiving(&block.profile_extension));
+                if self.group.is_none() {
+                    for change in pipe
+                        .rate
+                        .on_direct_rtcp(
+                            *reports_audio,
+                            *reports_video,
+                            &blocks,
+                            &estimates,
+                            receiving,
+                            Instant::now(),
+                        )
+                        .into_iter()
+                        .flatten()
+                    {
+                        log_rate_change(&self.call_id, change);
+                    }
+                    return None;
+                }
+
+                // Group calls still apply the extension last, after any estimate.
                 if let Some(change) =
                     pipe.on_rtcp(*reports_audio, *reports_video, &blocks, &estimates)
                 {
                     log_rate_change(&self.call_id, change);
                 }
-                // After the estimates, so that a path falling short is capped at what it carries
-                // even when the same packet's REMB says more.
-                if *reports_video
-                    && !*reports_audio
-                    && let Some(block) = report_blocks.first()
-                    && let Some(receiving) =
-                        crate::video_rate::peer_receiving(&block.profile_extension)
-                    && let Some(change) = pipe.on_peer_receiving(receiving)
-                {
+                if let Some(change) = receiving.and_then(|report| pipe.on_peer_receiving(report)) {
                     log_rate_change(&self.call_id, change);
                 }
                 None
