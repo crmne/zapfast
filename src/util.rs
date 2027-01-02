@@ -931,6 +931,17 @@ pub fn phone_title_matches(digits: &str, needle: &str) -> bool {
     if digits.contains(needle) || needle == "+" {
         return true;
     }
+    // A leading plus denotes an international prefix.
+    if let Some(rest) = needle.trim_start().strip_prefix('+') {
+        if !rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '-' | '(' | ')' | '.'))
+        {
+            return false;
+        }
+        let prefix: String = rest.chars().filter(char::is_ascii_digit).collect();
+        return !prefix.is_empty() && digits.starts_with(&prefix);
+    }
     if formatted_phone_matches(digits, needle, false)
         || formatted_phone_matches(digits, needle, true)
     {
@@ -1603,6 +1614,8 @@ mod tests {
         assert!(!phone_title_matches(digits, "---"));
         assert!(phone_title_matches(digits, "+52 55 1234-5678"));
         assert!(phone_title_matches(digits, "52 55 1234 5678"));
+        assert!(phone_title_matches("12125551234", "+1 212"));
+        assert!(!phone_title_matches("12125551234", "+255"));
         assert!(phone_title_matches(digits, "5512-3456"));
         assert!(!phone_title_matches(digits, "1 1 9"));
         assert!(phone_number_matches(digits, "+52 55 1234-5678"));
