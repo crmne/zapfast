@@ -239,6 +239,17 @@ fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("Could not read the signal.art response: {error}"))
 }
 
+/// Every sticker of a pack, or why one is missing: a pack short of some
+/// would look imported, and importing it again would make a second one.
+fn whole_pack(blobs: Vec<Result<Vec<u8>, String>>) -> Result<Vec<Vec<u8>>, String> {
+    let missing = blobs
+        .iter()
+        .filter_map(|blob| blob.as_ref().err())
+        .find(|error| !error.is_empty())
+        .cloned();
+    missing.map_or_else(|| blobs.into_iter().collect(), Err)
+}
+
 /// Downloads a signal.art pack into a directory named after its title.
 pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
     let (id, key) = parse_signal_url(url)?;
@@ -256,7 +267,7 @@ pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
     }
     let ids: Vec<u64> = stickers.iter().map(|sticker| sticker.id).collect();
     // Download several of the pack's files concurrently.
-    let mut blobs: Vec<Option<Vec<u8>>> = vec![None; ids.len()];
+    let mut blobs: Vec<Result<Vec<u8>, String>> = vec![Err(String::new()); ids.len()];
     let lane = ids.len().div_ceil(6).max(1);
     std::thread::scope(|scope| {
         for (chunk, out) in ids.chunks(lane).zip(blobs.chunks_mut(lane)) {
@@ -265,23 +276,26 @@ pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
             let agent = &agent;
             scope.spawn(move || {
                 for (sticker, slot) in chunk.iter().zip(out) {
-                    if let Ok(payload) = fetch(
-                        agent,
-                        &format!("https://cdn.signal.org/stickers/{id}/full/{sticker}"),
-                    ) && let Ok(bytes) = decrypt_blob(&payload, key)
-                    {
-                        *slot = Some(bytes);
+                    let url = format!("https://cdn.signal.org/stickers/{id}/full/{sticker}");
+                    // One more try: a pack is many requests, and one that
+                    // drops would lose the whole import.
+                    *slot = fetch(agent, &url)
+                        .or_else(|_| fetch(agent, &url))
+                        .and_then(|payload| decrypt_blob(&payload, key));
+                    if slot.is_err() {
+                        break;
                     }
                 }
             });
         }
     });
+    let blobs = whole_pack(blobs)?;
     // Keep each sticker's emoji in the file, where search and WhatsApp read it.
     let files: Vec<Vec<u8>> = blobs
         .into_iter()
         .zip(&stickers)
         .filter_map(|(blob, sticker)| {
-            let webp = webp_bytes(blob?)?;
+            let webp = webp_bytes(blob)?;
             let info = crate::sticker_meta::StickerInfo {
                 pack_id: format!("signal.{id}"),
                 pack_name: title.clone(),
@@ -469,8 +483,11 @@ fn write_pack(packs: &Path, title: &str, files: Vec<Vec<u8>>) -> Result<String, 
     }
     let dir = unique_pack_dir(packs, title)?;
     for (index, bytes) in files.iter().enumerate() {
-        std::fs::write(dir.join(format!("{index:03}.webp")), bytes)
-            .map_err(|error| format!("Could not write the sticker pack: {error}"))?;
+        if let Err(error) = std::fs::write(dir.join(format!("{index:03}.webp")), bytes) {
+            // Ours, made just above: half a pack is not left behind.
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("Could not write the sticker pack: {error}"));
+        }
     }
     Ok(dir
         .file_name()
@@ -566,18 +583,24 @@ fn encode_animated(frames: Vec<(image::RgbaImage, u32)>) -> Option<Vec<u8>> {
     Some(encoder.finalize(clock).ok()?.to_vec())
 }
 
-/// Creates a unique pack directory from a sanitized title.
+/// Creates a unique pack directory from a title, without what Windows allows
+/// in no folder name.
 pub(super) fn unique_pack_dir(root: &Path, title: &str) -> Result<PathBuf, String> {
     let clean: String = title
         .trim()
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
         .take(60)
         .collect();
-    let base = if clean.trim().is_empty() {
+    let clean = clean.trim_matches([' ', '.']);
+    let base = if clean.is_empty() {
         "Stickers".to_owned()
+    } else if super::worker::windows_device_name(clean) {
+        format!("_{clean}")
     } else {
-        clean.trim().to_owned()
+        clean.to_owned()
     };
     for attempt in 0..100 {
         let name = if attempt == 0 {
@@ -612,6 +635,31 @@ mod tests {
         assert!(looks_like_signal_url(&url));
         assert!(!looks_like_signal_url("https://signal.art/addstickers/"));
         assert!(!looks_like_signal_url("pack_id=zz&pack_key=short"));
+    }
+
+    #[test]
+    fn a_pack_missing_a_sticker_is_not_imported() {
+        let whole = vec![Ok(vec![1]), Ok(vec![2])];
+        assert_eq!(whole_pack(whole), Ok(vec![vec![1], vec![2]]));
+        // The lane stopped at the failure; the rest of it was never asked for.
+        let short = vec![Ok(vec![1]), Err("dropped".into()), Err(String::new())];
+        assert_eq!(whole_pack(short), Err("dropped".to_owned()));
+    }
+
+    #[test]
+    fn a_pack_title_makes_a_folder_windows_accepts() {
+        let root = tempfile::tempdir().unwrap();
+        for (title, folder) in [
+            ("Who? <Me> \"x|y\"*", "Who Me xy"),
+            ("Wait...", "Wait"),
+            ("..", "Stickers"),
+            ("con", "_con"),
+            ("Cats", "Cats"),
+            ("Cats", "Cats 2"),
+        ] {
+            let dir = unique_pack_dir(root.path(), title).expect("made");
+            assert_eq!(dir, root.path().join(folder));
+        }
     }
 
     #[test]

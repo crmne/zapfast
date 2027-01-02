@@ -15524,17 +15524,23 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
     if stem.is_empty() {
         return None;
     }
-    let device = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
-    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((device.starts_with("COM") || device.starts_with("LPT"))
-            && device.len() == 4
-            && device[3..].chars().all(|c| c.is_ascii_digit()));
-    let stem = if reserved {
+    let stem = if windows_device_name(stem) {
         format!("_{stem}")
     } else {
         stem.to_owned()
     };
     Some(dir.join(format!("{stem}.{extension}")))
+}
+
+/// Whether Windows takes a file or folder of this name for a device, whatever
+/// its extension.
+pub(super) fn windows_device_name(name: &str) -> bool {
+    let device = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || device
+            .strip_prefix("COM")
+            .or_else(|| device.strip_prefix("LPT"))
+            .is_some_and(|port| port.len() == 1 && port.as_bytes()[0].is_ascii_digit())
 }
 
 /// Where message `id`'s attachment lives in `dir`: a digest that tells it
