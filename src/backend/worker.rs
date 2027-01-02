@@ -4001,7 +4001,7 @@ impl Worker {
     /// Removes the HD copies of photos and videos, filed as unsupported
     /// messages before they were recognised. Their standard copies stay.
     fn backfill_hd_copies(&mut self) {
-        self.remove_archived_unsupported("hd_copies", hd_copy, "HD copies");
+        self.remove_archived_unsupported("hd_copies_2", hd_copy, "HD copies");
     }
 
     /// Removes the notices that someone mentioned a group in their status,
@@ -16344,6 +16344,11 @@ fn keyed_participant(sender: Jid, mode: AddressingMode, lid: Option<&str>) -> Op
 }
 
 fn classify(message: &wa::Message) -> Option<Content> {
+    // An HD copy may come as a bare photo or video, which would otherwise
+    // show beside its standard copy. One sent as view once is its own message.
+    if !message.is_view_once() && hd_copy(message.base_message()) {
+        return None;
+    }
     let content = classify_base(message.base_message())?;
     // Interactive messages travel in the same wrapper, so only media turns
     // into a placeholder.
@@ -16650,13 +16655,15 @@ fn group_status_mention(base: &wa::Message) -> bool {
 fn hd_copy(base: &wa::Message) -> bool {
     use wa::context_info::PairedMediaType;
     use wa::message_association::AssociationType;
-    let Some(child) = base
+    let child = base
         .associated_child_message
         .as_option()
         .and_then(|wrapper| wrapper.message.as_option())
-    else {
+        .unwrap_or(base);
+    if !child.image_message.is_set() && !child.video_message.is_set() && !child.ptv_message.is_set()
+    {
         return false;
-    };
+    }
     let dual_upload = |message: &wa::Message| {
         matches!(
             message
@@ -16668,6 +16675,10 @@ fn hd_copy(base: &wa::Message) -> bool {
                 AssociationType::HD_IMAGE_DUAL_UPLOAD
                     | AssociationType::HD_VIDEO_DUAL_UPLOAD
                     | AssociationType::HEVC_VIDEO_DUAL_UPLOAD
+                    | AssociationType::AV1_VIDEO_DUAL_UPLOAD
+                    | AssociationType::STREAMED_HD_VIDEO_DUAL_UPLOAD
+                    | AssociationType::ORIGINAL_VIDEO_DUAL_UPLOAD
+                    | AssociationType::ORIGINAL_IMAGE_DUAL_UPLOAD
             )
         )
     };
@@ -16679,6 +16690,7 @@ fn hd_copy(base: &wa::Message) -> bool {
             child
                 .video_message
                 .as_option()
+                .or(child.ptv_message.as_option())
                 .and_then(|video| video.context_info.as_option())
         })
         .and_then(|context| context.paired_media_type);
@@ -16690,6 +16702,10 @@ fn hd_copy(base: &wa::Message) -> bool {
                 PairedMediaType::HD_IMAGE_CHILD
                     | PairedMediaType::HD_VIDEO_CHILD
                     | PairedMediaType::HEVC_VIDEO_CHILD
+                    | PairedMediaType::AV1_VIDEO_CHILD
+                    | PairedMediaType::STREAMED_VIDEO_CHILD
+                    | PairedMediaType::ORIGINAL_VIDEO_CHILD
+                    | PairedMediaType::ORIGINAL_IMAGE_CHILD
             )
         )
 }
@@ -21347,6 +21363,78 @@ mod tests {
             classify(&copy(None, false)),
             Some(Content::Unsupported { .. })
         ));
+    }
+
+    #[test]
+    fn every_kind_of_hd_copy_is_hidden_wrapped_or_bare() {
+        use wa::context_info::PairedMediaType;
+        use wa::message_association::AssociationType;
+        let photo = |association: Option<AssociationType>, paired: Option<PairedMediaType>| {
+            let mut image = wa::message::ImageMessage::default();
+            image.mimetype = Some("image/jpeg".into());
+            image.context_info = MessageField::some({
+                let mut context = wa::ContextInfo::default();
+                context.paired_media_type = paired;
+                context
+            });
+            let mut proto = wa::Message::default();
+            proto.image_message = MessageField::some(image);
+            proto.message_context_info = MessageField::some({
+                let mut context = wa::MessageContextInfo::default();
+                context.message_association = MessageField::some({
+                    let mut link = wa::MessageAssociation::default();
+                    link.association_type = association;
+                    link
+                });
+                context
+            });
+            proto
+        };
+        let wrap = |message: wa::Message| {
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(message);
+            wrapper
+        };
+        let copies = [
+            AssociationType::HD_IMAGE_DUAL_UPLOAD,
+            AssociationType::HD_VIDEO_DUAL_UPLOAD,
+            AssociationType::HEVC_VIDEO_DUAL_UPLOAD,
+            AssociationType::AV1_VIDEO_DUAL_UPLOAD,
+            AssociationType::STREAMED_HD_VIDEO_DUAL_UPLOAD,
+            AssociationType::ORIGINAL_VIDEO_DUAL_UPLOAD,
+            AssociationType::ORIGINAL_IMAGE_DUAL_UPLOAD,
+        ]
+        .map(|kind| photo(Some(kind), None))
+        .into_iter()
+        .chain(
+            [
+                PairedMediaType::HD_IMAGE_CHILD,
+                PairedMediaType::HD_VIDEO_CHILD,
+                PairedMediaType::HEVC_VIDEO_CHILD,
+                PairedMediaType::AV1_VIDEO_CHILD,
+                PairedMediaType::STREAMED_VIDEO_CHILD,
+                PairedMediaType::ORIGINAL_VIDEO_CHILD,
+                PairedMediaType::ORIGINAL_IMAGE_CHILD,
+            ]
+            .map(|kind| photo(None, Some(kind))),
+        );
+        for copy in copies {
+            assert_eq!(classify(&copy), None);
+            let mut wrapped = wa::Message::default();
+            wrapped.associated_child_message = MessageField::some(wrap(copy.clone()));
+            assert_eq!(classify(&wrapped), None);
+            let mut once = wa::Message::default();
+            once.view_once_message_v2 = MessageField::some(wrap(copy));
+            assert!(classify(&once).is_some(), "view once is its own message");
+        }
+        for shown in [
+            photo(None, None),
+            photo(Some(AssociationType::MEDIA_ALBUM), None),
+            photo(None, Some(PairedMediaType::SD_IMAGE_PARENT)),
+            photo(None, Some(PairedMediaType::MOTION_PHOTO_PARENT)),
+        ] {
+            assert!(matches!(classify(&shown), Some(Content::Image { .. })));
+        }
     }
 
     #[tokio::test]
