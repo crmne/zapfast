@@ -34,6 +34,37 @@ fn download_notice(locale: crate::i18n::Locale, error: String) -> String {
     }
 }
 
+/// What kind of failure `error` tells of, for the log. Only these words and an
+/// HTTP status ever get there: the error itself may hold an address, a path
+/// or a file's name.
+fn download_failure_kind(error: &str) -> String {
+    let error = error.to_lowercase();
+    let status = error
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == 3)
+        .filter_map(|word| word.parse::<u16>().ok())
+        .find(|code| (400..600).contains(code));
+    if let Some(status) = status {
+        return format!("status {status}");
+    }
+    [
+        "timed out",
+        "no space",
+        "permission denied",
+        "not connected",
+        "hash",
+        "decrypt",
+        "connection",
+        "dns",
+        "tls",
+        "too large",
+    ]
+    .into_iter()
+    .find(|kind| error.contains(kind))
+    .unwrap_or("other")
+    .to_owned()
+}
+
 /// Initial and incremental message-page size.
 pub const PAGE: usize = 60;
 /// Minimum delay between phone history requests.
@@ -8008,7 +8039,10 @@ impl App {
                     Ok(path)
                 }
                 Err(error) => {
-                    log::warn!("attachment download failed; details are shown in the bubble");
+                    log::warn!(
+                        "attachment download failed ({}); details are shown in the bubble",
+                        download_failure_kind(&error)
+                    );
                     media.state = MediaState::Failed(download_notice(locale, error));
                     Err(())
                 }
@@ -33725,6 +33759,26 @@ mod tests {
         assert!(app.actions.is_empty());
         assert_eq!(app.toasts.len(), 1);
         assert_eq!(app.toasts[0].kind, ToastKind::Info);
+    }
+
+    #[test]
+    fn a_failed_download_is_logged_without_what_it_was() {
+        for (error, logged) in [
+            ("Download failed with status: 404", "status 404"),
+            (
+                "https://mmg.whatsapp.net/v/t62/secret?oh=1: Connection reset",
+                "connection",
+            ),
+            ("request timed out for 15550001111", "timed out"),
+            ("media hash mismatch", "hash"),
+            (
+                "No space left on device (/home/ana/passport.pdf)",
+                "no space",
+            ),
+            ("passport of Ana, 15550001111", "other"),
+        ] {
+            assert_eq!(download_failure_kind(error), logged);
+        }
     }
 
     #[test]
