@@ -190,3 +190,64 @@ fn catch_up_bench() {
         slowest.0.as_secs_f64() * 1000.0,
     );
 }
+
+#[tokio::test]
+async fn a_failed_archive_leaves_later_deliveries_queued() {
+    // Dropped after the worker, whose archive is open in it.
+    let directory = tempfile::tempdir().unwrap();
+    let (mut worker, _events, _commands, _wa) = receipt_tests::worker();
+    let (_, _, failed) = crate::archive::tests::failed_connection(directory.path());
+    worker.archive = failed;
+    let (sender, mut waiting) = mpsc::unbounded_channel();
+    for n in [4, 5] {
+        let batch = wa_events::MessageBatch::builder()
+            .messages(vec![backlog_message("B", n, 6, 1_760_000_000)].into())
+            .origin(wa_events::BatchOrigin::OfflineDrain)
+            .build();
+        sender
+            .send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::Messages(batch)),
+            })
+            .unwrap();
+    }
+    let first = waiting.recv().await.unwrap();
+    worker.runtime_events(first, &mut waiting).await;
+    assert_eq!(waiting.len(), 1, "the later one waits for the archive");
+}
+
+/// WhatsApp has marked them as delivered: they come only once.
+#[tokio::test]
+async fn messages_lost_with_a_failed_batch_are_filed_by_the_next_connection() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut worker, _events, _commands, _wa) = receipt_tests::worker();
+    worker.dirs = crate::paths::AppDirs::under(directory.path()).as_account();
+    let state = worker.dirs.archive_db();
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let (_, key, failed) = crate::archive::tests::failed_connection(state.parent().unwrap());
+    worker.archive = failed;
+    let (sender, mut waiting) = mpsc::unbounded_channel();
+    for n in [4, 5] {
+        let batch = wa_events::MessageBatch::builder()
+            .messages(vec![backlog_message("B", n, 6, 1_760_000_000)].into())
+            .origin(wa_events::BatchOrigin::OfflineDrain)
+            .build();
+        sender
+            .send(RuntimeEvent::WhatsApp {
+                session: worker.account_session,
+                event: Arc::new(wa_events::Event::Messages(batch)),
+            })
+            .unwrap();
+    }
+    let first = waiting.recv().await.unwrap();
+    worker.runtime_events(first, &mut waiting).await;
+    assert!(
+        worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await
+    );
+    let second = waiting.recv().await.unwrap();
+    worker.runtime_events(second, &mut waiting).await;
+    assert_eq!(worker.archive.count_messages_for_test().unwrap(), 62);
+    assert!(worker.unstored.is_empty());
+}

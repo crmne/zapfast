@@ -980,6 +980,69 @@ pub const PINNED_CHATS: usize = 3;
 /// WhatsApp Plus raises the limit to twenty.
 pub const PLUS_PINNED_CHATS: usize = 20;
 
+/// Whether WhatsApp tells this once and only the archive keeps it, so it is
+/// applied again should its batch be lost. All of it carries times or ids that
+/// make a second time harmless.
+fn told_once(event: &RuntimeEvent) -> bool {
+    use wa_events::Event as E;
+    match event {
+        RuntimeEvent::MessageRemoval { .. } => true,
+        RuntimeEvent::WhatsApp { event, .. } => matches!(
+            event.as_ref(),
+            E::Messages(_)
+                | E::UndecryptableMessage(_)
+                | E::HistorySync(_)
+                | E::ContactUpdate(_)
+                | E::ContactRemoved(_)
+                | E::FavoritesUpdate(_)
+                | E::SelfPushNameUpdated(_)
+                | E::UserAboutUpdate(_)
+                | E::UnarchiveChatsSettingUpdate(_)
+                | E::DisableLinkPreviewsUpdate(_)
+                | E::Receipt(_)
+                | E::MarkChatAsReadUpdate(_)
+                | E::LockChatUpdate(_)
+                | E::ArchiveUpdate(_)
+                | E::PinUpdate(_)
+                | E::MuteUpdate(_)
+                | E::StarUpdate(_)
+                | E::ClearChatUpdate(_)
+                | E::DeleteChatUpdate(_)
+        ),
+        _ => false,
+    }
+}
+
+/// A delivery's messages as deliveries of one, so that a message the archive
+/// cannot take costs only itself. Any other event is left as it is.
+fn one_by_one(event: RuntimeEvent) -> Vec<RuntimeEvent> {
+    let RuntimeEvent::WhatsApp { session, event } = &event else {
+        return vec![event];
+    };
+    let wa_events::Event::Messages(batch) = event.as_ref() else {
+        return vec![RuntimeEvent::WhatsApp {
+            session: *session,
+            event: event.clone(),
+        }];
+    };
+    let alone = |message: &wa_events::InboundMessage| RuntimeEvent::WhatsApp {
+        session: *session,
+        event: Arc::new(wa_events::Event::Messages(
+            wa_events::MessageBatch::builder()
+                .messages([message.clone()].into())
+                .origin(batch.origin)
+                .build(),
+        )),
+    };
+    batch.messages.iter().map(alone).collect()
+}
+
+/// How long an archive that failed and did not open again is left alone.
+const ARCHIVE_RETRY: Duration = Duration::from_secs(30);
+
+/// How long the link stays up while the archive opens again.
+const ARCHIVE_OPENING: Duration = Duration::from_secs(3);
+
 /// When a pin made at `at` ends. WhatsApp writes "Always" as a duration of
 /// zero, so that one never does; only a pin without a duration falls back.
 fn pin_expiry(at: i64, duration: Option<u32>) -> i64 {
@@ -1490,6 +1553,15 @@ pub async fn run(
         commands,
         waker,
         archive,
+        archive_retry_at: None,
+        archive_wipe_due: false,
+        bot_waits: false,
+        unstored: VecDeque::new(),
+        history_chat: None,
+        history_given_up: HashSet::new(),
+        announced: HashSet::new(),
+        chats_held: false,
+        removals_put_off: false,
         client: None,
         handle: None,
         call: None,
@@ -1632,6 +1704,9 @@ pub async fn run(
             .call
             .as_ref()
             .and_then(|runtime| runtime.frames.clone());
+        // What came last may have found the archive's connection failed. It is
+        // opened again before anything else is lost to it.
+        let readable = worker.check_archive(Archive::open).await;
         tokio::select! {
             command = next_command(&mut early, &mut inbox) => {
                 match command {
@@ -1682,7 +1757,15 @@ pub async fn run(
                     Some(command) => worker.handle_command(command).await,
                 }
             }
-            Some(event) = wa_events.recv() => worker.runtime_events(event, &mut wa_events).await,
+            // Something kept broke the new connection too. The rest goes to the
+            // next one without waiting for the clock.
+            () = std::future::ready(()), if !readable
+                && worker.archive_retry_at.is_none()
+                && !worker.unstored.is_empty() => {}
+            // What waits while the archive cannot be read is stored once it can.
+            Some(event) = wa_events.recv(), if readable => {
+                worker.runtime_events(event, &mut wa_events).await;
+            }
             Some(event) = async {
                 match call_events.as_mut() {
                     Some(events) => events.recv().await.ok(),
@@ -1733,6 +1816,154 @@ pub async fn run(
 }
 
 impl Worker {
+    /// Puts a new connection in the place of one that failed, once it works
+    /// and holds nothing a logout should have cleared. It opens off the
+    /// runtime, as at the start: a keyring may block.
+    async fn reopen_archive(
+        &mut self,
+        open: impl FnOnce(&Path) -> anyhow::Result<Archive> + Send + 'static,
+    ) -> anyhow::Result<()> {
+        let path = self.dirs.archive_db();
+        let wipe = self.archive_wipe_due;
+        let mut opening = tokio::task::spawn_blocking(move || {
+            // Opening makes what is not there, and an empty archive must not
+            // take the place of one whose disk is away.
+            anyhow::ensure!(std::fs::metadata(&path)?.len() > 0, "it is gone");
+            let archive = open(&path)?;
+            anyhow::ensure!(archive.usable(), "it is still unreadable");
+            if wipe {
+                archive.clear()?;
+                archive.set_meta(wasa_recovery::WASA_ROOTS_RECOVERED, "complete")?;
+            }
+            Ok(archive)
+        });
+        // A keyring can wait for its password, and nothing is stored meanwhile.
+        let opened = match tokio::time::timeout(ARCHIVE_OPENING, &mut opening).await {
+            Ok(opened) => opened,
+            Err(_) => {
+                self.disconnect_without_archive().await;
+                opening.await
+            }
+        };
+        self.archive = opened.unwrap_or_else(|error| Err(error.into()))?;
+        self.archive_wipe_due = false;
+        if wipe {
+            self.emit(Event::ChatsKept(false));
+        }
+        Ok(())
+    }
+
+    /// Whether the archive can be read, and holds nothing a logout left.
+    fn archive_ready(&self) -> bool {
+        !self.archive_wipe_due && self.archive.usable()
+    }
+
+    /// Opens the archive again once its connection has failed for good
+    /// ([`Archive::usable`]); false while it cannot be read. Where opening it
+    /// does not help, the link goes down: WhatsApp takes a message as
+    /// delivered before it is stored here, and keeps what comes meanwhile for
+    /// a computer that is not connected.
+    async fn check_archive(
+        &mut self,
+        open: impl FnOnce(&Path) -> anyhow::Result<Archive> + Send + 'static,
+    ) -> bool {
+        if self.archive_ready() {
+            if self.bot_waits && self.client.is_none() {
+                self.start_bot().await;
+            }
+            return true;
+        }
+        let now = Instant::now();
+        if self.client.is_none() && self.archive_retry_at.is_some_and(|at| now < at) {
+            return false;
+        }
+        let unfiled = !self.unstored.is_empty();
+        let mut opened = self.reopen_archive(open).await;
+        if opened.is_ok() {
+            // What was learned from the old one, or lost with its last writes.
+            self.chats_held = unfiled;
+            self.load_state();
+            self.chats_held = false;
+            if !self.archive.usable() {
+                opened = Err(anyhow::anyhow!("a part of it is damaged"));
+            }
+        }
+        if let Err(error) = opened {
+            log::error!("the archive could not be read or opened again: {error}");
+            self.archive_retry_at = Some(now + ARCHIVE_RETRY);
+            self.disconnect_without_archive().await;
+            return false;
+        }
+        log::warn!("the archive could not be read and was opened again");
+        self.archive_retry_at = None;
+        self.store_unstored().await;
+        if unfiled && self.archive.usable() {
+            self.emit_chats();
+        }
+        // A page that is damaged for good would break every connection that is
+        // asked for it: it is not asked for again. The rest wait for the next.
+        if self.privacy_ready
+            && let Some(WithheldPage::Page(..)) = self.answer_withheld_pages()
+        {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Could not read the chat: {error}")
+                    .replace("{error}", "a part of the archive is damaged"),
+            ));
+        }
+        if !self.archive.usable() {
+            return false;
+        }
+        self.emit(Event::Error(
+            crate::i18n::gettext(
+                self.locale,
+                "ZapFast could not read its message archive for a moment. If something is missing, choose Reload earlier messages in the menu of a later message",
+            )
+            .into_owned(),
+        ));
+        if self.bot_waits && self.client.is_none() {
+            self.start_bot().await;
+        }
+        self.archive.usable()
+    }
+
+    /// Takes the link down until the archive can be read, and says so once.
+    async fn disconnect_without_archive(&mut self) {
+        if self.client.is_some() {
+            self.stop_bot().await;
+            self.bot_waits = true;
+        }
+        if self.bot_waits && !matches!(self.status, LinkStatus::Failed(_)) {
+            self.set_status(LinkStatus::Failed(
+                crate::i18n::gettext(
+                    self.locale,
+                    "ZapFast cannot read its message archive, so it has disconnected to miss nothing. Leave it running: it tries again by itself",
+                )
+                .into_owned(),
+            ));
+        }
+    }
+
+    /// Applies what was lost with a batch, in its order and each on its own.
+    /// One that breaks the connection again is given up, so the others get
+    /// through. Of a history chunk, that is only the chat it broke on: the
+    /// rest goes to the next connection without it.
+    async fn store_unstored(&mut self) {
+        while self.archive.usable()
+            && let Some(event) = self.unstored.pop_front()
+        {
+            self.history_chat = None;
+            self.runtime_event(event.clone()).await;
+            if !self.archive.usable()
+                && let Some(chat) = self.history_chat.take()
+                && self.history_given_up.insert(chat)
+            {
+                self.unstored.push_front(event);
+            } else {
+                self.history_given_up.clear();
+            }
+        }
+    }
+
     /// Handles `first` and the events already waiting behind it, up to
     /// `EVENT_BATCH` or `EVENT_BATCH_TIME`, with their archive writes
     /// committed together. A first sync brings thousands of deletions and
@@ -1743,19 +1974,32 @@ impl Worker {
         first: RuntimeEvent,
         waiting: &mut mpsc::UnboundedReceiver<RuntimeEvent>,
     ) {
+        // A message filed takes its early events, which are only in memory.
+        let (session, early) = (self.account_session, self.early.clone());
+        self.announced.clear();
         let mut batched = self.open_batch();
+        let mut kept = Vec::new();
+        kept.extend(told_once(&first).then(|| first.clone()));
         self.runtime_event_in_batch(first, &mut batched).await;
         let started = Instant::now();
         for _ in 1..EVENT_BATCH {
-            if started.elapsed() >= EVENT_BATCH_TIME {
+            if started.elapsed() >= EVENT_BATCH_TIME || !self.archive.usable() {
                 break;
             }
             let Ok(event) = waiting.try_recv() else {
                 break;
             };
+            kept.extend(told_once(&event).then(|| event.clone()));
             self.runtime_event_in_batch(event, &mut batched).await;
         }
         self.close_batch(batched);
+        // A connection that fails takes the whole batch with it.
+        if !self.archive.usable() {
+            self.unstored.extend(kept.into_iter().flat_map(one_by_one));
+            if session == self.account_session {
+                self.early = early;
+            }
+        }
     }
 
     async fn runtime_event_in_batch(&mut self, event: RuntimeEvent, batched: &mut bool) {
@@ -1825,6 +2069,7 @@ impl Worker {
 const EVENT_BATCH: usize = 500;
 const EVENT_BATCH_TIME: Duration = Duration::from_millis(250);
 
+#[derive(Clone)]
 enum RuntimeEvent {
     /// A callback from a connection's event handler, under the session that
     /// started it.
@@ -2183,6 +2428,34 @@ struct Worker {
     commands: mpsc::UnboundedSender<Command>,
     waker: Waker,
     archive: Archive,
+    /// When to try again to open an archive whose connection failed.
+    archive_retry_at: Option<Instant>,
+    /// A logout could not clear the archive. It is cleared before anything in
+    /// it is shown or stored again.
+    archive_wipe_due: bool,
+    /// The link waits for the archive: it starts once it can be read.
+    bot_waits: bool,
+    /// What was lost with a batch when the archive's connection failed, one
+    /// message to an event, for the next connection: WhatsApp takes it as
+    /// delivered and does not send it again.
+    unstored: VecDeque<RuntimeEvent>,
+    /// The chat of a history chunk being filed. It stays where the archive's
+    /// connection failed on it.
+    history_chat: Option<ChatId>,
+    /// The chats of the history chunk being applied again that broke a
+    /// connection each, and are left out of it.
+    history_given_up: HashSet<ChatId>,
+    /// The messages the last batch announced, which are not announced again
+    /// should it be lost and filed a second time.
+    announced: HashSet<(ChatId, String)>,
+    /// The state is being read before what was lost with a batch is filed. The
+    /// chat list would show its chats as read, and take back what was
+    /// announced of them, so it is sent only after.
+    chats_held: bool,
+    /// Finishing a deletion broke the archive's connection: a page it needs is
+    /// damaged, and each new connection would break on it. What is left of
+    /// them waits until WhatsApp connects again.
+    removals_put_off: bool,
     client: Option<Arc<Client>>,
     handle: Option<BotHandle>,
     wa_sender: mpsc::UnboundedSender<RuntimeEvent>,
@@ -2462,6 +2735,8 @@ struct OlderRequest {
     /// moving the view or counting against the phone. A reader who asks for
     /// the same chat while it waits takes it over.
     background: bool,
+    /// The phone answered, and the archive could not show it yet.
+    answered: bool,
     /// Tells this request's send result from a later request's.
     serial: u64,
     /// The id the request went out under, once the send returns. The phone's
@@ -2581,6 +2856,7 @@ struct HistoryReaction {
     sent_at: i64,
 }
 
+#[derive(Clone)]
 enum HistoryReactionBody {
     Plain(String),
     Encrypted { payload: Vec<u8>, iv: Vec<u8> },
@@ -3050,15 +3326,16 @@ impl Worker {
                     self.polish_chat(chat);
                 }
                 self.prefetch.set_chats(&chats);
-                self.emit(match mapping {
-                    Some((from, to)) => Event::BlocklistMapped {
+                match mapping {
+                    Some((from, to)) => self.emit(Event::BlocklistMapped {
                         from,
                         to,
                         chats,
                         state: self.blocklist.clone(),
-                    },
-                    None => Event::Chats(chats),
-                });
+                    }),
+                    None if self.chats_held => {}
+                    None => self.emit(Event::Chats(chats)),
+                }
                 self.emit_labels();
                 self.emit_communities();
                 self.emit(Event::Drafts(self.archive.drafts().unwrap_or_default()));
@@ -4135,6 +4412,15 @@ impl Worker {
     }
 
     async fn start_bot(&mut self) {
+        // Connected, WhatsApp would hand over messages that go nowhere. The
+        // archive is tried at once, as the reader may have asked, and the
+        // link follows it.
+        if !self.archive_ready() {
+            self.bot_waits = true;
+            self.archive_retry_at = Some(Instant::now());
+            return;
+        }
+        self.bot_waits = false;
         let path = self.dirs.session_db();
         if matches!(path.try_exists(), Ok(false))
             && let Err(error) = self.archive.reset_call_log_state()
@@ -4498,14 +4784,39 @@ impl Worker {
         // The Updates page was withheld with the other private content.
         self.emit_statuses();
         // Answer the reads made while content was withheld, now that the
-        // chat list they belong to has been sent.
-        for page in std::mem::take(&mut self.withheld_pages) {
-            match page {
-                WithheldPage::Page(chat, before) => self.send_page(&chat, before),
+        // chat list they belong to has been sent. One that breaks the
+        // archive's connection gets the next one to try again.
+        if let Some(page) = self.answer_withheld_pages() {
+            self.withheld_pages.insert(0, page);
+        }
+    }
+
+    /// Answers the reads that were kept for later. Returns the one that broke
+    /// the archive's connection, with those after it still kept.
+    fn answer_withheld_pages(&mut self) -> Option<WithheldPage> {
+        let mut kept = std::mem::take(&mut self.withheld_pages).into_iter();
+        while self.archive.usable()
+            && let Some(page) = kept.next()
+        {
+            match page.clone() {
+                WithheldPage::Page(chat, before) => {
+                    let first = before.is_none();
+                    self.send_page(&chat, before);
+                    // Its stars and pins were withheld with it.
+                    if first {
+                        self.emit_marks(&chat);
+                    }
+                }
                 WithheldPage::Until(chat, id, before) => self.load_until(chat, id, before),
                 WithheldPage::Media(chat, request) => self.load_chat_media(chat, request),
             }
+            if !self.archive.usable() {
+                self.withheld_pages = kept.collect();
+                return Some(page);
+            }
         }
+        self.withheld_pages = kept.collect();
+        None
     }
 
     async fn stop_bot(&mut self) {
@@ -5299,6 +5610,7 @@ impl Worker {
                 self.drop_own_chat_calls();
                 self.set_status(LinkStatus::Connected);
                 self.fetch_blocklist();
+                self.removals_put_off = false;
                 self.retry_message_removals();
                 self.refresh_communities();
                 // A new connection may reach a phone that was away before.
@@ -5948,7 +6260,13 @@ impl Worker {
         let mut kept = false;
         if let Err(error) = self.archive.clear() {
             log::warn!("could not clear the archive: {error}");
-            kept = true;
+            // The next account must not find this one's chats: a connection
+            // that failed clears nothing, though the file still holds them.
+            self.archive_wipe_due = true;
+            if let Err(error) = self.reopen_archive(Archive::open).await {
+                log::error!("the archive waits to be cleared: {error}");
+            }
+            kept = self.archive_wipe_due;
         }
         let _ = self
             .archive
@@ -6045,6 +6363,9 @@ impl Worker {
         self.emit(Event::LinkPreviewsDisabled(true));
         // Reads for the unlinked account must not be answered for the next.
         self.withheld_pages.clear();
+        self.unstored.clear();
+        self.history_given_up.clear();
+        self.removals_put_off = false;
         self.early.clear();
         // Downloads still running belong to the account that went away.
         self.status_downloads.clear();
@@ -7619,6 +7940,10 @@ impl Worker {
         }
         self.emit_chat(&chat);
         if let Some(message) = incoming {
+            let notify = notify
+                && self
+                    .announced
+                    .insert((message.chat.clone(), message.id.clone()));
             self.emit(Event::Incoming {
                 chat,
                 message: Box::new(message),
@@ -7929,9 +8254,14 @@ impl Worker {
         }
         for mut chat in parsed.chats {
             let id = self.canonical_str(&chat.id);
-            if id.ends_with("@broadcast") {
+            if id.ends_with("@broadcast") || self.history_given_up.contains(&id) {
                 continue;
             }
+            // Nothing more is stored on a connection the last one broke.
+            if !self.archive.usable() {
+                return filed;
+            }
+            self.history_chat = Some(id.clone());
             let existing = self.archive.chat(&id).ok().flatten();
             if let Some(through) = self.archive.removal_point(&id).ok().flatten() {
                 chat.messages.retain(|message| message.timestamp > through);
@@ -8353,6 +8683,9 @@ impl Worker {
             }
             filed.push((id, count, chat.more_on_phone));
         }
+        if self.archive.usable() {
+            self.history_chat = None;
+        }
         self.pump_poll_votes();
         self.pump_poll_history();
         for (id, _, _) in &filed {
@@ -8388,7 +8721,7 @@ impl Worker {
             }
             match self.owner_of_answer(&chat, session) {
                 AnswerOwner::Pending => {
-                    let Some(request) = self.pending_older.remove(&chat) else {
+                    let Some(mut request) = self.pending_older.remove(&chat) else {
                         continue;
                     };
                     if request.background {
@@ -8403,10 +8736,10 @@ impl Worker {
                         });
                         continue;
                     }
-                    let (before_time, before_id) = request.before;
+                    let (before_time, before_id) = &request.before;
                     match self
                         .archive
-                        .messages(&chat, Some((before_time, &before_id)), 500)
+                        .messages(&chat, Some((*before_time, before_id)), 500)
                     {
                         Ok(mut messages) => {
                             log::info!("history reload: displaying rows={}", messages.len());
@@ -8419,6 +8752,13 @@ impl Worker {
                                 older: true,
                                 complete: false,
                             })
+                        }
+                        // The chunk is filed again with a new connection, and
+                        // answers it then.
+                        Err(_) if !self.archive.usable() => {
+                            request.answered = true;
+                            self.pending_older.insert(chat, request);
+                            continue;
                         }
                         Err(error) => log::warn!("could not read older messages: {error}"),
                     }
@@ -8519,7 +8859,8 @@ impl Worker {
             let Some(request) = self.pending_older.remove(&chat) else {
                 continue;
             };
-            let (explicit, background) = (request.explicit, request.background);
+            let explicit = request.explicit && !request.answered;
+            let background = request.background;
             self.remember_late(chat.clone(), request);
             if background {
                 // Only this chat backs off; the others keep the normal
@@ -8656,6 +8997,7 @@ impl Worker {
                 before: (timestamp, id.clone()),
                 explicit,
                 background,
+                answered: false,
                 serial,
                 request: None,
             },
@@ -10985,6 +11327,9 @@ impl Worker {
                     self.set_status(status);
                 }
             },
+            // The chats could not be cleared, and would be here for whoever
+            // links next.
+            Command::Unlink if !self.archive_ready() => self.emit(Event::UnlinkRefused),
             Command::Unlink => {
                 let answered = if let Some(client) = self.client.clone() {
                     // The logged-out event clears this side either way; a
@@ -12526,18 +12871,21 @@ impl Worker {
         }
     }
 
-    fn load_chat(&mut self, chat: ChatId, before: Option<super::PageKey>) {
-        self.send_page(&chat, before.clone());
-        if before.is_none()
-            && let Ok(ids) = self.archive.starred_ids(&chat)
-        {
+    /// Hands the interface which messages of a chat are starred and pinned.
+    fn emit_marks(&self, chat: &str) {
+        if let Ok(ids) = self.archive.starred_ids(chat) {
             self.emit(Event::Stars {
-                chat: chat.clone(),
+                chat: chat.to_owned(),
                 ids: ids.into_iter().collect(),
             });
         }
+        self.emit_pins(chat);
+    }
+
+    fn load_chat(&mut self, chat: ChatId, before: Option<super::PageKey>) {
+        self.send_page(&chat, before.clone());
         if before.is_none() {
-            self.emit_pins(&chat);
+            self.emit_marks(&chat);
         }
         if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Group {
             // Force group metadata when opening a group.
@@ -13741,6 +14089,13 @@ impl Worker {
                     complete,
                 });
             }
+            // The interface asks once and waits: a new connection answers it.
+            Err(_) if !self.archive.usable() => {
+                let page = WithheldPage::Page(chat.clone(), before);
+                if !self.withheld_pages.contains(&page) {
+                    self.withheld_pages.push(page);
+                }
+            }
             Err(error) => self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Could not read the chat: {error}")
                     .replace("{error}", &error.to_string()),
@@ -14077,6 +14432,9 @@ impl Worker {
     /// Retries interrupted deletions after reconnect without relying on redelivery.
     fn retry_message_removals(&mut self) {
         self.retry_confirmed_message_removals();
+        if self.removals_put_off {
+            return;
+        }
         let Some(account) = self.me_pn.as_deref() else {
             return;
         };
@@ -14098,6 +14456,9 @@ impl Worker {
         let Some(account) = self.me_pn.as_deref() else {
             return;
         };
+        if self.removals_put_off || !self.archive.usable() {
+            return;
+        }
         match self.archive.confirmed_message_removals(account) {
             Ok(pending) => {
                 for (chat, id) in pending {
@@ -14109,6 +14470,7 @@ impl Worker {
                     .into_owned(),
             )),
         }
+        self.removals_put_off = !self.archive.usable();
     }
 
     /// Whether the user asked to delete this message: its deletion is under
@@ -24951,6 +25313,765 @@ mod tests {
         assert_eq!(seconds(-1), 0);
     }
     #[tokio::test]
+    async fn an_archive_that_failed_is_opened_again_and_stores_on() {
+        let (_directory, mut worker, events, key) = with_failed_archive();
+        worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await;
+        assert!(worker.archive.usable());
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Error(_)))
+        );
+        let chat = "1@s.whatsapp.net";
+        let row = crate::archive::tests::message(chat, "after", 900, false);
+        worker.archive.insert_message(&row, None).unwrap();
+        assert_eq!(worker.archive.messages(chat, None, 100).unwrap().len(), 61);
+        // A sound one is not opened again.
+        assert!(worker.check_archive(|_| panic!("no need")).await);
+    }
+
+    /// A bot that is only built and never run, so the fixture stays offline.
+    async fn offline_bot(directory: &Path) -> Bot {
+        let store = whatsapp_rust::store::SqliteStore::open(
+            &directory.join("fixture.db").to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        Bot::builder().with_backend(store).build().await.unwrap()
+    }
+
+    /// A keyring can ask for its password and get no answer for hours.
+    #[tokio::test]
+    async fn the_link_does_not_wait_for_a_keyring_that_does_not_answer() {
+        let (_directory, mut worker, events, _key) = with_failed_archive();
+        let directory = tempfile::tempdir().unwrap();
+        let bot = offline_bot(directory.path()).await;
+        worker.client = Some(bot.client());
+        let (answer, keyring) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if events
+                .iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::Failed(_))))
+            {
+                let _ = answer.send(());
+            }
+        });
+        let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = answered.clone();
+        let open = move |_: &Path| {
+            let went_down = keyring.recv_timeout(Duration::from_secs(60)).is_ok();
+            seen.store(went_down, std::sync::atomic::Ordering::Relaxed);
+            anyhow::bail!("locked")
+        };
+        assert!(!worker.check_archive(open).await);
+        assert!(worker.client.is_none() && worker.bot_waits);
+        assert!(
+            answered.load(std::sync::atomic::Ordering::Relaxed),
+            "the link went down while the keyring was still asked"
+        );
+    }
+
+    /// Connected, WhatsApp would hand over messages that go nowhere.
+    #[tokio::test]
+    async fn an_archive_that_stays_unreadable_takes_the_link_down_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let bot = offline_bot(directory.path()).await;
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.client = Some(bot.client());
+        let (_, _, failed) = crate::archive::tests::failed_connection(directory.path());
+        worker.archive = failed;
+
+        assert!(!worker.check_archive(|_| anyhow::bail!("locked")).await);
+        assert!(worker.client.is_none());
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::Failed(_))))
+        );
+        // Left alone for a while, and nothing more is said.
+        assert!(!worker.check_archive(|_| panic!("too soon")).await);
+        assert!(events.try_iter().next().is_none());
+    }
+
+    /// The wipe fails on a connection that failed. The one opened after it
+    /// must not bring the chats of the account that left back.
+    #[tokio::test]
+    async fn an_archive_opened_after_a_logout_holds_nothing_of_the_old_account() {
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        worker.on_logged_out().await;
+        worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await;
+        assert!(worker.archive.usable());
+        assert_eq!(worker.archive.count_messages_for_test().unwrap(), 0);
+        assert!(worker.archive.chats().unwrap().is_empty());
+    }
+
+    type WorkerEvents = std::sync::mpsc::Receiver<Event>;
+
+    /// A worker with a folder of its own, which goes when the first of these
+    /// is dropped: after the worker, whose archive is open in it.
+    fn in_own_folder() -> (tempfile::TempDir, Worker, WorkerEvents) {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.dirs = crate::paths::AppDirs::under(directory.path()).as_account();
+        std::fs::create_dir_all(worker.dirs.archive_db().parent().unwrap()).unwrap();
+        (directory, worker, events)
+    }
+
+    /// The same, whose archive, at its usual path, has a failed connection.
+    fn with_failed_archive() -> (tempfile::TempDir, Worker, WorkerEvents, [u8; 32]) {
+        let (directory, mut worker, events) = in_own_folder();
+        let path = worker.dirs.archive_db();
+        let (_, key, failed) = crate::archive::tests::failed_connection(path.parent().unwrap());
+        worker.archive = failed;
+        (directory, worker, events, key)
+    }
+
+    /// The keyring on Linux blocks on a runtime of its own.
+    #[tokio::test]
+    async fn the_archive_is_opened_again_where_a_keyring_may_block() {
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        let open = move |path: &Path| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async {});
+            Archive::open_encrypted_for_test(path, &key)
+        };
+        assert!(worker.check_archive(open).await);
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_could_not_be_read_is_sent_by_the_new_connection() {
+        let (_directory, mut worker, events, key) = with_failed_archive();
+        worker.load_chat("1@s.whatsapp.net".to_owned(), None);
+        worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await;
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Messages { chat, messages, .. }
+                if chat == "1@s.whatsapp.net" && !messages.is_empty()
+        )));
+    }
+
+    #[tokio::test]
+    async fn what_the_archive_knows_is_read_again_with_a_new_connection() {
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key)
+            .unwrap()
+            .put_lid("167650256810092", "4917663430455")
+            .unwrap();
+        worker.load_state();
+        worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await;
+        assert!(worker.lid_to_pn.contains_key("167650256810092"));
+    }
+
+    /// Opening makes a file that is not there.
+    #[tokio::test]
+    async fn a_missing_archive_is_not_replaced_by_an_empty_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let (_, key, failed) = crate::archive::tests::failed_connection(directory.path());
+        worker.archive = failed;
+        let readable = worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await;
+        assert!(!readable && worker.archive_retry_at.is_some());
+        assert!(!worker.dirs.archive_db().exists());
+    }
+
+    /// A batch that fails half way can leave its transaction, and the lock to
+    /// write, with the connection that failed.
+    #[tokio::test]
+    async fn an_archive_that_failed_inside_a_batch_is_opened_again() {
+        let (_directory, mut worker, _events) = in_own_folder();
+        let path = worker.dirs.archive_db();
+        let chat = "1@s.whatsapp.net";
+        let mut batched = false;
+        let (key, archive) = crate::archive::tests::failed_connection_after(&path, |archive| {
+            worker.archive = archive;
+            batched = worker.open_batch();
+            worker.archive.set_meta("in_batch", "1").unwrap();
+            std::mem::replace(&mut worker.archive, Archive::in_memory().unwrap())
+        });
+        assert!(batched);
+        worker.archive = archive;
+        worker.close_batch(batched);
+        assert!(
+            worker
+                .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+                .await
+        );
+        assert_eq!(worker.archive.messages(chat, None, 100).unwrap().len(), 60);
+        worker.archive.set_meta("after", "1").unwrap();
+    }
+
+    /// Retry tries the archive, and the link only once it can be read.
+    #[tokio::test]
+    async fn retrying_does_not_connect_while_the_archive_cannot_be_read() {
+        let (_directory, mut worker, events, _key) = with_failed_archive();
+        assert!(!worker.check_archive(|_| anyhow::bail!("locked")).await);
+        worker.handle_command(Command::Reconnect).await;
+        assert!(worker.client.is_none() && worker.bot_waits);
+        events.try_iter().for_each(drop);
+        // At once, not after the pause, and it says so when it fails again.
+        assert!(!worker.check_archive(|_| anyhow::bail!("locked")).await);
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
+        assert!(!worker.check_archive(|_| panic!("too soon")).await);
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_cannot_be_cleared_is_not_unlinked() {
+        let (_directory, mut worker, events, _key) = with_failed_archive();
+        worker.handle_command(Command::Unlink).await;
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::UnlinkRefused))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Link(LinkStatus::LoggedOut)))
+        );
+    }
+
+    /// A disk that is full can be read. What a logout should have cleared
+    /// keeps the archive from use all the same.
+    #[tokio::test]
+    async fn a_wipe_that_is_due_comes_before_anything_else() {
+        let (_directory, mut worker, _events) = in_own_folder();
+        let state = worker.dirs.archive_db();
+        let key = [75; 32];
+        worker.archive = Archive::open_encrypted_for_test(&state, &key).unwrap();
+        let chat = "1@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let row = crate::archive::tests::message(chat, "m1", 100, false);
+        worker.archive.insert_message(&row, None).unwrap();
+        worker.archive.execute_for_tests("PRAGMA query_only = ON");
+        assert!(worker.archive.clear().is_err() && worker.archive.usable());
+        worker.archive_wipe_due = true;
+
+        assert!(!worker.check_archive(|_| anyhow::bail!("still full")).await);
+        worker.start_bot().await;
+        assert!(worker.client.is_none() && worker.bot_waits);
+        worker.bot_waits = false;
+        assert!(
+            worker
+                .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+                .await
+        );
+        assert_eq!(worker.archive.count_messages_for_test().unwrap(), 0);
+        // Once: what the next account gets is its own.
+        worker.archive.insert_message(&row, None).unwrap();
+        assert!(worker.check_archive(|_| panic!("no need")).await);
+        assert_eq!(worker.archive.count_messages_for_test().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_page_read_after_the_archive_opens_again_brings_its_stars() {
+        let (_directory, mut worker, events, key) = with_failed_archive();
+        let chat = "1@s.whatsapp.net";
+        Archive::open_encrypted_for_test(&worker.dirs.archive_db(), &key)
+            .unwrap()
+            .star(chat, "m59", 200)
+            .unwrap();
+        worker.load_chat(chat.into(), None);
+        worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await;
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Stars { ids, .. } if ids.iter().any(|id| id == "m59")
+        )));
+    }
+
+    /// Damages for good the first page from the end that makes `hurts` true.
+    fn damage_page(path: &Path, key: &[u8; 32], hurts: impl Fn(&Archive) -> bool) {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let flip = |page: u64| {
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
+            let mut bytes = [0_u8; 4096];
+            file.seek(SeekFrom::Start(page * 4096)).unwrap();
+            file.read_exact(&mut bytes).unwrap();
+            bytes.iter_mut().for_each(|byte| *byte ^= 0xff);
+            file.seek(SeekFrom::Start(page * 4096)).unwrap();
+            file.write_all(&bytes).unwrap();
+        };
+        for page in (2..std::fs::metadata(path).unwrap().len() / 4096).rev() {
+            flip(page);
+            if Archive::open_encrypted_for_test(path, key)
+                .is_ok_and(|probe| probe.usable() && hurts(&probe))
+            {
+                return;
+            }
+            flip(page);
+        }
+        panic!("no such page");
+    }
+
+    /// Messages WhatsApp kept for us, each a chat and an id, in one event.
+    fn delivery(messages: &[(&str, &str)]) -> RuntimeEvent {
+        let messages: Vec<_> = messages
+            .iter()
+            .map(|(chat, id)| {
+                wa_events::InboundMessage::builder()
+                    .message(Arc::new(wa::Message::text("fixture")))
+                    .info(Arc::new(MessageInfo {
+                        id: (*id).into(),
+                        source: MessageSource {
+                            chat: chat.parse().unwrap(),
+                            sender: chat.parse().unwrap(),
+                            ..Default::default()
+                        },
+                        timestamp: whatsapp_rust::wacore::time::from_secs(900).unwrap(),
+                        is_offline: true,
+                        ..Default::default()
+                    }))
+                    .build()
+            })
+            .collect();
+        RuntimeEvent::WhatsApp {
+            session: 0,
+            event: Arc::new(wa_events::Event::Messages(
+                wa_events::MessageBatch::builder()
+                    .messages(messages.into())
+                    .origin(wa_events::BatchOrigin::OfflineDrain)
+                    .build(),
+            )),
+        }
+    }
+
+    /// Its read came with it and was lost with it.
+    #[tokio::test]
+    async fn a_message_filed_again_stays_read() {
+        let (broken, other) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        let path = worker.dirs.archive_db();
+        damage_page(&path, &key, |probe| {
+            probe.chats().is_ok() && probe.message(broken, "m50").is_err()
+        });
+        worker.archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+        let (sender, mut waiting) = mpsc::unbounded_channel();
+        let read = receipt_tests::receipt(other, &["new"], ReceiptType::ReadSelf);
+        sender
+            .send(RuntimeEvent::WhatsApp {
+                session: 0,
+                event: Arc::new(wa_events::Event::Receipt(read)),
+            })
+            .unwrap();
+        sender.send(delivery(&[(broken, "m50")])).unwrap();
+        worker
+            .runtime_events(delivery(&[(other, "new")]), &mut waiting)
+            .await;
+        assert!(!worker.archive.usable());
+        for _ in 0..3 {
+            worker
+                .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+                .await;
+        }
+        assert!(worker.archive.message(other, "new").unwrap().is_some());
+        assert_eq!(worker.archive.chat(other).unwrap().unwrap().unread, 0);
+    }
+
+    /// WhatsApp tells a change of the phone's address book or its favorites
+    /// once.
+    #[tokio::test]
+    async fn a_deleted_contact_and_the_favorites_of_a_lost_batch_are_kept() {
+        let (broken, contact) = ("1@s.whatsapp.net", "15551234568@s.whatsapp.net");
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        let path = worker.dirs.archive_db();
+        damage_page(&path, &key, |probe| {
+            probe.chats().is_ok() && probe.message(broken, "m50").is_err()
+        });
+        worker.archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+        let saved = Contact {
+            id: contact.into(),
+            full_name: Some("Ada".into()),
+            first_name: None,
+            push_name: None,
+            saved: true,
+        };
+        worker.archive.upsert_contact(&saved).unwrap();
+        let event = |event| RuntimeEvent::WhatsApp {
+            session: 0,
+            event: Arc::new(event),
+        };
+        let at = whatsapp_rust::wacore::time::from_secs(900).unwrap();
+        let removed = wa_events::ContactRemoved::builder()
+            .jid(contact.parse().unwrap())
+            .timestamp(at)
+            .sync_origin(wa_events::AppStateSyncOrigin::Incremental)
+            .build();
+        let mut favorite = wa::sync_action_value::favorites_action::Favorite::default();
+        favorite.id = Some(contact.into());
+        let mut action = wa::sync_action_value::FavoritesAction::default();
+        action.favorites = vec![favorite];
+        let favorites = wa_events::FavoritesUpdate::builder()
+            .timestamp(at)
+            .action(Box::new(action))
+            .sync_origin(wa_events::AppStateSyncOrigin::Incremental)
+            .build();
+        let (sender, mut waiting) = mpsc::unbounded_channel();
+        sender
+            .send(event(wa_events::Event::FavoritesUpdate(favorites)))
+            .unwrap();
+        sender.send(delivery(&[(broken, "m50")])).unwrap();
+        let first = event(wa_events::Event::ContactRemoved(removed));
+        worker.runtime_events(first, &mut waiting).await;
+        assert!(!worker.archive.usable());
+        for _ in 0..3 {
+            worker
+                .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+                .await;
+        }
+        assert!(worker.archive.contact_removed(contact).unwrap());
+        assert_eq!(worker.archive.favorites().unwrap()[0].chat, contact);
+    }
+
+    /// Its read came before it, in an earlier batch, and was waiting for it.
+    #[tokio::test]
+    async fn a_message_filed_again_finds_its_early_read() {
+        let (broken, other) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        let path = worker.dirs.archive_db();
+        damage_page(&path, &key, |probe| {
+            probe.chats().is_ok() && probe.message(broken, "m50").is_err()
+        });
+        worker.archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+        worker.on_receipt(&receipt_tests::receipt(
+            other,
+            &["new"],
+            ReceiptType::ReadSelf,
+        ));
+        let (_sender, mut waiting) = mpsc::unbounded_channel();
+        worker
+            .runtime_events(delivery(&[(other, "new"), (broken, "m50")]), &mut waiting)
+            .await;
+        assert!(!worker.archive.usable());
+        for _ in 0..3 {
+            worker
+                .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+                .await;
+        }
+        assert!(worker.archive.message(other, "new").unwrap().is_some());
+        assert_eq!(worker.archive.chat(other).unwrap().unwrap().unread, 0);
+    }
+
+    /// It is finished with each new connection, and would break them all.
+    #[tokio::test]
+    async fn a_deletion_on_a_damaged_page_does_not_keep_the_link_down() {
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        let path = worker.dirs.archive_db();
+        let chat = "1@s.whatsapp.net";
+        damage_page(&path, &key, |probe| {
+            probe.chats().is_ok() && probe.message(chat, "m50").is_err()
+        });
+        let open = move |path: &Path| Archive::open_encrypted_for_test(path, &key);
+        open(&path)
+            .unwrap()
+            .set_meta("me_pn", "3@s.whatsapp.net")
+            .unwrap();
+        let deletion = wa_events::DeleteMessageForMeUpdate::builder()
+            .chat_jid(chat.parse().unwrap())
+            .message_id("m50".to_owned())
+            .from_me(false)
+            .timestamp(whatsapp_rust::wacore::time::from_secs(900).unwrap())
+            .action(Box::default())
+            .sync_origin(wa_events::AppStateSyncOrigin::Incremental)
+            .build();
+        worker.unstored.push_back(RuntimeEvent::MessageRemoval {
+            generation: 0,
+            event: Arc::new(wa_events::Event::DeleteMessageForMeUpdate(deletion)),
+        });
+        for _ in 0..3 {
+            worker.archive_retry_at = None;
+            worker.check_archive(open).await;
+        }
+        assert!(worker.archive.usable());
+    }
+
+    #[tokio::test]
+    async fn deletions_put_off_are_tried_again_when_whatsapp_connects() {
+        let (_directory, mut worker, _events) = in_own_folder();
+        let (chat, me) = ("1@s.whatsapp.net", "3@s.whatsapp.net");
+        worker.me_pn = Some(me.to_owned());
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let row = crate::archive::tests::message(chat, "m1", 100, false);
+        worker.archive.insert_message(&row, None).unwrap();
+        // WhatsApp took the deletion, and the copy here could not be deleted.
+        worker
+            .archive
+            .confirm_message_removal(me, &[chat.to_owned()], "m1")
+            .unwrap();
+        worker.removals_put_off = true;
+        worker.retry_message_removals();
+        assert!(worker.archive.message(chat, "m1").unwrap().is_some());
+
+        let connected = wa_events::Connected::builder().build();
+        worker
+            .whatsapp_event(0, Arc::new(wa_events::Event::Connected(connected)))
+            .await;
+        assert!(worker.archive.message(chat, "m1").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_list_of_deletions_does_not_keep_the_link_down() {
+        let (_directory, mut worker, _events) = in_own_folder();
+        let path = worker.dirs.archive_db();
+        let (key, me) = ([74; 32], "3@s.whatsapp.net");
+        let open = move |path: &Path| Archive::open_encrypted_for_test(path, &key);
+        {
+            let archive = open(&path).unwrap();
+            archive.set_meta("me_pn", me).unwrap();
+            archive
+                .confirm_message_removal(me, &["1@s.whatsapp.net".into()], "m50")
+                .unwrap();
+        }
+        damage_page(&path, &key, |probe| {
+            probe.chats().is_ok() && probe.confirmed_message_removals(me).is_err()
+        });
+        worker.archive = open(&path).unwrap();
+        worker.load_state();
+        assert!(!worker.archive.usable());
+        worker.check_archive(open).await;
+        assert!(worker.archive.usable());
+        // As with each connection to WhatsApp.
+        worker.retry_message_removals();
+        assert!(worker.archive.usable());
+    }
+
+    /// The chat list before it is filed again has its chat read, and a chat
+    /// that was read takes its notifications back.
+    #[tokio::test]
+    async fn a_message_filed_again_keeps_its_waiting_notification() {
+        let (_directory, mut worker, events, key) = with_failed_archive();
+        let chat = "1@s.whatsapp.net";
+        let path = worker.dirs.archive_db();
+        damage_page(&path, &key, |probe| {
+            probe.chats().is_ok() && probe.message(chat, "m58").is_err()
+        });
+        let open = move |path: &Path| Archive::open_encrypted_for_test(path, &key);
+        worker.archive = open(&path).unwrap();
+        let (_sender, mut waiting) = mpsc::unbounded_channel();
+        worker
+            .runtime_events(delivery(&[(chat, "first"), (chat, "m58")]), &mut waiting)
+            .await;
+        for _ in 0..2 {
+            worker.check_archive(open).await;
+        }
+        let mut waits = false;
+        let mut listed = false;
+        for event in events.try_iter() {
+            match event {
+                Event::Incoming {
+                    message,
+                    notify: true,
+                    ..
+                } if message.id == "first" => waits = true,
+                Event::Chats(chats) => {
+                    listed = true;
+                    if chats.iter().any(|row| row.id == chat && row.unread == 0) {
+                        waits = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(waits && listed);
+    }
+
+    /// Asked for by every new connection, it would break them all.
+    #[tokio::test]
+    async fn a_damaged_page_does_not_break_every_new_connection() {
+        let chat = "1@s.whatsapp.net";
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        damage_page(&worker.dirs.archive_db(), &key, |probe| {
+            probe.chats().is_ok() && probe.messages(chat, None, 61).is_err()
+        });
+        worker.load_chat(chat.to_owned(), None);
+        for _ in 0..3 {
+            let readable = worker
+                .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+                .await;
+            assert!(
+                !readable || worker.archive.usable(),
+                "nothing is taken then"
+            );
+        }
+        assert!(worker.archive.usable(), "only that chat is affected");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_page_does_not_cost_the_next_chat_its_own() {
+        let (_directory, mut worker, events, key) = with_failed_archive();
+        let (bad, good) = ("1@s.whatsapp.net", "2@s.whatsapp.net");
+        let path = worker.dirs.archive_db();
+        {
+            let archive = Archive::open_encrypted_for_test(&path, &key).unwrap();
+            archive.ensure_chat(good, "Fixture").unwrap();
+            let message = crate::archive::tests::message(good, "good", 200, false);
+            archive.insert_message(&message, None).unwrap();
+        }
+        damage_page(&path, &key, |probe| {
+            probe.chats().is_ok()
+                && probe.messages(bad, None, 61).is_err()
+                && Archive::open_encrypted_for_test(&path, &key)
+                    .unwrap()
+                    .messages(good, None, 61)
+                    .is_ok()
+        });
+        worker.load_chat(bad.to_owned(), None);
+        worker.load_chat(good.to_owned(), None);
+        for _ in 0..2 {
+            worker
+                .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+                .await;
+        }
+        let events: Vec<Event> = events.try_iter().collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Messages { chat, messages, .. }
+                if chat == good && messages.iter().any(|message| message.id == "good")
+        )));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Error(error) if error.starts_with("Could not read the chat")
+            )),
+            "the reader hears why the other stays empty"
+        );
+    }
+
+    /// A history chunk as the phone sends it, with a chat for each message.
+    fn history_chunk(messages: &[(&str, &str)]) -> RuntimeEvent {
+        let mut history = wa::HistorySync::default();
+        history.sync_type = wa::history_sync::HistorySyncType::RECENT;
+        history.conversations = messages
+            .iter()
+            .map(|(chat, id)| {
+                let mut info = wa::WebMessageInfo::default();
+                info.key = MessageField::some({
+                    let mut key = wa::MessageKey::default();
+                    key.remote_jid = Some((*chat).into());
+                    key.from_me = Some(false);
+                    key.id = Some((*id).into());
+                    key
+                });
+                info.message = MessageField::some(wa::Message::text("fixture"));
+                info.message_timestamp = Some(900);
+                let mut entry = wa::HistorySyncMsg::default();
+                entry.message = MessageField::some(info);
+                let mut conversation = wa::Conversation::default();
+                conversation.id = (*chat).into();
+                conversation.messages = vec![entry];
+                conversation
+            })
+            .collect();
+        let body = history.encode_to_vec();
+        // zlib with one block stored as it is, and its checksum.
+        let length = u16::try_from(body.len()).unwrap();
+        let mut packed = vec![0x78, 0x01, 0x01];
+        packed.extend(length.to_le_bytes());
+        packed.extend((!length).to_le_bytes());
+        packed.extend(&body);
+        let (a, b) = body.iter().fold((1_u32, 0_u32), |(a, b), byte| {
+            let a = (a + u32::from(*byte)) % 65_521;
+            (a, (b + a) % 65_521)
+        });
+        packed.extend((b << 16 | a).to_be_bytes());
+        RuntimeEvent::WhatsApp {
+            session: 0,
+            event: Arc::new(wa_events::Event::HistorySync(Box::new(
+                wa_events::LazyHistorySync::new(
+                    packed.into(),
+                    body.len(),
+                    wa::history_sync::HistorySyncType::RECENT as i32,
+                    None,
+                    None,
+                ),
+            ))),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_bad_chat_does_not_cost_the_rest_of_its_history_chunk() {
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        let (bad, before, after) = ("1@s.whatsapp.net", "2@s.whatsapp.net", "3@s.whatsapp.net");
+        damage_page(&worker.dirs.archive_db(), &key, |probe| {
+            probe.chats().is_ok() && probe.message(bad, "m58").is_err()
+        });
+        let open = move |path: &Path| Archive::open_encrypted_for_test(path, &key);
+        assert!(worker.check_archive(open).await);
+        let (_sender, mut waiting) = mpsc::unbounded_channel();
+        let chunk = history_chunk(&[(before, "new"), (bad, "m58"), (after, "new")]);
+        worker.runtime_events(chunk, &mut waiting).await;
+        assert!(
+            !worker.archive.usable(),
+            "the bad one breaks the connection"
+        );
+        for _ in 0..2 {
+            worker.check_archive(open).await;
+        }
+        assert!(worker.archive.usable() && worker.unstored.is_empty());
+        for chat in [before, after] {
+            assert!(
+                worker.archive.message(chat, "new").unwrap().is_some(),
+                "{chat}"
+            );
+        }
+        assert!(worker.history_given_up.is_empty(), "a later chunk may try");
+    }
+
+    #[tokio::test]
+    async fn one_bad_message_does_not_cost_the_rest_of_its_delivery() {
+        let (_directory, mut worker, events, key) = with_failed_archive();
+        let chat = "1@s.whatsapp.net";
+        damage_page(&worker.dirs.archive_db(), &key, |probe| {
+            probe.chats().is_ok() && probe.message(chat, "m58").is_err()
+        });
+        let open = move |path: &Path| Archive::open_encrypted_for_test(path, &key);
+        assert!(worker.check_archive(open).await);
+        let (_sender, mut waiting) = mpsc::unbounded_channel();
+        let event = delivery(&[(chat, "first"), (chat, "m58"), (chat, "tail")]);
+        worker.runtime_events(event, &mut waiting).await;
+        assert!(
+            !worker.archive.usable(),
+            "the bad one breaks the connection"
+        );
+        for _ in 0..2 {
+            worker.check_archive(open).await;
+        }
+        assert!(worker.archive.message(chat, "first").unwrap().is_some());
+        assert!(worker.archive.message(chat, "tail").unwrap().is_some());
+        assert!(worker.unstored.is_empty());
+        let announced: Vec<String> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Incoming {
+                    message,
+                    notify: true,
+                    ..
+                } => Some(message.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(announced, ["first", "tail"], "each of them once");
+    }
+
+    #[tokio::test]
     async fn a_logout_says_whether_the_chats_are_gone() {
         for kept in [false, true] {
             let (mut worker, events, _, _) = receipt_tests::worker();
@@ -24998,6 +26119,20 @@ mod tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::UnlinkRefused))
         );
+    }
+
+    #[tokio::test]
+    async fn a_damaged_chat_list_is_reported_as_a_failure() {
+        let (_directory, mut worker, _events, key) = with_failed_archive();
+        damage_page(&worker.dirs.archive_db(), &key, |probe| {
+            probe.chats().is_err()
+        });
+        worker.start_bot().await;
+        let readable = worker
+            .check_archive(move |path| Archive::open_encrypted_for_test(path, &key))
+            .await;
+        assert!(!readable);
+        assert!(matches!(worker.status, LinkStatus::Failed(_)));
     }
 }
 
@@ -26578,6 +27713,15 @@ mod receipt_tests {
             commands,
             waker: Waker::default(),
             archive: Archive::in_memory().expect("archive"),
+            archive_retry_at: None,
+            archive_wipe_due: false,
+            bot_waits: false,
+            unstored: VecDeque::new(),
+            history_chat: None,
+            history_given_up: HashSet::new(),
+            announced: HashSet::new(),
+            chats_held: false,
+            removals_put_off: false,
             client: None,
             handle: None,
             call: None,
@@ -35536,6 +36680,7 @@ mod older_history_tests {
                 before: (100, "m100".into()),
                 explicit,
                 background,
+                answered: false,
                 serial,
                 request: request.map(str::to_owned),
             },
@@ -35558,6 +36703,43 @@ mod older_history_tests {
             .iter()
             .filter(|event| matches!(event, Event::Messages { older: true, .. }))
             .count()
+    }
+
+    #[test]
+    fn a_page_lost_with_the_archive_is_answered_when_it_is_filed_again() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        asked(&mut worker, true, false, 1, Some("reader"));
+        let chunk = || chat_removal_tests::history(CHAT, &[50]);
+        let filed = worker.apply_history(chunk(), false);
+        let directory = tempfile::tempdir().unwrap();
+        let (_, _, failed) = crate::archive::tests::failed_connection(directory.path());
+        let sound = std::mem::replace(&mut worker.archive, failed);
+        worker.answer_older(filed, Some("reader"));
+        worker.archive = sound;
+        let filed = worker.apply_history(chunk(), false);
+        worker.answer_older(filed, Some("reader"));
+        let events: Vec<Event> = events.try_iter().collect();
+        assert_eq!(pages(&events), 1);
+        assert_eq!(silences(&events), [false]);
+    }
+
+    /// Nor when the reader scrolls up after it answered an automatic request.
+    #[test]
+    fn a_phone_that_answered_is_not_blamed_for_the_archive() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        asked(&mut worker, false, false, 1, Some("auto"));
+        let directory = tempfile::tempdir().unwrap();
+        worker.archive = crate::archive::tests::failed_connection(directory.path()).2;
+        worker.answer_older(vec![(CHAT.into(), 1, None)], Some("auto"));
+        worker.fetch_older(CHAT.into(), true, false);
+        worker.pending_older.get_mut(CHAT).unwrap().asked =
+            Instant::now().checked_sub(PHONE_PATIENCE * 2).unwrap();
+        worker.expire_older_requests();
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::PhoneSilent(_)))
+        );
     }
 
     /// The prefetch is waiting on this chat, as `pump_prefetch` leaves it.

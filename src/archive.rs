@@ -717,6 +717,34 @@ impl Archive {
         Ok(Self::prepare(encryption::open(path, key)?)?)
     }
 
+    /// Whether the connection can still read the archive. SQLCipher takes one
+    /// page it could not read as final: from then on every read on this
+    /// connection says the database is malformed, however briefly the disk
+    /// failed and however sound the file is. Only opening it again helps.
+    pub fn usable(&self) -> bool {
+        // An archive in memory has no key and no such state.
+        if self.connection.path().is_none_or(str::is_empty) {
+            return true;
+        }
+        let broken = |error: &rusqlite::Error| {
+            matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            )
+        };
+        let sealed = self
+            .connection
+            .query_row("PRAGMA cipher_status", [], |row| row.get::<_, String>(0));
+        let read = self
+            .connection
+            .prepare_cached("SELECT count(*) FROM (SELECT 1 FROM meta LIMIT 1)")
+            .and_then(|mut statement| statement.query_row([], |row| row.get::<_, i64>(0)));
+        sealed
+            .as_deref()
+            .map_or_else(|error| !broken(error), |status| status != "0")
+            && read.as_ref().err().is_none_or(|error| !broken(error))
+    }
+
     /// An encrypted archive with a fixture key, for tests and benchmarks that
     /// must write what a real one writes.
     #[cfg(test)]
@@ -4269,6 +4297,69 @@ pub(crate) mod tests {
         assert!(archive.message_removed(chat, "removed").unwrap());
         archive.set_meta("me_pn", "old-account").unwrap();
         assert!(!archive.message_removed(chat, "removed").unwrap());
+    }
+
+    /// An archive whose pages the disk returned wrong for a moment, and right
+    /// again since. Its path, its key and the connection that saw it.
+    pub(crate) fn failed_connection(directory: &Path) -> (PathBuf, [u8; 32], Archive) {
+        let path = directory.join("archive.db");
+        let (key, archive) = failed_connection_after(&path, |archive| archive);
+        (path, key, archive)
+    }
+
+    /// The same at `path`, with something done on the sound connection first.
+    pub(crate) fn failed_connection_after(
+        path: &Path,
+        first: impl FnOnce(Archive) -> Archive,
+    ) -> ([u8; 32], Archive) {
+        let key = [74; 32];
+        let chat = "1@s.whatsapp.net";
+        let archive = Archive::open_with_key(path, &key).unwrap();
+        archive.ensure_chat(chat, "Fixture").unwrap();
+        for n in 0..60 {
+            let mut row = message(chat, &format!("m{n}"), 100 + n, false);
+            row.content = Content::text("x".repeat(20_000));
+            archive.insert_message(&row, None).unwrap();
+        }
+        archive
+            .connection
+            .execute_batch(
+                "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA cache_size = 5; PRAGMA shrink_memory;",
+            )
+            .unwrap();
+        let sound = std::fs::read(path).unwrap();
+        let mut wrong = sound.clone();
+        for byte in &mut wrong[8_192..] {
+            *byte ^= 0xff;
+        }
+        // Written in place, as the open connection holds the file.
+        let put = |bytes: &[u8]| {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.write_all(bytes).unwrap();
+        };
+        assert!(archive.usable());
+        let archive = first(archive);
+        put(&wrong);
+        assert!(archive.messages(chat, None, 60).is_err());
+        put(&sound);
+        (key, archive)
+    }
+
+    /// One failed read breaks a connection for as long as it is open, though
+    /// the file is sound: every read after it calls the database malformed.
+    #[test]
+    fn a_connection_that_failed_once_is_told_and_a_new_one_reads_everything() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, key, archive) = failed_connection(directory.path());
+        let chat = "1@s.whatsapp.net";
+        let error = archive.messages(chat, None, 60).unwrap_err();
+        assert!(error.to_string().contains("malformed"), "{error}");
+        assert!(!archive.usable());
+        let again = Archive::open_with_key(&path, &key).unwrap();
+        assert!(again.usable());
+        assert_eq!(again.messages(chat, None, 60).unwrap().len(), 60);
+        assert!(Archive::in_memory().unwrap().usable());
     }
 
     /// Confirmed work survives encrypted restart and blocks replay before cleanup.
