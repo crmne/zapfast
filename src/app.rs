@@ -35475,6 +35475,7 @@ mod name_tests {
             content: Content::text("hello"),
             background: None,
             viewed: false,
+            muted: false,
             download_failed: false,
         }];
         app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
@@ -35528,6 +35529,7 @@ mod name_tests {
             },
             background: None,
             viewed: true,
+            muted: false,
             download_failed: false,
         }
     }

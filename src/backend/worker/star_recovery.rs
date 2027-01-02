@@ -11,8 +11,8 @@
 
 use super::*;
 
-/// Archive marker: the phone's stars were replayed.
-pub(super) const STARS_RECOVERED: &str = "stars_recovered_v1";
+/// Bumped when the same snapshot started mirroring phone-side Status mutes.
+pub(super) const STARS_RECOVERED: &str = "stars_and_status_mutes_recovered_v2";
 
 impl Worker {
     /// Replays the phone's stars once, so stars made before ZapFast followed

@@ -84,6 +84,10 @@ impl Group {
         self.statuses.iter().any(|status| status.from_me)
     }
 
+    fn muted(&self) -> bool {
+        !self.ours() && self.statuses.iter().any(|status| status.muted)
+    }
+
     /// The name the list and the viewer give the poster: ours are "My
     /// status", as on the phone.
     pub fn title(&self, locale: Locale) -> String {
@@ -195,8 +199,24 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                     });
                 return;
             }
-            for group in &groups {
+            let (muted, visible): (Vec<_>, Vec<_>) =
+                groups.iter().partition(|group| group.muted());
+            for group in visible {
                 row(app, ui, group, &mut actions);
+            }
+            if !muted.is_empty() {
+                ui.add_space(GAP);
+                Frame::new()
+                    .inner_margin(Margin::symmetric(12, 4))
+                    .show(ui, |ui| {
+                        egui::CollapsingHeader::new(gettext(app.locale, "Muted updates"))
+                            .id_salt(("muted-statuses", &app.account().id))
+                            .show(ui, |ui| {
+                                for group in muted {
+                                    row(app, ui, group, &mut actions);
+                                }
+                            });
+                    });
             }
         });
     app.actions.extend(actions);
@@ -1177,6 +1197,7 @@ mod tests {
             content: Content::text(format!("post {id}")),
             background: None,
             viewed,
+            muted: false,
             download_failed: false,
         }
     }
