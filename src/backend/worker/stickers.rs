@@ -293,10 +293,11 @@ async fn push_favorite(client: &Client, push: FavoritePush) -> Result<Vec<u8>, S
             .with_guessed_format()
             .ok()
             .and_then(|reader| reader.into_dimensions().ok());
-        let upload = client
-            .upload(bytes, MediaType::Sticker, UploadOptions::default())
-            .await
-            .map_err(|error| error.to_string())?;
+        let upload = with_upload_deadline(
+            bytes.len(),
+            client.upload(bytes, MediaType::Sticker, UploadOptions::default()),
+        )
+        .await?;
         action = {
             let mut proto = wa::sync_action_value::StickerAction::default();
             proto.url = Some(upload.url);

@@ -439,6 +439,27 @@ fn attachment_deadline(size: Option<u64>) -> Duration {
     ATTACHMENT_TIMEOUT + Duration::from_secs(size.unwrap_or(0) / ATTACHMENT_SLOWEST_RATE)
 }
 
+/// The slowest upload still waited for: home connections send far slower than
+/// they receive.
+const UPLOAD_SLOWEST_RATE: u64 = 16 * 1024;
+
+/// How long an upload of `size` bytes may take.
+fn upload_deadline(size: usize) -> Duration {
+    ATTACHMENT_TIMEOUT + Duration::from_secs(size as u64 / UPLOAD_SLOWEST_RATE)
+}
+
+/// Runs an upload of `size` bytes, giving up on one that went silent: without
+/// this a dead connection left the message sending for good.
+async fn with_upload_deadline<T, E: std::fmt::Display>(
+    size: usize,
+    upload: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(upload_deadline(size), upload).await {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(_) => Err("Upload timed out".to_owned()),
+    }
+}
+
 async fn with_attachment_deadline<T>(
     duration: Duration,
     operation: impl std::future::Future<Output = Result<T, String>>,
@@ -17147,10 +17168,11 @@ async fn upload_media(
     uploading: Option<&Uploading>,
 ) -> Result<whatsapp_rust::upload::UploadResponse, String> {
     let Some(uploading) = uploading else {
-        return client
-            .upload(bytes, media_type, UploadOptions::default())
-            .await
-            .map_err(|error| error.to_string());
+        return with_upload_deadline(
+            bytes.len(),
+            client.upload(bytes, media_type, UploadOptions::default()),
+        )
+        .await;
     };
     if uploading.cancelled() {
         return Err(UPLOAD_CANCELLED.to_owned());
@@ -17176,10 +17198,11 @@ async fn upload_media(
         progress: Arc::clone(&uploading.progress),
         gate: uploading.gate.clone(),
     };
-    client
-        .upload_stream(source, info, media_type)
-        .await
-        .map_err(|error| error.to_string())
+    with_upload_deadline(
+        file_length as usize,
+        client.upload_stream(source, info, media_type),
+    )
+    .await
 }
 
 /// Uploads a recording and builds a push-to-talk message with waveform.
@@ -17192,10 +17215,11 @@ async fn prepare_voice(
 ) -> Result<Prepared, String> {
     let mime = "audio/ogg; codecs=opus".to_owned();
     let size = bytes.len() as u64;
-    let upload = client
-        .upload(bytes.clone(), MediaType::Audio, UploadOptions::default())
-        .await
-        .map_err(|error| error.to_string())?;
+    let upload = with_upload_deadline(
+        bytes.len(),
+        client.upload(bytes.clone(), MediaType::Audio, UploadOptions::default()),
+    )
+    .await?;
     let message = audio_message(upload, {
         let mut options = AudioOptions::default()
             .with_mimetype(mime.clone())
@@ -19684,6 +19708,15 @@ mod tests {
         for document in ["clip.mov", "clip.webm", "clip.mkv", "clip.avi", "clip.wmv"] {
             assert!(!video(document), "{document}");
         }
+    }
+
+    #[test]
+    fn a_silent_upload_gives_up_after_time_for_its_size() {
+        assert_eq!(upload_deadline(1024), ATTACHMENT_TIMEOUT);
+        assert_eq!(
+            upload_deadline(16 * 1024 * 60),
+            ATTACHMENT_TIMEOUT + Duration::from_secs(60)
+        );
     }
 
     #[tokio::test]

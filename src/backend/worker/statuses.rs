@@ -436,10 +436,11 @@ impl Worker {
                 // whatever the picked file was.
                 let jpeg = encode_jpeg(&picture, 90)?;
                 let (width, height) = (picture.width(), picture.height());
-                let upload = client
-                    .upload(jpeg, MediaType::Image, UploadOptions::default())
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let upload = with_upload_deadline(
+                    jpeg.len(),
+                    client.upload(jpeg, MediaType::Image, UploadOptions::default()),
+                )
+                .await?;
                 let sent = client
                     .status()
                     .send_image(upload, thumbnail, caption.as_deref(), &recipients, options)
