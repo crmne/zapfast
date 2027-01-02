@@ -2654,6 +2654,7 @@ impl App {
         self.scroll_anchor = None;
         self.dialog = None;
         self.player.stop();
+        self.player.clear_enhancements();
         self.video.stop();
         self.video_chat = None;
         self.video_status = None;
@@ -11128,6 +11129,9 @@ impl App {
                 self.player.stop();
                 self.voice_chat = None;
                 self.voice_wanted = None;
+            }
+            Action::SetAudioControls { message, controls } => {
+                self.player.set_enhancements(message, controls)
             }
             Action::SetVoiceSpeed(speed) => {
                 self.settings.voice_speed = crate::audio::supported_speed(speed);

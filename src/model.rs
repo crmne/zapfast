@@ -4206,6 +4206,10 @@ pub enum Action {
     StopVoice,
     /// Sets the voice playback speed to one of the supported speeds.
     SetVoiceSpeed(f32),
+    SetAudioControls {
+        message: String,
+        controls: crate::audio::Enhancements,
+    },
     /// Plays or pauses a downloaded video inside its message.
     PlayVideo {
         message: String,

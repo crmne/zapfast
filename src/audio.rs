@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rodio::Source;
-use rodio::buffer::SamplesBuffer;
+use std::sync::atomic::AtomicU32;
 
 use crate::backend::Waker;
 use crate::voice;
@@ -26,6 +26,8 @@ fn rate() -> NonZero<u32> {
     NonZero::new(voice::RATE).expect("48 kHz is not zero")
 }
 
+mod enhancements;
+pub use enhancements::Enhancements;
 mod microphone;
 mod output;
 mod preferred;
@@ -101,7 +103,21 @@ pub fn speed_label(speed: f32) -> String {
     }
 }
 
-type Decoded = Arc<Mutex<Option<Result<Vec<f32>, String>>>>;
+struct Clip {
+    samples: Vec<f32>,
+    auto_gain: f32,
+}
+
+impl Clip {
+    fn new(samples: Vec<f32>) -> Self {
+        Self {
+            auto_gain: enhancements::auto_gain(&samples),
+            samples,
+        }
+    }
+}
+
+type Decoded = Arc<Mutex<Option<Result<Clip, String>>>>;
 
 /// Plays one clip at a time through the default output device.
 pub struct Player {
@@ -114,6 +130,8 @@ pub struct Player {
     decoding: Option<Decoding>,
     /// Playback speed applied to the current clip and to later ones.
     speed: f32,
+    controls: HashMap<String, Enhancements>,
+    gain: Arc<AtomicU32>,
     /// Time-compressed copies of the loaded clip, one per speed already
     /// built, dropped when the clip changes.
     stretches: Vec<(f32, Arc<Vec<f32>>)>,
@@ -129,6 +147,7 @@ pub struct Player {
 }
 
 struct Loaded {
+    auto_gain: f32,
     message: String,
     samples: Arc<Vec<f32>>,
     /// Samples queued in the sink: the clip itself or its compression.
@@ -172,11 +191,41 @@ impl Player {
             loaded: None,
             decoding: None,
             speed: SPEEDS[0],
+            controls: HashMap::new(),
+            gain: Arc::default(),
             stretches: Vec::new(),
             stretching: None,
             bars: HashMap::new(),
             finished: None,
             ended: None,
+        }
+    }
+
+    /// Per-message changes last until the user switches accounts or quits.
+    pub fn enhancements(&self, message: &str) -> Enhancements {
+        self.controls.get(message).copied().unwrap_or_default()
+    }
+
+    pub fn clear_enhancements(&mut self) {
+        self.controls.clear();
+    }
+
+    pub fn set_enhancements(&mut self, message: String, controls: Enhancements) {
+        let previous = self.enhancements(&message);
+        let active = self.loaded.as_ref().filter(|clip| clip.message == message);
+        if controls == Enhancements::default() {
+            self.controls.remove(&message);
+        } else {
+            self.controls.insert(message, controls);
+        }
+        if let Some(clip) = active {
+            self.gain
+                .store(controls.gain(clip.auto_gain).to_bits(), Ordering::Relaxed);
+            if controls.suppress_noise != previous.suppress_noise
+                || controls.high_pass != previous.high_pass
+            {
+                self.refresh_playback(true);
+            }
         }
     }
 
@@ -194,7 +243,7 @@ impl Player {
     /// control always shows it. Returns the speed that applies.
     pub fn set_speed(&mut self, speed: f32) -> f32 {
         self.speed = supported_speed(speed);
-        self.apply_speed();
+        self.refresh_playback(false);
         self.ensure_stretch();
         self.speed
     }
@@ -226,7 +275,7 @@ impl Player {
 
     /// Restarts playback on the buffer for the current speed, keeping the
     /// position, when it differs from what is queued.
-    fn apply_speed(&mut self) {
+    fn refresh_playback(&mut self, filters_changed: bool) {
         let Some(loaded) = self.loaded.as_ref() else {
             return;
         };
@@ -239,7 +288,7 @@ impl Player {
             }
             return;
         }
-        if Arc::ptr_eq(&wanted, &loaded.buffer) {
+        if !filters_changed && Arc::ptr_eq(&wanted, &loaded.buffer) {
             return;
         }
         let total = clip_length(loaded.samples.len());
@@ -392,6 +441,7 @@ impl Player {
             return Err("The clip is empty".to_owned());
         }
         self.loaded = Some(Loaded {
+            auto_gain: 1.0,
             message: message.to_owned(),
             buffer: Arc::clone(&samples),
             samples,
@@ -430,6 +480,7 @@ impl Player {
     pub fn hold_paused(&mut self, message: &str) {
         let samples = Arc::new(vec![0.0; 48_000 * 4]);
         self.loaded = Some(Loaded {
+            auto_gain: 1.0,
             message: message.to_owned(),
             buffer: samples.clone(),
             samples,
@@ -510,12 +561,14 @@ impl Player {
 
     /// Takes a decoded clip, paused at `start` until the output opens: if it
     /// cannot, play tries again, with the faster copy on its way.
-    fn take_decoded(&mut self, message: String, samples: Vec<f32>, start: f32) {
+    fn take_decoded(&mut self, message: String, clip: Clip, start: f32) {
+        let Clip { samples, auto_gain } = clip;
         let samples = Arc::new(samples);
         self.bars
             .entry(message.clone())
             .or_insert_with(|| voice::waveform(&samples));
         self.loaded = Some(Loaded {
+            auto_gain,
             message,
             buffer: Arc::clone(&samples),
             factor: 1.0,
@@ -537,11 +590,11 @@ impl Player {
         });
         if let Some(result) = decoded {
             let Decoding { message, start, .. } = self.decoding.take().expect("just seen");
-            let samples = result?;
-            if samples.is_empty() {
+            let clip = result?;
+            if clip.samples.is_empty() {
                 return Err("The clip is empty".to_owned());
             }
-            self.take_decoded(message, samples, start);
+            self.take_decoded(message, clip, start);
             self.restart(start)?;
         }
         let compressed = self
@@ -551,7 +604,7 @@ impl Player {
         if let Some(samples) = compressed {
             let factor = self.stretching.take().expect("just seen").factor;
             self.stretches.push((factor, samples));
-            self.apply_speed();
+            self.refresh_playback(false);
             // The speed may have moved on while this compression built.
             self.ensure_stretch();
         }
@@ -611,7 +664,7 @@ impl Player {
         let spawned = std::thread::Builder::new()
             .name("voice-decode".to_owned())
             .spawn(move || {
-                let result = decode_file(&path);
+                let result = decode_file(&path).map(Clip::new);
                 *thread_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
                 waker.wake();
             });
@@ -644,10 +697,17 @@ impl Player {
         }
         let (_, sink) = self.output.as_ref().expect("just opened");
         sink.clear();
-        sink.append(SamplesBuffer::new(
-            mono(),
-            rate(),
-            buffer[offset..].to_vec(),
+        let controls = self
+            .controls
+            .get(&loaded.message)
+            .copied()
+            .unwrap_or_default();
+        self.gain = Arc::new(AtomicU32::new(controls.gain(loaded.auto_gain).to_bits()));
+        sink.append(enhancements::Playback::new(
+            Arc::clone(&buffer),
+            offset,
+            controls,
+            Arc::clone(&self.gain),
         ));
         sink.play();
         loaded.buffer = buffer;
@@ -1419,7 +1479,7 @@ mod tests {
     fn a_decoded_clip_waits_paused_with_its_faster_copy_on_the_way() {
         let mut player = Player::new(Waker::default());
         player.set_speed(2.0);
-        player.take_decoded("clip".to_owned(), vec![0.0; 48_000], 0.5);
+        player.take_decoded("clip".to_owned(), Clip::new(vec![0.0; 48_000]), 0.5);
         let status = player.status("clip");
         assert_eq!(status.state, State::Paused);
         assert_eq!(status.position, Duration::from_millis(500));
@@ -1647,7 +1707,7 @@ mod tests {
         assert!(player.is_playing());
         player.hold().unwrap();
         assert!(!player.is_playing());
-        *slot.lock().unwrap() = Some(Ok(vec![0.1; 4_800]));
+        *slot.lock().unwrap() = Some(Ok(Clip::new(vec![0.1; 4_800])));
         player.poll().unwrap();
         assert!(!player.is_playing(), "the finished decode does not play");
         assert_eq!(player.status("voice").state, State::Idle);
@@ -2109,6 +2169,7 @@ mod tests {
         let one_and_a_half = Arc::new(vec![0.0; 8]);
         let double = Arc::new(vec![0.0; 6]);
         let loaded = Loaded {
+            auto_gain: 1.0,
             message: "clip".to_owned(),
             samples: Arc::clone(&samples),
             buffer: Arc::clone(&one_and_a_half),
@@ -2139,6 +2200,7 @@ mod tests {
         let samples = Arc::new(vec![0.0; 12]);
         let mut player = Player::new(Waker::default());
         player.loaded = Some(Loaded {
+            auto_gain: 1.0,
             message: "clip".to_owned(),
             buffer: Arc::clone(&samples),
             samples,
